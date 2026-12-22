@@ -94,6 +94,50 @@ pub(crate) fn charge_ok(entries: u64, text: u64, depth: u64) -> bool {
     true
 }
 
+/// The answer-side charge over one batch of answers a frame-side walk
+/// appended, run with the encoder's own accounting (Q501's review round):
+/// one element per item, every text and key element its bytes, a nested
+/// list's children at the depth the encoder would recurse them, and a
+/// refusal reported on the limit that tripped — the same [`charge_ok`]
+/// [`encode_items`] runs per item as it encodes. A frame's answer walk
+/// charges what it appends through this before it appends more, so an
+/// answer past the budget is refused before the frame builds it, on the
+/// id and the numbers the encoder's charge would have used; the prim-params
+/// getter walk is the first to run it. `false` means a refusal was reported
+/// and the walk must stop.
+pub fn charge_answer_items(
+    items: &[ListValue],
+    entries: &mut u64,
+    text: &mut u64,
+    depth: u64,
+) -> bool {
+    for item in items {
+        *entries = entries.saturating_add(1);
+        if !charge_ok(*entries, *text, depth) {
+            return false;
+        }
+        match item {
+            ListValue::List(children) => {
+                if !charge_answer_items(children, entries, text, depth + 1) {
+                    return false;
+                }
+            }
+            ListValue::Text(bytes) | ListValue::Key(bytes) => {
+                *text = (*text).saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+                if !charge_ok(*entries, *text, depth) {
+                    return false;
+                }
+            }
+            ListValue::Null
+            | ListValue::Int(_)
+            | ListValue::Float(_)
+            | ListValue::Vector(_)
+            | ListValue::Rotation(_) => {}
+        }
+    }
+    true
+}
+
 /// The part a script belongs to, as the scene call names it. A region-start
 /// session knows its part by UUID (`StartRouting.object`); a rezzed script
 /// knows it by the part's local id (`RezRouting.object`, the `LocalId` the
@@ -289,23 +333,28 @@ pub struct SceneCall {
     pub args: SceneArgs,
 }
 
-/// What the bridge answered: a value, a value with the pause and the shout
+/// What the bridge answered: a value, a value with the pause or the shout
 /// the pin's body runs inside the call, or a refusal whose text stops the
 /// script the way the pin's kill stops it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
     Value(SceneValue),
-    /// The frame's answer with the call's own pause and error shout (Q375's
-    /// notecard reads): `value` the call returns, `sleep_ms` the milliseconds
-    /// the pin's `ScriptSleep` leaves on the script — which replaces the
-    /// wake, so the engine sets the sleep the way `format_invoke`'s answer
-    /// sets it, and zero leaves the script alone — and `shout` the DEBUG_CHANNEL
-    /// text the pin's `ShoutError` runs inside the call, already cut to the
-    /// chat's 1024 bytes with the `"Script error: "` prefix (the pin cuts the
-    /// whole line, `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the
-    /// shout first, protected, sets the sleep, then pushes `value` — the
-    /// order the pin's bodies run in. A value without either rides
+    /// The frame's answer with the call's own pause and error shout: `value`
+    /// the call returns, `sleep_ms` the milliseconds the pin's `ScriptSleep`
+    /// leaves on the script — which replaces the wake, so the engine sets the
+    /// sleep the way `format_invoke`'s answer sets it, and zero leaves the
+    /// script alone — and `shout` the DEBUG_CHANNEL text the pin's
+    /// `ShoutError` runs inside the call, already cut to the chat's 1024
+    /// bytes with the `"Script error: "` prefix (the pin cuts the whole line,
+    /// `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the shout first,
+    /// protected, sets the sleep, then pushes `value` — the order the pin's
+    /// bodies run in. Q375's notecard reads are the shape that carries the
+    /// pause; Q432d's inventory reads (Q557's and Q558's
+    /// `iwGetLinkInventory*`) the shape that carries the shout alone — the
+    /// shout names the item the selection has no, the answer the zero key or
+    /// the empty text, and `sleep_ms` zero, the shout's own 15 ms chat
+    /// throttle not modelled here. A value without either rides
     /// [`SceneAnswer::Value`]; every answer this variant carries admits the
     /// kind its marker names, as [`SceneAnswer::Value`] does. The sleep
     /// suspends the handler where the pin's does — the engine's interrupt
@@ -583,6 +632,16 @@ pub(crate) fn with_scene_context<T>(
         context.item,
         context.bridge,
     ))
+}
+
+/// Whether the calling thread runs under a region drive's context — the
+/// presence [`with_scene_context`] reports `None` without. Q475's
+/// reconciliation reads it through the host-presence export in `executor.rs`:
+/// the region start's two reconciled slots answer from the frame when the
+/// thread has the host and from the session's own record when it does not
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+pub(crate) fn scene_context_present() -> bool {
+    CONTEXT.with(|cell| cell.borrow().is_some())
 }
 
 // ── The thread's accounting runtime (Q772) ────────────────────────────────

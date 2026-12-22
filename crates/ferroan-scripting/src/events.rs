@@ -73,7 +73,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::detect::DetectVars;
+use crate::detect::{DetectVars, RestoredDetectRecord};
+use crate::state_doc::ParamValue;
 
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
@@ -364,6 +365,27 @@ pub const POST_KEY_BYTES: usize = 64;
 /// `script.remote-data-post-bytes` before the copy.
 pub const POST_DATA_BYTES: usize = 8192;
 
+/// The three values one posted `control` event carries (Q475): the agent's
+/// key and the two flag words the pin's `SendControlsToScripts` posts to
+/// each registered script (`ScenePresence.cs` 6679-6740 at Pin10) —
+/// `localHeld`, the controls the agent holds within the mask `llTakeControls`
+/// asked for, and `localChange`, the held word XOR the last commands word
+/// over the two masks the script holds. The handler reads them as
+/// `control(key id, integer level, integer edge)` (`builtins.txt` 1629, the
+/// pin's own declaration `SupportedEventList.cs` 124-131).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlPost {
+    /// The agent's key: the 16 bytes the engine interns as a key — the
+    /// hyphenated text's bytes in order, the way `parse_uuid_str` assembles
+    /// them (`llsl.cpp` 810-905); a frame-side producer takes
+    /// `Uuid::as_bytes()`, the same order.
+    pub agent: [u8; 16],
+    /// `localHeld`: the held controls within the mask the script asked for.
+    pub held: i32,
+    /// `localChange`: the edges since the last posting.
+    pub changed: i32,
+}
+
 /// The nine object events a touch or a collision post carries (Q272, P4.20).
 /// Phlox raises them from three doors: the region's grab path posts
 /// `touch_start`, `touch` (a grab update, which the scheduler may fold) and
@@ -586,8 +608,22 @@ pub struct LinkMessagePost {
     /// is a reference count, so the walk's cost stays in the items and the
     /// bound fixes what one fan-out can hold.
     pub text: Arc<[u8]>,
-    /// The call's `id`, the zero key when the pin's caller passed none.
-    pub key: [u8; 16],
+    /// The call's `id` as its text: the key argument's own text, the form the
+    /// scene boundary crossed it in (`executor.cpp`'s `scene_key` reader — a
+    /// compressed key's canonical 36-character spelling, an LSL-mode key's raw
+    /// text) and bounded by [`POST_KEY_BYTES`] under `script.scene-key-bytes`.
+    /// The pin coalesces only a null (`id ?? UUID.Zero.ToString()`,
+    /// `LSLSystemAPI.cs` 3082), and a script's key argument never reaches the
+    /// post as null: `NULL_KEY` crosses as its canonical zero text and the
+    /// delivery's push compresses it back to the zero key, while a text the
+    /// engine does not compress — `"token"`, the empty text, a spelling whose
+    /// dash slots hold another character — crosses whole, as the pin delivers
+    /// it. The push at delivery is the engine's string-to-key cast
+    /// (`luaSL_pushuuidlstring`, in `push_link_message_args`), which compresses
+    /// the canonical spelling and keeps every other text as the LSL-mode key
+    /// the pin's own delivery makes. Shared, not owned, as the `str` is: the
+    /// fan-out offers one post to every LSL item of a targeted prim.
+    pub key: Arc<[u8]>,
 }
 
 /// The cap on a posted `link_message` event's `str` bytes. Ferroan's own
@@ -599,15 +635,115 @@ pub struct LinkMessagePost {
 /// (`script.json-bytes`, `script.scene-list-bytes`), and it is the bound a
 /// string built at runtime already answers to on every other boundary. A post
 /// past it is refused before the command queues and reported under
-/// `script.link-message-bytes`. The key is fixed at 16 bytes and needs no cap.
+/// `script.link-message-bytes`. The `id`'s key text is a different bound and
+/// a different id: at most [`POST_KEY_BYTES`] bytes under
+/// `script.scene-key-bytes`, refused on the same post and reported there.
 pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
+
+/// The three values one posted `linkset_data` event carries: the store's
+/// action code, the entry's name and the entry's value, in the order the
+/// pin's `PostLinksetData` builds them (`LSLSystemAPI.cs` 17147-17154 at
+/// Pin10 `7dbaf74dd6` — `action`, `name ?? string.Empty`,
+/// `value ?? string.Empty`) and the order the handler's own parameters are
+/// in (`SupportedEventList.cs` 329-334's `{Integer, String, String}`, the
+/// engine's declaration the same, `builtins.txt` 1651 at SLua `a02d459a`).
+/// The action codes are the pin's `ScriptBaseClass.LINKSETDATA_*`
+/// (`LSL_Constants.cs` 1147-1150): RESET 0, UPDATE 1, DELETE 2 and
+/// MULTIDELETE 3, the last one Q442's multi-delete's and no body here
+/// posting it. The event's detect array is the empty one the post path
+/// carries: `PostObjectLinksetDataEvent` passes a null `DetectParams`
+/// (`PhloxEngine.cs` 2070-2076 at Pin10) and `ConvertDetectParams` turns
+/// even that into `Array.Empty` (2477-2479), so the payload carries no
+/// array of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksetDataPost {
+    /// The store action: 0 a reset, 1 an update, 2 a delete.
+    pub action: i32,
+    /// The entry's name, empty for a reset. Shared, not owned: the frame's
+    /// fan-out offers one event to every LSL item of the linkset, and a
+    /// `Vec` here would copy the whole text once per item. The cap is
+    /// enforced in front of that fan-out — the frame's handler refuses an
+    /// oversized text before it walks the linkset's items — and again
+    /// inside `ScriptThread::post_linkset_data`, on every post that reaches
+    /// the thread from elsewhere. Cloning this field is a reference count,
+    /// so the walk's cost stays in the items and the bound fixes what one
+    /// fan-out can hold.
+    pub name: Arc<[u8]>,
+    /// The entry's value, empty for a delete and for a reset. Shared, as
+    /// `name` is: a write past the byte quota carries its whole value to
+    /// every script of the linkset, the pin bounding no text it posts.
+    pub value: Arc<[u8]>,
+}
+
+/// The cap on a posted `linkset_data` event's name and value bytes, each.
+/// Ferroan's own bound, not the pin's: `PostLinksetData` builds its
+/// `EventParams` from the write call's own strings and bounds no text
+/// (`LSLSystemAPI.cs` 17147-17154 at Pin10), so the only ceiling the pin
+/// has is the engine's script memory limit — 131072 bytes on both engines
+/// (`MemoryInfo.MAX_MEMORY`, `MemoryInfo.cs` 26 at Pin10; the SLua engine's
+/// `kDefaultMemoryLimit`, `Executor.h` 24), which the pin's own quota write
+/// already answers to. 1,048,576 is the script-chunk buffer bound
+/// (`script.chunk-bytes`, `executor.rs`'s `CHUNK_BYTES`), the number the
+/// other script-supplied-text bounds reuse (`script.json-bytes`,
+/// `script.scene-list-bytes`, `script.link-message-bytes`), and it is above
+/// every text the scene-call bridge can hand a handler: the two text
+/// arguments of `llLinksetDataWrite` crossed it under that bound already
+/// (`pure_string`'s cap, `executor.cpp`), so no post this row's fan-out
+/// makes can be longer. A post past it is refused before the command queues
+/// and reported under `script.linkset-data-bytes`.
+pub const POST_LINKSET_BYTES: usize = 1_048_576;
+
+/// The values one posted `http_response` event carries beside the script
+/// item it belongs to (Q372, P4.F3.8): the request id, the status and the
+/// body, as the pin's HTTP pump posts them to every script of the prim a
+/// completed request belongs to (`HttpRequest.cs` 76-110 at Pin10
+/// `7dbaf74dd6`, the post's four arguments at 94-100). The fourth argument
+/// the pin builds is the metadata list, and the pin's own comment says
+/// `HTTP_BODY_TRUNCATED` is not implemented, so the list is always empty
+/// (`new object[0]`, 98) — the delivery pushes the empty table and the
+/// payload carries no slot for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpResponsePost {
+    /// The request id's text: the module's `UUID.Random()` id the script's
+    /// `llHTTPRequest` was answered with (`HttpRequestModule.cs` 352). At
+    /// most [`POST_KEY_BYTES`] bytes, the cap the remote-data ids ride under.
+    pub request_id: Vec<u8>,
+    /// The response's status code (`req.Status`, `HttpRequest.cs` 97), the
+    /// module's own reading — the transport's failure answering 499 with an
+    /// empty body is the module's (`script_http.rs`'s `finish`), as the
+    /// pin's is.
+    pub status: i32,
+    /// The response's body, at most [`POST_HTTP_BODY_BYTES`] bytes: the
+    /// module's `read_body` text, cut at the request's own
+    /// `HTTP_BODY_MAXLENGTH` already.
+    pub body: Vec<u8>,
+}
+
+/// The cap on a posted `http_response` event's body bytes. Ferroan's own
+/// bound, not the pin's: the pump posts the body whole (`HttpRequest.cs`
+/// 94-100), and the body's own bound is the module's — `read_body` cuts the
+/// response at the request's `HTTP_BODY_MAXLENGTH`, whose value the module
+/// floors at 64 and caps at `HttpBodyMaxLenMAX`, default 16,384
+/// (`HttpRequestModule.cs` 72, 386-393), the same number
+/// [`REQUEST_BYTE_DEFAULT`](ferroan_region) defaults the body length to.
+/// 16,384 is that number reused, the shape [`POST_DATA_BYTES`] takes from
+/// the XML-RPC module's member cap: every body the module's defaults produce
+/// rides through, and a region that configures `HttpBodyMaxLenMAX` above it
+/// meets the refusal here instead — a divergence
+/// `docs/found/Q372.md` records with the transport row that owns the
+/// configured value named in it.
+pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
-/// (Q375), a `link_message` event with the pin's four (Q243), or an `email`
-/// event with the mail's five (Q273a).
+/// (Q375), a `changed` event with a part's mask, a `control` event with the
+/// agent's key and flags (Q432d), a `link_message` event with the pin's four
+/// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
+/// event with the request id, status and body (Q372), a `linkset_data`
+/// event with the store's three (Q440) or an `object_rez` event with the
+/// rezzed root's key (Q450c).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -635,29 +771,79 @@ pub enum SessionPost {
     /// `PostObjectEvent` posts one to the prim's lane and `DrainPrimLane` to
     /// every LSL item in it (`PhloxEngine.cs` 1968-2059).
     LinkMessage(LinkMessagePost),
+    /// A `changed` event, with the part's changed mask (Q507's channel): the
+    /// pin fires `TriggerScriptChangedEvent(Changed.X)` from a part's setters
+    /// (`SceneObjectPart.cs` 1273 for the scale, the flag word `Changed`
+    /// carries), and the frame posts the mask to every LSL script of the
+    /// part, as the pin's `DrainPrimLane` posts to every `LSLText` item. A
+    /// script whose state has no `changed()` drops it at delivery, as the
+    /// pin's `FindEventHandler` does.
+    Changed(i32),
+    /// A `control` event, with the agent's key and the two flag words
+    /// (Q475's channel): the pin posts the viewer's control input to the
+    /// scripts holding the controls permission (`SendControlsToScripts`,
+    /// `ScenePresence.cs` 6679-6740).
+    Control(ControlPost),
     /// An `email` event, with the five values its `email()` handler reads
     /// (Q273a): the mail one `GetNextEmail` took off the prim's queue, posted
     /// to every script of that prim (`LSLSystemAPI.cs` 15461-15470). The
     /// detect array is the empty one the pin passes
     /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event, with the three values its `linkset_data()`
+    /// handler reads and the empty detect array the post path carries (Q440):
+    /// the frame posts one to every script of the linkset when a
+    /// `llLinksetData*` body changes the store, as the pin's
+    /// `PostObjectLinksetDataEvent` fans out to every prim of the group and
+    /// `DrainPrimLane` posts to every `LSLText` item in it
+    /// (`PhloxEngine.cs` 2070-2088 at Pin10). A script whose state has no
+    /// `linkset_data()` drops it at delivery, as the pin's `FindEventHandler`
+    /// does.
+    LinksetData(LinksetDataPost),
+    /// An `http_response` event, with the values its `http_response()`
+    /// handler reads (Q372): the module's pump posts every completed request
+    /// to the prim it belongs to, the request id, the status and the body,
+    /// and the metadata list the pin always leaves empty
+    /// (`HttpRequest.cs` 76-110 at Pin10).
+    HttpResponse(HttpResponsePost),
+    /// An `object_rez` event, with the rezzed object's root key its
+    /// `object_rez(key id)` handler reads (Q450c): the pin's `PostObjectRez`
+    /// posts one per rezzed group to the calling prim
+    /// (`LSLSystemAPI.cs` 6418-6423 at Pin10 `7dbaf74dd6`, the post at 6420),
+    /// and the engine's lane walks that prim's task inventory so every script
+    /// of it takes the same event (`PhloxEngine.DrainPrimLane`, 2036-2044). The
+    /// key is the 16 bytes the engine interns as a key, in the order
+    /// [`ControlPost`] states for the agent's key and a frame-side producer
+    /// takes from `Uuid::as_bytes()`; the detect array is the empty one the call builds
+    /// (`new DetectParams[0]`, 6420), which [`PostedEvent::new`] carries.
+    ObjectRez([u8; 16]),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
-    /// the asker's own `dataserver` copy, a `link_message` and an `email`
-    /// event ordinary ones, and a `dataserver` copy marked as another
-    /// script's answer the other-answer kind the half-depth pre-check drops
-    /// (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
+    /// a `link_message`, an `email`, an `object_rez` and a `linkset_data`
+    /// event ordinary ones — the pin keeps past the depth limit only
+    /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
+    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
+    /// four names carry no `OBJECT_REZ` or `LINKSET_DATA`) — and a
+    /// `dataserver` copy marked as another script's answer the other-answer
+    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs`
+    /// 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
             Self::Listen(_)
             | Self::RemoteData(_)
             | Self::Object(_)
+            | Self::Changed(_)
+            | Self::Control(_)
             | Self::LinkMessage(_)
-            | Self::Email(_) => Posted::Ordinary,
+            | Self::Email(_)
+            | Self::HttpResponse(_)
+            | Self::LinksetData(_)
+            | Self::ObjectRez(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -683,8 +869,19 @@ enum PostPayload {
     Dataserver(DataserverPost),
     /// A `link_message` event's four values (Q243).
     Link(LinkMessagePost),
+    /// A `changed` event's mask (Q507).
+    Changed(i32),
+    /// A `control` event's key and flags (Q475).
+    Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event's three values (Q440).
+    LinksetData(LinksetDataPost),
+    /// An `http_response` event's three values (Q372); the metadata list is
+    /// the empty table the push writes, and the payload carries no slot.
+    Http(HttpResponsePost),
+    /// An `object_rez` event's rezzed root key (Q450c).
+    ObjectRez([u8; 16]),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -703,8 +900,18 @@ pub enum PostRef<'a> {
     Dataserver(&'a DataserverPost),
     /// A `link_message` event, with its four values (Q243).
     LinkMessage(&'a LinkMessagePost),
+    /// A `changed` event, with its mask (Q507).
+    Changed(&'a i32),
+    /// A `control` event, with its key and flags (Q475).
+    Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
+    /// A `linkset_data` event, with its three values (Q440).
+    LinksetData(&'a LinksetDataPost),
+    /// An `http_response` event, with its three values (Q372).
+    HttpResponse(&'a HttpResponsePost),
+    /// An `object_rez` event, with the rezzed root's key (Q450c).
+    ObjectRez(&'a [u8; 16]),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -714,17 +921,21 @@ pub enum PostRef<'a> {
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
 /// listen's arguments, a `RemoteData` kind's holds the event's values, an
-/// `Object` kind's holds the event's detect records (Q272), a
-/// `Dataserver` kind's holds the query key and the answer's text (Q375) and
-/// an `Email` kind's holds the mail's five (Q273a).
+/// `Object` kind's holds the event's detect records (Q272), a `Dataserver`
+/// kind's holds the query key and the answer's text (Q375), a `Changed`
+/// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
+/// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
+/// id, status and body (Q372), a `LinksetData` kind's the store's three
+/// (Q440) and an `ObjectRez` kind's the rezzed root's key (Q450c).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
 /// `remote_data` event waits in the same way (Q443), the queue a touch or
-/// collision event waits in while its script sleeps or runs (Q272), the
-/// queue a `dataserver` answer waits in while its script sleeps on the
-/// reader's own pause (Q375), and the queue an `email` event waits in
-/// (Q273a). Delivery takes the front, as that queue runs.
+/// collision event waits in while its script sleeps or runs (Q272), the queue
+/// a `dataserver` answer waits in while its script sleeps on the reader's own
+/// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
+/// the queue an `email` event waits in (Q273a) and the queue a `linkset_data`
+/// event waits in (Q440). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -759,7 +970,12 @@ impl PostedQueue {
             Some(Some(PostPayload::Object(object))) => Some(PostRef::Object(object)),
             Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
             Some(Some(PostPayload::Link(link))) => Some(PostRef::LinkMessage(link)),
+            Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
+            Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
+            Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
+            Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
+            Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             None => None,
         }
     }
@@ -793,7 +1009,12 @@ impl PostedQueue {
             SessionPost::Object(object) => Some(PostPayload::Object(object)),
             SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
             SessionPost::LinkMessage(link) => Some(PostPayload::Link(link)),
+            SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
+            SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
+            SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
+            SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
+            SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
         };
         self.payloads.push_back(payload);
         true
@@ -810,7 +1031,12 @@ impl PostedQueue {
             Some(PostPayload::Object(object)) => Some(SessionPost::Object(object)),
             Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
             Some(PostPayload::Link(link)) => Some(SessionPost::LinkMessage(link)),
+            Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
+            Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
+            Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
+            Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
+            Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
         }
     }
 
@@ -824,6 +1050,17 @@ impl PostedQueue {
         self.payloads
             .iter()
             .any(|payload| matches!(payload, Some(PostPayload::Object(object)) if object.event == ObjectEvent::Touch))
+    }
+
+    /// Whether a `control` event already waits (Q475): the pin does not queue
+    /// a control whose change word is zero — the viewer repeating held keys,
+    /// nothing new — while a control waits (`IsNullChangeControl` +
+    /// `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and
+    /// 2000-2008, Halcyon's client-spam rule).
+    pub fn has_control(&self) -> bool {
+        self.payloads
+            .iter()
+            .any(|payload| matches!(payload, Some(PostPayload::Control(_))))
     }
 
     /// Remove the oldest queued timer event, if one waits (pin9
@@ -842,10 +1079,15 @@ impl PostedQueue {
     /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
     /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
-    /// (Q375), `LINK_MESSAGE` for a link message (Q243) and `EMAIL` for an
-    /// `email` event (Q273a), as the harness's `QueueText` spells the event
-    /// types (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum member
-    /// at 32).
+    /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
+    /// `DATASERVER`), `CHANGED` for a changed event, `CONTROL` for a control
+    /// event (Q432d), `LINK_MESSAGE` for a link message (Q243), `EMAIL` for
+    /// an email event (Q273a), `LINKSET_DATA` for a linkset-data event (Q440,
+    /// the pin's enum member at 60 in `SupportedEventList.cs`'s
+    /// `LINKSET_DATA`) and `OBJECT_REZ` for an `object_rez` event
+    /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
+    /// at 47, whose value is 24), as the harness's `QueueText` spells the event
+    /// types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -854,9 +1096,69 @@ impl PostedQueue {
             Some(PostPayload::Object(object)) => object.event.name(),
             Some(PostPayload::Dataserver(_)) => "DATASERVER",
             Some(PostPayload::Link(_)) => "LINK_MESSAGE",
+            Some(PostPayload::Changed(_)) => "CHANGED",
+            Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
+            Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
+            Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
+            Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
         })
     }
+}
+
+/// One event of a restored `<Queue>` element (P4.13b, Q248): what the pin's
+/// `processXstate` Queue case appends to the item's event queue — one
+/// `EventParams` per `<event>` element (`XMRInstCtor.cs` 1045-1048 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a), the event's name, its typed
+/// parameters and its detect records, each in the document's order.
+///
+/// The name rides as the document writes it: the reader never maps it to an
+/// event code (`m_eventCodeMap` is the run loop's lookup, not the reader's),
+/// and an event the state has no handler for is queued the same as one it
+/// has — the filter is the delivery's, and the recording's `timer` is the
+/// case that tells a reader that filtered the queue apart
+/// (`tools/script-oracle/Sets/RestoredQueue.cs` 73-83). A delivery row maps
+/// the name through the engine's own event table when it runs the queue;
+/// nothing here does yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestoredEvent {
+    /// The `event` attribute, verbatim (`XMRInstCtor.cs` 966): a missing one
+    /// is the null dereference the reader's bare catch turns into the whole
+    /// document's `Xstate fail decode` (1087-1090), so a [`RestoredEvent`]
+    /// always carries the attribute's text.
+    pub name: String,
+    /// The `<Params>` items, in the document's order (972-978): each read by
+    /// the same `ReadXTypedValue` walk the `<Variables>` entries take
+    /// (1188-1229), including the null a type outside the allow-list answers
+    /// — the pin adds that null to the parameter list like any other answer.
+    pub params: Vec<RestoredParam>,
+    /// The `<Detected>` records, in the document's order (979-1043). An
+    /// empty `<Detected/>` element and no `<Detected>` element at all both
+    /// leave this empty: the row's "an empty detect array stays empty", and
+    /// the recording's two zero-detect events are those two shapes.
+    pub detect: Vec<RestoredDetectRecord>,
+}
+
+/// One `<Params>` item of a restored queue event (P4.13b, Q248): the value
+/// `ReadXTypedValue` answered and the `type` attribute the answer came from.
+///
+/// The pin's queue holds the parsed object alone; the attribute text rides
+/// here because the P4.19j recording's `qparam` lines carry it — the tool
+/// reads the type back off the instance's queue and asserts it against the
+/// document's attribute (`RestoredQueue.cs`'s `qparam` writer) — so the plan
+/// stage of the match compares the pair without re-reading the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestoredParam {
+    /// The item's `type` attribute, as written (`XMRInstCtor.cs` 1189-1195):
+    /// a missing one is the null dereference that fails the whole document.
+    pub type_attr: String,
+    /// The value the walk answered: the six `LSL_Types` members, the
+    /// `OpenMetaverse.UUID` parse, the boxed CLR primitives and the null an
+    /// unallow-listed type answers, in [`ParamValue`]'s vocabulary — the same
+    /// value space the internal-format reader's `ExtractXMLObjectValue`
+    /// fills (`state_doc.rs`), which the pin's two readers share
+    /// (`XMRInstCtor.cs` 1188-1229 and 1332-1364).
+    pub value: ParamValue,
 }
 
 #[cfg(test)]
@@ -2219,6 +2521,14 @@ mod tests {
         })
     }
 
+    fn control(agent: [u8; 16], held: i32, changed: i32) -> SessionPost {
+        SessionPost::Control(ControlPost {
+            agent,
+            held,
+            changed,
+        })
+    }
+
     /// One posted dataserver event (Q375): the query key every post in the
     /// tests shares, and the answer's text carrying the tag byte.
     fn dataserver(other_script: bool, tag: u8) -> SessionPost {
@@ -2309,14 +2619,15 @@ mod tests {
 
     /// The pin's `llMessageLinked` post (Q243): the sender's link number,
     /// `num`, `str` and the key, as `LSLSystemAPI.cs` 3081-3082 builds them at
-    /// Pin10. The key is the recording's own — every byte of
-    /// `42424242-4242-4242-4242-424242424242` is `0x42`.
+    /// Pin10. The key is the recording's own — the Q243 recording's id text,
+    /// `42424242-4242-4242-4242-424242424242`, which crosses whole and whose
+    /// delivery cast compresses back to the sixteen `0x42` bytes.
     fn link_message(sender_link: i32, num: i32, text: &[u8]) -> SessionPost {
         SessionPost::LinkMessage(LinkMessagePost {
             sender_link,
             num,
             text: Arc::from(text.to_vec()),
-            key: [0x42; 16],
+            key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
         })
     }
 
@@ -2375,7 +2686,7 @@ mod tests {
                 sender_link: 1,
                 num: 42,
                 text: Arc::from(b"hello".to_vec()),
-                key: [0x42; 16],
+                key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
             })),
             "the front is not the queued link message with its arguments"
         );
@@ -2410,6 +2721,161 @@ mod tests {
             EVENT_QUEUE_DEPTH,
             "the refused link message took a slot"
         );
+    }
+
+    /// The `changed` and `control` events (Q432d) join the posted queue with
+    /// their arguments: the changed mask and the control's key and flags ride
+    /// the payload deque in lockstep with the kinds, the recorded phrase names
+    /// the waiting kinds in order, and the front ref names the payload the
+    /// drive reads.
+    #[test]
+    fn the_posted_queue_keeps_changed_and_control_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(control([0x74; 16], 4, 2)));
+        assert!(queue.push(SessionPost::Changed(0x400)));
+        assert_eq!(queue.len(), 3);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["CHANGED", "CONTROL", "CHANGED"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert!(queue.has_control(), "the queued control is not spotted");
+        assert_eq!(queue.pop(), Some(SessionPost::Changed(8)));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::Control(&ControlPost {
+                agent: [0x74; 16],
+                held: 4,
+                changed: 2,
+            })),
+            "the front is not the queued control with its arguments"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(control([0x74; 16], 4, 2)),
+            "the control event lost its arguments"
+        );
+        assert!(
+            !queue.has_control(),
+            "a popped control still holds the queue"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Changed(0x400)),
+            "the changed behind the control is gone or lost its mask"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The `object_rez` event (Q450c) joins the posted queue with its payload:
+    /// the rezzed root's 16 bytes ride the payload deque in lockstep with the
+    /// kind, the recorded phrase names the waiting kinds in order, and the
+    /// front ref names the bytes the drive's pusher reads. Two posts of
+    /// different keys are the point — a payload deque that lost lockstep with
+    /// its kinds would hand the second post's front the first post's key, and
+    /// the handler would print a key the region never posted.
+    #[test]
+    fn the_posted_queue_keeps_object_rez_events() {
+        let first = [0x45; 16];
+        let second = [0x46; 16];
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(SessionPost::ObjectRez(first)));
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(SessionPost::ObjectRez(second)));
+        assert_eq!(queue.len(), 4);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "OBJECT_REZ", "CHANGED", "OBJECT_REZ"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::ObjectRez(&first)),
+            "the front does not name the rezzed root's key the drive reads"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::ObjectRez(first)),
+            "the first post lost its key"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Changed(8)),
+            "the queue lost the event between the two posts"
+        );
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::ObjectRez(&second)),
+            "the second post's front is not its own key"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::ObjectRez(second)),
+            "the second post lost its key or took the first's"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The event is ordinary on admission: the pin's four overflow names carry
+    /// no `OBJECT_REZ` (`OverflowsQueueLimit`,
+    /// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10 `7dbaf74dd6`), so a
+    /// post past the depth is refused where a timer's passes, and the refusal
+    /// takes nothing out of the queue behind it.
+    #[test]
+    fn an_object_rez_past_the_depth_is_refused_as_an_ordinary_event_is() {
+        let mut queue = PostedQueue::new();
+        for at in 0..EVENT_QUEUE_DEPTH {
+            assert!(queue.push(listen(at as u8)), "listen {at} was refused");
+        }
+        assert_eq!(queue.len(), EVENT_QUEUE_DEPTH);
+        assert!(
+            !queue.push(SessionPost::ObjectRez([0x47; 16])),
+            "an object_rez past the depth was admitted"
+        );
+        assert_eq!(
+            queue.len(),
+            EVENT_QUEUE_DEPTH,
+            "the refused post took a slot"
+        );
+        assert!(
+            queue
+                .kind_names()
+                .eq((0..EVENT_QUEUE_DEPTH).map(|_| "LISTEN")),
+            "the refusal disturbed the queue behind it"
+        );
+        assert!(
+            queue.push(SessionPost::Timer),
+            "a timer past the depth was dropped, so the refusal was not the depth's"
+        );
+    }
+
+    /// `has_control` spots a queued control and nothing else — the read the
+    /// command loop takes for the pin's zero-change rule (`IsNullChangeControl` +
+    /// `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and 2000-2008):
+    /// a changed mask and a timer are not controls, and an empty queue holds none.
+    #[test]
+    fn has_control_spots_only_a_queued_control() {
+        let mut queue = PostedQueue::new();
+        assert!(!queue.has_control(), "an empty queue holds a control");
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(SessionPost::Timer));
+        assert!(
+            !queue.has_control(),
+            "a changed or a timer reads as a control"
+        );
+        assert!(queue.push(control([0; 16], 1, 0)));
+        assert!(queue.has_control());
+        assert_eq!(queue.pop(), Some(SessionPost::Changed(8)));
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert!(queue.has_control(), "the queue lost its control");
+        assert_eq!(queue.pop(), Some(control([0; 16], 1, 0)));
+        assert!(!queue.has_control());
+        assert!(queue.is_empty());
     }
 
     /// `RemovePendingTimerEvent`: a later request drops the queued timer and

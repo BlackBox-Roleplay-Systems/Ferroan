@@ -31,12 +31,19 @@
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (GetRegionFlags) at OpenSim-NGC/OpenSim-Tranquillity @
 //     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (SendEstateList 6501–6567) at OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   Source/OpenSim.Framework/Constants.cs (MaxEstateManagers 38,
+//     EstateAccessCodex 91–97, EstateAccessLimits 99–107) at
+//     OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Estate owner, managers and the estate columns `SendLandProperties`,
 //! `EstateManagementModule.GetRegionFlags` and
-//! `LandObject.UpdateLandProperties` read for one region.
+//! `LandObject.UpdateLandProperties` read for one region, plus the
+//! `setaccess` reply the estate manager delta sends (Q617).
 //!
 //! `EstateDataService` (`Source/OpenSim.Services.EstateService/EstateDataService.cs`)
 //! reads `[DatabaseService] ConnectionString`, then `EstateConnectionString`,
@@ -63,6 +70,18 @@ use crate::settings::RegionSettings;
 
 /// `Constants.MaxEstateManagers` at the pin.
 pub const MAX_ESTATE_MANAGERS: usize = 20;
+
+/// `Constants.EstateAccessLimits.EstateBans` (`Constants.cs` 103) at the pin:
+/// the estate ban list cap (Q618). The worker refuses the add past it with
+/// `Estate Ban list is full` (`EstateManagementModule.cs` 1074-1081), and
+/// `EstateSettings.AddBan` (`EstateSettings.cs` 435-441) refuses it again.
+/// The refusal reports under
+/// [`estate.max-bans`](../../../docs/limits/estate.max-bans.md), the observed
+/// value the count the list would have reached; the manager cap Q617 recorded
+/// its exemption for stays unreported (docs/found/Q617.md), and the ban cap's
+/// adjudication is [docs/found/Q618.md](../../../docs/found/Q618.md)'s entry
+/// of 19 December.
+pub const ESTATE_BAN_LIMIT: usize = 500;
 
 /// Owner, managers and the estate columns `SendLandProperties`,
 /// `EstateManagementModule.GetRegionFlags` and
@@ -234,6 +253,241 @@ pub fn estate_region_flags(
     flags
 }
 
+/// `Constants.EstateAccessCodex.EstateManagers` (`Constants.cs` 91–97): the
+/// `setaccess` reply code the manager list rides (Q617).
+pub const ESTATE_CODE_MANAGERS: i32 = 8;
+
+/// `Constants.EstateAccessCodex.AllowedAccess` (`Constants.cs` 91–97): the
+/// `setaccess` reply code the allow list rides. The ban delta's flush sends
+/// it beside the ban list (`EstateManagementModule.cs` 880–882, Q618).
+pub const ESTATE_CODE_ALLOW: i32 = 1;
+
+/// `Constants.EstateAccessCodex.EstateBans` (`Constants.cs` 91–97): the
+/// `setaccess` reply code the ban list rides. `SendBannedUserList`
+/// (`LLClientView.cs` 6621–6633) drops a null row and a zero
+/// `BannedUserID` and sends the rest under this code; a Rust row is never
+/// null, so the zero test is the whole of what is left (Q618).
+pub const ESTATE_CODE_BANS: i32 = 4;
+
+/// `LLClientView.SendEstateList` (`LLClientView.cs` 6501–6567, Q617): the
+/// `setaccess` reply packets for one list. The method data carries the
+/// request's invoice (6520) and `Utils.StringToBytes("setaccess")` (6521);
+/// the parameters are the estate id and the codex code as decimal text
+/// (6530–6531), the four per-kind counts — the code's bit selects which one
+/// carries the id count and the other three carry `"0"` (6533–6553) — and
+/// the ids as the raw 16-byte `UUID.GetBytes()` values (6555–6560). The pin
+/// batches at 63 ids per packet (the `do`/`while` at 6507–6564), and an
+/// empty list still sends one packet with a zero count, as the `do` runs
+/// once before its condition. The manager list this row answers with cannot
+/// pass 63 — the load bound and the add cap both hold it at
+/// [`MAX_ESTATE_MANAGERS`] — so one packet is the recorded shape, and the
+/// loop is the pin's for later codes.
+///
+/// The shape is the pin's and not this builder's: the `estate-list` and
+/// `codex` rows of [fixtures/estate-delta](../../../fixtures/estate-delta)
+/// run `SendEstateList` on a real `LLClientView` over a recording UDP server
+/// and record every parameter block, the method bytes, the invoice, the
+/// agent, the throttle category and the reliable flag, for the empty list,
+/// one id, the 63-id batch, the 64-id split and the 127-id loop, and for each
+/// of the four codex bits with the two combinations.
+/// `the_estate_list_packets_match_the_recorded_reply` replays them.
+///
+/// `AgentData.SessionID` stays nil: `SessionId` is the circuit's own session,
+/// which the frame does not hold, and the circuit stamps it as it does the
+/// `RegionInfo` packet's (Q616a).
+pub fn estate_list_packets(
+    agent: Uuid,
+    invoice: Uuid,
+    estate_id: u32,
+    code: i32,
+    ids: &[Uuid],
+) -> Vec<ferroan_protocol::msgs::EstateOwnerMessage> {
+    /// `SendEstateList`'s batch: `TotalnumberIDs > 63` takes 63 (6509–6513).
+    const CHUNK: usize = 63;
+    let mut packets = Vec::new();
+    let mut remaining = ids.len();
+    let mut index = 0;
+    loop {
+        let number = remaining.min(CHUNK);
+        remaining -= number;
+        let parameter = |text: &str| ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: omv_string_to_bytes(text),
+        };
+        let count = number.to_string();
+        let kind = |bit: i32| {
+            if (code & bit) != 0 {
+                count.clone()
+            } else {
+                "0".to_owned()
+            }
+        };
+        let mut param_list = vec![
+            parameter(&estate_id.to_string()),
+            parameter(&code.to_string()),
+            parameter(&kind(1)),
+            parameter(&kind(2)),
+            parameter(&kind(4)),
+            parameter(&kind(8)),
+        ];
+        param_list.extend(ids[index..index + number].iter().map(|id| {
+            ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: id.as_bytes().to_vec(),
+            }
+        }));
+        packets.push(ferroan_protocol::msgs::EstateOwnerMessage {
+            agent_data: ferroan_protocol::msgs::estate_owner_message::AgentData {
+                agent_id: agent,
+                session_id: Uuid::nil(),
+                // `UUID.Random()` (6517): a fresh random id per packet, the
+                // value unobservable.
+                transaction_id: Uuid::new_v4(),
+            },
+            method_data: ferroan_protocol::msgs::estate_owner_message::MethodData {
+                method: omv_string_to_bytes("setaccess"),
+                invoice,
+            },
+            param_list,
+            // The pin builds the block array to the full count (6521–6528);
+            // every block is written.
+            omitted_trailing_blocks: 0,
+        });
+        if remaining == 0 {
+            break;
+        }
+        index += number;
+    }
+    packets
+}
+
+/// `Utils.StringToBytes` (the one-argument form the pin's `SendEstateList`
+/// runs at `LLClientView.cs` 6521 and 6530–6553, in the
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly the pin links): the text's
+/// UTF-8 bytes and one NUL terminator; the empty string the empty field,
+/// with no terminator. The mirror of the inbound `Utils.BytesToString`
+/// (`UtilsConversions.cs` 1894–1902, the Q616 fixture's `param260` rows),
+/// which drops one trailing NUL. The `param-bytes` rows of
+/// `fixtures/estate-delta` measure this form on the assemblies: `"setaccess"`
+/// is `73657461636365737300`, `"8"` is `3800`, and the empty field is empty.
+fn omv_string_to_bytes(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// What one estate access delta leaves for the frame side (Q617, Q618): the
+/// alert the pin sends at once, the `setaccess` manager list reply with the
+/// changed list, and the ban branch the frame runs against the live estate
+/// model. All `None` is the pin's drop — the outer gate, the owner drop, or
+/// a request without a bit this region routes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EstateDeltaSend {
+    /// `SendAlertMessage` (`LLClientView.cs` 3186–3192) text, `None` when
+    /// the pin sends no alert. The alert fires at once (1208, 1219); the
+    /// list reply waits for the worker's idle flush (866–895), and the frame
+    /// queues the two in that order.
+    pub alert: Option<String>,
+    /// The manager list reply when the add or the remove committed.
+    pub managers: Option<EstateManagersReply>,
+    /// The ban branch instruction (Q618): what the frame runs against the
+    /// live `EstateInfo` when the request carries bit 64 or 128. `None` when
+    /// the request carries neither ban bit. The ban branch's own alerts go
+    /// out from the frame's commit — the cap, the duplicate and the
+    /// not-on-list reads need the live lists, which the gate does not hold —
+    /// and they precede this struct's `alert`, the owner-only gate's, because
+    /// the pin's worker sends the ban branch's alerts (1067 onward) before it
+    /// reaches the owner-only gate's (1208).
+    pub bans: Option<EstateBansDelta>,
+}
+
+impl EstateDeltaSend {
+    /// The pin's drop: nothing the frame would send or change. The outer
+    /// gate's silent return (11149), the owner drop (816–817) and a request
+    /// without a routed bit all leave every field `None`.
+    pub fn is_drop(&self) -> bool {
+        self.alert.is_none() && self.managers.is_none() && self.bans.is_none()
+    }
+}
+
+/// What the frame's ban branch leaves for the requesting viewer's feed
+/// (Q618): the branch's own alerts in the pin's inline order, and the
+/// `setaccess` reply packets the idle flush would send (880–882) — the
+/// allow list under code 1 and the ban list under code 4, each through
+/// [`estate_list_packets`], the ban list with the zero ids
+/// `SendBannedUserList` (6621–6633) drops. The frame's arm queues the
+/// alerts, then the owner-only gate's alert, then these replies, then the
+/// manager reply: the pin's worker sends the ban branch's alerts inline
+/// (1067 onward) and the owner-only gate's (1208) before it reaches the
+/// flush, and the flush answers the allowed-or-ban lists (877–884) before
+/// the manager list (886–889).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EstateBanSends {
+    /// The branch's `SendAlertMessage` texts (1071, 1078, 1152, 1194), in
+    /// the order the pin's branch structure raises them.
+    pub alerts: Vec<String>,
+    /// The two reply lists when the branch queued one (1155–1156,
+    /// 1198–1199): the allow packets first, then the ban packets. Empty
+    /// when `needReply` was clear or every add refusal fired and no remove
+    /// ran.
+    pub replies: Vec<ferroan_protocol::msgs::EstateOwnerMessage>,
+}
+
+/// The ban branch's four alerts, the pin's own text
+/// (`EstateManagementModule.cs` 1071, 1078, 1152, 1194).
+pub const BAN_ADMIN_ALERT: &str = "Cannot ban a Administrator";
+pub const BAN_FULL_ALERT: &str = "Estate Ban list is full";
+pub const BAN_ALREADY_ALERT: &str = "User is already on the region ban list";
+pub const BAN_NOT_LIST_ALERT: &str = "User is not on the region ban list";
+
+/// The ban branch one delta asks the frame to run (Q618). The gate answers
+/// the one read only the permissions side holds — whether the target is an
+/// administrator, `Scene.Permissions.IsAdministrator(user)` at 1068 — and
+/// the frame runs the rest against the live `EstateInfo`: the cap, the
+/// duplicate, `EstateSettings.AddBan`'s own skip (435–441, the TB213 fold
+/// D145 left at load), `RemoveEstateUser` (1134), `RemoveBan` (1194), the
+/// allow and ban list reply (880–882) and the root-agent send-home leg
+/// (1138–1150).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateBansDelta {
+    /// `MethodData.Invoice`, echoed by the two reply lists (6520).
+    pub invoice: Uuid,
+    /// The target user — parameter 2, the `new UUID(…)` the circuit decoded.
+    pub target: Uuid,
+    /// Bit 64 (1067): add the target to the ban list.
+    pub add: bool,
+    /// Bit 128 (1159): remove the target from the ban list.
+    pub remove: bool,
+    /// `Scene.Permissions.IsAdministrator(target)` (1068) as the gate's
+    /// permissions world answers it: the handler-less default is true for
+    /// everyone with no module (`Scene.Permissions.cs` 911–924), the
+    /// module's bypass value for every non-nil target in the bypass world
+    /// (`PermissionsModule.cs` 640–643 behind the nil check at 617–619), and
+    /// the handler's own fold in the enforcing world.
+    pub target_is_admin: bool,
+    /// `needReply` (919): bit 1024 clear. The remove branch queues the reply
+    /// whenever it runs (1198–1199); the add branch queues it only when the
+    /// administrator and full-list refusals did not fire (1155–1156).
+    pub need_reply: bool,
+}
+
+/// The `SendEstateList` manager reply: the invoice the request carried and
+/// the changed list, which the parcel map's estate row mirror takes as well
+/// (the two are the same list for the manager code).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateManagersReply {
+    /// `MethodData.Invoice`, echoed (6520).
+    pub invoice: Uuid,
+    /// The changed `EstateSettings.l_EstateManagers`: the flush at
+    /// `EstateManagementModule.cs` 886–889 reads the live list after every
+    /// request in the batch ran, so a batch's clients all answer with the
+    /// final list and the last invoice (the dictionary at 847 is keyed by
+    /// client). Ferroan answers each delta as it runs; the divergence is
+    /// recorded in docs/found/Q617.md.
+    pub managers: Vec<Uuid>,
+}
+
 /// A refused estate request, a missing settings row, or a store read that
 /// cannot be used. `Database` keeps the driver message.
 #[derive(Debug, thiserror::Error)]
@@ -340,6 +594,37 @@ pub async fn open_stored_estate_on(
     let result = load_estate(&pool, region).await;
     pool.close().await;
     result
+}
+
+/// The pool the remote-admin create row keeps open (P5.75, Q689): the one
+/// `None` case the read paths treat as "no store" — a SQLite file that is not
+/// on disk — and the opened pool otherwise. A connection string that
+/// `sqlite_filename` refuses is [`EstateError::Refused`] here as on the read
+/// path, and a store that will not open, or is not at the pinned
+/// `EstateStore` migration, is `Err` with the driver's message; the caller
+/// decides what that means for the listener (docs/found/Q689.md records the
+/// decision). The caller holds the pool for the life of the process instead of
+/// closing it after one read, because `CreateNewEstate`, `StoreEstateSettings`
+/// and `LinkRegion` each run per create call.
+pub async fn open_create_pool(
+    connection: &str,
+    kind: ObjectStoreKind,
+) -> Result<Option<Pool>, EstateError> {
+    if kind == ObjectStoreKind::Sqlite {
+        let path = ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+    }
+    let backend = match kind {
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+    };
+    let pool = Pool::open(backend, connection, &["EstateStore"])
+        .await
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
+    Ok(Some(pool))
 }
 
 async fn read_remote_estate(
@@ -637,6 +922,56 @@ mod tests {
         assert!(text.len() > "estate store database error: ".len());
     }
 
+    /// The create row's pool opener (`open_create_pool`, the wiring's call):
+    /// the faces the create flow's store question rests on — a SQLite file
+    /// that is not on disk answers `None`, a connection string the filename
+    /// reader refuses answers `Refused`, a store that will not open or is not
+    /// at the `EstateStore` migration answers `Err` with the driver's message
+    /// inside, and a store at the migration hands its pool back.
+    #[tokio::test]
+    async fn the_create_opener_answers_the_faces_the_wiring_reads() {
+        // None: the file is not on disk.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-none");
+        let connection = format!(
+            "Data Source={};Version=3",
+            dir.path().join("absent.db").display()
+        );
+        let opened = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(opened.is_none());
+
+        // Refused: the filename reader does not take the string.
+        let error = open_create_pool("Server=127.0.0.1;Database=nope", ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EstateError::Refused));
+
+        // Err: the file exists but holds no store at the migration.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-unmigrated");
+        let path = dir.path().join("empty.db");
+        std::fs::write(&path, []).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let error = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EstateError::Database(_)));
+        let text = error.to_string();
+        assert!(text.starts_with("estate store database error: "));
+        assert!(text.len() > "estate store database error: ".len());
+
+        // The opened face: a store at the migration hands the pool back.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-open");
+        let path = dir.path().join("estate.db");
+        empty_store(&path).await;
+        let connection = format!("Data Source={};Version=3", path.display());
+        let pool = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+            .expect("a store at the migration opens");
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn owner_and_managers_come_from_the_region_row() {
         let dir = ferroan_testkit::TempDir::new("ferroan-estate-row");
@@ -893,5 +1228,551 @@ mod tests {
             estate_cases, 2,
             "the recording carries the two estate cases"
         );
+    }
+
+    /// `SendEstateList` (LLClientView.cs 6501–6567, Q617): the `setaccess`
+    /// reply the builder produces, compared packet for packet against the
+    /// packets the pin's own method handed its UDP server.
+    /// [fixtures/estate-delta](../../../fixtures/estate-delta)'s `estate-list`
+    /// rows run `LLClientView.SendEstateList` on a real client view over a
+    /// `TestLLUDPServer` that records what it is given to send — the harness
+    /// the pin's own `EstateExperienceReplyTests.SendThroughClientView`
+    /// builds, and whose socket it never starts — for the empty list, one id,
+    /// the 63-id batch, the 64-id split and the 127-id three-batch loop on the
+    /// manager code, and for each of the four codex bits with the two
+    /// combinations a reply carries more than one of. The `codex` rows are the
+    /// pin's enum values (`Constants.cs` 91–97), and the manager code the
+    /// flush passes (889) is one of them. Every parameter block, the method
+    /// bytes, the invoice and the agent are read off the pin's packet, so a
+    /// reordered header, a count block the code's bit does not select, a batch
+    /// carrying the whole list's count, an id block in another order or a
+    /// different batch size fails here rather than against a literal this test
+    /// writes. What the rows cannot carry is Ferroan's own half — the session
+    /// the circuit stamps at send and the random transaction id — asserted on
+    /// every packet below; the circuit's own test carries the wire's reliable
+    /// and zero-coded flags and the session it puts back
+    /// (`crates/ferroan-client/src/circuit_tests.rs`,
+    /// `the_estate_access_list_packet_carries_the_circuits_own_session`).
+    #[test]
+    fn the_estate_list_packets_match_the_recorded_reply() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+        }
+        fn unhex(value: &str, line: &str) -> Vec<u8> {
+            assert!(
+                value.len().is_multiple_of(2),
+                "{line}: the hex has an odd length"
+            );
+            (0..value.len() / 2)
+                .map(|index| {
+                    u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+                        .unwrap_or_else(|error| panic!("{line}: {error}"))
+                })
+                .collect()
+        }
+        fn count(value: &str, line: &str) -> usize {
+            value
+                .parse()
+                .unwrap_or_else(|error: std::num::ParseIntError| panic!("{line}: {error}"))
+        }
+
+        /// One recorded packet: what the pin's method handed the server.
+        struct Packet {
+            agent: Uuid,
+            invoice: Uuid,
+            method: Vec<u8>,
+            category: String,
+            reliable: bool,
+            blocks: usize,
+            params: Vec<Vec<u8>>,
+        }
+        /// One recorded call: the arguments it ran with and the packets it
+        /// produced.
+        struct Case {
+            shape: String,
+            code: i32,
+            estate: u32,
+            base: u128,
+            ids: usize,
+            declared: usize,
+            packets: Vec<Packet>,
+        }
+
+        let mut cases: Vec<Case> = Vec::new();
+        let mut codex: Vec<(String, i32)> = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("codex ") {
+                let (name, value) = rest
+                    .split_once(" -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no outcome"));
+                codex.push((
+                    name.to_owned(),
+                    value
+                        .parse::<i32>()
+                        .unwrap_or_else(|error| panic!("{line}: {error}")),
+                ));
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("estate-list ") else {
+                continue;
+            };
+            let (head, outcome) = match rest.split_once(" -> ") {
+                Some((head, outcome)) => (head, Some(outcome)),
+                None => (rest, None),
+            };
+            let words: Vec<&str> = head.split_whitespace().collect();
+            let shape = words
+                .first()
+                .copied()
+                .unwrap_or_else(|| panic!("{line} names no shape"))
+                .to_owned();
+            let field = |key: &str| -> &str {
+                let prefix = format!("{key}=");
+                words
+                    .iter()
+                    .skip(1)
+                    .find_map(|word| word.strip_prefix(prefix.as_str()))
+                    .unwrap_or_else(|| panic!("{line} carries no {key}"))
+            };
+            match outcome {
+                Some(outcome) => {
+                    let declared = outcome
+                        .strip_prefix("packets=")
+                        .unwrap_or_else(|| panic!("{line}: the outcome is not a packet count"));
+                    let (base, ids) = field("ids")
+                        .split_once(',')
+                        .unwrap_or_else(|| panic!("{line}: the ids are not a base and a count"));
+                    cases.push(Case {
+                        shape: shape.clone(),
+                        code: field("code")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        estate: field("estate")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        base: u128::from_str_radix(
+                            base.strip_prefix("base=")
+                                .unwrap_or_else(|| panic!("{line}: the ids carry no base")),
+                            16,
+                        )
+                        .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        ids: count(
+                            ids.strip_prefix("count=")
+                                .unwrap_or_else(|| panic!("{line}: the ids carry no count")),
+                            line,
+                        ),
+                        declared: count(declared, line),
+                        packets: Vec::new(),
+                    });
+                }
+                None => {
+                    let case = cases
+                        .last_mut()
+                        .unwrap_or_else(|| panic!("{line} follows no estate-list case"));
+                    assert_eq!(case.shape, shape, "{line} follows another shape");
+                    let index = count(field("packet"), line);
+                    assert_eq!(index, case.packets.len(), "{line} is out of order");
+                    case.packets.push(Packet {
+                        agent: field("agent")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        invoice: field("invoice")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        method: unhex(field("method"), line),
+                        category: field("category").to_owned(),
+                        reliable: match field("reliable") {
+                            "True" => true,
+                            "False" => false,
+                            other => panic!("{line}: the flag is {other}"),
+                        },
+                        blocks: count(field("blocks"), line),
+                        params: field("params")
+                            .split(',')
+                            .map(|parameter| unhex(parameter, line))
+                            .collect(),
+                    });
+                }
+            }
+        }
+
+        // The codex rows are the pin's enum values, and the manager code the
+        // builder's constant claims is the one the flush passes (889).
+        assert_eq!(codex.len(), 4, "the fixture's codex rows");
+        let codex_value = |name: &str| -> i32 {
+            codex
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("the fixture records no {name} codex"))
+                .1
+        };
+        assert_eq!(codex_value("AllowedAccess"), 1);
+        assert_eq!(codex_value("AllowedGroups"), 2);
+        assert_eq!(codex_value("EstateBans"), 4);
+        assert_eq!(codex_value("EstateManagers"), ESTATE_CODE_MANAGERS);
+
+        // The shapes the row names, so a dropped case cannot pass unnoticed.
+        let shapes: Vec<&str> = cases.iter().map(|case| case.shape.as_str()).collect();
+        assert_eq!(
+            shapes,
+            [
+                "empty",
+                "one",
+                "batch63",
+                "split64",
+                "loop127",
+                "allow-bit",
+                "groups-bit",
+                "bans-bit",
+                "managers-bit",
+                "allow-and-managers",
+                "all-four-bits",
+            ],
+            "the recorded estate-list shapes"
+        );
+
+        let agent = Uuid::from_u128(0x11);
+        let invoice = Uuid::from_u128(0x22);
+        // The harness's own client and the request's invoice, as the fixture's
+        // role table names them: the pin writes the client's agent id into
+        // `AgentData` (6518) and echoes the invoice it was given (6520).
+        let reply_agent = Uuid::parse_str("00000000-0000-0000-0000-00000000002e").unwrap();
+        let reply_invoice = Uuid::parse_str("00000000-0000-0000-0000-000000000077").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-00000000002a").unwrap();
+        for case in &cases {
+            // The row names its ids by the seeded manager words, the spelling
+            // the harness parses (`00000000-0000-0000-0000-<word>`), so the
+            // replay builds the same ids and the recording pins their bytes.
+            let ids: Vec<Uuid> = (0..case.ids)
+                .map(|index| {
+                    let word = case.base + u128::try_from(index).unwrap();
+                    let id = Uuid::from_u128(word);
+                    assert_eq!(
+                        id.hyphenated().to_string(),
+                        format!("00000000-0000-0000-0000-{word:012x}"),
+                        "{}: the word the row names",
+                        case.shape
+                    );
+                    id
+                })
+                .collect();
+            let built = estate_list_packets(agent, invoice, case.estate, case.code, &ids);
+            assert_eq!(
+                built.len(),
+                case.declared,
+                "{}: the packet count",
+                case.shape
+            );
+            assert_eq!(
+                built.len(),
+                case.packets.len(),
+                "{}: the recorded packets",
+                case.shape
+            );
+            for (index, packet) in built.iter().enumerate() {
+                let row = &case.packets[index];
+                let label = format!("{} packet {index}", case.shape);
+                assert_eq!(
+                    packet.param_list.len(),
+                    row.blocks,
+                    "{label}: the block count"
+                );
+                assert_eq!(row.blocks, row.params.len(), "{label}: the recorded blocks");
+                for (slot, (block, parameter)) in
+                    packet.param_list.iter().zip(&row.params).enumerate()
+                {
+                    assert_eq!(
+                        hex(&block.parameter),
+                        hex(parameter),
+                        "{label}: block {slot} of {}",
+                        case.shape
+                    );
+                }
+                assert_eq!(
+                    hex(&packet.method_data.method),
+                    hex(&row.method),
+                    "{label}: the method bytes"
+                );
+                assert_eq!(packet.agent_data.agent_id, agent, "{label}: the agent");
+                assert_eq!(packet.method_data.invoice, invoice, "{label}: the invoice");
+                assert_eq!(row.agent, reply_agent, "{label}: the pin's own client");
+                assert_ne!(row.agent, owner, "{label}: not the estate owner's");
+                assert_eq!(row.invoice, reply_invoice, "{label}: the echoed invoice");
+                assert_eq!(
+                    row.category, "Task",
+                    "{label}: the category the circuit copies"
+                );
+                assert!(row.reliable, "{label}: the pin marks the reply reliable");
+                // Ferroan's half, which the pin's packet cannot carry: the
+                // circuit stamps the session, and the transaction is the pin's
+                // `UUID.Random()` (6517), which no recording can pin.
+                assert_eq!(
+                    packet.agent_data.session_id,
+                    Uuid::nil(),
+                    "{label}: the circuit stamps the session"
+                );
+                assert!(
+                    !packet.agent_data.transaction_id.is_nil(),
+                    "{label}: UUID.Random() at 6517"
+                );
+                assert_eq!(packet.omitted_trailing_blocks, 0, "{label}");
+            }
+        }
+    }
+
+    /// The ban list's recorded packets replay through the reply builder
+    /// (Q618): the `ban-list` rows run the pin's `SendBannedUserList`
+    /// (`LLClientView.cs` 6621-6633) — the zero-id drop and the batch the
+    /// filtered list feeds — over the same recording client view the
+    /// estate-list rows use. Each row's arguments carry the raw ban list;
+    /// the replay applies the port's drop — a Rust row is never null, so
+    /// the zero test is the whole of what is left — and compares every
+    /// packet, the estate-list replay's fields.
+    #[test]
+    fn the_recorded_ban_list_rows_match_the_reply() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        let hex =
+            |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02X}")).collect() };
+
+        /// One recorded packet: the fields the estate-list replay reads.
+        struct Packet {
+            agent: Uuid,
+            invoice: Uuid,
+            method: String,
+            category: String,
+            reliable: bool,
+            params: Vec<String>,
+        }
+        /// One recorded call: the shape, the estate, the arguments' ids
+        /// after the port's zero drop, and the packets.
+        struct Case {
+            shape: String,
+            estate: u32,
+            ids: Vec<Uuid>,
+            declared: usize,
+            packets: Vec<Packet>,
+        }
+
+        /// The arguments' ids: the entry form's banned columns, or the
+        /// base/count form the seeded uniform lists record.
+        fn seeded_ids(field: &str, line: &str) -> Vec<Uuid> {
+            if field.is_empty() {
+                return Vec::new();
+            }
+            if let Some(rest) = field.strip_prefix("base=") {
+                let (base, count) = rest
+                    .split_once(",count=")
+                    .unwrap_or_else(|| panic!("{line}: the base form"));
+                let base = u128::from_str_radix(base, 16)
+                    .unwrap_or_else(|error| panic!("{line}: {error}"));
+                let count: usize = count
+                    .parse()
+                    .unwrap_or_else(|error| panic!("{line}: {error}"));
+                return (0..count)
+                    .map(|index| Uuid::from_u128(base + index as u128))
+                    .collect();
+            }
+            field
+                .split(',')
+                .map(|entry| {
+                    Uuid::parse_str(&entry[..36]).unwrap_or_else(|error| panic!("{line}: {error}"))
+                })
+                .collect()
+        }
+
+        let mut cases: Vec<Case> = Vec::new();
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("ban-list ") else {
+                continue;
+            };
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let shape = words
+                .first()
+                .copied()
+                .unwrap_or_else(|| panic!("{line} names no shape"))
+                .to_owned();
+            let field = |key: &str| -> &str {
+                let prefix = format!("{key}=");
+                words
+                    .iter()
+                    .skip(1)
+                    .find_map(|word| word.strip_prefix(prefix.as_str()))
+                    .unwrap_or_else(|| panic!("{line} carries no {key}"))
+            };
+            match rest.split_once(" -> ") {
+                Some((_head, outcome)) => {
+                    let declared = outcome
+                        .strip_prefix("packets=")
+                        .unwrap_or_else(|| panic!("{line}: the outcome is not a packet count"))
+                        .parse::<usize>()
+                        .unwrap_or_else(|error| panic!("{line}: {error}"));
+                    cases.push(Case {
+                        shape: shape.clone(),
+                        estate: field("estate")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        // The port's drop: the zero id goes, and a Rust row
+                        // is never null (6624-6631's whole remainder).
+                        ids: seeded_ids(field("bans"), line)
+                            .into_iter()
+                            .filter(|id| !id.is_nil())
+                            .collect(),
+                        declared,
+                        packets: Vec::new(),
+                    });
+                }
+                None => {
+                    let case = cases
+                        .last_mut()
+                        .unwrap_or_else(|| panic!("{line} follows no ban-list case"));
+                    assert_eq!(case.shape, shape, "{line} follows another shape");
+                    let params: Vec<String> =
+                        field("params").split(',').map(str::to_owned).collect();
+                    let blocks: usize = field("blocks")
+                        .parse()
+                        .unwrap_or_else(|error| panic!("{line}: {error}"));
+                    assert_eq!(blocks, params.len(), "{line}: the recorded blocks");
+                    case.packets.push(Packet {
+                        agent: field("agent").parse().unwrap(),
+                        invoice: field("invoice").parse().unwrap(),
+                        method: field("method").to_owned(),
+                        category: field("category").to_owned(),
+                        reliable: match field("reliable") {
+                            "True" => true,
+                            "False" => false,
+                            other => panic!("{line}: the flag is {other}"),
+                        },
+                        params,
+                    });
+                }
+            }
+        }
+
+        // The shapes the row names, so a dropped case cannot pass unnoticed.
+        let shapes: Vec<&str> = cases.iter().map(|case| case.shape.as_str()).collect();
+        assert_eq!(shapes, ["empty", "one", "zero-drop", "split65"]);
+
+        // The harness's own client and the request's invoice, as the fixture's
+        // role table names them: the pin writes the client's agent id into
+        // `AgentData` (6518) and echoes the invoice it was given (6520).
+        let reply_agent = Uuid::parse_str("00000000-0000-0000-0000-00000000002e").unwrap();
+        let reply_invoice = Uuid::parse_str("00000000-0000-0000-0000-000000000077").unwrap();
+        for case in &cases {
+            let built = estate_list_packets(
+                reply_agent,
+                reply_invoice,
+                case.estate,
+                ESTATE_CODE_BANS,
+                &case.ids,
+            );
+            assert_eq!(
+                built.len(),
+                case.declared,
+                "{}: the packet count",
+                case.shape
+            );
+            assert_eq!(
+                built.len(),
+                case.packets.len(),
+                "{}: the recorded packets",
+                case.shape
+            );
+            for (index, (packet, row)) in built.iter().zip(&case.packets).enumerate() {
+                let label = format!("{} packet {index}", case.shape);
+                let built_params: Vec<String> = packet
+                    .param_list
+                    .iter()
+                    .map(|block| hex(&block.parameter))
+                    .collect();
+                assert_eq!(built_params, row.params, "{label}: the blocks");
+                assert_eq!(
+                    hex(&packet.method_data.method),
+                    row.method,
+                    "{label}: the method"
+                );
+                assert_eq!(
+                    packet.agent_data.agent_id, reply_agent,
+                    "{label}: the agent"
+                );
+                assert_eq!(
+                    packet.method_data.invoice, reply_invoice,
+                    "{label}: the invoice"
+                );
+                assert_eq!(row.agent, reply_agent, "{label}: the pin's own client");
+                assert_eq!(row.invoice, reply_invoice, "{label}: the echoed invoice");
+                assert_eq!(
+                    row.category, "Task",
+                    "{label}: the category the circuit copies"
+                );
+                assert!(row.reliable, "{label}: the pin marks the reply reliable");
+                assert_eq!(
+                    packet.agent_data.session_id,
+                    Uuid::nil(),
+                    "{label}: the circuit stamps the session"
+                );
+                assert!(
+                    !packet.agent_data.transaction_id.is_nil(),
+                    "{label}: UUID.Random() at 6517"
+                );
+                assert_eq!(packet.omitted_trailing_blocks, 0, "{label}");
+            }
+        }
+    }
+
+    /// The recorded reply bytes replay through the reply builder's two
+    /// forms: the `param-bytes string` rows measure
+    /// `Utils.StringToBytes` — the one-argument form the pin's
+    /// `SendEstateList` runs — and the `param-bytes uuid` rows
+    /// `UUID.GetBytes()`, on the `UtopiaSkye.OpenMetaverse` 1.2.9
+    /// assemblies the pin links ([fixtures/estate-delta](../../../fixtures/estate-delta/README.md),
+    /// Q617). Both tables compare against what [`omv_string_to_bytes`]
+    /// and the uuid crate's own byte order write, so a form the builder
+    /// writes differently from the pin fails the recording.
+    #[test]
+    fn the_recorded_param_bytes_rows_match_the_reply_forms() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        let hex = |bytes: &[u8]| -> String {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02X}"))
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        // The rows carry no escapes — the text set is digits, the method
+        // name and the fixed ids — so the quotes are the delimiters and
+        // the outcome follows ` -> `.
+        let mut string_rows = 0;
+        let mut uuid_rows = 0;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("param-bytes string '") {
+                let (field, outcome) = rest
+                    .split_once("' -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no outcome"));
+                assert_eq!(hex(&omv_string_to_bytes(field)), outcome, "{line}");
+                string_rows += 1;
+            } else if let Some(rest) = line.strip_prefix("param-bytes uuid '") {
+                let (field, outcome) = rest
+                    .split_once("' -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no outcome"));
+                let id = Uuid::parse_str(field).unwrap_or_else(|error| panic!("{line}: {error}"));
+                assert_eq!(hex(id.as_bytes()), outcome, "{line}");
+                uuid_rows += 1;
+            }
+        }
+        assert_eq!(string_rows, 8, "the fixture's param-bytes string rows");
+        assert_eq!(uuid_rows, 6, "the fixture's param-bytes uuid rows");
     }
 }

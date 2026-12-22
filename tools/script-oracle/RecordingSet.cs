@@ -22,6 +22,27 @@ internal abstract class RecordingSet
     /// <summary>The other files the set writes beside its recording (its script, a case list), by file name.</summary>
     public virtual IEnumerable<(string Name, string Text)> Inputs => Array.Empty<(string, string)>();
 
+    /// <summary>
+    /// Whether the recording names the platform it was taken on, on a `platform` line after its `pin` line.
+    /// Such a recording's bits belong to that host — a hardware sqrt's NaN sign is the platform's and the .NET
+    /// build's — so the tool keeps the committed pair and skips its comparison on any other host, for both
+    /// actions, and says which of the two it did. Only a set whose second line really carries the platform
+    /// may answer true; the guard reads the file on disk, so a set that answers true without the line is
+    /// recorded on every host.
+    /// </summary>
+    public virtual bool PlatformRecorded => false;
+
+    /// <summary>
+    /// Whether the recording names the arithmetic path it was taken on, on an `arithmetic` line after its
+    /// `pin` line. The pin's OpenMetaverse rotation methods branch on `Sse41.IsSupported`, so a bits
+    /// recording belongs to the path its host answers (Q338's two rot-first-bits sets): like a platform
+    /// recording, the tool keeps the committed pair and skips its comparison on any host whose answer
+    /// differs, for both actions, and says which of the two it did. Only a set whose second line really
+    /// carries the path may answer true; the guard reads the file on disk, so a set that answers true
+    /// without the line is recorded on every host.
+    /// </summary>
+    public virtual bool ArithmeticRecorded => false;
+
     /// <summary>Every recording set in this assembly, in ordinal order of name. Two sets with one name fail.</summary>
     public static List<RecordingSet> Discover()
     {

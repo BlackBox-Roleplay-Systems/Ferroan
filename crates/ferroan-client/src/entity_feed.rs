@@ -159,6 +159,14 @@ pub enum AvatarPacket {
     /// Unlike `RegionInfo` it carries no `AgentData`, so there is no session
     /// for the circuit to stamp.
     EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendEstateList` (Q617): one chunk of the `setaccess` estate access
+    /// list reply — the manager list the estate delta commits. C# writes it
+    /// with `OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6562–6563), so it is reliable and, as the template marks 260,
+    /// zero-coded. The frame builds the packet and leaves `AgentData.SessionID`
+    /// nil; this side stamps the circuit's own session, which is what
+    /// `SessionId` is.
+    EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends to every open client, built by the region's installed
     /// builder for this viewer and carrying that viewer's post-write terrain.
@@ -220,6 +228,13 @@ pub enum AvatarPacket {
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
     /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
     TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+    /// `SendXferPacket` (Q735): one chunk of an Xfer download the frame's
+    /// `XferModule` produced, already framed as the message the circuit
+    /// encodes. C# hand-builds the datagram with the flag byte clear — "Xfer
+    /// control must provide reliabialty" (`LLClientView.cs` 2991–2996) — and
+    /// writes it on the task category (3037), so the circuit carries it plain
+    /// and not reliable, as it does `SimStats`.
+    Xfer(ferroan_protocol::msgs::SendXferPacket),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// access or the ban bucket, built by the frame for the requesting viewer.
     /// C# writes it reliable on the task category (`OutPacket`,
@@ -232,6 +247,20 @@ pub enum AvatarPacket {
     /// marks packet 14 `Medium 14 Trusted Unencoded`, so this is reliable and
     /// not zero-coded.
     AttachedSoundGainChange(ferroan_protocol::msgs::AttachedSoundGainChange),
+    /// `SendPlayAttachedSound` (`LLClientView.cs` 3306–3318, Q613): `OutPacket`
+    /// on the task category, and the method sets no header field, so the
+    /// generated packet's defaults are the wire's. The template marks packet
+    /// 13 `Medium 13 Trusted Unencoded`: reliable, two-byte number, not
+    /// zero-coded, as the capture's flag byte 64 records.
+    AttachedSound(ferroan_protocol::msgs::AttachedSound),
+    /// `SendPreLoadSound` (`LLClientView.cs` 3291–3304, Q613): `OutPacket` on
+    /// the task category, and the one header field of the four sound senders
+    /// it touches — `Header.Zerocoded = true` (3302). The send path keeps the
+    /// zero coding only when it is not longer (`LLUDPServer.cs` 774–792) and
+    /// clears the flag otherwise, which is the capture's flag byte 64 on a
+    /// UUID payload; the circuit asks for the zero coding and lets
+    /// `build_raw` decide, as the `ForceObjectSelect` arm does.
+    PreloadSound(ferroan_protocol::msgs::PreloadSound),
     /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
     /// floater's reply to this client — the `estateupdateinfo` packet or one
     /// `setaccess` list, built by the scene's `estate_floater`. C# writes both
@@ -243,6 +272,39 @@ pub enum AvatarPacket {
     /// be stamped, so `take_avatar_packets` tells the two apart on the
     /// method name.
     EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `SendParcelMediaUpdate` (Q661, `LLClientView.cs` 13081-13097): this
+    /// viewer's `ParcelMediaUpdate` (420), built by the scene's
+    /// `parcel_media` for every root viewer stamped on the parcel whose media
+    /// changed. C# writes it through `LLClientView.OutPacket` on the `Task`
+    /// category (13096) and the template marks 420 `Unencoded`
+    /// (`message_template.msg` 8991), so this is reliable and not zero-coded;
+    /// the pin's own packet class sets `Header.Reliable` and leaves
+    /// `Zerocoded` clear, as the recording in `fixtures/parcel-media` shows.
+    ParcelMediaUpdate(Box<ferroan_protocol::msgs::ParcelMediaUpdate>),
+    /// `SendParcelMediaCommand` (Q661, `LLClientView.cs` 13071-13079): this
+    /// viewer's `ParcelMediaCommandMessage` (419), the flags, the command and
+    /// the time. The same `Task` category (13078) and the same `Unencoded`
+    /// marking (8978), so reliable and not zero-coded like the update above.
+    ParcelMediaCommandMessage(Box<ferroan_protocol::msgs::ParcelMediaCommandMessage>),
+    /// `SendTakeControls` (Q475, `LLClientView.cs` 2948-2964): the
+    /// `ScriptControlChange` (189) a script's `llTakeControls` writes to the
+    /// controlling viewer — the controls word, the take and pass-on flags in
+    /// one DataBlock. C# writes it through `LLClientView.OutPacket` on the
+    /// `Task` category (2962) and the template marks 189 `Unencoded`
+    /// (`message_template.msg` 4266), so reliable and not zero-coded; the
+    /// packet carries no `AgentData`, so there is no session to stamp.
+    ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `SendGenericMessage` (Q569d, `LLClientView.cs` 1335-1408): one
+    /// viewer's `GenericMessage` (261) — the light-share push's `Windlight`
+    /// and `WindlightReset` ride it (`EnvironmentModule.SendLightShare`
+    /// 908-914). The pin hand-builds the packet from the static
+    /// `GenericMessageHeader` (1258-1263, reliable only — "not doing spec
+    /// zeroencode on this"), so the circuit stamps the viewer's own agent and
+    /// session into `AgentData` (1344-1345) and forces plain coding; the
+    /// transaction id is the pin's `UUID.Zero` (1346). The category is
+    /// `Task`, which the task outbox models, and the parameter cut at 255
+    /// (1377-1378) is the `var1` writer's own.
+    GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
@@ -256,6 +318,44 @@ pub fn attached_sound_gain_change(
     packet.data_block.object_id = change.object_id;
     packet.data_block.gain = change.gain;
     packet
+}
+
+/// `LLClientView.SendPlayAttachedSound` (`LLClientView.cs` 3306–3318, Q613):
+/// the five fields into `DataBlock`, in the packet's own order — the method's
+/// parameters arrive as `(soundID, objectID, ownerID, gain, flags)`, and
+/// `SoundModule.PlayAttachedSound` 147–148 and 158–159 pass the part's owner
+/// and uuid in that order. The method touches no header field, so the
+/// generated packet's own defaults are the wire's.
+pub fn attached_sound(
+    sound: &ferroan_scene::avatars::AttachedSound,
+) -> ferroan_protocol::msgs::AttachedSound {
+    let mut packet = ferroan_protocol::msgs::AttachedSound::default();
+    packet.data_block.sound_id = sound.sound_id;
+    packet.data_block.object_id = sound.object_id;
+    packet.data_block.owner_id = sound.owner_id;
+    packet.data_block.gain = sound.gain;
+    packet.data_block.flags = sound.flags;
+    packet
+}
+
+/// `LLClientView.SendPreLoadSound` (`LLClientView.cs` 3291–3304, Q613): the
+/// three fields into the one `DataBlock`, in the packet's own order —
+/// `ObjectID`, `OwnerID`, `SoundID` — as the sender's one-element block array
+/// (3296–3301) holds them. The sender's `Header.Zerocoded = true` (3302) is
+/// not a packet field this builder carries: the circuit's arm asks for the
+/// zero coding and `build_raw` keeps it only when it is not longer, as
+/// `SendPacketData` does (`LLUDPServer.cs` 774–792).
+pub fn preload_sound(
+    sound: &ferroan_scene::avatars::PreloadSound,
+) -> ferroan_protocol::msgs::PreloadSound {
+    ferroan_protocol::msgs::PreloadSound {
+        data_block: vec![ferroan_protocol::msgs::preload_sound::DataBlock {
+            object_id: sound.object_id,
+            owner_id: sound.owner_id,
+            sound_id: sound.sound_id,
+        }],
+        ..Default::default()
+    }
 }
 
 /// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven
@@ -274,11 +374,24 @@ pub fn triggered_sound(sound: &ferroan_scene::avatars::TriggeredSound) -> SoundT
     packet
 }
 
-/// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
-/// `AlertInfo` is a count of zero, and nothing follows it.
+/// `SendAlertMessage` (`LLClientView.cs` 3186–3192). The body is
+/// `Util.StringToBytes256(message)` — `Utils.StringToBytes` with a 255 length
+/// (`Util.cs` 2880–2883), the same rule and the same probed boundary inputs
+/// [`agent_alert`] carries: the text stops at its first NUL, the content is
+/// cut at 254 bytes on a character boundary, the terminator NUL is appended
+/// only when content was produced, and empty content is an empty field. An
+/// empty `AlertInfo` is a count of zero, and nothing follows it.
+///
+/// Q691 (P5.75b) routes caller-controlled text here — a remote-admin
+/// broadcast's message is as long as the request body allows — so the field
+/// is the pinned 255-byte one and not the whole text with a terminator
+/// appended: before this row the builder was `str_field`, which the short
+/// constants every earlier caller sends cannot tell from the pinned rule, and
+/// a long or NUL-carrying message would have written a field the pin never
+/// writes. docs/found/Q691.md records the change.
 pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
-    message.alert_data.message = str_field(text);
+    message.alert_data.message = crate::arrival::string_to_bytes(text, 255);
     message
 }
 
@@ -1169,6 +1282,51 @@ mod tests {
         assert_eq!(message.alert_data.message.len(), 255);
         assert!(message.alert_data.message.starts_with(b"/xxx"));
         assert_eq!(message.alert_data.message[254], 0);
+    }
+
+    /// Q691 (P5.75b): `SendAlertMessage`'s field is the same
+    /// `Util.StringToBytes256` the agent alert's is
+    /// (`LLClientView.cs` 3189, `Util.cs` 2880–2883), and the remote-admin
+    /// methods put caller-controlled text through it: the field stops at the
+    /// text's first NUL, is cut at 254 bytes on a character boundary, carries
+    /// its terminator only with content, and is empty for empty content.
+    #[test]
+    fn the_alert_message_carries_the_pinned_255_byte_field() {
+        // The short texts every caller sent before this row are unchanged:
+        // the terminator and the content are all the pinned rule adds.
+        assert_eq!(alert_message("abc").alert_data.message, b"abc\0");
+        // The content stops at the first NUL, terminator included.
+        assert_eq!(
+            alert_message("abc\0def").alert_data.message,
+            b"abc\0",
+            "the text after the first NUL never reaches the wire"
+        );
+        // The whole field is at most 255 bytes: 254 of content and the
+        // terminator, and a longer message loses its tail.
+        let long = alert_message(&"x".repeat(300)).alert_data.message;
+        assert_eq!(long.len(), 255);
+        assert_eq!(long[254], 0, "the terminator closes the cut field");
+        assert!(long.iter().take(254).all(|byte| *byte == b'x'));
+        // The cut lands on a character boundary: a two-byte character that
+        // would straddle byte 254 is dropped whole, and the field stays
+        // valid UTF-8 up to its terminator. Byte 254 here is the second byte
+        // of the é, so the content ends at 253 and the field is 254 bytes.
+        let straddling = "x".repeat(253) + "é" + &"y".repeat(50);
+        let multibyte = alert_message(&straddling).alert_data.message;
+        assert_eq!(multibyte.len(), 254);
+        assert!(multibyte.iter().take(253).all(|byte| *byte == b'x'));
+        assert_eq!(multibyte[253], 0, "the straddling character is cut whole");
+        let boundary = "x".repeat(254) + "é" + &"y".repeat(50);
+        let kept = alert_message(&boundary).alert_data.message;
+        assert_eq!(kept.len(), 255, "254 content bytes plus the terminator");
+        assert_eq!(kept[254], 0);
+        // Empty content is the empty field the pin emits, not a lone
+        // terminator — the same boundary the agent alert's probe read.
+        assert!(alert_message("").alert_data.message.is_empty());
+        // The AlertInfo block stays empty and nothing follows it.
+        let message = alert_message("one alert");
+        assert!(message.alert_info.is_empty());
+        assert_eq!(message.omitted_trailing_blocks, 0);
     }
 
     /// Q73: the alert the rez sends is the pinned capture's packet shape.

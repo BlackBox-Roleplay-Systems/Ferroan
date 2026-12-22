@@ -72,6 +72,9 @@
 //      at 2477–2510)
 //   Source/InWorldz.Phlox/VM/PostedEvent.cs (the DetectVariables[] at 22)
 //   Source/InWorldz.Phlox/VM/DetectVariables.cs (the Pos and TouchPos fields)
+//   Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstCtor.cs
+//     (the Queue case's <detect> read at 979-1044, the ten fields the reader
+//      assigns at 1028-1038 and the key's TryParse at 1025-1026, P4.13b/Q248)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The C# sources are not copied; the notices above are kept as
 // docs/PORTING.md requires.
@@ -103,18 +106,27 @@
 //! (`Helpers.cs` 203). The touch position is `TouchPos`, stored from
 //! `DetectParams.TouchPos` (`PhloxEngine.cs` 2499, `Helpers.cs` 161): the
 //! position the grab's surface data carried, zero when it carried none. The
-//! other `DetectParams` fields (name, rotation, velocity, grab, normal,
-//! binormal, type and damage) come with the rows that exercise them
-//! (P4.8, P4.20, stage 2); the five `Type` flag constants are here, but the
-//! `Type` field and the `llDetectedType` that reads it are not.
+//! The `DetectParams` fields the other rows exercise — rotation, velocity,
+//! grab, normal and binormal (P4.8, P4.20, stage 2) — are here with the
+//! record, and the three the damage post carries (`Damage`, `DamageType` and
+//! `OriginalDamage`, copied at `PhloxEngine.cs` 2502–2504) are not: Ferroan
+//! posts neither `on_damage` nor `final_damage`, so no record it builds
+//! carries one and [`DetectRecord`] holds no damage field. Q493's
+//! `llDetectedDamage` reads that gap and answers the pin's empty list, which
+//! is what the pin answers inside every event Ferroan can post. The five
+//! `Type` flag constants are here with the `Type` field and the getter that
+//! reads it, both of which Q493's `llDetectedType` binds.
 //!
 //! The getters follow `GetDetect` (`LSLSystemAPI.cs` 5196–5211): an index
 //! outside `0 <= n < len` answers the invalid record — touch face −1 and
 //! touch ST and UV (−1, −1, 0), nil keys, link number 0 — which is what the
 //! script read of the link message's empty array in the recording. The
-//! script-visible `llDetected*` functions are stage 2; this is the data and
-//! the read rule under them. The index comes from a script, so it is checked
-//! before it is used, and no read panics.
+//! script-visible `llDetected*` functions read through these: Q494's ten pose
+//! and touch-surface reads and Q493's eight identity reads, the last of them
+//! (`llDetectedGroup`, `llDetectedRezzer` and `llDetectedDamage`) reaching
+//! past the record into the scene and the running event's own kind, which the
+//! frame's handlers carry and this file does not. The index comes from a
+//! script, so it is checked before it is used, and no read panics.
 //!
 //! The tests match the recording, and in both the expected values are the
 //! recording, not the cited lines:
@@ -152,6 +164,8 @@
 //! line under the section 4 float rule and against the prim's position, which
 //! the two stand apart from in this recording, and the parameters test
 //! compares the whole record field for field.
+
+use uuid::Uuid;
 
 /// `UUID.Zero.ToString()`: the nil key. An out-of-range `llDetectedKey` and
 /// `llDetectedOwner` answer it — `GetDetect`'s invalid record has null keys,
@@ -206,7 +220,9 @@ pub const TOUCH_INVALID_TEXCOORD: [f32; 3] = [-1.0, -1.0, 0.0];
 pub const DETECT_ZERO_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 
 /// `DetectParams.Type` flags (`Helpers.cs` 97–101). `llDetectedType` reads
-/// them; the field and that getter come with the rows that exercise them.
+/// them through [`DetectVars::kind`], which Q493 binds; the flags themselves
+/// are named here because the recording's type line is one of their sums and
+/// not because any Ferroan code tests a single one.
 pub const DETECT_TYPE_AGENT: i32 = 1;
 /// `DetectParams.Type`, the prim is active.
 pub const DETECT_TYPE_ACTIVE: i32 = 2;
@@ -417,6 +433,27 @@ impl DetectVars {
         self.get(n).map_or(NIL_KEY, |record| record.owner.as_str())
     }
 
+    /// `llDetectedName` (`LSLSystemAPI.cs` 5214): the record's name, or the
+    /// empty string out of range. The pin's body is
+    /// `GetDetect(n).Name ?? string.Empty`, and an out-of-range read answers
+    /// `InvalidDetect()`, which names no name and leaves
+    /// `DetectVariables.Name` (`DetectVariables.cs` 56) the null a `string`
+    /// field with no initializer holds — so the empty string is the pin's
+    /// answer there and not a refusal.
+    pub fn name(&self, n: i32) -> &str {
+        self.get(n).map_or("", |record| record.name.as_str())
+    }
+
+    /// `llDetectedType` (`LSLSystemAPI.cs` 5217): the record's type flags, or
+    /// 0 out of range. The pin's body is the bare `GetDetect(n).Type`, with no
+    /// fallback of its own, so the out-of-range answer is
+    /// `DetectVariables.Type`'s own default (`DetectVariables.cs` 104, an
+    /// `int` field with no initializer) and not one of the five
+    /// [`DETECT_TYPE_AGENT`] and friends.
+    pub fn kind(&self, n: i32) -> i32 {
+        self.get(n).map_or(0, |record| record.kind)
+    }
+
     /// `llDetectedLinkNumber` (`LSLSystemAPI.cs` 5247): the record's link
     /// number, or 0 out of range.
     pub fn link_number(&self, n: i32) -> i32 {
@@ -491,6 +528,119 @@ impl DetectVars {
     /// binormal, or zero out of range.
     pub fn touch_binormal(&self, n: i32) -> [f32; 3] {
         self.get(n).map_or([0.0; 3], |record| record.touch_binormal)
+    }
+}
+
+/// One `<detect>` element of a restored `<Queue>` event, as the pin's reader
+/// reads it (P4.13b, Q248): the `DetectParams` the document's record leaves
+/// the reader holding (`XMRInstCtor.cs` 979-1044 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a), with the fields the pin's own
+/// reader assigns and the six surface-touch fields the `DetectParams`
+/// constructor initialises and the reader never touches.
+///
+/// The ten assigned fields hold the parsed values the pin's queue holds — the
+/// `LSL_Types` doubles and the `UUID`s — not the `float` triples a
+/// [`DetectRecord`] carries: the pin's restored queue is YEngine's, and the
+/// `float` conversion belongs to the Phlox posting path
+/// (`ConvertDetectParams`, `PhloxEngine.cs` 2477-2510) a follow-up engine
+/// row applies when it delivers these records, under the plan's float rule.
+/// The keys hold the parsed `UUID` whose canonical `ToString()` the recording's
+/// `qdetect` lines carry; the document's text is the far side of that parse.
+///
+/// The two records are not the same shape and the difference is the pin's:
+/// [`DetectRecord`] is what a posted event carries on the Phlox side (the
+/// `DetectVariables` the getters answer), and this record is what the
+/// external `<Queue>` reader leaves on the YEngine side. A delivery row
+/// converts one to the other; nothing here does yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestoredDetectRecord {
+    /// The element's text, `UUID.TryParse`'d (`XMRInstCtor.cs` 1025-1026):
+    /// a failed parse answers the zero key, `new UUID()` and the out
+    /// parameter agreeing on it.
+    pub key: Uuid,
+    /// The `pos` attribute (982-983) — the record's `OffsetPos`, the grab a
+    /// [`DetectRecord`] carries as `grab`. The one attribute the reader does
+    /// not protect: absent or a trailing-separator throw fails the whole
+    /// document (TB295/TB318), and any other malformed text answers the zero
+    /// vector (`LSL_Types.cs` 95-165).
+    pub offset_pos: [f64; 3],
+    /// The `linkNum` attribute (998-999): `int.TryParse`, a refused text
+    /// answering the out parameter's 0.
+    pub link_num: i32,
+    /// The `group` attribute (1001-1002): `UUID.TryParse`, a failed parse
+    /// answering the zero key.
+    pub group: Uuid,
+    /// The `name` attribute (1004), verbatim — the plain read throws for no
+    /// text. Empty where the guarded block abandoned the attribute.
+    pub name: String,
+    /// The `owner` attribute (1006-1007): `UUID.TryParse`, a failed parse
+    /// answering the zero key.
+    pub owner: Uuid,
+    /// The `position` attribute (1009-1010): the `Vector3` span constructor,
+    /// a malformed text answering the zero vector and the trailing separator
+    /// throwing into the empty catch.
+    pub position: [f64; 3],
+    /// The `rotation` attribute (1012-1013): the `Quaternion` span
+    /// constructor. A malformed text answers the **identity** quaternion —
+    /// not the declared default, which is the zero quaternion the
+    /// [`Default`] impl holds (`LSL_Types.cs` 490-587 and the fields' lack
+    /// of initializers), the asymmetry `DETECT_ZERO_ROTATION`'s comment names
+    /// on the way out. The trailing separator throws into the empty catch.
+    pub rotation: [f64; 4],
+    /// The `type` attribute (1015-1016): `int.TryParse`, a refused text
+    /// answering 0. The [`DETECT_TYPE_*`] flags.
+    pub kind: i32,
+    /// The `velocity` attribute (1018-1019): the `Vector3` span constructor,
+    /// as `position`.
+    pub velocity: [f64; 3],
+    /// The touched face — [`TOUCH_INVALID_FACE`], the constructor's
+    /// (`Helpers.cs` 163). A document cannot carry it.
+    pub touch_face: i32,
+    /// The touch ST — [`TOUCH_INVALID_TEXCOORD`] (`Helpers.cs` 158).
+    pub touch_st: [f32; 3],
+    /// The touch UV — [`TOUCH_INVALID_TEXCOORD`] (`Helpers.cs` 162).
+    pub touch_uv: [f32; 3],
+    /// The touch position — zero (`Helpers.cs` 161).
+    pub touch_pos: [f32; 3],
+    /// The touch normal — zero (`Helpers.cs` 159).
+    pub touch_normal: [f32; 3],
+    /// The touch binormal — zero (`Helpers.cs` 160).
+    pub touch_binormal: [f32; 3],
+}
+
+impl Default for RestoredDetectRecord {
+    /// The state the pin's locals are in before the guarded block reads the
+    /// eight attributes (`XMRInstCtor.cs` 985-992): the zero link number and
+    /// type, the zero key, the empty name, the zero position and velocity,
+    /// and the zero quaternion `new LSL_Rotation()` declares — with the six
+    /// surface-touch fields the `DetectParams` constructor
+    /// (`Helpers.cs` 103-116, `initializeSurfaceTouch` 156-164) initialises,
+    /// which the reader never assigns and which the recording's `qtouch` line
+    /// carries: face −1, touch ST and UV (−1, −1, 0), the touch position,
+    /// normal and binormal zero. The same values [`DetectRecord::default`]
+    /// holds for those six, and the reason a record whose guarded read was
+    /// abandoned entirely answers the pin's `llDetectedTouch*` rather than
+    /// zeroes.
+    fn default() -> Self {
+        let surface = DetectRecord::default();
+        Self {
+            key: Uuid::nil(),
+            offset_pos: [0.0; 3],
+            link_num: 0,
+            group: Uuid::nil(),
+            name: String::new(),
+            owner: Uuid::nil(),
+            position: [0.0; 3],
+            rotation: [0.0; 4],
+            kind: 0,
+            velocity: [0.0; 3],
+            touch_face: surface.touch_face,
+            touch_st: surface.touch_st,
+            touch_uv: surface.touch_uv,
+            touch_pos: surface.touch_pos,
+            touch_normal: surface.touch_normal,
+            touch_binormal: surface.touch_binormal,
+        }
     }
 }
 

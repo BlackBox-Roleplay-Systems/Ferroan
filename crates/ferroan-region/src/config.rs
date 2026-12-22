@@ -266,6 +266,14 @@ pub struct RegionConfig {
     pub library_name: String,
     /// Resolved by [`Self::load`] against the region directory. [`Self::from_configs`] leaves this empty.
     pub library_file: Option<PathBuf>,
+    /// The directory the region files load from and the remote-admin create
+    /// row (Q689) writes to: the config directory's `Regions`, or the
+    /// `Startup.regionload_regionsdir` override, trimmed — the value
+    /// `RemoteAdminPlugin.cs` 785–795 recomputes per create call and this
+    /// computes once, at load, from the same two keys. Resolved by
+    /// [`Self::load`] against the region directory. [`Self::from_configs`]
+    /// leaves this empty.
+    pub regions_dir: PathBuf,
     pub cap_grants: CapGrantSet,
     pub monitoring: MonitoringSettings,
     /// `[RemoteAdmin]`. The XML-RPC admin listener and its password and address
@@ -337,6 +345,14 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// `[Estates]`: the estate handler's registration (Q663). The default is
+    /// the shipped region — `RegionServerDefaults.ini` carries no `[Estates]`
+    /// section — so the module is on with the port and token the absent
+    /// section leaves. A `Port` that is not a signed 32-bit integer stops
+    /// startup, as the pin's `GetInt` throwing `FormatException` out of
+    /// `Initialise` does (measured on the pin's own Nini 0.9.2.16: an empty
+    /// value throws too, and `+7` and padded ` 5 ` parse).
+    pub estates: EstatesSettings,
     /// The region's economy URL (Q709): `economy` read from `[Economy]`, then
     /// from `[GridInfo]`, the later section overwriting the earlier one
     /// (`Util.GetConfigVarFromSections`, `Util.cs` 2135–2173, called by
@@ -364,6 +380,33 @@ pub struct RegionConfig {
     /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
     /// throwing out of `Initialise` does.
     pub npc: ferroan_scene::npc::NpcModuleConfig,
+    /// `[Attachments]`: the region's attachments module verdicts (Q571b).
+    /// Unlike `[NPC]`, a missing section leaves the module **on** — the
+    /// `Initialise` else branch (`AttachmentsModule.cs` 74) sets `Enabled =
+    /// true` and the wear option keeps its field initial true (54) — and a
+    /// disabled section still reads `WearReplacesAll`, the two reads sitting
+    /// together with no `Enabled` gate between them (69–70). The default is
+    /// the shipped region: `RegionServerDefaults.ini` carries the section with
+    /// `Enabled = true` uncommented and `WearReplacesAll` commented
+    /// (1128–1137). A value that is neither `true` nor `false` stops startup,
+    /// as Nini's `GetBoolean` throwing `ArgumentException` out of
+    /// `Initialise` does — the module controller has no catch around it
+    /// (RegionModulesControllerPlugin.cs 400–403), so the pin aborts scene
+    /// construction where Ferroan refuses the region.
+    pub attachments: ferroan_scene::attachments::AttachmentsModuleConfig,
+    /// The attachments gate's input (Q571b): `[Modules]
+    /// InventoryAccessModule` equals `BasicInventoryAccessModule` exactly,
+    /// the comparison that module's own `Initialise`
+    /// (InventoryAccessModule.cs 76–91) makes to decide whether its
+    /// `AddRegion` (107–117) registers `IInventoryAccessModule` — the
+    /// interface `AttachmentsModule.RegionLoaded`
+    /// (111–121) requires before it keeps the attachments module. The shipped
+    /// `Standalone.ini` sets the key quoted (22) and the master does not set
+    /// it, so a stock standalone region passes the gate and a master-only
+    /// region does not (docs/found/Q571b.md records the divergence: Ferroan
+    /// has no Hypergrid inventory connector, so a config naming that module
+    /// reads as absent here exactly as a config naming nothing does).
+    pub inventory_access: bool,
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
     /// world map module registers `IWorldMapModule` on the scene, which the
     /// `refreshmapvisibility` estate command's first check reads
@@ -371,6 +414,17 @@ pub struct RegionConfig {
     /// commented out at `RegionServerDefaults.ini` 503, so it resolves to its
     /// `"WorldMap"` default and the module registers.
     pub world_map_module: ferroan_scene::map_refresh::WorldMapModule,
+    /// The three `[LandManagement]` keys the god mark reads (Q706):
+    /// `DefaultAdministratorOwnerUUID`, `DefaultAdministratorGroupUUID` and
+    /// `DefaultAdministratorParcelName` (`LandManagementModule.cs` 140-142).
+    /// The shipped section carries none of them
+    /// (`fixtures/config/region-shipped/resolved.txt` 286-288 lists the three
+    /// keys it does carry), so a stock region keeps the two zero ids and the
+    /// `"Admin Parcel"` name, and the mark's ini alert is its only outcome.
+    /// The section's other keys belong to rows that have not landed: the layer
+    /// update distance and view distance (138-139) are the parcel overlay's and
+    /// the three ban keys (143-148) are P5.4c's.
+    pub land_management: ferroan_scene::parcels::god::LandManagementConfig,
     /// `[BotPersistence]`: the bot persistence file, its three caps and its
     /// default TTL (Q632). The section is absent from the shipped defaults, so
     /// a region that does not name it leaves persistence off, and `Enabled`
@@ -410,9 +464,27 @@ pub struct RegionConfig {
     /// the section branch defaults the key to 100.0f at 78) and the shipped
     /// value (`RegionServerDefaults.ini` 2957–2962). A radius of 0 on a part
     /// becomes this and is written back onto the part
-    /// (`SoundModule.cs` 192–196). The section's `Module` key is not read
-    /// here: whether a disabled module registers is P5.73a.
+    /// (`SoundModule.cs` 192–196). The section's `Module` key is read beside
+    /// it, as [`Self::sound_enabled`] carries (Q613).
     pub sound_max_distance: f32,
+    /// The `[Sounds] Module` gate, the comparison `SoundModule.Initialise`
+    /// (75–78) makes: the key, defaulting to
+    /// `OpenSim.Region.CoreModules.dll:SoundModule`, equals the assembly file
+    /// name plus the type name. A section that is absent, or present without
+    /// the key, leaves the module on — the default **is** the compared name;
+    /// another module's name turns it off while its own `MaxDistance` still
+    /// reads, and `RegionLoaded` 89–98 then never registers the module, so
+    /// the module's own doors in the frame answer the pin's null-module case
+    /// while the gain change — the pin's one exception, `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calling the part's `AdjustSoundGain` with no
+    /// module check — rides past a closed gate (docs/found/Q613.md F7). The
+    /// shipped
+    /// file sets the matching name (`RegionServerDefaults.ini` 2957–2962):
+    /// the module name and the 100 m default match, the row's own words.
+    /// The pin's answers for every shape, including the `Module` key's trim
+    /// spellings Q613 measured, are in `fixtures/sound/geometry.json`
+    /// `max_distance`, and the reader's tests replay them.
+    pub sound_enabled: bool,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
     /// Applied when true; the viewer object cache no longer turns it off
     /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
@@ -423,6 +495,9 @@ pub struct RegionConfig {
     /// agent's flags here (`LLClientView.cs` 9311–9323), and the empty-cache
     /// bit decides whether a re-entry probes the group or sends it in full.
     pub support_viewer_objects_cache: bool,
+    /// `WorldMapModule.Initialise` (138–154): the four `[Map]`/`[Startup]`
+    /// keys the world map reads. See [`crate::world_map::WorldMapSettings`].
+    pub world_map: crate::world_map::WorldMapSettings,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
     /// `[Startup] physics` value other than `Jolt` logs the D110 warning.
@@ -471,6 +546,59 @@ pub struct RemoteAdminSettings {
     /// (`RemoteAdminPlugin.cs` 170). Not trimmed and not lower-cased here: the
     /// pin lower-cases only the comparison against `"all"` (181).
     pub enabled_methods: String,
+    /// `[RemoteAdmin] region_limit`, as written. The pin reads it per create
+    /// call (`RemoteAdminPlugin.cs` 705) with Nini's `GetInt`, so an unreadable
+    /// value is a fault of that call and not a startup failure. Absent is 0,
+    /// which disables the capacity check (718).
+    pub region_limit: Option<String>,
+    /// `[RemoteAdmin] create_region_enable_voice`, as written. Read per create
+    /// call (706) with Nini's `GetBoolean`; absent is false.
+    pub create_region_enable_voice: Option<String>,
+    /// `[RemoteAdmin] create_region_public`, as written. Read per create call
+    /// (707) with Nini's `GetBoolean`; absent is true, the code default the
+    /// shipped file overrides with false (1889).
+    pub create_region_public: Option<String>,
+    /// `[RemoteAdmin] region_file_template`, as written. Read per create call
+    /// (813) with Nini's `GetString`; absent is `"{0}x{1}-{2}.ini"`.
+    pub region_file_template: Option<String>,
+}
+
+/// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`EstateModule.cs` 67–96). Not `Debug`: `token` is the
+/// handler's shared secret.
+#[derive(Clone)]
+pub struct EstatesSettings {
+    /// False when `[Estates]` names any module other than `"EstateModule"`,
+    /// `None` included (`EstateModule.cs` 74–77, where the comparison is
+    /// against `Name`, 143–146). The section absent leaves the module on
+    /// (83–86), and so does the key absent — Nini's `GetString` answers the
+    /// default `"EstateModule"` (measured on the pin's Nini 0.9.2.16: an
+    /// empty stored value answers `""`, which names no module and turns the
+    /// handler off, exactly as the pin's comparison does). A disabled module
+    /// registers no route: `Initialise` returns at 77 before the handler at
+    /// 94–95.
+    pub enabled: bool,
+    /// `[Estates] Port` (`EstateModule.cs` 79), absent or `0` meaning the
+    /// region's own HTTP port (69 and 90–91). Kept as the `int` the pin's
+    /// `GetInt` answers; the pin casts it to `uint` (79), and a negative
+    /// value wraps there into a port no listener binds — Ferroan serves
+    /// `/estate` on the region's HTTP port whatever this says, the port the
+    /// grid's `ServerURI` resolves to and the connector posts to
+    /// (`EstateConnector.cs` 203–205), so the cast has nothing to bind and
+    /// docs/found/Q663.md records the divergence.
+    pub port: i32,
+    /// `[Estates] Token` (`EstateModule.cs` 81). `None` unless the operator
+    /// set the key — Ferroan does not ship the published default the pin
+    /// falls back to (`EstateModule.cs` 51), by section 5 question 16 of
+    /// [PHASE5-LAND-ESTATES-GROUPS.md](../../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+    /// decided by the maintainer on 10 December 2026: a region with no
+    /// configured token refuses every request, and a C# neighbour in a shared
+    /// estate must set `[Estates] Token` to match. An empty stored value is
+    /// `Some("")` — Nini answers the value, not the default, for a key that
+    /// is present but empty (measured) — and a request whose `TOKEN` field
+    /// parses to the empty string matches it, as the pin's ordinal string
+    /// comparison does.
+    pub token: Option<String>,
 }
 
 impl RegionConfig {
@@ -485,6 +613,7 @@ impl RegionConfig {
         let regions = load_regions(&regions_path)?;
         let mut region = Self::from_configs(&resolved.config, &regions)?;
         region.library_file = library_file(&load.config_dir, &resolved.config)?;
+        region.regions_dir = regions_path;
         Ok(region)
     }
 
@@ -785,6 +914,7 @@ impl RegionConfig {
             library_enabled,
             library_name,
             library_file: None,
+            regions_dir: PathBuf::new(),
             cap_grants: crate::caps_policy::cap_grants(server)?,
             monitoring: monitoring_settings(server)?,
             remote_admin: remote_admin_settings(server)?,
@@ -811,10 +941,15 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            estates: estates_config(server)?,
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
+            attachments: attachments_config(server)?,
+            inventory_access: server.get("Modules", "InventoryAccessModule")
+                == Some("BasicInventoryAccessModule"),
             world_map_module: world_map_module(server),
+            land_management: land_management_config(server)?,
             bot_persistence: bot_persistence_config(server)?,
             object_store: object_store(server),
             udp_capture: server
@@ -839,6 +974,7 @@ impl RegionConfig {
             )?
             .max(32.0),
             sound_max_distance: sounds_max_distance(server)?,
+            sound_enabled: sounds_module_enabled(server),
             objects_culling_by_distance: boolean_or(
                 server,
                 "InterestManagement",
@@ -851,6 +987,7 @@ impl RegionConfig {
                 "SupportViewerObjectsCache",
                 true,
             )?,
+            world_map: world_map_settings(server)?,
             server: server.clone(),
         })
     }
@@ -1225,6 +1362,99 @@ fn csharp_int(text: &str) -> Option<i32> {
     ferroan_services::parse_i32(text)
 }
 
+/// `WorldMapModule.Initialise` (138–154) at Pin10: the four keys the module
+/// reads, over the section list `new string[] { "Map", "Startup" }`.
+///
+/// `Util.GetConfigVarFromSections` (Util.cs 2154–2174) walks that list in order
+/// and lets each later section overwrite the value an earlier one found, so
+/// `Startup` wins over `Map` for every key. A section the configuration does not
+/// carry is skipped (`config.Configs[section]` is null and the loop continues),
+/// and a section that carries no key leaves the value the earlier section found,
+/// or the default when neither does. An explicitly empty value in `Startup` is a
+/// value it carries, so it overwrites `Map`'s and is then read as the empty
+/// string, which Nini refuses.
+///
+/// The overwrite happens inside the loop, so every section that carries the key
+/// has its value read before the next one replaces it: a refused value in `Map`
+/// throws before `Startup`'s good one is reached, and the two readers below
+/// visit both sections for that reason rather than stopping at the first that
+/// carries the key. The four keys are read in the order `Initialise` reads them
+/// — the timeout at 146, then the three flags at 148–153 — so the first refusal
+/// is the one the pin's throw would have been.
+///
+/// The shipped region merges `RegionServerDefaults.ini`, whose `[Map]` section
+/// (495–546) carries `WorldMapModule` at 503 and `BlacklistTimeout = 600` at
+/// 511, both commented out, and carries the three export and local-asset keys
+/// nowhere at all: over the whole pin those three names appear only in
+/// `WorldMapModule` (149, 151, 153) and `HGWorldMapModule` (75, 77, 79) and in
+/// no ini file. A stock region therefore reads 600 seconds times 1000 and the
+/// three field initials at 93–95, and an operator sets the three flags in their
+/// own region config or leaves them false. `docs/found/Q646.md` records that.
+///
+/// A value that is not `true`/`false`, or not a signed 32-bit integer, stops
+/// startup, as Nini's `GetBoolean` throwing `ArgumentException` and `GetInt`
+/// throwing `FormatException` out of `Initialise` does. Nothing catches that
+/// throw on the way out (`RegionModulesControllerPlugin.cs` 401,
+/// `OpenSimBase.cs` 457, `LoadRegionsPlugin.cs` 131), so at the pin the region
+/// does not start; Ferroan refuses the same start with a structured error.
+fn world_map_settings(
+    server: &Config,
+) -> Result<crate::world_map::WorldMapSettings, RegionConfigError> {
+    let seconds = map_int(server, "BlacklistTimeout", 10 * 60)?;
+    Ok(crate::world_map::WorldMapSettings {
+        // 147: `expireBlackListTime *= 1000` on an `int` field (88), so a
+        // configured value past 2,147,483 seconds wraps there under C#'s
+        // unchecked default. The wrap is reproduced, not refused.
+        blacklist_timeout_ms: seconds.wrapping_mul(1000),
+        export_map_add_scale: map_bool(server, "ExportMapAddScale", false)?,
+        export_map_add_region_name: map_bool(server, "ExportMapAddRegionName", false)?,
+        local_v1_map_assets: map_bool(server, "LocalV1MapAssets", false)?,
+    })
+}
+
+/// `GetConfigVarFromSections`' section list (Util.cs 2154-2174), in the order
+/// the walk visits it. `Startup` is the later section and its value wins, but
+/// the loop reassigns its accumulator inside the iteration, so a section that
+/// carries the key has its value **read** before the next one overwrites it: a
+/// refused value in `Map` throws even where `Startup` carries a good one. Both
+/// sections are therefore visited here, in the same order, and a refusal in
+/// either stops the start. `allow_god_functions` above makes the same point
+/// about C#'s eager arguments for one key over two sections.
+const MAP_SECTIONS: [&str; 2] = ["Map", "Startup"];
+
+/// Nini `GetBoolean` over one key of [`MAP_SECTIONS`]: a section that does not
+/// carry the key leaves the value found so far, the two words read case
+/// insensitively and surrounded by white space, and anything else is the throw.
+fn map_bool(server: &Config, key: &'static str, default: bool) -> Result<bool, RegionConfigError> {
+    let mut found = default;
+    for section in MAP_SECTIONS {
+        let Some(text) = server.get(section, key) else {
+            continue;
+        };
+        found = match text.trim().to_ascii_lowercase().as_str() {
+            "true" => true,
+            "false" => false,
+            _ => return Err(value(section, key, "expected true or false")),
+        };
+    }
+    Ok(found)
+}
+
+/// Nini `GetInt` over one key of [`MAP_SECTIONS`]: a section that does not carry
+/// the key leaves the value found so far, and anything `Convert.ToInt32` refuses
+/// is the throw. The walk is the same eager one [`map_bool`] makes.
+fn map_int(server: &Config, key: &'static str, default: i32) -> Result<i32, RegionConfigError> {
+    let mut found = default;
+    for section in MAP_SECTIONS {
+        let Some(text) = server.get(section, key) else {
+            continue;
+        };
+        found = csharp_int(text)
+            .ok_or_else(|| value(section, key, "expected a signed 32-bit integer"))?;
+    }
+    Ok(found)
+}
+
 /// `[Economy]`: `SampleMoneyModule.ReadConfigAndPopulate` (248–284) at Pin10.
 ///
 /// The module name is read from `economymodule`, then `EconomyModule` — Nini's
@@ -1279,6 +1509,49 @@ fn money_config(
     config.price_group_create = economy_int(server, "PriceGroupCreate", -1)?;
     config.sell_enabled = boolean_or(server, "Economy", "SellEnabled", true)?;
     Ok(config)
+}
+
+/// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`EstateModule.cs` 67–96, Q663). The section absent leaves
+/// the module on with the defaults the pin's field initialisers carry (83–86)
+/// — Ferroan's are the on verdict, port 0 (the region's own HTTP port, 69 and
+/// 90–91) and no token, because the published default the pin falls back to
+/// (51) is not shipped (section 5 question 16 of
+/// [PHASE5-LAND-ESTATES-GROUPS.md](../../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+/// decided 10 December 2026). The section present: the handler name decides
+/// (74–77) and a name that is not `"EstateModule"` returns before the `Port`
+/// and `Token` reads, so a disabled section is not validated here either —
+/// the same shape [`remote_admin_settings`] gives a disabled `[RemoteAdmin]`.
+/// Nini's `GetString` answers the stored value for a key that is present but
+/// empty and the default for one that is absent (measured on the pin's own
+/// Nini 0.9.2.16), so an empty `EstateCommunicationsHandler` names no module
+/// and turns the handler off, and an empty `Token` is `Some("")`.
+fn estates_config(server: &Config) -> Result<EstatesSettings, RegionConfigError> {
+    let name = server
+        .get("Estates", "EstateCommunicationsHandler")
+        .unwrap_or(crate::estate::ESTATE_MODULE_NAME);
+    if name != crate::estate::ESTATE_MODULE_NAME {
+        return Ok(EstatesSettings {
+            enabled: false,
+            port: 0,
+            token: None,
+        });
+    }
+    // The pin's read order (79, 81); `GetInt` throws on any text that is not
+    // a signed 32-bit integer — an empty value included (measured) — which
+    // stops startup here as [`RegionConfigError`], as it does the pin's
+    // `Initialise`.
+    let port = match server.get("Estates", "Port") {
+        None => 0,
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| value("Estates", "Port", "expected a signed 32-bit integer"))?,
+    };
+    let token = server.get("Estates", "Token").map(str::to_owned);
+    Ok(EstatesSettings {
+        enabled: true,
+        port,
+        token,
+    })
 }
 
 /// Nini `GetInt` over `[Economy]`: absent keeps `default`; the pin's
@@ -1382,6 +1655,47 @@ fn world_map_module(server: &Config) -> ferroan_scene::map_refresh::WorldMapModu
     ferroan_scene::map_refresh::WorldMapModule::new(key == "WorldMap" || key == "HGWorldMap")
 }
 
+/// The `[LandManagement]` keys `LandManagementModule.Initialise` (135-149)
+/// reads for the god mark (Q706). A missing section leaves all three at their
+/// field defaults: the two ids zero and the name `"Admin Parcel"` (141).
+///
+/// The pin's `new UUID(text)` (140, 142) answers a mangled id on text that is
+/// not one and stores it; Ferroan stops startup, as every other configuration
+/// UUID does. [docs/found/Q706.md](../../docs/found/Q706.md) records that.
+fn land_management_config(
+    server: &Config,
+) -> Result<ferroan_scene::parcels::god::LandManagementConfig, RegionConfigError> {
+    // Nini's `GetString` answers the default only for an absent key, so a key
+    // present and empty stores the empty name; `get` is the same rule and the
+    // default below is the pin's own (141). The pin bounds this text none, and
+    // Ferroan adds no bound of its own here: the two reported limits that do
+    // reach it are the ini file's `config.ini-bytes` and `config.expand-bytes`,
+    // which cap the text where it is read, and `parcel.text`, which refuses the
+    // element a stored name would push past its headroom at the send
+    // (`parcels/properties.rs` 401-411) with a readout. A new bound would
+    // refuse a region the pin starts, for a size neither limit above lets
+    // through.
+    let name = server
+        .get("LandManagement", "DefaultAdministratorParcelName")
+        .map(str::to_owned);
+    Ok(ferroan_scene::parcels::god::LandManagementConfig {
+        god_parcel_owner: uuid(
+            server,
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            Some(Uuid::nil()),
+        )?,
+        god_parcel_group: uuid(
+            server,
+            "LandManagement",
+            "DefaultAdministratorGroupUUID",
+            Some(Uuid::nil()),
+        )?,
+        god_parcel_name: name
+            .unwrap_or_else(|| ferroan_scene::parcels::god::GOD_PARCEL_NAME_DEFAULT.to_owned()),
+    })
+}
+
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
 /// initial 40 (`NPCModule.cs` 48, 74). [`csharp_int`] is the `trim` and `i32`
 /// parse the region already applies to a region's `MaxPrims`, and the oracle
@@ -1400,6 +1714,30 @@ fn npc_int(config: &Config) -> Result<i32, RegionConfigError> {
             )
         }),
     }
+}
+
+/// Nini's two reads over `[Attachments]`, in `Initialise`'s own order
+/// (AttachmentsModule.cs 64–76): a missing section answers the else branch —
+/// `Enabled = true` (74) with the wear option at its field initial true (54) —
+/// and a present section reads both keys at their `true` defaults (69–70),
+/// the disabled section included, since no `Enabled` gate sits between the
+/// reads. A value that is neither `true` nor `false` stops startup, as Nini's
+/// `GetBoolean` throwing `ArgumentException` out of `Initialise` does; the
+/// oracle records both throws with their messages, and the read order matters
+/// — a garbage `Enabled` leaves `WearReplacesAll` unread, as the fixture's
+/// `not-read` line records. [`boolean_or`] lowercases without trimming, and
+/// the parser trims unquoted values and strips the quotes, so the padded and
+/// quoted variants answer like the pin's.
+fn attachments_config(
+    server: &Config,
+) -> Result<ferroan_scene::attachments::AttachmentsModuleConfig, RegionConfigError> {
+    if !server.section_names().any(|name| name == "Attachments") {
+        return Ok(ferroan_scene::attachments::AttachmentsModuleConfig::default());
+    }
+    Ok(ferroan_scene::attachments::AttachmentsModuleConfig {
+        enabled: boolean_or(server, "Attachments", "Enabled", true)?,
+        wear_replaces_all: boolean_or(server, "Attachments", "WearReplacesAll", true)?,
+    })
 }
 
 /// `[BotPersistence]`: `BotPersistenceManager.Initialize` 121–144 at Pin10.
@@ -1625,9 +1963,17 @@ fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionC
             access_password: String::new(),
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
         });
     }
     let raw = |key: &'static str| server.get("RemoteAdmin", key).unwrap_or("").to_owned();
+    // The four create keys keep their written form: the pin reads them per
+    // create call, so a value only Nini's readers can answer is a fault of
+    // that call. `get` keeps an empty value distinct from an absent key.
+    let written = |key: &'static str| server.get("RemoteAdmin", key).map(str::to_owned);
     Ok(RemoteAdminSettings {
         enabled,
         port: remote_admin_port(server)?,
@@ -1643,15 +1989,29 @@ fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionC
             .get("RemoteAdmin", "enabled_methods")
             .unwrap_or("all")
             .to_owned(),
+        region_limit: written("region_limit"),
+        create_region_enable_voice: written("create_region_enable_voice"),
+        create_region_public: written("create_region_public"),
+        region_file_template: written("region_file_template"),
     })
 }
 
-/// `[RemoteAdmin] port`. Unlike [`port`], zero is allowed: it is the shipped
-/// value and it means the region's own HTTP server
+/// `[RemoteAdmin] port`, read as the pin's `GetInt` reads it (101): through
+/// [`csharp_int`], the pinned runtime's own integer rule — the six ASCII
+/// whitespaces at either end, the trailing NULs, then the trailing whitespaces
+/// again — whose faces `ini.json`'s `int_probes` record from the pin's Nini and
+/// docs/found/Q689.md records this round's probes over (`"21\0"` answers 21,
+/// `"5\0 "` and a leading NUL refuse). The Rust trim-and-parse this replaces
+/// met the pin in neither direction: it refused the trailing-NUL texts the pin
+/// takes, and its Unicode trim took NBSP- and U+3000-wrapped texts the pin's
+/// six-whitespace set refuses. Unlike [`port`], zero is allowed: it is the
+/// shipped value and it means the region's own HTTP server
 /// (`MainServer.GetHttpServer` 377–380). A value outside `u16` stops startup,
 /// as the pin's `(uint)port` cast and the listener's bind fail there.
 fn remote_admin_port(server: &Config) -> Result<u16, RegionConfigError> {
-    let port = number(server, "RemoteAdmin", "port", "0")?;
+    let text = server.get("RemoteAdmin", "port").unwrap_or("0");
+    let port =
+        csharp_int(text).ok_or_else(|| value("RemoteAdmin", "port", "expected an integer"))?;
     u16::try_from(port).map_err(|_| value("RemoteAdmin", "port", "expected a port from 0 to 65535"))
 }
 
@@ -2010,20 +2370,30 @@ fn interest_f32(
 /// and the frame's arithmetic is NaN- and infinity-safe the way
 /// `SoundModule`'s is.
 ///
-/// The converse is measured and not matched: the comma-grouped spellings the
-/// pin answers — `1,000` reads 1000 there — are refused here and stop startup.
-/// D243 in `docs/DECISIONS.md` records the measurement and routes the fix.
+/// D243 in `docs/decisions/D243-the-sounds-maxdistance-reader.md` measured
+/// the comma-grouped spellings the pin answers — `1,000` reads 1000 there,
+/// and only a **leading** separator throws — and routed the fix to this row,
+/// which Q613 applies and measures to completion: the fixture's
+/// `max_distance` section carries the whole table now, including the four
+/// spellings the decision left unmeasured (`1,2,3`, a bare `,`, `1,,` and a
+/// comma inside an exponent) plus the two that bound where a separator lives
+/// (`1.5,5` and `1,5e3`), and [`sounds_strip_thousands`] holds the reader to
+/// all of them. D243 routed the trim axis here as well, and the measurement
+/// answered with an asymmetric pair: the leading white set is the ASCII one
+/// ([`sounds_leading_trim`]) while the trailing set is Unicode whitespace
+/// plus NUL ([`sounds_value_trailing_trim`]) — `str::trim()`'s single Unicode
+/// set on both ends was the divergence. `sounds_max_distance_matches_the_measured_nini_answers`
+/// replays every recorded shape.
 ///
-/// The section's `Module` key is not read here. Whether a module whose name
-/// does not match registers at all is P5.73a; the fixture
-/// `fixtures/sound/geometry.json` records the pin's answer for both, and its
-/// fifteen value shapes are the table above, recorded by the oracle and
-/// replayed by `sounds_max_distance_matches_the_measured_nini_answers`.
+/// The section's `Module` key is read beside this one, as
+/// [`sounds_module_enabled`] carries (Q613): the gate leaves `MaxDistance`
+/// reading its own key whatever the module name says, which is the fixture's
+/// `other_module` answer — disabled at 25.0.
 fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
     match server.get("Sounds", "MaxDistance") {
         None => Ok(100.0),
         Some(text) => {
-            let text = text.trim();
+            let text = sounds_value_trailing_trim(sounds_leading_trim(text));
             // Rust parses the bare "inf" spellings the pin's Nini GetFloat
             // throws on (docs/found/Q610.md F8), so they are refused here as
             // the pin refuses them; everything else the parse answers, the pin
@@ -2034,11 +2404,141 @@ fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
             if bare_inf {
                 return Err(value("Sounds", "MaxDistance", "expected a number"));
             }
-            text.parse::<f32>()
+            // D243's direction with the measured domain: a comma is a
+            // thousands grouping of the integer part alone.
+            let numeric = sounds_strip_thousands(text)
+                .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))?;
+            numeric
+                .parse::<f32>()
                 .ok()
                 .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))
         }
     }
+}
+
+/// D243's comma rule with the domain the fixture measured: a comma is a
+/// thousands grouping inside the **integer part** — between the optional sign
+/// and the first `.` or exponent marker — where it may sit anywhere, including
+/// at the integer part's end (`1,` reads 1, `1,,024` reads 1024 and
+/// `10,00,000` reads 1000000, the pin validating neither a separator's
+/// position nor its group size). It may not be the integer part's first
+/// character — `,5` and a bare `,` are the pin's FormatExceptions — and it is
+/// not a digit separator anywhere else: `1.5,5` (after the decimal point) and
+/// `1e1,0` (inside the exponent) throw there while `1,5e3` reads 15000.
+/// `None` is a refused spelling.
+fn sounds_strip_thousands(text: &str) -> Option<String> {
+    let sign_len = usize::from(text.starts_with(['+', '-']));
+    let body = &text[sign_len..];
+    // The leading-separator refusal, after the sign: the pin's parser takes a
+    // sign and then a digit, so `,5` dies there exactly as a bare `,` does.
+    if body.starts_with(',') {
+        return None;
+    }
+    let split = body.find(['.', 'e', 'E']).unwrap_or(body.len());
+    let (integer, rest) = body.split_at(split);
+    // A comma past the integer part is a refused spelling, not a grouping.
+    if rest.contains(',') {
+        return None;
+    }
+    let mut numeric = String::with_capacity(text.len());
+    numeric.push_str(&text[..sign_len]);
+    numeric.extend(integer.chars().filter(|c| *c != ','));
+    numeric.push_str(rest);
+    Some(numeric)
+}
+
+/// The module name `SoundModule.Initialise` (75–78) compares the `[Sounds]
+/// Module` key against: the assembly file name plus the type name, which for
+/// the pinned build is `OpenSim.Region.CoreModules.dll:SoundModule` — the
+/// string the oracle records as `module_name` and the shipped
+/// `RegionServerDefaults.ini` 2957–2962 sets. Ferroan has no assembly of that
+/// name; the constant is the comparison's other side, and the row's
+/// "The shipped module name and the 100 m default match" is this pair plus
+/// [`sounds_max_distance`]'s 100.
+const SOUNDS_MODULE_NAME: &str = "OpenSim.Region.CoreModules.dll:SoundModule";
+
+/// The `[Sounds] Module` gate (Q613): `Initialise` 75–78 takes `Enabled` from
+/// the string comparison, not from the section's presence, so an absent
+/// section **and** an absent key both leave the module on — the key's default
+/// is the compared name — and another module's name turns it off while its
+/// own `MaxDistance` still reads. [`RegionConfig::sound_enabled`] carries the
+/// answer and the module's own doors in the frame gate on it, as
+/// `RegionLoaded` 89–98's unregistered module does; the gain change is the
+/// pin's one exception and carries no gate — `llAdjustSoundVolume`
+/// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+/// module check (docs/found/Q613.md F7).
+///
+/// The trim is the measured one and is **not** the float reader's: the
+/// comparison has no parser behind it, so the trailing set is Unicode
+/// whitespace alone ([`sounds_module_trailing_trim`]) — `module_nbsp_suffix`
+/// and `module_en_space_suffix` compare equal while `module_nul_suffix`, with
+/// the NUL only the float path's parser eats, answers disabled — and the
+/// leading set is the ASCII one both readers share ([`sounds_leading_trim`],
+/// `module_tab_prefix` against `module_nbsp_prefix`). The fixture's
+/// `other_module` shape and the five `module_*` spellings are the recorded
+/// answers, replayed by `the_sounds_module_gate_answers_as_the_pin_did`.
+fn sounds_module_enabled(server: &Config) -> bool {
+    match server.get("Sounds", "Module") {
+        None => true,
+        Some(value) => {
+            sounds_module_trailing_trim(sounds_leading_trim(value)) == SOUNDS_MODULE_NAME
+        }
+    }
+}
+
+/// The leading white set both `[Sounds]` readers trim, measured at the pin:
+/// U+0009 through U+000D and U+0020 — the set D243 recorded for the integer
+/// path and the float path's own spellings confirm (`vt_prefix`, `tab_prefix`
+/// and `leading_space` read 42.5, while `nbsp_prefix`, `nul_prefix`,
+/// `en_space_prefix` and `nel_prefix` all throw FormatException with their
+/// character still in the message). `str::trim()`'s Unicode set is **wider**
+/// than this and was the divergence D243 routed here: a leading NBSP reads
+/// 42.5 under `trim()` and throws at the pin.
+fn sounds_leading_trim(text: &str) -> &str {
+    let start = text
+        .find(|c: char| !matches!(c, '\t'..='\r' | ' '))
+        .unwrap_or(text.len());
+    // The set is ASCII, so `start` is a char boundary.
+    &text[start..]
+}
+
+/// The trailing white set the `MaxDistance` reader trims: Unicode whitespace
+/// plus NUL, both measured. Nini's own value trim answers the Unicode half —
+/// the `module_*` shapes run the `Module` key through a bare `==` with no
+/// parser behind it, and `module_nbsp_suffix` and `module_en_space_suffix`
+/// still compare equal while `module_nul_suffix` does not — and the float
+/// path's parser adds the trailing NUL (`nul_suffix` reads 42.5). The
+/// fixture's `nbsp_suffix`, `en_space_suffix`, `nel_suffix` and `tab_suffix`
+/// hold the reader to the pair.
+fn sounds_value_trailing_trim(text: &str) -> &str {
+    // The walk hands the last out-of-set char's index and its `len_utf8`
+    // together, so the end is a char boundary by construction: no slice can
+    // start mid-char, and the invariant needs no `expect` to state it.
+    let end = text
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_whitespace() || c == '\0'))
+        .map(|(index, c)| index + c.len_utf8())
+        .unwrap_or(0);
+    &text[..end]
+}
+
+/// The trailing white set the `Module` gate trims: Unicode whitespace and
+/// **not** NUL — the comparison the pin runs has no parser behind it to eat a
+/// trailing NUL, and `module_nul_suffix` records the module off for exactly
+/// that spelling. A gate that trimmed NUL here would answer enabled where the
+/// pin answers disabled.
+fn sounds_module_trailing_trim(text: &str) -> &str {
+    // The same boundary-by-construction walk as
+    // [`sounds_value_trailing_trim`], over the narrower set: whitespace only,
+    // NUL standing.
+    let end = text
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_whitespace())
+        .map(|(index, c)| index + c.len_utf8())
+        .unwrap_or(0);
+    &text[..end]
 }
 
 /// `UseSceneBackup` defaults true. `UpdateStorageEveryNFrames` defaults to 200.
@@ -2284,6 +2784,274 @@ mod tests {
         Config::parse("[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n").unwrap()
     }
 
+    /// A server ini carrying `[Map] GenerateMaptiles=false` and whatever the
+    /// case adds: `[Map]` keys, a whole `[Startup]` section, or neither.
+    fn world_map_config(map: &str, startup: &str) -> Config {
+        let mut text = String::from(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        );
+        if !map.is_empty() {
+            text.push_str(map);
+            text.push('\n');
+        }
+        if !startup.is_empty() {
+            text.push_str("[Startup]\n");
+            text.push_str(startup);
+            text.push('\n');
+        }
+        Config::parse(&text).unwrap()
+    }
+
+    /// `WorldMapModule.Initialise` (138–154) at Pin10: the four keys over
+    /// `["Map", "Startup"]`, `Startup` the later section, and the Nini throw on
+    /// a value it refuses ending the region's start. Every shape below is one
+    /// the pin's own Nini reading records in
+    /// `fixtures/world-map/layer.json`'s `config` cases.
+    #[test]
+    fn the_world_map_keys_read_map_then_startup() {
+        let read = |map: &str, startup: &str| {
+            RegionConfig::from_configs(&world_map_config(map, startup), &regions())
+                .expect("a configuration the pin reads")
+                .world_map
+        };
+        // Neither key present: 600 seconds times 1000 (146–147) and the three
+        // flags at their field initials (93–95).
+        let defaults = read("", "");
+        assert_eq!(defaults, crate::world_map::WorldMapSettings::default());
+        assert_eq!(defaults.blacklist_timeout_ms, 600_000);
+        assert!(!defaults.export_map_add_scale);
+        assert!(!defaults.export_map_add_region_name);
+        assert!(!defaults.local_v1_map_assets);
+
+        // All four from `[Map]`.
+        let map = read(
+            "BlacklistTimeout = 30\nExportMapAddScale = true\n\
+             ExportMapAddRegionName = true\nLocalV1MapAssets = true\n",
+            "",
+        );
+        assert_eq!(map.blacklist_timeout_ms, 30_000);
+        assert!(map.export_map_add_scale);
+        assert!(map.export_map_add_region_name);
+        assert!(map.local_v1_map_assets);
+
+        // `Startup` is the later section and overwrites `Map` for every key
+        // (Util.cs 2154–2174), including one it carries and `Map` does not.
+        let overridden = read(
+            "BlacklistTimeout = 30\nExportMapAddScale = false\n",
+            "BlacklistTimeout = 90\nExportMapAddScale = true\n",
+        );
+        assert_eq!(overridden.blacklist_timeout_ms, 90_000);
+        assert!(overridden.export_map_add_scale);
+
+        // A section that carries no key leaves the value the earlier one found.
+        let untouched = read("ExportMapAddScale = true\n", "LocalV1MapAssets = true\n");
+        assert!(untouched.export_map_add_scale);
+        assert!(untouched.local_v1_map_assets);
+
+        // A negative seconds value reads, and the multiply at 147 wraps on the
+        // pin's `int` field under C#'s unchecked default.
+        assert_eq!(
+            read("BlacklistTimeout = -5\n", "").blacklist_timeout_ms,
+            -5_000
+        );
+        assert_eq!(
+            read("BlacklistTimeout = 2147484\n", "").blacklist_timeout_ms,
+            2_147_484_i32.wrapping_mul(1000)
+        );
+
+        // Nini's section and key names are case-sensitive, so a lower-case
+        // spelling misses its read and the flag keeps its default. The recorded
+        // `lower-case-section` and `lower-case-key` cases measure the same two
+        // misses at the pin; this is the port's half of them.
+        let mut lower_section = world_map_config("", "");
+        lower_section.set("map", "ExportMapAddScale", "true");
+        assert!(
+            !RegionConfig::from_configs(&lower_section, &regions())
+                .unwrap()
+                .world_map
+                .export_map_add_scale,
+            "a lower-case section is not the section the pin reads"
+        );
+        assert!(
+            !read("exportMapAddScale = true\n", "").export_map_add_scale,
+            "a lower-case key is not the key the pin reads"
+        );
+    }
+
+    /// The two throws the pin's Nini makes out of `Initialise`, which nothing
+    /// catches (`RegionModulesControllerPlugin.cs` 401, `OpenSimBase.cs` 457,
+    /// `LoadRegionsPlugin.cs` 131) and which therefore end the region's start.
+    /// An explicitly empty value in the later section is a value that section
+    /// carries, so it overwrites `Map`'s and is then refused.
+    #[test]
+    fn a_world_map_key_nini_refuses_stops_the_start() {
+        let read = |map: &str, startup: &str| {
+            RegionConfig::from_configs(&world_map_config(map, startup), &regions())
+        };
+        for (map, startup, key) in [
+            ("ExportMapAddScale = yes\n", "", "ExportMapAddScale"),
+            ("LocalV1MapAssets = 1\n", "", "LocalV1MapAssets"),
+            ("ExportMapAddRegionName =\n", "", "ExportMapAddRegionName"),
+            ("BlacklistTimeout = soon\n", "", "BlacklistTimeout"),
+            ("BlacklistTimeout = 99999999999\n", "", "BlacklistTimeout"),
+            (
+                "ExportMapAddScale = true\n",
+                "ExportMapAddScale =\n",
+                "ExportMapAddScale",
+            ),
+            ("", "LocalV1MapAssets = maybe\n", "LocalV1MapAssets"),
+        ] {
+            let error = read(map, startup)
+                .err()
+                .unwrap_or_else(|| panic!("Nini throws on this value"));
+            let RegionConfigError::Value { key: found, .. } = &error else {
+                panic!("{key} refused as {error}, not as a value error");
+            };
+            assert_eq!(*found, key, "{map}{startup} refused the wrong key");
+        }
+    }
+
+    /// `GetConfigVarFromSections` reassigns its accumulator inside the loop
+    /// (Util.cs 2156-2172), so the earlier section's value is read before the
+    /// later one overwrites it and a refused value in `[Map]` throws even where
+    /// `[Startup]` carries a good one. The recorded `bad-map-good-startup` and
+    /// `bad-map-timeout-good-startup` cases measure both halves of that; this is
+    /// the port's half of it, and a reader that stopped at the first section
+    /// carrying the key would pass the recording's throw as a good value.
+    #[test]
+    fn a_refused_map_value_stops_the_start_behind_a_good_startup_one() {
+        let read = |map: &str, startup: &str| {
+            RegionConfig::from_configs(&world_map_config(map, startup), &regions())
+        };
+        let error = read(
+            "ExportMapAddScale = yes\n",
+            "ExportMapAddScale = true\nBlacklistTimeout = 30\n",
+        )
+        .err()
+        .unwrap_or_else(|| {
+            panic!("Map is visited before Startup, so its value is read and refused")
+        });
+        let RegionConfigError::Value { key, section, .. } = &error else {
+            panic!("{error} is not a value error");
+        };
+        assert_eq!(*key, "ExportMapAddScale");
+        assert_eq!(
+            section, "Map",
+            "the refusal names the section that carried it"
+        );
+
+        let error = read("BlacklistTimeout = soon\n", "BlacklistTimeout = 30\n")
+            .err()
+            .unwrap_or_else(|| panic!("the timeout is read first, at 146"));
+        let RegionConfigError::Value { key, section, .. } = &error else {
+            panic!("{error} is not a value error");
+        };
+        assert_eq!(*key, "BlacklistTimeout");
+        assert_eq!(section, "Map");
+
+        // The same key refused in the later section names that section, and a
+        // good `[Map]` value does not rescue it.
+        let error = read("ExportMapAddScale = true\n", "ExportMapAddScale = 1\n")
+            .err()
+            .unwrap_or_else(|| panic!("Startup carries the key too, and Nini refuses its value"));
+        let RegionConfigError::Value { section, .. } = &error else {
+            panic!("{error} is not a value error");
+        };
+        assert_eq!(section, "Startup");
+
+        // And a good value in both reads the later one, which is what the
+        // overwrite inside the loop is for.
+        let settings = read("ExportMapAddScale = false\n", "ExportMapAddScale = true\n")
+            .expect("a configuration the pin reads")
+            .world_map;
+        assert!(settings.export_map_add_scale);
+    }
+
+    /// Every configuration case the pinned oracle recorded, read through the
+    /// same two readers. The recording's `ini` text is what the pin's
+    /// `IniConfigSource` was given, and `ferroan_config` is Nini 0.9.2.16's own
+    /// grammar, so both sides parse the same text; what is compared is the value
+    /// `Initialise` left on the module's four fields, or the throw it made.
+    #[test]
+    fn the_world_map_keys_match_the_pinned_reading_of_every_recorded_case() {
+        let recording = fixture();
+        let cases = recording["config"].as_array().expect("config cases");
+        assert!(
+            cases.len() >= 10,
+            "the recording carries {} cases",
+            cases.len()
+        );
+        for case in cases {
+            let name = case["name"].as_str().unwrap_or("?");
+            let ini = case["ini"].as_str().unwrap_or("");
+            let mut server = world_map_config("", "");
+            let parsed = Config::parse(ini)
+                .unwrap_or_else(|error| panic!("{name}: the recorded ini did not parse: {error}"));
+            for (section, key, value) in parsed.entries() {
+                server.set(section, key, value);
+            }
+            let resolved = RegionConfig::from_configs(&server, &regions());
+            let thrown = case["thrown"].as_str();
+            match thrown {
+                None => {
+                    let settings = resolved
+                        .unwrap_or_else(|error| {
+                            panic!("{name}: the pin read this, Ferroan refused: {error}")
+                        })
+                        .world_map;
+                    assert_eq!(
+                        settings.blacklist_timeout_ms,
+                        case["blacklist_timeout_ms"].as_i64().expect("timeout") as i32,
+                        "{name}: BlacklistTimeout"
+                    );
+                    for (field, key) in [
+                        (settings.export_map_add_scale, "export_map_add_scale"),
+                        (
+                            settings.export_map_add_region_name,
+                            "export_map_add_region_name",
+                        ),
+                        (settings.local_v1_map_assets, "local_v1_map_assets"),
+                    ] {
+                        assert_eq!(
+                            field,
+                            case[key]
+                                .as_bool()
+                                .unwrap_or_else(|| panic!("{name}: {key}")),
+                            "{name}: {key}"
+                        );
+                    }
+                }
+                Some(thrown) => {
+                    let error = resolved.err().unwrap_or_else(|| {
+                        panic!("{name}: Nini throws, so the region does not start")
+                    });
+                    let RegionConfigError::Value { key, .. } = &error else {
+                        panic!("{name}: the pin threw {thrown}, Ferroan answered {error}");
+                    };
+                    // The recording names the key each case sets; a case that
+                    // sets two and refuses the second still names one.
+                    assert!(
+                        ini.contains(*key),
+                        "{name}: Ferroan refused {key}, which the recorded ini does not name"
+                    );
+                }
+            }
+        }
+    }
+
+    fn fixture() -> serde_json::Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("fixtures/world-map/layer.json");
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("{path:?}: {error}"))
+    }
+
     #[test]
     fn enableflyslow_is_read_from_startup_and_false_by_default() {
         let mut server = server();
@@ -2293,6 +3061,92 @@ mod tests {
         assert!(read(&server).unwrap().fly_slow);
         server.set("Startup", "enableflyslow", "maybe");
         assert!(read(&server).is_err());
+    }
+
+    /// Q663: the `[Estates]` section as `EstateModule.Initialise` (67–96 at
+    /// Pin10 `7dbaf74dd6`) resolves it, read through the production resolver
+    /// rather than from the section alone.
+    ///
+    /// The section is absent from the shipped defaults, so an absent
+    /// `[Estates]` leaves the module on with the Nini defaults: no port and
+    /// no token (83–86 read through `GetBoolean`/`GetInt`/`GetString`
+    /// defaults). A handler named elsewhere returns at 77 before the port
+    /// and token reads, so a disabled section is not validated and its keys
+    /// do not reach the settings. An unparsable `Port` is `GetInt`'s throw,
+    /// which stops startup here — the empty value included, measured at the
+    /// pin's own Nini.
+    #[test]
+    fn estates_is_on_without_a_section_and_off_when_another_handler_is_named() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        // No section at all: the shipped region's state. The module is on
+        // and the token is unset — every request refused until the operator
+        // sets one (the published default is not shipped, section 5 Q16).
+        let absent = read(&server()).expect("the stock region");
+        assert!(absent.estates.enabled);
+        assert_eq!(absent.estates.port, 0);
+        assert_eq!(absent.estates.token, None);
+
+        // The module's own name spelled out: on, with the keys read.
+        let mut named = server();
+        named.set("Estates", "EstateCommunicationsHandler", "EstateModule");
+        named.set("Estates", "Port", "8008");
+        named.set("Estates", "Token", "secret");
+        let resolved = read(&named).expect("the named module");
+        assert!(resolved.estates.enabled);
+        assert_eq!(resolved.estates.port, 8008);
+        assert_eq!(resolved.estates.token.as_deref(), Some("secret"));
+
+        // Another handler: off, and the port and token reads below the
+        // return at 77 never run — an invalid port does not stop startup.
+        let mut other = server();
+        other.set("Estates", "EstateCommunicationsHandler", "SomeOtherModule");
+        other.set("Estates", "Port", "not-an-int");
+        other.set("Estates", "Token", "secret");
+        let disabled = read(&other).expect("a disabled section still resolves");
+        assert!(!disabled.estates.enabled);
+        assert_eq!(disabled.estates.port, 0);
+        assert_eq!(disabled.estates.token, None);
+
+        // A section spelled `[estates]` is not the one `Configs["Estates"]`
+        // finds (Nini is case-sensitive): the defaults stand, on and
+        // tokenless, whatever the lowercase keys say.
+        let mut lower = server();
+        lower.set("estates", "EstateCommunicationsHandler", "SomeOtherModule");
+        lower.set("estates", "Port", "8008");
+        let missed = read(&lower).expect("the lowercase section is missed");
+        assert!(missed.estates.enabled);
+        assert_eq!(missed.estates.port, 0);
+        assert_eq!(missed.estates.token, None);
+    }
+
+    /// Q663: `Port` is read with Nini's `GetInt` semantics — the value's
+    /// edges trimmed, `+7` and `" 5 "` accepted, anything else a throw that
+    /// stops startup — and `Token` is read with `GetString`'s: absent `None`,
+    /// an empty value `Some("")`, which the handler's ordinal comparison
+    /// then matches an empty `TOKEN=` field against.
+    #[test]
+    fn estates_port_and_token_take_the_nini_reads() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+
+        let mut spaced = server();
+        spaced.set("Estates", "Port", " 8008 ");
+        spaced.set("Estates", "Token", "");
+        let resolved = read(&spaced).expect("the trimmed port");
+        assert_eq!(resolved.estates.port, 8008);
+        assert_eq!(resolved.estates.token.as_deref(), Some(""));
+
+        let mut plus = server();
+        plus.set("Estates", "Port", "+7");
+        assert_eq!(read(&plus).unwrap().estates.port, 7);
+
+        for bad in ["", "abc", "5.0", "2147483648", "-2147483649"] {
+            let mut server = server();
+            server.set("Estates", "Port", bad);
+            assert!(
+                read(&server).is_err(),
+                "the pin's GetInt throws on {bad:?}, and startup stops"
+            );
+        }
     }
 
     /// Q632: the `[BotPersistence]` section as `BotPersistenceManager.Initialize`
@@ -3740,6 +4594,232 @@ mod tests {
         assert_eq!(disabled.max_npcs_per_scene, 40);
     }
 
+    /// Q571b's `[Attachments]` verdicts against the attachments oracle: every
+    /// recorded read the resolver answers, every recorded throw the resolver
+    /// refuses, and the two shipped runs from the pin's own bytes. The
+    /// fixture's `shipped-master` carries no section text (the oracle ran the
+    /// whole embedded ini), so the resolver compares on `shipped-section`,
+    /// the `[Attachments]` block extracted from that same file; the two
+    /// agreeing is what proves the stock region: the module on with both
+    /// verdicts at their Nini defaults.
+    ///
+    /// The read order matters and the fixture records it: a garbage
+    /// `Enabled` throws before `WearReplacesAll` is read, which the
+    /// `not-read` line names — the resolver's `?` on the first read leaves
+    /// the second unevaluated, the same way. A disabled section still reads
+    /// `WearReplacesAll` (69–70 sit together with no `Enabled` gate between
+    /// them), which `disabled-reads-wear` records; and a missing section
+    /// answers the else branch — both verdicts true — which `missing`
+    /// records.
+    #[test]
+    fn attachments_verdicts_match_the_attachments_oracle() {
+        use std::collections::HashMap;
+
+        /// The oracle's marker for the variant that ran the whole embedded ini
+        /// and therefore recorded no section text.
+        const WHOLE_FILE: &str = "<the pin's RegionServerDefaults.ini, embedded>";
+
+        let table = include_str!("../../../fixtures/attachments/config.txt");
+        let mut sections: HashMap<String, String> = HashMap::new();
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut inventory_access: HashMap<String, String> = HashMap::new();
+        let mut gate_warning = String::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("variant ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                order.push(name.to_owned());
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("inventory-access ") {
+                let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+                inventory_access.insert(name.to_owned(), value.to_owned());
+                continue;
+            }
+            if let Some(warning) = line.strip_prefix("gate-warning ") {
+                gate_warning = warning.to_owned();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let row = rows.get_mut(name).expect("variant row");
+            if let Some(rest) = line.strip_prefix("read ") {
+                let (key, value) = rest.split_once(' ').expect("read line");
+                row.insert(key.to_owned(), value.to_owned());
+            } else if let Some((key, value)) = line.split_once(' ') {
+                if key == "section" {
+                    sections.insert(name.to_owned(), unescape_oracle(value));
+                } else {
+                    row.insert(key.to_owned(), value.to_owned());
+                }
+            }
+        }
+        // The variants the row's claims rest on must all be present.
+        for required in [
+            "shipped-section",
+            "shipped-master",
+            "bare",
+            "missing",
+            "enabled-false",
+            "enabled-true",
+            "enabled-garbage",
+            "enabled-empty",
+            "enabled-padded-case",
+            "enabled-quoted",
+            "lower-key-miss",
+            "section-lower-miss",
+            "wear-false",
+            "wear-garbage",
+            "wear-missing-key-default",
+            "disabled-reads-wear",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+
+        let resolve = |section: &str| {
+            let mut cfg = server();
+            // `merge`, not the `entries` loop: the shipped `[Attachments]`
+            // block's keys carry comments around them, and a section with no
+            // keys at all must survive the merge for `bare` — Nini keeps the
+            // empty section and answers `Configs["Attachments"] != null` for
+            // it, which is what the resolver's presence test needs.
+            cfg.merge(&Config::parse(section).unwrap()).unwrap();
+            RegionConfig::from_configs(&cfg, &regions()).map(|config| config.attachments)
+        };
+
+        let mut compared = 0;
+        let mut skipped = Vec::new();
+        for name in &order {
+            let row = &rows[name];
+            let Some(section) = sections.get(name) else {
+                skipped.push(name.as_str());
+                continue;
+            };
+            if section == WHOLE_FILE {
+                skipped.push(name.as_str());
+                continue;
+            }
+            let threw = ["enabled", "wear-replaces-all"]
+                .iter()
+                .filter_map(|key| row.get(*key))
+                .any(|value| value.starts_with("threw"));
+            if threw {
+                assert!(
+                    resolve(section).is_err(),
+                    "{name}: the resolver must stop startup where the module throws"
+                );
+                compared += 1;
+                continue;
+            }
+            let config = resolve(section).unwrap_or_else(|error| panic!("{name}: {error}"));
+            for (key, value) in [
+                ("enabled", config.enabled),
+                ("wear-replaces-all", config.wear_replaces_all),
+            ] {
+                match row.get(key).map(String::as_str) {
+                    Some("true") => assert!(value, "{name}: {key}"),
+                    Some("false") => assert!(!value, "{name}: {key}"),
+                    // The else branch (74): no section, no read, the
+                    // defaults — `Enabled = true` and the wear option's field
+                    // initial.
+                    Some("section-absent") => {
+                        assert!(
+                            value,
+                            "{name}: {key} answers its default without the section"
+                        )
+                    }
+                    Some(other) => panic!("{name}: the fixture lost {key} ({other})"),
+                    None => panic!("{name}: the fixture lost the {key} read"),
+                }
+            }
+            compared += 1;
+        }
+        assert_eq!(
+            compared + skipped.len(),
+            order.len(),
+            "every variant accounted for"
+        );
+        assert_eq!(
+            skipped,
+            ["shipped-master"],
+            "only the whole-file run is skipped"
+        );
+
+        // The stock region: the shipped section's block leaves the module on
+        // with both verdicts at their Nini defaults.
+        let shipped = resolve(&sections["shipped-section"]).unwrap();
+        assert!(shipped.enabled, "the shipped section leaves the module on");
+        assert!(
+            shipped.wear_replaces_all,
+            "the shipped WearReplacesAll is commented, so the read answers true"
+        );
+        // A missing section leaves the module ON — the opposite of `[NPC]`'s
+        // missing section — because `Initialise`'s else branch (74) sets
+        // `Enabled = true`.
+        let missing = resolve(&sections["missing"]).unwrap();
+        assert!(missing.enabled, "a missing section leaves the module on");
+        assert!(missing.wear_replaces_all);
+
+        // The gate's input, from the pin's own shipped bytes: the standalone
+        // include names the module (quoted in the file, Nini stripping the
+        // quotes) and the master does not set the key. The resolver's verdict
+        // is the exact-name comparison; the quoted spelling must reach it the
+        // same, as the parser strips the quotes the way the pin's Nini does.
+        assert_eq!(
+            inventory_access
+                .get("shipped-standalone")
+                .map(String::as_str),
+            Some("BasicInventoryAccessModule")
+        );
+        assert_eq!(
+            inventory_access.get("shipped-master").map(String::as_str),
+            Some(""),
+            "the master sets no such key"
+        );
+        for (variant, value) in &inventory_access {
+            let mut cfg = server();
+            if !value.is_empty() {
+                cfg.merge(
+                    &Config::parse(&format!("[Modules]\nInventoryAccessModule = {value}\n"))
+                        .unwrap(),
+                )
+                .unwrap();
+            }
+            let config = RegionConfig::from_configs(&cfg, &regions()).unwrap();
+            assert_eq!(
+                config.inventory_access,
+                value == "BasicInventoryAccessModule",
+                "{variant}: the gate's input"
+            );
+        }
+        // The quoted spelling the file carries reaches the same verdict.
+        let mut quoted = server();
+        quoted
+            .merge(
+                &Config::parse(
+                    "[Modules]\nInventoryAccessModule = \"BasicInventoryAccessModule\"\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            RegionConfig::from_configs(&quoted, &regions())
+                .unwrap()
+                .inventory_access,
+            "the quoted value strips like the pin's"
+        );
+
+        // The gate's warning is the pin's verbatim, typo included.
+        assert!(
+            !gate_warning.is_empty(),
+            "the fixture lost the gate warning"
+        );
+        assert_eq!(gate_warning, ferroan_scene::attachments::GATE_WARNING);
+    }
+
     /// The money oracle's escape, reversed: `\n`, `\r`, `\t` and `\\` become
     /// a newline, a carriage return, a tab and one backslash.
     fn unescape_oracle(text: &str) -> String {
@@ -3909,11 +4989,14 @@ mod tests {
     /// (`SoundModule.cs` 64–80) reads it: an absent section and an absent key
     /// inside it are both the code default 100.0f, a key is read as a `float`,
     /// and a value that is not a finite number stops startup. The section's
-    /// `Module` key changes nothing here — whether a module whose name does not
-    /// match registers at all is P5.73a, and
-    /// `fixtures/sound/geometry.json` records the pin's answer for both.
+    /// `Module` key changes nothing **here**: Q613 reads the gate
+    /// ([`sounds_module_enabled`], carried by `RegionConfig::sound_enabled`),
+    /// and the two keys stay independent — the fixture's `other_module` shape
+    /// records the pin disabling the module at a 25.0 distance that still
+    /// reads. `the_sounds_module_gate_answers_as_the_pin_did` replays the
+    /// gate's own recorded answers.
     #[test]
-    fn sounds_max_distance_defaults_to_a_hundred_and_reads_no_module_gate() {
+    fn sounds_max_distance_defaults_to_a_hundred_and_the_module_key_leaves_it_alone() {
         let read = |server: &Config| RegionConfig::from_configs(server, &regions());
         assert_eq!(read(&server()).unwrap().sound_max_distance, 100.0);
 
@@ -3924,8 +5007,8 @@ mod tests {
         assert_eq!(read(&keyed).unwrap().sound_max_distance, 100.0);
 
         // A section with no key is the code default, and a `Module` naming this
-        // assembly or another changes neither the default nor the read: the gate
-        // is not this reader's.
+        // assembly or another changes neither the default nor the read: the two
+        // keys are independent, as the pin's Initialise answers them.
         let mut named = server();
         named.set(
             "Sounds",
@@ -3955,16 +5038,18 @@ mod tests {
     }
 
     /// The measured table behind `sounds_max_distance`, replayed from the
-    /// fixture (`docs/found/Q610.md` F8): every `max_distance` entry that
-    /// carries a `value` was run through the pin's own
-    /// `SoundModule.Initialise` by `tools/sound-oracle`, and the reader must
-    /// answer exactly what the pin answered — the non-finite float it gave,
-    /// down to the bits, or the refusal for a shape the pin threw on. The one
-    /// difference in kind: the pin answers NaN as the negative quiet NaN
-    /// `ffc00000` and Rust's parser as the positive `7fc00000`, and the sign
-    /// is not observable in the distance arithmetic, where every comparison
-    /// is false against either, so a NaN answer is asserted by kind and not
-    /// by bits.
+    /// fixture (`docs/found/Q610.md` F8 for the fifteen non-finite and junk
+    /// shapes; D243's comma family and trim axis, routed to P5.73a and
+    /// measured to completion by Q613 for the other twenty-six): every
+    /// `max_distance` entry that carries a `value` was run through the pin's
+    /// own `SoundModule.Initialise` by `tools/sound-oracle`, and the reader
+    /// must answer exactly what the pin answered — the non-finite float it
+    /// gave, down to the bits, or the refusal for a shape the pin threw on.
+    /// The one difference in kind: the pin answers NaN as the negative quiet
+    /// NaN `ffc00000` and Rust's parser as the positive `7fc00000`, and the
+    /// sign is not observable in the distance arithmetic, where every
+    /// comparison is false against either, so a NaN answer is asserted by
+    /// kind and not by bits.
     #[test]
     fn sounds_max_distance_matches_the_measured_nini_answers() {
         let document: serde_json::Value =
@@ -4007,7 +5092,48 @@ mod tests {
                 assert_eq!(distance.to_bits(), bits, "{name}: the pin's answer");
             }
         }
-        assert_eq!(seen, 15, "every recorded value shape was replayed");
+        assert_eq!(seen, 41, "every recorded value shape was replayed");
+    }
+
+    /// The `[Sounds] Module` gate (Q613), replayed from the fixture: every
+    /// `max_distance` entry carrying an `enabled` answer also records the
+    /// `Module` key exactly as the ini carried it (`null` where the key is
+    /// absent), and [`sounds_module_enabled`] must answer what the pin's
+    /// `Initialise` 75–78 answered — an absent section and an absent key both
+    /// on, another module's name off with its own `MaxDistance` still reading,
+    /// and the five `module_*` trim spellings holding the reader to the
+    /// measured pair of trim sets: the ASCII leading set against a trailing
+    /// set that strips NBSP and EN SPACE but **not** NUL, because the
+    /// comparison has no float parser behind it to eat one.
+    #[test]
+    fn the_sounds_module_gate_answers_as_the_pin_did() {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/sound/geometry.json"))
+                .expect("sound geometry fixture");
+        let sounds = &document["max_distance"];
+        let mut seen = 0;
+        for (name, case) in sounds.as_object().expect("the recorded shapes") {
+            let Some(enabled) = case.get("enabled").and_then(|entry| entry.as_bool()) else {
+                continue;
+            };
+            seen += 1;
+            let mut server = server();
+            match case.get("module_value") {
+                Some(value) if !value.is_null() => server.set(
+                    "Sounds",
+                    "Module",
+                    value.as_str().expect("the recorded module value"),
+                ),
+                _ => {}
+            }
+            let region = RegionConfig::from_configs(&server, &regions())
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                region.sound_enabled, enabled,
+                "{name}: the pin's gate answer for the recorded Module key"
+            );
+        }
+        assert_eq!(seen, 36, "every recorded gate shape was replayed");
     }
 
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the registration
@@ -5114,6 +6240,65 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The `regions_dir` field [`RegionConfig::load`] resolves from
+    /// `Startup.regionload_regionsdir`: the config directory's `Regions` by
+    /// default, or a trimmed override — `OpenSim.cs` 720 reads the key at
+    /// startup and `RemoteAdminPlugin.cs` 790 recomputes it per create call,
+    /// both `.Trim()`-ed. The create row writes the region file into this
+    /// directory (`create_region.rs` 423, 429), so the three faces below fail a
+    /// load that ignored the override or dropped the trim: each names the one
+    /// directory the file would land in.
+    #[test]
+    fn the_regions_dir_follows_the_startup_override_and_trims_it() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.scratch")
+            .join(format!("region-config-dir-{}", Uuid::new_v4()));
+        fs::create_dir_all(dir.join("Regions")).unwrap();
+        fs::create_dir_all(dir.join("CustomRegions")).unwrap();
+        fs::write(dir.join("RegionServer.ini"), "[Const]\nServicePort=8003\n[GridService]\nGridServerURI=http://127.0.0.1:${Const|ServicePort}\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:${Const|ServicePort}\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:${Const|ServicePort}\n[Startup]\nInclude-Network=network.ini\n").unwrap();
+        fs::write(
+            dir.join("network.ini"),
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        // One region per directory, the content the include test above uses; each
+        // face loads exactly one of the two directories.
+        let region_ini = "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n";
+        fs::write(dir.join("Regions/custom-name.ini"), region_ini).unwrap();
+        fs::write(dir.join("CustomRegions/custom-name.ini"), region_ini).unwrap();
+
+        let load_with = |extra: &str| RegionLoad {
+            config_dir: dir.clone(),
+            argv: Config::parse(&format!(
+                "[Startup]\ninimaster=none\ninifile=RegionServer.ini\ninidirectory=missing\n{extra}"
+            ))
+            .unwrap(),
+            environment: BTreeMap::new(),
+        };
+
+        // No override: the config directory's `Regions`, as `OpenSim.cs` 720's
+        // default reads.
+        let config = RegionConfig::load(&load_with("")).unwrap();
+        assert_eq!(config.regions_dir, dir.join("Regions"));
+
+        // The override names another directory, and it is the one the create row
+        // would write into.
+        let config =
+            RegionConfig::load(&load_with("regionload_regionsdir=CustomRegions\n")).unwrap();
+        assert_eq!(config.regions_dir, dir.join("CustomRegions"));
+
+        // The override is trimmed, as `RemoteAdminPlugin.cs` 790 and `OpenSim.cs`
+        // 720 both `.Trim()`. Nini's parser keeps the whitespace a quoted value
+        // carries, so this is the face that fails a load that dropped the trim:
+        // the directory name would carry the spaces.
+        let config =
+            RegionConfig::load(&load_with("regionload_regionsdir=\"  CustomRegions  \"\n"))
+                .unwrap();
+        assert_eq!(config.regions_dir, dir.join("CustomRegions"));
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     const ZERO_TILE: &str = "00000000-0000-0000-0000-000000000000";
     const FIRST_TILE: &str = "00000000-0000-0000-0000-000000000001";
     const SECOND_TILE: &str = "00000000-0000-0000-0000-000000000002";
@@ -5355,11 +6540,88 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The `[LandManagement]` keys the god mark reads (Q706): both ids zero and
+    /// the name `"Admin Parcel"` with no section at all, which is what the
+    /// shipped region ships — `fixtures/config/region-shipped/resolved.txt`
+    /// 286-288 carries neither key — then each key when present, a name key
+    /// present and empty storing the empty name Nini's `GetString` stores (141),
+    /// and a mangled id stopping startup rather than reaching the mark, where
+    /// the pin's `new UUID(text)` (140, 142) would not.
+    #[test]
+    fn land_management_reads_the_three_god_parcel_keys() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        let land = read(&server).unwrap().land_management.clone();
+        assert_eq!(land.god_parcel_owner, Uuid::nil());
+        assert_eq!(land.god_parcel_group, Uuid::nil());
+        assert_eq!(land.god_parcel_name, "Admin Parcel");
+
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c0",
+        );
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorGroupUUID",
+            "00000000-0000-0000-0000-0000000000f0",
+        );
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorParcelName",
+            "Governor Land",
+        );
+        let land = read(&server).unwrap().land_management.clone();
+        assert_eq!(land.god_parcel_owner, Uuid::from_u128(0xc0));
+        assert_eq!(land.god_parcel_group, Uuid::from_u128(0xf0));
+        assert_eq!(land.god_parcel_name, "Governor Land");
+
+        // The keys live in `[LandManagement]` and nowhere else: a read that
+        // also picked them up from an unrelated section would pass every case
+        // above and fail here.
+        server.set(
+            "Startup",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c1",
+        );
+        assert_eq!(
+            read(&server).unwrap().land_management.god_parcel_owner,
+            Uuid::from_u128(0xc0),
+            "the section is the pin's own (135)"
+        );
+
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "not-a-uuid",
+        );
+        assert!(read(&server).is_err());
+        server.set(
+            "LandManagement",
+            "DefaultAdministratorOwnerUUID",
+            "00000000-0000-0000-0000-0000000000c0",
+        );
+
+        server.set("LandManagement", "DefaultAdministratorParcelName", "");
+        assert!(
+            read(&server)
+                .unwrap()
+                .land_management
+                .god_parcel_name
+                .is_empty(),
+            "an empty key stores the empty name, not the default (141)"
+        );
+    }
+
     /// Every answer `fixtures/remote-admin/ini.json` records from the pin's own
     /// Nini, driven through the reader the region actually uses. The fixture's
     /// probes are of `GetBoolean`, `GetInt` and `GetString`; each is mapped onto
     /// the key the plugin reads it for, so a change to `remote_admin_settings`
-    /// cannot leave the fixture's claims standing next to it.
+    /// cannot leave the fixture's claims standing next to it. The shipped
+    /// section carries the create row's four keys as well (Q689), so the
+    /// written-form contract the create flow reads — as written, absent apart
+    /// from empty, quoted values unquoted, the names exact — is checked
+    /// against the recording too.
     #[test]
     fn the_remote_admin_reader_gives_every_answer_the_pins_nini_gives() {
         let path = concat!(
@@ -5475,7 +6737,7 @@ mod tests {
         // values with the section on, as the probe loops above do. The off file
         // itself is `the_shipped_section_is_off_and_keeps_its_word` in the
         // integration tests, and the disabled gate is the port block above.
-        let mut server = server();
+        let mut shipped_server = server();
         let shipped = fixture["shipped"].as_object().expect("an object");
         for (key, answer) in shipped {
             if key == "section_present" || key == "keys" {
@@ -5484,10 +6746,10 @@ mod tests {
             let value = answer["value"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{key} has a value"));
-            server.set("RemoteAdmin", key, value);
+            shipped_server.set("RemoteAdmin", key, value);
         }
-        server.set("RemoteAdmin", "enabled", "True");
-        let loaded = RegionConfig::from_configs(&server, &regions())
+        shipped_server.set("RemoteAdmin", "enabled", "True");
+        let loaded = RegionConfig::from_configs(&shipped_server, &regions())
             .expect("the shipped section loads")
             .remote_admin;
         let answer = |key: &str| shipped[key]["value"].as_str().expect("a value");
@@ -5500,6 +6762,115 @@ mod tests {
             loaded.access_ip_addresses.is_empty(),
             "the shipped file comments the list out, so Nini answers an empty string and no entry survives"
         );
+        // The create row's four keys (Q689), as written: the reader hands the
+        // create flow the text and the flow's own conversion answers — the
+        // recording's cases pin that half. The loop above wrote the recorded
+        // answers back as the keys' values, so the pass-through comparisons
+        // are against the pin's Nini for the shipped file, and the faces
+        // below are the ones the write-back cannot show: the file's quoted
+        // template, the limit the file leaves commented out, a written
+        // negative limit, an empty value, an exact name and a disabled
+        // section.
+        assert_eq!(
+            loaded.create_region_enable_voice.as_deref(),
+            Some(answer("create_region_enable_voice"))
+        );
+        assert_eq!(
+            loaded.create_region_public.as_deref(),
+            Some(answer("create_region_public"))
+        );
+        assert_eq!(
+            loaded.region_file_template.as_deref(),
+            Some(answer("region_file_template"))
+        );
+        assert_eq!(loaded.region_limit.as_deref(), Some(answer("region_limit")));
+        // The shipped file writes the template quoted and Nini answers it
+        // unquoted — the recorded value is the proof — so the reader must
+        // hand the flow the same unquoted text. The face goes through the
+        // parser, where the quotes come off: `set` stores what it is given.
+        let quoted = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [RemoteAdmin]\nenabled=true\n\
+             region_file_template = \"{0}x{1}-{2}.ini\"\n",
+        )
+        .expect("the quoted template parses");
+        assert_eq!(
+            RegionConfig::from_configs(&quoted, &regions())
+                .expect("the quoted template loads")
+                .remote_admin
+                .region_file_template
+                .as_deref(),
+            Some(answer("region_file_template"))
+        );
+        // The limit the file leaves commented out is absent, and absent is
+        // the code default's half of the read at 705: the flow takes 0, which
+        // is the answer the fixture records for the key. The three active
+        // keys read as the file writes them.
+        let mut absent = server();
+        absent.set("RemoteAdmin", "enabled", "true");
+        absent.set("RemoteAdmin", "create_region_enable_voice", "false");
+        absent.set("RemoteAdmin", "create_region_public", "false");
+        absent.set("RemoteAdmin", "region_file_template", "{0}x{1}-{2}.ini");
+        let absent_settings = RegionConfig::from_configs(&absent, &regions())
+            .expect("the shipped shape loads")
+            .remote_admin;
+        assert_eq!(absent_settings.region_limit, None);
+        assert_eq!(
+            absent_settings.create_region_enable_voice.as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            absent_settings.create_region_public.as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            absent_settings.region_file_template.as_deref(),
+            Some("{0}x{1}-{2}.ini")
+        );
+        // A written negative limit reaches the flow as written — the
+        // recording's "a negative limit refuses every create" case is the
+        // pin's answer for it — and a key present but empty is not the
+        // absent key: the flow's conversion refuses the empty text, where
+        // the fixture's probes record Nini refusing an empty integer and
+        // answering an empty string.
+        let mut faces = server();
+        faces.set("RemoteAdmin", "enabled", "true");
+        faces.set("RemoteAdmin", "region_limit", "-1");
+        faces.set("RemoteAdmin", "region_file_template", "");
+        let faces_settings = RegionConfig::from_configs(&faces, &regions())
+            .expect("the written faces load")
+            .remote_admin;
+        assert_eq!(faces_settings.region_limit.as_deref(), Some("-1"));
+        assert_eq!(faces_settings.region_file_template.as_deref(), Some(""));
+        // The names match exactly, as Nini matches them: a differently
+        // spelled key is not the read at 705.
+        let mut misspelled = server();
+        misspelled.set("RemoteAdmin", "enabled", "true");
+        misspelled.set("RemoteAdmin", "REGION_LIMIT", "-1");
+        assert_eq!(
+            RegionConfig::from_configs(&misspelled, &regions())
+                .expect("a misspelled key loads")
+                .remote_admin
+                .region_limit,
+            None
+        );
+        // A disabled section leaves all four None — the pin's gate at 91–92
+        // keeps the method unregistered, so no create call reads them there.
+        let mut off = server();
+        off.set("RemoteAdmin", "enabled", "false");
+        off.set("RemoteAdmin", "region_limit", "-1");
+        off.set("RemoteAdmin", "region_file_template", "{0}x{1}-{2}.ini");
+        let off_settings = RegionConfig::from_configs(&off, &regions())
+            .expect("a disabled section loads")
+            .remote_admin;
+        assert_eq!(off_settings.region_limit, None);
+        assert_eq!(off_settings.create_region_enable_voice, None);
+        assert_eq!(off_settings.create_region_public, None);
+        assert_eq!(off_settings.region_file_template, None);
         assert_eq!(shipped["section_present"].as_bool(), Some(true));
         assert_eq!(shipped["keys"].as_array().expect("an array").len(), 7);
     }
@@ -5610,13 +6981,18 @@ mod tests {
             !text.contains("not authorized"),
             "the trimmed entry admits the caller: {text}"
         );
+        // Since Q691 `admin_broadcast` carries the pin's body, so the passing
+        // checks and the body answer the pin's passing reply: `accepted` and
+        // `success` true (445–446), the walk of a listener with no region
+        // adding nothing. The `not implemented` message the stub answered
+        // before this row is gone with the stub.
         assert!(
-            !text.contains("accepted"),
-            "the passing checks leave no accepted member: {text}"
+            text.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "the checks passed and the body set the flag: {text}"
         );
         assert!(
-            text.contains("method admin_broadcast is not implemented in this build"),
-            "the dispatch reached the body stub: {text}"
+            text.contains("<name>success</name><value><boolean>1</boolean>"),
+            "the body ran to its answer: {text}"
         );
     }
 }

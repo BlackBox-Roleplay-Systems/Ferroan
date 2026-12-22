@@ -1,12 +1,6 @@
-# World-map block fixtures
+# World-map fixtures
 
-`blocks.json` and `queue.json` are the output of [the world-map
-oracle](../../tools/world-map-oracle/README.md) at Pin10
-`7dbaf74dd6d4c520d31875b7e37a31fade29323a`. `blocks-digest.txt` and
-`queue-digest.txt` are the SHA-256 of each file, including its trailing
-newline. `cargo xtask world-map generate` writes all four and
-`cargo xtask world-map verify` repeats the observations and compares them byte
-for byte.
+`blocks.json`, `queue.json`, `layer.json` and `search.json` are the output of [the world-map oracle](../../tools/world-map-oracle/README.md) at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. `blocks-digest.txt`, `queue-digest.txt`, `layer-digest.txt` and `search-digest.txt` are the SHA-256 of each file, including its trailing newline. `cargo xtask world-map generate` writes all eight and `cargo xtask world-map verify` repeats the observations and compares them byte for byte.
 
 The datagrams are captured off a real `LLUDPClient` through a real
 `LLUDPServer`, so a byte here is a byte the pinned C# put on a socket, not a
@@ -185,20 +179,227 @@ boolean `expired`, whether a refusal moved it as the boolean `deadline_moved`
 own constant, because a remaining count of milliseconds moves between two reads
 and would put a different digest in the file on every run.
 
+## layer.json
+
+The module's two HTTP surfaces and its four configuration keys, at Pin10.
+Three sections run pinned code and one does not:
+
+- `map_layer` runs `WorldMapModule.MapLayerRequest` (WorldMapModule.cs 284-295)
+  for real, over the pin's own `OSHttpServer.HttpRequest` under an
+  `OSHttpRequest` and an `OSHttpResponse` over the pin's own
+  `OSHttpServer.HttpResponse` — the pair `OSHttpResponse(OSHttpRequest)` builds
+  at 265-268 and `BaseHttpServer` builds at 565 and 591. `body` is
+  `response.RawBuffer` read back off that response, so it is the byte array
+  `LLSDHelpers.SerialiseLLSDReply` (LLSDHelpers.cs 39-53) wrote, and
+  `body_sha256` is its digest: 354 bytes for the POST, and `e5a68dc3…`. The
+  handler sets no content type, so `content_type_set` is null and
+  `default_content_type` is `HttpResponse.DefaultContentType`
+  (`OSHttpServer/HttpResponse.cs` 10, used at 262), which is what the pin's
+  writer sends beside the body. Eight verbs run: POST answers 200 and the
+  other seven — GET, PUT, HEAD, OPTIONS, a lower-case `post`, an empty one and
+  one carrying no verb at all — answer 404 with no body, because the test at
+  286 is ordinal and case-sensitive. `layer` and `agent_data` are read off the
+  pinned objects by reflection, so a field the serializer drops is still
+  visible here, and `random_path` records the *shape* of `"/" + UUID.Random()`
+  (272) and not its value, which is a fresh UUID per agent and would move the
+  digest on every run.
+- `config` runs `WorldMapModule.Initialise` (138-154) over Nini's own reader,
+  which is what `Util.GetConfigVarFromSections` (Util.cs 2154-2174) reads
+  through, and reads the four fields back off the module afterwards. Twenty-four
+  cases: the section order and its case sensitivity, the two throws Nini makes
+  and which nothing in the pin catches, the unchecked multiply-by-1000 wrap at
+  147, and ten that measure the readers' spelling tolerance rather than assume
+  it. `thrown` is the exception's type name, or null when `Initialise` returned.
+- `region_image` records the three decisions the method and its dispatcher make
+  from state this oracle can stand up: `method_names`, the name `AddHandlers`
+  (231-233) registers, computed with the pin's own `UUID.ToString()` and
+  `String.Replace` over three region ids; `jpeg_gate`, `IsJpeg` (1242-1245) by
+  reflection over six byte shapes; and `dispatch`, thirteen query strings read
+  through the pin's own `OSHttpRequest` — `QueryString.Count`, `QueryFlags` and
+  `QueryAsDictionary.TryGetValue("method", …)` — which is what
+  `IndexPHPHandler.ProcessRequest` (BaseHttpServer.cs 2296-2345) reads.
+  `OnHTTPGetMapImage` itself does not run: it reads `m_scene.RegionInfo`,
+  `RegionSettings` and `AssetService`, and standing up a Scene is not this
+  recording's subject, so `gate` cites its arms by line and says which of them
+  need the scene.
+
+| jpeg_gate bytes | `is_jpeg` | what it is |
+| --- | --- | --- |
+| `FFD8FFE000104A46494600` | true | a JPEG start-of-image marker and a JFIF header: the stored bytes are sent as they are (1180-1184) |
+| `FFD8FF` | false | exactly three bytes: the length test at 1244 is `> 3` |
+| `FFD8` | false | two bytes |
+| (empty) | false | an empty buffer |
+| `89504E470D0A1A0A` | false | a PNG signature: the pin decodes and re-encodes at 1185-1209, Ferroan answers the 404 |
+| `FF4FFF51002C` | false | a JPEG 2000 codestream start: the same branch |
+
+The gate is what is recorded, not the decode behind it. For each of the five
+false rows the pin takes 1185-1209, and this recording does not measure the
+outcome because that needs CoreJ2K and a scene; Ferroan answers the 404 for all
+five, which is the pin's answer for every one whose decode fails, and differs
+only for a tile that really decodes to a bitmap. No recorded shape is one. D8
+does not allow Skia and the decode belongs to the map-drawing rows under
+section 5 item 1, and P5.58 (Q674) stores JPEG, so a region Ferroan wrote never
+reaches the branch. [docs/found/Q646.md](../../docs/found/Q646.md) records that
+and the four other arms this row does not carry.
+
+| dispatch query | `query_string_count` | `has_about_flag` | `has_method` | `cut_at_comma` | what the pin does |
+| --- | --- | --- | --- | --- | --- |
+| (none) | 0 | false | false | — | the redirect at 2305-2309 |
+| `?` | 0 | false | false | — | the same redirect: `Uri.Query` is `"?"` and the collection is still empty |
+| `?about` | 1 | true | false | — | the wiki redirect at 2310-2314 |
+| `?method=<name>` | 1 | false | true | `<name>` | 200, the registered name |
+| `?Method=<name>` | 1 | false | false | — | 404: the dictionary holds `Method`, so the read misses |
+| `?METHOD=<name>` | 1 | false | false | — | 404, the same miss |
+| `?method=<NAME>` | 1 | false | true | `<NAME>` | 404: the ordinal dictionary at BaseHttpServer.cs 108 holds the lower-case name |
+| `?method=` | 1 | false | true | (empty) | 404 at 2315-2319 |
+| `?method` | 1 | false | false | — | 404: the collection's key is empty and its value is `method` |
+| `?method=%20` | 1 | false | true | (a space) | 404 at 2325-2329 |
+| `?method=<name>,extra` | 1 | false | true | `<name>` | 200: the cut at 2321-2323 |
+| `?method=,<name>` | 1 | false | true | `,<name>` | 404: a comma at index 0 is not cut |
+| `?method=<name>&method=other` | 1 | false | true | `<name>` | 200: the collection comma-joins and the cut takes the first |
+
+
+Three of those thirteen are the recorded divergence and ten agree. The two
+redirects are live at the pin — `?about` leaves `QueryFlags` holding `about`,
+and a request with no query and one carrying a bare `?` both leave a count of
+0 — and Ferroan answers the 404 for all three, because both targets name a
+domain outside the grid and carry no region state. The other ten are the cases
+that could have differed and do not: the **key's** case (`BuildQueryDictionary`
+at `OSHttpRequest.cs` 259-275 stores under the name as given, so `?Method=`
+misses the read exactly as `ferroan_http`'s ordinal map does), the **value's**
+case (the ordinal dictionary at `BaseHttpServer.cs` 108), a comma tail and a
+leading comma, a blank and an all-space name, and a duplicated key, which the
+pin comma-joins and cuts and Ferroan keeps first and finds no comma in.
+`?method` with no value is the one that agrees for different reasons: the pin's
+collection has no `method` key and 404s at 2315-2319, Ferroan's parser holds an
+empty one and 404s at 2325-2329.
+
+Nothing in `layer.json` is wall-clock-derived. The one value that moves between
+two runs, the granted cap path, is recorded as its shape and not its value.
+
+## search.json
+
+`MapSearchModule.OnMapNameRequestHandler` (MapSearchModule.cs 96-163), the
+handler the region runs for a viewer's `MapNameRequest` (Low 408), with its
+`AddFinalBlock` (194-209) and its own `MapBlockFromGridRegion` (165-192) — the
+copy `blocks.json` already records for every flag, from the identical method on
+`WorldMapModule` — and `LLClientView.HandleMapNameRequest` (LLClientView.cs
+10700-10707), the decode the packet's name field goes through before the
+handler sees it. The grid service is a harness double whose `GetRegionsByName`
+answers the case's rows and records the call, and whose every other interface
+member records and throws, so a handler that reached one fails the recording
+(`unexpected` is empty for all thirty-one cases). The handler runs on a real
+`LLClientView` under a real client, as `blocks.json`'s datagrams do, and its
+`SendAlertMessage` (3186-3192) and `SendAgentAlertMessage` (3232-3243) put the
+two alerts on the Task category beside the blocks on Land; `land_category` and
+`task_category` name the two outbox indexes the datagrams are tagged with.
+
+`cases` — 31 handler invocations. Each carries the searched name and its hex,
+the flags, whether the client was active, what the double answered (`rows`,
+`null`, `throws` or `absent`), the rows, the calls the double took — the scope,
+the searched text and its hex, and the 20 (MapSearchModule.cs 122) — and the
+datagrams the client sent, each tagged with its category.
+
+- The five short-name cases answer the closing block and the alert and never
+  ask the grid (104-113): `a` and `ab`, `ab#` and `a#`, and `🦊` — one astral
+  character is two UTF-16 code units, so `Length < 3` holds where a byte count
+  would read four and search it. `ab#` is the `EndsWith("#")` arm: three
+  characters ending in `#` are short, and `abc#` below is four units, one
+  past that arm, and long.
+- The nineteen match cases reach the grid: one match under both flag values,
+  the searched text replacing the region's name when the name carries one of
+  `. ! + | : %` (118) and the flags are 2 and one region came back (140-141) —
+  and not replacing it when either term fails, including `raw-flags` whose
+  0x10002 the reply carries unmasked, unlike the block path's 0xffff;
+  `🦊🦊`, four units, long where a character count would stop it; `abc#` at
+  exactly four units and `abcd#` at five, both past the `#` arm and both with
+  `#` absent from the IndexOfAny set; a non-ASCII search; twenty matches at
+  the cap; twenty 200-character names, cutting the batch into seven
+  datagrams the way `split-long-names` does; twenty-five rows to a request
+  for twenty, the handler building a block for every row it is given because
+  the cap is what it asks for and not what it filters; and one region above
+  256 in both sizes, turning the Size block on for the whole batch.
+- The seven guard cases are the rest, three of which answer with nothing:
+  `flags == 2` with nothing back answers the modal agent alert (156-160) and
+  `flags` 0 and 3 do not, the test being equality with 2; a null answer skips
+  the loop (130) and alerts; a throwing service is swallowed by the handler's
+  own catch (101, 162) and answers nothing, the call recorded before the throw;
+  an inactive client is fetched for and then dropped (124-125); and a module
+  with no grid service returns before anything (98-99).
+
+`decode` — 4 `HandleMapNameRequest` runs over the packet's name field: the
+terminated field, the unterminated one (10704 counts bytes, not NULs, so `Home`
+loses its last character either way), a field of one NUL byte, and invalid
+bytes, which `Util.UTF8.GetString` replaces. Each carries the captured name and
+its hex and the flags the event carried. The empty field's arm — the region's
+name — needs a scene the harness does not build; the circuit test witnesses it
+against the region name the map holds.
+
+`envelopes` — 13 `get_regions_by_name` exchanges, each with the `id` its test
+keys on. The request and reply shapes are `GridServicesConnector.GetRegionsByName`
+(373-419) and `GridServerPostHandler.GetRegionsByName` (371-412) rebuilt by
+hand around the pinned `ServerUtils` functions and `GridRegion`'s dictionary
+constructor, exactly as `blocks.json`'s range envelopes are: `NAME` and `MAX`
+in place of the rectangle, `result["region" + i]` per region or
+`result["result"] = "null"` for none, and the per-value read under the
+connector's catch (384, 412-417). The twelve name cases carry each of the six
+characters the handler's original-name test looks for plus a space and a
+non-ASCII search, so the form the pin posts — `+` and `%` escaped, a space as
+`+`, the UTF-8 bytes of `É` percent-encoded in lowercase — is the form a port
+has to post; `refused-row` is the access-999 row the constructor throws on,
+answering no regions at all; `empty-reply` is `ParseXmlResponse("")`, which the
+connector's own length guard (400) never parses.
+
 ## Replaying it
 
 `world_map::tests` in `crates/ferroan-client/src/world_map/tests.rs` replays
-`blocks.json` and `queue.json`: every recorded datagram byte for byte, every
-recorded row through the copy, every recorded queue state through the port's own
-decision, and both digests. `grid::tests::region_range_reads_the_recorded_envelope`
-in `crates/ferroan-region/src/grid.rs` serves the recorded XML to a real
-`GridClient` over a local socket and compares both the form posted and the rows
-read back. `circuit::regression_tests::a_map_block_request_is_answered_by_the_region_worker`
-in `crates/ferroan-client/src/circuit_tests.rs` sends a real `MapBlockRequest`
-through a real circuit and reads the `MapBlockReply` datagrams back off the Land
-category.
+all four files: every recorded datagram byte for byte, every recorded row
+through the copy, every recorded queue state through the port's own decision,
+every recorded search through `name_replies_for` — its datagrams, its alerts
+and the call its source took — every recorded decode through `search_name`,
+and all four digests. `grid::tests::region_range_reads_the_recorded_envelope`
+and `grid::tests::regions_by_name_reads_the_recorded_envelopes` in
+`crates/ferroan-region/src/grid.rs` serve the recorded XML to a real
+`GridClient` over a local socket and compare both the form posted and the rows
+read back; `a_recorded_range_is_posted_and_answered_through_the_trait` and
+`a_recorded_search_is_posted_and_answered_through_the_trait` in
+`crates/ferroan-region/src/world_map.rs` post a recorded envelope through the
+trait the worker calls.
+`circuit::regression_tests::a_map_block_request_is_answered_by_the_region_worker`,
+`a_map_name_request_is_answered_by_the_region_worker` and
+`the_search_alerts_ride_the_task_queue_as_the_pin_wrote_them` in
+`crates/ferroan-client/src/circuit_tests.rs` send real `MapBlockRequest` and
+`MapNameRequest` packets through a real circuit and read the replies and the
+two alerts back off the Land and Task queues, compared against the recordings.
+`config::tests::the_world_map_keys_match_the_pinned_reading_of_every_recorded_case`
+in `crates/ferroan-region/src/config.rs` feeds each recorded `ini` through
+`RegionConfig::from_configs` and compares the four resolved values or the
+refusal, and `a_refused_map_value_stops_the_start_behind_a_good_startup_one`
+covers the section order the walk makes. `crates/ferroan-region/tests/world_map_endpoints.rs`
+drives both HTTP surfaces over a real listener: the capability through a real
+`CapsRegistry` over the grant set `caps_policy::cap_grants` builds, comparing
+the body and its digest with the recording, and the method through the
+`/index.php` route against a stand-in asset service that counts its reads, so
+the one-entry cache is observable.
 
 A region name, a cell and an access all come from the grid service, so the
 oracle needs a reference checkout with the history Nerdbank.GitVersioning can
-walk. The shared depth-1 checkout at `~/Git/reference` cannot; point
-`FERROAN_REF` at a full clone, as `tools/inventory-oracle/README.md` describes.
+walk. The shared checkout at `~/Git/reference` is itself shallow
+(`git rev-parse --is-shallow-repository` answers `true`), and `checkout_pin`
+fetches only the one pin commit when it is missing
+(`xtask/src/oracle_reference.rs` 185-208), so a clone it makes from there stays
+shallow and the build dies on "Shallow clone lacks the objects required to
+calculate version height". Pointing `FERROAN_REF` at another directory only
+helps if that directory holds a full clone. What worked here was to unshallow
+the task's own clone after `prepare` had made it, which `checkout_pin` then
+reuses because it clones only when `.git` is absent:
+
+```sh
+git -C .scratch/oracle-sources/OpenSim-Tranquillity remote add github \
+  https://github.com/OpenSim-NGC/OpenSim-Tranquillity
+git -C .scratch/oracle-sources/OpenSim-Tranquillity fetch --unshallow github
+```
+
+The clone is 36,387 commits afterwards and `generate` and `verify` both run.
+This touches nothing shared: the remote and the objects go into this worktree's
+`.scratch/`, and the reference checkout stays read-only.

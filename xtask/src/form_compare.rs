@@ -526,7 +526,7 @@ fn run_side(
 }
 
 #[cfg(target_os = "linux")]
-fn copy_database(source: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) fn copy_database(source: &Path, dest: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = dest.with_file_name(format!(
             "{}{suffix}",
@@ -887,13 +887,41 @@ pub(crate) fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, Stri
 /// `body` is `None` for a request without a body, and `extra_headers` carries
 /// any further request headers. The method, path and header text are checked
 /// before the request is written, so capture text cannot put control
-/// characters into the request line.
+/// characters into the request line. The body's `Content-Type` is the
+/// form-urlencoded one; [`post_body`] carries the caller's.
 #[cfg(target_os = "linux")]
 pub(crate) fn post_request(
     port: u16,
     path: &str,
     method: &str,
     body: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> Result<Reply, String> {
+    post_body(
+        port,
+        path,
+        method,
+        body,
+        "application/x-www-form-urlencoded",
+        extra_headers,
+    )
+}
+
+/// [`post_request`] with the body's `Content-Type` the caller's: the profiles
+/// JSON-RPC route compares the raw header exactly (`BaseHttpServer.cs`
+/// 661-666), and the capture's two typed steps post a charset suffix and
+/// `application/json` to record the 404 those answer (Q34f). The method,
+/// path, content type, header text and body are checked before the request is
+/// written, so capture text cannot put control characters into the request
+/// line. A caller that also names `Content-Type` in `extra_headers` sends two
+/// of them; the profiles caller does not.
+#[cfg(target_os = "linux")]
+pub(crate) fn post_body(
+    port: u16,
+    path: &str,
+    method: &str,
+    body: Option<&str>,
+    content_type: &str,
     extra_headers: &[(&str, &str)],
 ) -> Result<Reply, String> {
     if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
@@ -905,6 +933,9 @@ pub(crate) fn post_request(
             .any(|byte| byte.is_ascii_control() || byte == b' ')
     {
         return Err(format!("refusing path {path:?}"));
+    }
+    if content_type.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(format!("refusing content type {content_type:?}"));
     }
     let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (name, value) in extra_headers {
@@ -920,7 +951,7 @@ pub(crate) fn post_request(
     }
     if let Some(body) = body {
         request.push_str(&format!(
-            "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
+            "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
             body.len()
         ));
     }
@@ -1528,7 +1559,7 @@ pub(crate) fn docker_mysql_query(database: &str, sql: &str) -> Result<String, St
 }
 
 #[cfg(target_os = "linux")]
-fn docker_psql(database: &str, sql: &str) -> Result<(), String> {
+pub(crate) fn docker_psql(database: &str, sql: &str) -> Result<(), String> {
     docker_exec(
         "ferroan-q20-postgres",
         &[

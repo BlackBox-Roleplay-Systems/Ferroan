@@ -44,7 +44,11 @@ pub async fn load_stored_objects(
     })
 }
 
-/// One ordered writer. The frame queues batches. This task runs the SQL.
+/// One ordered writer. The frame queues batches. This task runs the SQL. The
+/// region's startup spawns this only for a store that writes
+/// ([`writes_object_backup`]); for a refusing store the region queues nothing
+/// and starts no writer, so the refuse branch below guards a direct caller of
+/// this API rather than the region's wiring.
 pub fn spawn_backup_writer(
     rx: tokio::sync::mpsc::Receiver<QueuedBackup>,
     store: ObjectStore,
@@ -56,20 +60,44 @@ pub fn spawn_backup_writer(
     })
 }
 
+/// Whether a region with this object store queues and writes prim backups.
+/// All three do: SQLite has always written, MySQL since Q75 and PostgreSQL
+/// since Q75b, the two halves of P2.9b. The startup gate in `main.rs` reads the
+/// same predicate.
+///
+/// The match has no wildcard arm on purpose. A `matches!` over the same three
+/// variants compiles when a fourth is added, answers `false` for it, and so
+/// drops that store's batches while the test below stays green; an exhaustive
+/// match refuses to compile until the new kind states its policy here.
+pub fn writes_object_backup(kind: ObjectStoreKind) -> bool {
+    match kind {
+        ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql | ObjectStoreKind::Postgres => true,
+    }
+}
+
+/// The pool driver for an object store, as `StorageProvider` names it.
+fn backend_for(kind: ObjectStoreKind) -> Backend {
+    match kind {
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+    }
+}
+
 async fn run_backup_writer(
     mut rx: tokio::sync::mpsc::Receiver<QueuedBackup>,
     store: ObjectStore,
     region: Uuid,
     parcel: DefaultParcel,
 ) {
-    if store.kind != ObjectStoreKind::Sqlite {
+    if !writes_object_backup(store.kind) {
         tracing::info!(
-            "ferroan-region: object backup writes SQLite only; this store is not written"
+            "ferroan-region: object backup does not write this store; batches are dropped"
         );
         while let Some(queued) = rx.recv().await {
             let finish = queued.finish;
             if let Some(done) = queued.done {
-                let _ = done.send(Err("object backup writes SQLite only".to_owned()));
+                let _ = done.send(Err("object backup does not write this store".to_owned()));
             }
             if finish {
                 return;
@@ -129,7 +157,7 @@ async fn write_batch(store: &ObjectStore, region: Uuid, batch: &BackupBatch) -> 
 }
 
 async fn open_pool(store: &ObjectStore) -> Result<Pool, String> {
-    Pool::open(Backend::Sqlite, &store.connection, &["RegionStore"])
+    Pool::open(backend_for(store.kind), &store.connection, &["RegionStore"])
         .await
         .map_err(|error| error.to_string())
 }
@@ -141,6 +169,37 @@ mod tests {
     use super::*;
 
     const REGION: &str = "11111111-1111-1111-1111-111111111111";
+
+    /// All three stores write their backup: SQLite always, MySQL since Q75 and
+    /// PostgreSQL since Q75b, the two halves of P2.9b. The startup gate in
+    /// `main.rs` reads this same predicate, so a flip here reddens this test
+    /// rather than silently dropping batches. A *fourth* kind cannot reach this
+    /// test unnoticed: `writes_object_backup`'s match has no wildcard arm, so
+    /// adding a variant fails the build until its policy is stated.
+    #[test]
+    fn every_object_store_kind_writes_its_backup() {
+        assert!(writes_object_backup(ObjectStoreKind::Sqlite));
+        assert!(writes_object_backup(ObjectStoreKind::Mysql));
+        assert!(writes_object_backup(ObjectStoreKind::Postgres));
+    }
+
+    /// The writer opens the driver `StorageProvider` named, not one guessed
+    /// from the connection string: a MySQL string stays MySQL.
+    #[test]
+    fn the_pool_driver_follows_the_store_kind() {
+        assert!(matches!(
+            backend_for(ObjectStoreKind::Sqlite),
+            Backend::Sqlite
+        ));
+        assert!(matches!(
+            backend_for(ObjectStoreKind::Mysql),
+            Backend::Mysql
+        ));
+        assert!(matches!(
+            backend_for(ObjectStoreKind::Postgres),
+            Backend::Postgres
+        ));
+    }
 
     #[tokio::test]
     async fn the_seeded_store_is_kept_for_its_region() {
