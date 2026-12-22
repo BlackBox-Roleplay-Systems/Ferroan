@@ -77,13 +77,18 @@ fn probe(names: &[&str], report: impl Fn(&str) -> String) -> String {
     out
 }
 
+/// The default-script environment's report: the engine's `llSay`, which the
+/// Lua run carries under the LSL name and whose channel the run answers with.
+fn say(verdict: &str) -> String {
+    format!("ll.Say(0, {verdict})")
+}
+
 /// The default-script environment (`populate_say`): the four names resolve on
 /// the `ll` table the run was populated with, and a name the table does not
 /// carry is counted missing and said.
 #[test]
 fn the_default_script_environment_carries_the_four_names() {
-    let say = |verdict: &str| format!("ll.Say(0, {verdict})");
-    let source = probe(&NAMES, &say);
+    let source = probe(&NAMES, say);
     let mut worker = ScriptThread::start().unwrap();
     let (said, _) = worker
         .run_script(source.as_bytes(), false)
@@ -97,7 +102,7 @@ fn the_default_script_environment_carries_the_four_names() {
 
     // The control: the same chunk over a name no registration fills, which must
     // report it missing.
-    let control = probe(&[CONTROL], &say);
+    let control = probe(&[CONTROL], say);
     let mut worker = ScriptThread::start().unwrap();
     let (said, _) = worker
         .run_script(control.as_bytes(), false)
