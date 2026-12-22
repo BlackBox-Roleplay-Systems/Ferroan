@@ -164,8 +164,9 @@ answer: its LLSD form is the catch's `InternalError` map over the library-root
 throw TB350 records while its XML form is the full success map, the asymmetry
 the two cases exist to show. `flow/success.json` carries each case's config,
 request, both replies, the stubs' configured inputs and the whole call sequence
-in order — thirteen calls for `full`, eleven for `no-services`, the friends
-fetch behind the guard at 658 the one the null grid skips. Four members are
+in order — thirteen calls for `full`, eleven for `no-services`, the two
+fewer being the friends fetch behind the guard at 658 and the home
+`GetRegionByUUID` the zero-`home_region` guard at 573 skips. Four members are
 substituted rather than captured, and `tests/login_flow.rs` substitutes the
 same fixed values into Ferroan's own reply before it compares: the circuit code
 (random per login, 990), the session (367), the caps path inside

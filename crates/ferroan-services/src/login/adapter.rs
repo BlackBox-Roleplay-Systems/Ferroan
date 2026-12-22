@@ -53,12 +53,12 @@ use super::god_kill::Session;
 use super::native::{AccountRow, AuthToken, Failure, GridUserInfoRow, LoginStores, RegionRow};
 use super::service::LoginFuture;
 
-/// Bytes one of the two lists the tail carries into the reply may hold —
-/// the friends fetch (660) and the gestures read (670), each bounded on its
-/// own and the two not summed, the way the four access-control texts are
-/// under [`super::startup::ACCESS_CONTROL_BYTE_CAP`]. The measurement is over
-/// the rows as Ferroan's types hold them; `docs/limits/login.list-bytes.md`
-/// and `D-Q36g1` name it.
+/// Bytes one of the login's three reply-carrying lists may hold — the
+/// inventory skeleton (539), the friends fetch (660) and the gestures read
+/// (670), each bounded on its own and the three not summed, the way the four
+/// access-control texts are under [`super::startup::ACCESS_CONTROL_BYTE_CAP`].
+/// The measurement is over the rows as Ferroan's types hold them;
+/// `docs/limits/login.list-bytes.md` and `D-Q36g1` name it.
 pub const LIST_BYTE_CAP: usize = 1024 * 1024;
 
 /// The eight services behind the seam, the mount having refused the startup
@@ -209,8 +209,15 @@ fn item_base(item: ItemView) -> ItemBase {
     }
 }
 
-/// One friends row's bytes as Ferroan's types hold them: the two uuids at
-/// 16 each, the name's UTF-8 length and the two flag ints at 4.
+/// One folder row's bytes as Ferroan's types hold them: the three uuids at
+/// 16 each, the `kind` and `version` integers at 2 each and the name's UTF-8
+/// length.
+fn folder_row_bytes(folder: &FolderBase) -> usize {
+    16 * 3 + 2 + 2 + folder.name.len()
+}
+
+/// One friends row's bytes as Ferroan's types hold them: the principal uuid
+/// at 16, the name's UTF-8 length and the two flag ints at 4.
 fn friend_row_bytes(friend: &FriendInfo) -> usize {
     16 + friend.friend.len() + 4 + 4
 }
@@ -421,7 +428,8 @@ impl LoginStores for ServiceStores {
     /// `IInventoryService.GetInventorySkeleton(PrincipalIDstr)` (539). The
     /// `None` is the pin's null skeleton — a principal whose inventory the
     /// store holds no folders for — which Ferroan's service answers the same
-    /// way.
+    /// way. The list the service does answer is bounded under
+    /// `login.list-bytes`, the reply carrying it whole.
     fn inventory_skeleton(
         &self,
         principal: Uuid,
@@ -433,7 +441,13 @@ impl LoginStores for ServiceStores {
                 .get_inventory_skeleton(principal)
                 .await
                 .map_err(|_| Failure)?;
-            Ok(folders.map(|folders| folders.into_iter().map(folder_base).collect()))
+            let Some(folders) = folders else {
+                return Ok(None);
+            };
+            let rows: Vec<FolderBase> = folders.into_iter().map(folder_base).collect();
+            let bytes = rows.iter().map(folder_row_bytes).sum();
+            list_bytes("login skeleton", bytes)?;
+            Ok(Some(rows))
         })
     }
 
@@ -858,7 +872,8 @@ mod tests {
 
     /// The bound's measurement: the friends row's 24 fixed bytes beside the
     /// name's length, the gesture row's 138 fixed bytes beside its four
-    /// strings', and the refusal past the cap on the id's own report.
+    /// strings', the folder row's 52 fixed bytes beside the name's, and the
+    /// refusal past the cap on the id's own report.
     #[test]
     fn the_list_bound_measures_the_rows_as_held_and_refuses_past_it() {
         let friend = FriendInfo {
@@ -897,9 +912,23 @@ mod tests {
         // fields at 1 and the name's two bytes.
         assert_eq!(item_row_bytes(&item), 16 * 6 + 4 * 10 + 1 + 1 + 2);
 
+        let folder = FolderBase {
+            parent_id: uuid_of(0x31),
+            kind: 1,
+            version: 2,
+            name: "abc".to_string(),
+            owner: uuid_of(0xaa),
+            id: uuid_of(0x30),
+        };
+        // Three uuids at 16, the two short integers at 2 each and the
+        // name's three bytes.
+        assert_eq!(folder_row_bytes(&folder), 16 * 3 + 2 + 2 + 3);
+
         assert!(list_bytes("login friends", LIST_BYTE_CAP).is_ok());
         assert!(list_bytes("login friends", LIST_BYTE_CAP + 1).is_err());
         assert!(list_bytes("login gestures", LIST_BYTE_CAP).is_ok());
         assert!(list_bytes("login gestures", usize::MAX).is_err());
+        assert!(list_bytes("login skeleton", LIST_BYTE_CAP).is_ok());
+        assert!(list_bytes("login skeleton", LIST_BYTE_CAP + 1).is_err());
     }
 }

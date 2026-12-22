@@ -158,7 +158,8 @@ cargo xtask login flow verify
   records while its XML form is the full success map. Each case carries the
   config, the request, both replies, the stubs' configured inputs and the whole
   call sequence in order — thirteen calls for `full`, eleven for `no-services`,
-  the friends fetch behind the guard at 658 the one the null grid skips — and
+  the two fewer being the friends fetch behind the guard at 658 and the home
+  `GetRegionByUUID` the zero-`home_region` guard at 573 skips — and
   four members are substituted rather than captured: the circuit code, the
   session id, the caps path inside `seed_capability` and the epoch, the oracle
   checking the epoch against its own clock inside the window the god-kill

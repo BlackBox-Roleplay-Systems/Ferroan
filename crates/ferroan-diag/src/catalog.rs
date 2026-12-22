@@ -1318,13 +1318,13 @@ pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
 /// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 
-/// Bytes one of the two lists the login tail carries into the reply may hold
-/// — the friends fetch (`LLLoginService.cs` 660 at Pin10) and the gestures
-/// read (670). Each list is bounded on its own and the two are not summed,
-/// measured over the rows as Ferroan's own types hold them. The pin's
-/// services answer every row the store holds at any size; a list past the
-/// bound is refused into the pin's catch at 691-696 and answers
-/// `InternalError`. [D-Q36g1](../../../docs/decisions/D-Q36g1-the-two-lists-share-one-bound.md).
+/// Bytes one of the login's three reply-carrying lists may hold — the
+/// inventory skeleton (`LLLoginService.cs` 539 at Pin10), the friends fetch
+/// (660) and the gestures read (670). Each list is bounded on its own and
+/// the three are not summed, measured over the rows as Ferroan's own types
+/// hold them. The pin's services answer every row the store holds at any
+/// size; a list past the bound is refused into the pin's catch at 691-696
+/// and answers `InternalError`. [D-Q36g1](../../../docs/decisions/D-Q36g1-the-login-list-reads-share-one-bound.md).
 pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 
 /// Bytes in one remote-admin XML-RPC request body.
