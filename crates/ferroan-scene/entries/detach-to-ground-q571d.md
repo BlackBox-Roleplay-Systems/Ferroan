@@ -22,8 +22,10 @@ refused — over a sorted map where the pin's dictionary walks insertion order, 
 divergence `docs/found/Q571d.md` records with what does not read it. The four
 scene doors are in `stored_scene.rs`: `detach_to_ground` (the three root writes,
 the root's state byte 478 clears above the tree skip, the every-part clear 489
-makes under it, and the physics mark), `clear_from_item` (the
-runtime metadata only, an admitted group's row being immutable),
+makes under it, and the physics mark), `clear_from_item` (the runtime group's
+link metadata, and an admitted group's `from_item_zeroed` overlay, which
+`group_meta` and `snapshot_group` read ahead of its immutable row so that no
+later store puts back the id whose inventory row the 891 delete took),
 `remove_scripts_permissions` and `clear_script_perms` (the mask clear, the
 granter with a mask that reaches zero, the LSL filter and the persist stamp, in
 `set_item_grant`'s shape). The save queue is the pin's: one entry per agent, a
@@ -43,8 +45,12 @@ carrying the item and the reason instead of borrowing the id and an invented
 observed value. `frame.rs` keeps the smallest hooks: the `mod` line, the
 delete channel and its inbox, the `object_drop` post and the two presence
 checks. [`fixtures/attachments/`](../../../fixtures/attachments/README.md)
-carries the detach family the oracle records over a real pinned scene, matched
-case for case by `frame::tests::detach` and `stored_scene::detach_tests`; the
+carries the detach family the oracle records over a real pinned scene, which
+`frame::tests::detach` replays key by key and `stored_scene::detach_tests`
+covers on the doors themselves; the four keys the recording carries and this
+side cannot read are named with their reasons in `DETACH_SKIPPED` in that test
+file, and the divergences behind them in
+[docs/found/Q571d.md](../../../docs/found/Q571d.md); the
 model's own eleven cases are in `scene_detach.rs`. The inventory form (packets
 113 and 397), its asset rewrite, its deferred tail and the 30 ms wait are
 proposed as a second part and are not wired.
