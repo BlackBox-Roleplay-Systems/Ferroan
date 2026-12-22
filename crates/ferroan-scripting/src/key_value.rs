@@ -1261,6 +1261,39 @@ mod tests {
         assert_eq!(answer, "0,11");
     }
 
+    /// The SL forms' quota gates answer the pin's `0,11` before any write,
+    /// which no other test in this set drives: the recording's quota and
+    /// quota-store sections call only the wiki names, so the two wrappers'
+    /// `SL_QUOTA_EXCEEDED` arms and the two store halves' refusals would
+    /// otherwise go uncovered. `llCreateKeyValueSL`'s pre-check returns `-5`
+    /// at LSLSystemAPI.cs 20459-20460, under the comment at 20456-20458 that
+    /// reads "Quota check BEFORE the write ... No write.";
+    /// `llUpdateKeyValueSL`'s delta-aware projection returns it at
+    /// 20505-20506 over `ExceedsQuota` (20431-20438); and each wrapper folds
+    /// `-5` to `"0," + XP_ERROR_QUOTA_EXCEEDED` (20717-20718,
+    /// 20739-20740; SlConst.cs 429 = 11). The knobs are the wiki form's
+    /// test's: the store reports `MAX_DATA_QUOTA - 4` held, so the five-unit
+    /// pair is one over and the two-unit pair fits.
+    #[test]
+    fn sl_quota_exceeded_answers_eleven_and_writes_nothing() {
+        let door = MockDoor::new();
+        door.set_knobs(MAX_DATA_QUOTA - 4, i64::MAX, false);
+        let (create_body, update_body) = (
+            create_sl_body(as_door(&door), EXP),
+            update_sl_body(as_door(&door), EXP),
+        );
+        let answer = say(&create_body, vec![s("a"), s("1234")]);
+        assert_eq!(answer, "0,11");
+        let answer = say(&update_body, vec![s("b"), s("1234"), s("")]);
+        assert_eq!(answer, "0,11");
+        let answer = say(&create_body, vec![s("c"), s("1")]);
+        assert_eq!(answer, "1,1");
+        // The refused calls wrote nothing: the store holds only `c`.
+        assert!(!door.data(EXP).contains_key("a"));
+        assert!(!door.data(EXP).contains_key("b"));
+        assert_eq!(door.data(EXP).len(), 1);
+    }
+
     /// A throwing store is the storage exception for every wiki call
     /// (the pin's `AStoreFailureIsStorageExceptionForEveryCall`, minus the
     /// count/keys/size names Q446 owns), and the SL forms fold it into their
