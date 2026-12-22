@@ -278,6 +278,15 @@ void ferroan_limit_refuse(const char *id, unsigned long long configured,
 /// anything. See `bindings/string_codec.cpp`.
 int32_t ferroan_codec_sleep_take(void);
 void ferroan_codec_sleep_clear(void);
+/// Q350's codec shout channel. `ferroan_codec_shout_take` writes the shout text
+/// a killed `iwStringCodec` call parked NUL terminated into `buf`, cut at a
+/// character boundary, and answers the bytes written or 0 for none;
+/// `ferroan_codec_shout_clear` only clears it. The kill path below speaks a
+/// parked shout on DEBUG_CHANNEL before the stop, as the pin's chat carries the
+/// hash arm's shout before the null-push stop it follows. Both run on the script
+/// thread inside a run and neither keeps anything. See `bindings/string_codec.cpp`.
+size_t ferroan_codec_shout_take(char *buf, size_t cap);
+void ferroan_codec_shout_clear(void);
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,6 +2160,33 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         }
         t_host_kill.assign(err);
         drain_arenas();
+        // Q350's parked shout: the codec's hash arm with a bad output codec
+        // shouts through `LSLError` and then answers the null the VM refuses to
+        // push (`HalcyonStringCodec.cs` 219-224,
+        // `Interpreter.Actions.cs` 28-31), and the pin's chat carries that
+        // shout line before the stop's. The Rust entry parks the shout text
+        // when it answers the kill; only that answer parks one, so every other
+        // kill reads an empty channel and is unchanged. The registry has
+        // drained above, so a say that refuses at the script's memory ceiling
+        // cannot cross a live arena here either.
+        //
+        // The buffer carries the pin's own cap on this text, not the 512 bytes
+        // every other shim message uses: `ShoutError` speaks its text through
+        // `CapChatBytes`, which cuts at `MaxChatBytes` — 1,024 UTF-8 bytes, back
+        // to the start of the split character (`LSLSystemAPI.cs` 662, 1563,
+        // 1570-1582) — and the parked text already carries the two prefixes that
+        // cap applies to. 1,025 bytes hold that cap plus the NUL
+        // `say_on_debug_channel` reads, and `ferroan_codec_shout_take`'s cut
+        // walks back to the same boundary, so the shout Ferroan speaks is the
+        // pin's at every length. A text past the cap is cut the way the pin cuts
+        // it and reports under `script.codec-parked-shout-bytes`, which the
+        // pin's silent cut has no readout for.
+        constexpr size_t kParkedShoutBytes = 1025;
+        char parked_shout[kParkedShoutBytes];
+        if (ferroan_codec_shout_take(parked_shout, sizeof(parked_shout)) > 0) {
+            lua_settop(L, top);
+            say_on_debug_channel(L, parked_shout);
+        }
         luaL_error(L, "%s", err);
         return 0;
     }
