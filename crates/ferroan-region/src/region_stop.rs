@@ -762,7 +762,7 @@ impl RegionStop {
                 ),
             }
         }
-        // 3. saves, then 4. the frame: one call, as `stage_shutdown` 2017 makes
+        // 3. saves, then 4. the frame: one call, as `stage_shutdown` 2051 makes
         // it. `finish_object_backup` releases the scene and drops this handle's
         // frame; the stop then sends the request the frame's own `Drop` sends, so
         // the thread ends without anything joining it.
