@@ -99,6 +99,29 @@ fn client() -> reqwest::Client {
         .expect("client")
 }
 
+/// Count the refusals one limit id has reported, read from the registry
+/// [`ferroan_diag::refuse`] writes into and [`ferroan_diag::metrics`] renders.
+/// Zero when the registry carries no such row, which is its state before any
+/// call has crossed that bound.
+///
+/// A caller compares two reads rather than asserting one value: the registry is
+/// process-wide and every test in this binary shares it, so a delta is the claim
+/// that survives a concurrent refusal while an exact count is not. The same
+/// helper is in `crates/ferroan-region/src/grid.rs` and
+/// `crates/ferroan-region/src/experience.rs`.
+fn limit_refusals(limit: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    for line in ferroan_diag::metrics().lines() {
+        if let Some(count) = line.strip_prefix(&prefix) {
+            return count
+                .trim()
+                .parse()
+                .unwrap_or_else(|error| panic!("the {limit} counter did not parse: {error}"));
+        }
+    }
+    0
+}
+
 /// The region server ini the grants and the routes are built from, with the
 /// world map's four keys left at their shipped defaults.
 fn config() -> ferroan_config::Config {
@@ -546,6 +569,154 @@ async fn every_recorded_query_string_answers_what_the_pins_dispatch_decides() {
         assets.reads.load(Ordering::SeqCst),
         1,
         "the tile is read once"
+    );
+}
+
+/// Where each of the two bounds a query string carries reports, and how many
+/// times.
+///
+/// `index_php` reads the query through `ferroan_http::parse_query_string`, and
+/// both bounds are the parser's: `parse_query` refuses a query past
+/// `http.query-bytes` (1 MiB) and past `http.fields` (4096) after calling
+/// `ferroan_diag::refuse` for the id it crossed
+/// (`crates/ferroan-http/src/query.rs` 218-231 and 288-301), so the readout is
+/// written inside the parser and the handler's `Err` arm answers the 404 without
+/// reporting a second time. The field bound is driven end to end over the real
+/// listener and the byte bound at the call the route makes, because the listener
+/// cannot carry a query past the byte bound — see the comment on that half.
+///
+/// Neither half is visible from the status alone, so each is measured in three
+/// directions:
+///
+/// * the id moves **exactly once** for one refused query, so a handler that
+///   reported the id itself — which would double every count this route causes —
+///   reddens the `== 1`;
+/// * the bound is **live on the route**, so a dispatcher that dropped the parse
+///   and read the query some other way would answer the 200 the registered name
+///   earns and redden the status;
+/// * the refusal reaches the asset service **nowhere**, so the tile read count
+///   stays at the one the first request made.
+///
+/// The pin sets no bound on this query string at all
+/// (`BaseHttpServer.cs` 2296-2345 reads `QueryString` with no length test), so
+/// what is compared here is Ferroan's own requirement in AGENTS.md section 6 —
+/// every size from outside is bounded before it is used and reports through the
+/// diagnostics helper with a stable limit id — and not a pin behaviour.
+#[tokio::test]
+async fn the_query_bounds_report_once_under_their_own_limit_ids() {
+    let region = Uuid::parse_str("a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90").expect("region");
+    let tile = Uuid::parse_str("11111111-2222-3333-4444-555555555555").expect("tile");
+    let assets = asset_service(Some(JPEG.to_vec())).await;
+    let image = image_for(region, tile, &assets.base);
+    let (base, listener) = bind().await;
+    tokio::spawn(async move {
+        axum::serve(listener, image.routes()).await.expect("serve");
+    });
+    let name = region_image_method(region);
+    let http = client();
+
+    // The registered name on its own is the 200 and reads the tile once, so
+    // every refusal below is the bound's and not the route's, and the read count
+    // the refusals must not move has a value to be measured against.
+    let served = http
+        .get(format!("{base}{INDEX_PHP_PATH}?method={name}"))
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(served.status(), StatusCode::OK);
+    assert_eq!(served.bytes().await.expect("body").as_ref(), JPEG);
+    assert_eq!(assets.reads.load(Ordering::SeqCst), 1);
+
+    // `http.fields`: every field past the parser's 4096, each term short enough
+    // that the byte bound cannot be the one that fires. The name is in front, so
+    // a query with no field bound would earn the 200.
+    let many_fields = (0..=ferroan_http::MAX_FIELDS)
+        .map(|index| format!("f{index}=x"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let query = format!("method={name}&{many_fields}");
+    assert!(
+        query.len() < ferroan_http::MAX_QUERY_BYTES,
+        "the field case is {} bytes and must stay under the byte bound",
+        query.len()
+    );
+    let fields_before = limit_refusals(ferroan_diag::HTTP_FIELDS);
+    let bytes_before = limit_refusals(ferroan_diag::HTTP_QUERY_BYTES);
+    let refused = http
+        .get(format!("{base}{INDEX_PHP_PATH}?{query}"))
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(
+        refused.status(),
+        StatusCode::NOT_FOUND,
+        "a query one field past the bound answered {} on this route",
+        refused.status()
+    );
+    assert!(
+        refused.bytes().await.expect("body").is_empty(),
+        "the field refusal answered a body"
+    );
+    assert_eq!(
+        limit_refusals(ferroan_diag::HTTP_FIELDS) - fields_before,
+        1,
+        "the field bound reported once for one request"
+    );
+    assert_eq!(
+        limit_refusals(ferroan_diag::HTTP_QUERY_BYTES),
+        bytes_before,
+        "the field refusal also moved the byte bound's counter"
+    );
+    assert!(
+        ferroan_diag::render().contains("http.fields action=refuse"),
+        "the field refusal left no readout naming its id"
+    );
+
+    // `http.query-bytes`: the same parse call carries the byte bound, and it
+    // reports the same way. This half is driven at the call and not through the
+    // listener, because no request can carry a query past it: `http::Uri` refuses
+    // a URI over 65,534 bytes (`http` 1.5 `src/uri/mod.rs` 145 and 296) and the
+    // listener answers such a request line 414 before axum reads any query
+    // (`hyper` 1.12 `src/proto/h1/role.rs` 34, 190-191 and 501), so the query
+    // that reaches `index_php` is capped some fifteen times below this bound.
+    // reqwest will not even build the request, measured: `ErrorKind::Builder`,
+    // source "Parsed Url is not a valid Uri". The bound is the parser's and the
+    // readout is the parser's, and [docs/found/Q646.md](../../../docs/found/Q646.md)
+    // records the measurement for this route.
+    let over = "p".repeat(ferroan_http::MAX_QUERY_BYTES + 1);
+    let fields_before = limit_refusals(ferroan_diag::HTTP_FIELDS);
+    let bytes_before = limit_refusals(ferroan_diag::HTTP_QUERY_BYTES);
+    assert!(
+        matches!(
+            ferroan_http::parse_query_string(&over),
+            Err(ferroan_http::HttpError::Limit {
+                what: "query",
+                ..
+            })
+        ),
+        "the parser the route calls did not refuse a query past its byte bound"
+    );
+    assert_eq!(
+        limit_refusals(ferroan_diag::HTTP_QUERY_BYTES) - bytes_before,
+        1,
+        "the byte bound reported once for one refused query"
+    );
+    assert_eq!(
+        limit_refusals(ferroan_diag::HTTP_FIELDS),
+        fields_before,
+        "the byte refusal also moved the field bound's counter"
+    );
+    assert!(
+        ferroan_diag::render().contains("http.query-bytes action=refuse"),
+        "the byte refusal left no readout naming its id"
+    );
+
+    // Neither refusal reached the asset service: the tile the first request
+    // cached is still the only read.
+    assert_eq!(
+        assets.reads.load(Ordering::SeqCst),
+        1,
+        "a refused query read the tile"
     );
 }
 
