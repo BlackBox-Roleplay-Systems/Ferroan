@@ -16,12 +16,27 @@
 //! the one `mod` line that declares it, as the busy-file rule for the Q795c
 //! split asks: the row's scene methods live here and nowhere else.
 //!
-//! None of the three carries a gate, a permission test, a throttle or a
-//! service deferral at the pin — the engine's deferral whitelist
-//! (`NeedsService`, `LSLSystemAPI.cs` 91-165) names none of them, and the
-//! three bodies reach `World` and nothing else — so no arm here runs
-//! `scene_gate`, and every marker carries no `gate` key. The `ll` table
+//! None of the three carries a gate, a permission test or a throttle at the
+//! pin, and the three bodies reach `World` and nothing else, so no arm here
+//! runs `scene_gate`. Every marker carries no `gate` key: it is the one
+//! optional key a scene marker may also carry, and 329 of the 343 markers
+//! under `crates/ferroan-scripting/src/bindings/` omit it. The `ll` table
 //! carries no master-switch test either, so the generated arm runs none.
+//!
+//! The engine's deferral whitelist is a separate question, and the pin answers
+//! it for two of the three — an earlier draft of this document said it named
+//! none, which the file contradicts. `NeedsService` (`LSLSystemAPI.cs` 91-165)
+//! names `llGetUsername` at 98 and returns `false` under the pin's own comment
+//! "the region's own presences only"; it names `llGetDisplayName` at 100-107,
+//! where a key that does not parse and a presence the region does not know both
+//! return `false` and a known one returns
+//! `World.RequestModuleInterface<IDisplayNameModule>() != null` at 106 — the
+//! test the body itself makes at 4885, and the pin's own statement that the
+//! display-name module is the only thing that can make this call defer.
+//! `llKey2Name` the whitelist does not name; the `osKey2Name` case at 140 is
+//! another function. Nothing here defers, then: in the module-absent branch
+//! D-Q484a records, the whitelist returns `false` for all three, and that is
+//! the branch this module answers.
 //!
 //! The reach is the frame's own name facts and no other, which is what makes
 //! this row the half of Q484 the frame can answer: a presence the region holds

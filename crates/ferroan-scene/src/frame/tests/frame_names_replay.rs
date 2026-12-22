@@ -434,12 +434,46 @@ fn seat_frame_names_resident(frame: &TerrainFrame, agent: u128, first: &str, las
     wait_frames(frame, 1);
 }
 
+/// The child mark the frame holds for one agent, or `None` where the region
+/// holds no such presence. Read back through the one public reader that answers
+/// it — `TerrainFrame::seated` (`frame.rs` 6788), whose `Seat` document names
+/// tests as one of its two readers and `child` as the child-agent flag — and
+/// written by `set_child`'s inbound post, which `apply_inbound`'s Child arm
+/// applies (`frame/inbound.rs` 644-651, the pin's provisional `IsChildAgent` at
+/// `EntityTransferModule.cs` 1418).
+///
+/// The two sections each assert their own half of this, because neither can get
+/// it from the bytes: none of the three bodies tests the flag, so a root
+/// presence answers the same names and the comparison alone cannot tell a child
+/// section from a root one. The oracle asserts both halves before it records —
+/// `Require(child.IsChildAgent, "the child presence is a root agent")` at
+/// `Sets/FrameNames.cs` 238 and `Require(!resident.IsChildAgent, …)` at 218-220
+/// — and a replay that read neither would stay green on a `set_child` that was
+/// staged and never applied by the inbound drain.
+fn frame_names_child_mark(frame: &TerrainFrame, agent: u128) -> Option<bool> {
+    frame
+        .seated(Uuid::from_u128(agent))
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .map(|seat| seat.child)
+}
+
 /// The child resident: the same attach and login, then the frame's child mark,
 /// which is the state the pin's `AddChildScenePresence` leaves the presence in.
+/// The mark is read back here, before any script starts, so the section below
+/// compares a presence the region really holds as a child.
 fn seat_frame_names_child(frame: &TerrainFrame, agent: u128, first: &str, last: &str) {
     seat_frame_names_resident(frame, agent, first, last);
     frame.set_child(Uuid::from_u128(agent), true).unwrap();
     wait_frames(frame, 2);
+    assert_eq!(
+        frame_names_child_mark(frame, agent),
+        Some(true),
+        "the child section's resident is not marked a child after the inbound \
+         drain, so the section compares a root presence and proves nothing \
+         about a child; `None` is the region holding no such presence at all"
+    );
 }
 
 /// One section's replay: tie the recording's prim line to the fixture's part,
@@ -495,6 +529,16 @@ fn the_present_section_matches_the_phlox_recording() {
         FRAME_NAMES_PRESENT,
         FRAME_NAMES_PRESENT_FIRST,
         FRAME_NAMES_PRESENT_LAST,
+    );
+    // The other half of the pair the oracle asserts at 218-220: this section's
+    // resident is a root, so the two avatar sections differ on the state they
+    // were recorded in and not only on the bytes the three bodies answer.
+    assert_eq!(
+        frame_names_child_mark(&frame, FRAME_NAMES_PRESENT),
+        Some(false),
+        "the present section's resident is marked a child, so the section \
+         records a child where the pin's was a root; `None` is the region \
+         holding no such presence at all"
     );
     // The stranger key is in no scene here and the fixture places none for it:
     // the recording's three `*_stranger` lines are the witness, and a fixture
