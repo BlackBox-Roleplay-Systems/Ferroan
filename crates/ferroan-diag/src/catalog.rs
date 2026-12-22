@@ -1047,6 +1047,24 @@ pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 /// the script-supplied text another boundary copies. Ferroan's own bound —
 /// the pin's `llMessageLinked` caps no text — refused before the copy.
 pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
+/// The bytes a posted `linkset_data` event's name and value may carry, each
+/// (Q440): the script-chunk buffer bound, the number the other
+/// script-supplied-text bounds reuse. Ferroan's own bound — the pin's
+/// `PostLinksetData` caps no text (`LSLSystemAPI.cs` 17147-17154 at Pin10) —
+/// refused before the post; the cap is above every text the scene-call
+/// bridge can hand a handler, so the guard cannot fire on the row's own
+/// fan-out.
+pub const SCRIPT_LINKSET_DATA_POST: &str = "script.linkset-data-bytes";
+/// The items one posted `linkset_data` event may reach (Q440): the fan-out's
+/// own count bound beside those two text bounds' bytes — the region's
+/// held-script capacity times the events one held script queues, the largest
+/// number of posts one fan-out can leave the region holding at one instant.
+/// Ferroan's own bound: the pin walks `group.Parts` and posts to every LSL
+/// item of each, capping no count (`LSLSystemAPI.cs` 17147-17154 and
+/// `PhloxEngine.cs` 2070-2088 at Pin10). Refused before the first post and
+/// before the texts are copied, so one write cannot walk a linkset wider than
+/// the region can serve, and the event is dropped rather than cut.
+pub const SCRIPT_LINKSET_DATA_FANOUT: &str = "script.linkset-data-fanout";
 /// The bytes a posted `http_response` event may carry (Q372): the request id
 /// under the scene-call key cap's number and the body under the module's own
 /// default `HTTP_BODY_MAXLENGTH` cap (16,384, `HttpRequestModule.cs` 72 at
