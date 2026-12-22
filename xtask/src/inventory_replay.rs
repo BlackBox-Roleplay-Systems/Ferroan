@@ -353,10 +353,11 @@ pub fn replay(backend: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    eprint!("{stderr}");
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     print!("{text}");
-    if let Some(reason) = verdict_reason(output.status.success(), &text) {
+    if let Some(reason) = verdict_reason(output.status.success(), &text, &stderr) {
         eprintln!("{LABEL}: the {backend} {reason}");
         return ExitCode::FAILURE;
     }
@@ -366,21 +367,29 @@ pub fn replay(backend: &str) -> ExitCode {
 /// Why this leg is not a pass, or `None` when it is.
 ///
 /// The child's exit status alone is not the verdict, and neither is the count
-/// alone. The test prints its reason and passes when
-/// `FERROAN_INVENTORY_SQL_REPLAY` is unset, so a skipped leg still reports one
-/// passed test; `cargo test` exits 0 when a filter matches no test, so an empty
-/// run reports none. The first check is the crate's gated tests' own phrase, the
-/// second is the harness's `test result:` line read by the helper the
-/// cross-reads' verdicts use and covered by its tests there, and the count has
-/// to be exactly the one test this command means.
-fn verdict_reason(succeeded: bool, text: &str) -> Option<String> {
+/// alone, and neither is a phrase scan of one stream. The test prints its reason
+/// with `eprintln!` and passes when `FERROAN_INVENTORY_SQL_REPLAY` is unset, so a
+/// skipped leg reports one passed test on **stdout** and its reason on
+/// **stderr**; scanning stdout alone for the phrase never sees it, and
+/// `reported_counts` answers `Some((1, 0))` for the same leg. Both streams are
+/// therefore scanned for the phrase, which is the crate's gated tests' own, and
+/// the count is read from stdout alone — where the harness prints its
+/// `test result:` line — by the helper the cross-reads' verdicts use and covered
+/// by its tests there, and it has to be exactly the one test this command means.
+/// A filter that matches nothing exits 0 and reports no test, which the count
+/// refuses.
+fn verdict_reason(succeeded: bool, stdout: &str, stderr: &str) -> Option<String> {
     if !succeeded {
         return Some("replay child failed".to_string());
     }
-    if text.lines().any(|line| line.contains("was not run")) {
+    if stdout
+        .lines()
+        .chain(stderr.lines())
+        .any(|line| line.contains("was not run"))
+    {
         return Some("replay was skipped; the test printed that it was not run".to_string());
     }
-    if crate::asset_oracle::reported_counts(text) != Some((1, 0)) {
+    if crate::asset_oracle::reported_counts(stdout) != Some((1, 0)) {
         return Some("replay did not run; the harness did not report 1 passed test".to_string());
     }
     None
@@ -390,19 +399,30 @@ fn verdict_reason(succeeded: bool, text: &str) -> Option<String> {
 mod tests {
     use super::verdict_reason;
 
+    /// What a leg that ran the one test puts on stdout.
     const RAN: &str = "\
+running 1 test
 test the_recorded_observations_hold_on_mysql_and_postgres ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 2.68s
 ";
-    /// What a skipped leg prints: the test returns early, and libtest still
-    /// counts it as passed, so the count alone answers `Some((1, 0))` for it.
-    const SKIPPED: &str = "\
-FERROAN_INVENTORY_SQL_REPLAY is unset; the MySQL and PostgreSQL replay was not run
+    /// What a skipped leg puts on stdout, measured by running it with the
+    /// variable unset: the test returns early and libtest still counts it as
+    /// passed, so the count alone answers `Some((1, 0))` for a leg that ran
+    /// nothing.
+    const SKIPPED_STDOUT: &str = "\
+running 1 test
+test the_recorded_observations_hold_on_mysql_and_postgres ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
 ";
-    /// What a filter that matched nothing prints.
+    /// and what that same leg puts on stderr, also measured: the reason the test
+    /// prints with `eprintln!`, which is why the phrase is scanned on both
+    /// streams and not on the one the count is read from.
+    const SKIPPED_STDERR: &str = "\
+FERROAN_INVENTORY_SQL_REPLAY is unset; the MySQL and PostgreSQL replay was not run
+";
+    /// What a filter that matched nothing puts on stdout.
     const NO_MATCH: &str = "\
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
 ";
@@ -410,19 +430,21 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; fin
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 2.13s
 ";
 
-    /// A run that ran the one test passes, and the four ways a green exit
-    /// status can hide a leg that did not run are refused. A verdict that read
-    /// the status alone answers `None` for all four; one that counted the tests
-    /// only answers `None` for `SKIPPED`, which is why the phrase check is
-    /// beside it and not instead of it.
+    /// A run that ran the one test passes, and the four ways a green exit status
+    /// can hide a leg that did not run are refused. A verdict that read the
+    /// status alone answers `None` for all four; one that counted the tests only
+    /// answers `None` for `SKIPPED_STDOUT`, which the third assertion pins; and
+    /// one that scanned the counted stream alone for the phrase answers `None`
+    /// for it too, which is why the phrase is scanned on both.
     #[test]
     fn the_verdict_counts_the_test_and_not_only_the_status() {
-        assert_eq!(verdict_reason(true, RAN).as_deref(), None);
-        assert!(verdict_reason(true, SKIPPED).is_some());
-        assert!(verdict_reason(true, NO_MATCH).is_some());
-        assert!(verdict_reason(true, FAILED).is_some());
-        assert!(verdict_reason(true, "").is_some());
-        assert!(verdict_reason(false, RAN).is_some());
+        assert_eq!(verdict_reason(true, RAN, "").as_deref(), None);
+        assert!(verdict_reason(true, SKIPPED_STDOUT, SKIPPED_STDERR).is_some());
+        assert_eq!(verdict_reason(true, SKIPPED_STDOUT, "").as_deref(), None);
+        assert!(verdict_reason(true, NO_MATCH, "").is_some());
+        assert!(verdict_reason(true, FAILED, "").is_some());
+        assert!(verdict_reason(true, "", "").is_some());
+        assert!(verdict_reason(false, RAN, "").is_some());
     }
 }
 

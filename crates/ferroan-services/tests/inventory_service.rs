@@ -490,6 +490,7 @@ async fn replay(
                 None => snapshot(pool).await,
             };
             compare_table(
+                backend,
                 label,
                 table,
                 &normalize(&observed_table, &known),
@@ -500,6 +501,7 @@ async fn replay(
         }
     }
     compare_table(
+        backend,
         "rows",
         &fixture["rows"],
         &normalize(&snapshot(pool).await, &known),
@@ -728,6 +730,13 @@ async fn execute_seed(pool: &Pool, sql: &str) {
 }
 
 /// Compare one recorded reply with the one this backend answered.
+///
+/// Eight arguments, one more than the lint's seven: the rules, the counters and
+/// the observation list are the three the comparison reports into and none of
+/// them can be left behind, so they stay parameters and the allow is the
+/// crate's own convention for the rest (`ferroan-region`'s `give_drive.rs` 372
+/// among them).
+#[allow(clippy::too_many_arguments)]
 fn compare_reply(
     backend: Backend,
     fixture: &Value,
@@ -785,6 +794,7 @@ fn compare_reply(
 /// observation per cell that differs, each naming its row, and every difference
 /// a declared rule covers left out of the observations and counted instead.
 fn compare_table(
+    backend: Backend,
     label: &str,
     recorded: &Value,
     observed_table: &Value,
@@ -804,6 +814,23 @@ fn compare_table(
             .iter()
             .map(|row| (identity(row), row))
             .collect();
+        // SQLite's snapshot comes out of an `order by`, so the recording's row
+        // order is an order this backend has to answer in, and matching rows by
+        // id below would not see it move. The whole-document comparison this leg
+        // had before the two SQL backends joined it checked that; the keyed one
+        // does not, so the order is compared here and only here. Neither SQL
+        // engine promises an order and the pin's statements carry no `ORDER BY`,
+        // so on those two a moved row is not a difference.
+        if backend == Backend::Sqlite {
+            let recorded_order: Vec<String> = recorded_rows.iter().map(identity).collect();
+            let observed_order: Vec<String> = observed_rows.iter().map(identity).collect();
+            if recorded_order != observed_order {
+                observed.push(format!(
+                    "{label}: {side} rows are in another order, recording {recorded_order:?}, \
+                     this backend {observed_order:?}"
+                ));
+            }
+        }
         let mut unholdable = 0usize;
         for (id, row) in &recorded_by {
             match observed_by.iter().find(|(other, _)| other == id) {
