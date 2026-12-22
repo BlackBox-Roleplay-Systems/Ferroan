@@ -256,6 +256,30 @@ pub struct ObjectPart {
     pub pass_collisions: bool,
     pub pass_touches: bool,
     pub rotation_axis_locks: u8,
+    /// `SceneObjectPart.BlockGrab` (226): what `llSetStatus`'s
+    /// `STATUS_BLOCK_GRAB` and `STATUS_BLOCK_GRAB_OBJECT` bits hold, and what
+    /// `llGetStatus` answers for either of the two (LSLSystemAPI.cs
+    /// 2477-2478 and 2529-2531 read the one property). Runtime-only, as the
+    /// pin's is: no store column and no object XML element, so a restored part
+    /// is false.
+    pub block_grab: bool,
+    /// `SceneObjectPart.RETURN_AT_EDGE` (224), written and read through the
+    /// root part (`SetReturnAtEdge` 2612 and `GetReturnAtEdge` 2604) by
+    /// `llSetStatus`'s `STATUS_RETURN_AT_EDGE`. Runtime-only, as the pin's is.
+    pub return_at_edge: bool,
+    /// `SceneObjectPart.StatusSandbox` (228), written and read through the
+    /// root part (`SetStatusSandbox` 2620 and `GetStatusSandbox` 2628) by
+    /// `llSetStatus`'s `STATUS_SANDBOX`. Runtime-only, as the pin's is.
+    pub status_sandbox: bool,
+    /// The collision filter `llCollisionFilter` stores through
+    /// `SceneObjectPart.SetCollisionFilter` (2787-2815): the packed type and
+    /// the string beside it, which `CollisionFilteredOut` (2823-2845) answers
+    /// at the region's collision door. Runtime-only, as the pin's is: its two
+    /// private fields (283-284) carry no store column and no object XML
+    /// element, so a restored part holds 0 and the empty string - the type
+    /// that filters nothing out.
+    pub collision_filter_type: i32,
+    pub collision_filter_name: String,
     /// `None` when the stored value is null or 0. The clock substitute is not kept.
     pub pseudo_crc: Option<i32>,
     pub shape: ObjectShape,
@@ -1059,6 +1083,13 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         pass_collisions: flag_bool(row, "PassCollisions")?,
         pass_touches: flag_bool(row, "PassTouches")?,
         rotation_axis_locks: required_u8(row, "RotationAxisLocks")?,
+        // The status words and the collision filter are runtime-only: the pin
+        // keeps no column and no object XML element for them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: pseudo,
         shape,
         raw: ObjectRaw {
@@ -1972,6 +2003,13 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         pass_collisions: mysql_flag(row, "PassCollisions")?,
         pass_touches: mysql_flag(row, "PassTouches")?,
         rotation_axis_locks: mysql_parse_int(row, "RotationAxisLocks")? as u8,
+        // The status words and the collision filter are runtime-only: the pin
+        // keeps no column and no object XML element for them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: pseudo,
         shape,
         raw: ObjectRaw {
@@ -2717,6 +2755,13 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         pass_collisions: pg_bool(row, "PassCollisions")?,
         pass_touches: pg_bool(row, "PassTouches")?,
         rotation_axis_locks: pg_u8_req(row, "RotationAxisLocks")?,
+        // The status words and the collision filter are runtime-only: the pin
+        // keeps no column and no object XML element for them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: pseudo,
         shape,
         raw: ObjectRaw {

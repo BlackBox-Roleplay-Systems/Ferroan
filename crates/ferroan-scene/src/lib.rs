@@ -95,6 +95,7 @@ mod cast_ray;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
+mod collision_filter;
 mod collision_sounds;
 mod compress;
 mod compressed_update;
