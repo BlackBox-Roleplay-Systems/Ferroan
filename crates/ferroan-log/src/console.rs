@@ -569,33 +569,40 @@ impl ConsoleState {
     /// bounds nothing here: `m_InputData` (116) holds whatever the post carries
     /// and `ReadLine` 297 hands all of it to the question.
     ///
-    /// The slot goes out under the lock and the send happens outside it, the way
-    /// [`ConsoleState::stop`] and [`ConsoleState::release_session`] do it.
-    /// Leaving it in place would keep [`ConsoleState::question_open`] true until
-    /// `ask` woke and cleared it, and a post arriving in that window would come
-    /// back here, its `send` succeeding into a channel nobody reads again: the
-    /// text dropped and the post answered `200`. The pin does not drop it — a
-    /// post between 552 and the console thread's pop at 297 is appended to
+    /// The slot goes out under the lock and the send happens under that same
+    /// lock. Leaving it in place would keep [`ConsoleState::question_open`] true
+    /// until `ask` woke and cleared it, and a post arriving in that window would
+    /// come back here, its `send` succeeding into a channel nobody reads again:
+    /// the text dropped and the post answered `200`. The pin does not drop it —
+    /// a post between 552 and the console thread's pop at 297 is appended to
     /// `m_InputData` and the next `ReadLine` resolves it as a command, because
     /// `m_expectingInput` only clears at 304, once the input is out. Taking the
     /// slot here is that reading, and it puts the flag down before the handler
     /// runs rather than after.
+    ///
+    /// The send is under the lock because the unbounded channel makes that safe
+    /// — `send` never blocks and runs no other code — and it makes the take and
+    /// the send one step against [`ConsoleState::end_wait`]: a reply whose send
+    /// landed with the `console.prompt-wait` bound is in the channel before the
+    /// ending's re-check of it, or the slot is already out and the post is
+    /// resolved as a command. A send made outside this lock could land between
+    /// that re-check and the receiver's drop, and the text dropped with the post
+    /// answered `200` into a channel nobody reads again — the bound's own window,
+    /// which is why [`ConsoleState::stop`] and [`ConsoleState::release_session`]
+    /// send under the lock the same way.
     fn answer(&self, text: &str) -> Fed {
         let observed = u64::try_from(text.len()).unwrap_or(u64::MAX);
         if observed > MAX_ANSWER_BYTES as u64 {
             return Fed::TooLong(observed);
         }
-        let taken = {
-            let mut prompts = self
-                .prompts
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            prompts.open.take()
-        };
+        let mut prompts = self
+            .prompts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         // `m_DataEvent` is one event for the whole console and `m_InputData` one
         // list, so the answer reaches whichever question is open, whatever
         // session posted it; 109–115 names the race and leaves it.
-        let Some((_, sender)) = taken else {
+        let Some((_, sender)) = prompts.open.take() else {
             return Fed::Closed;
         };
         // A sender whose receiver is gone means the wait had already ended and
@@ -613,47 +620,79 @@ impl ConsoleState {
     /// waiting on a session that no longer exists; Ferroan releases it and the
     /// handler is told which (`Answer::SessionGone`).
     ///
-    /// The slot goes out under the lock and the send happens outside it, the way
-    /// [`ConsoleState::stop`] does it. Leaving the slot in place would keep
-    /// [`ConsoleState::question_open`] true until the waiting handler woke, and a
-    /// post from another session in that window would be fed to
-    /// [`ConsoleState::answer`], whose `send` succeeds into a channel nobody
-    /// reads again: the text is dropped and the post answered `200`. The window
-    /// cannot hide a second question either, because a released session is
-    /// already out of the session map — `close_session` removes it before it
-    /// releases and `sweep` retains it out — so the session that asked is the one
-    /// session that cannot ask again.
+    /// The slot goes out under the lock and the send happens under that same
+    /// lock, the way [`ConsoleState::answer`] does it, for the reason its comment
+    /// carries. Leaving the slot in place would keep [`ConsoleState::question_open`]
+    /// true until the waiting handler woke, and a post from another session in
+    /// that window would be fed to [`ConsoleState::answer`], whose `send`
+    /// succeeds into a channel nobody reads again: the text is dropped and the
+    /// post answered `200`. The window cannot hide a second question either,
+    /// because a released session is already out of the session map —
+    /// `close_session` removes it before it releases and `sweep` retains it out —
+    /// so the session that asked is the one session that cannot ask again.
     fn release_session(&self, id: Uuid) {
-        let sender = {
-            let mut prompts = self
-                .prompts
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if matches!(prompts.open, Some((asked_by, _)) if asked_by == id) {
-                prompts.open.take().map(|(_, sender)| sender)
-            } else {
-                None
-            }
+        let mut prompts = self
+            .prompts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let taken = if matches!(prompts.open, Some((asked_by, _)) if asked_by == id) {
+            prompts.open.take()
+        } else {
+            None
         };
-        if let Some(sender) = sender {
+        // The send is under the lock the same way: `prompts` is held to the end
+        // of this function and the unbounded channel's `send` never blocks.
+        if let Some((_, sender)) = taken {
             let _ = sender.send(Reply::SessionGone);
         }
     }
 
     /// Releases every open question and refuses any later one: the server is
     /// shutting down. [`ferroan_log::Guard`]'s `Drop` calls this, so a handler
-    /// still waiting does not outlive the server.
+    /// still waiting does not outlive the server. The send is under the lock,
+    /// the way [`ConsoleState::answer`] does it, so a stop that lands with the
+    /// `console.prompt-wait` bound is recovered by the ending's re-check rather
+    /// than dropped into a channel nobody reads again.
     pub(crate) fn stop(&self) {
-        let sender = {
+        let mut prompts = self
+            .prompts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        prompts.stopped = true;
+        if let Some((_, sender)) = prompts.open.take() {
+            let _ = sender.send(Reply::Stopped);
+        }
+    }
+
+    /// Ends a wait that has already returned, and takes the question's slot in
+    /// the same step under the lock. When the wait crossed `console.prompt-wait`
+    /// the channel is re-checked after the take: every path that takes a slot
+    /// sends under that same lock, so the two steps cannot interleave, and a
+    /// reply whose send landed with the bound is recovered here rather than
+    /// dropped into a channel nobody reads again — the post was answered `200`
+    /// and the text reaches the handler. A reply that lands after the take finds
+    /// no slot and is resolved as a command, the pin's reading of a post after
+    /// `m_expectingInput` clears at 304, once the input is out at 297–298.
+    /// Nothing in the channel means the wait ended in the bound and nothing
+    /// landed with it.
+    fn end_wait(&self, waited: Waited, receiver: &Receiver<Reply>, session: Uuid) -> Waited {
+        {
             let mut prompts = self
                 .prompts
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            prompts.stopped = true;
-            prompts.open.take().map(|(_, sender)| sender)
-        };
-        if let Some(sender) = sender {
-            let _ = sender.send(Reply::Stopped);
+            if matches!(prompts.open, Some((asked_by, _)) if asked_by == session) {
+                prompts.open = None;
+            }
+        }
+        if !matches!(waited, Waited::TimedOut) {
+            return waited;
+        }
+        match receiver.try_recv() {
+            Ok(Reply::Answer(text)) => Waited::Answered(text),
+            Ok(Reply::SessionGone) => Waited::SessionGone,
+            Ok(Reply::Stopped) => Waited::Stopped,
+            Err(_) => waited,
         }
     }
 
@@ -677,6 +716,7 @@ enum Fed {
 }
 
 /// What the wait ended with, before the question line and the echo are written.
+#[derive(Debug)]
 enum Waited {
     Answered(String),
     SessionGone,
@@ -717,7 +757,8 @@ fn wait_for_answer(receiver: &Receiver<Reply>, wait_ms: &std::sync::atomic::Atom
         Ok(Reply::Stopped) => Waited::Stopped,
         Err(RecvTimeoutError::Timeout) => Waited::TimedOut,
         // Unreachable while the slot and the sender live together: every path
-        // that clears a slot sends first. Reported as the console going away
+        // that takes a slot sends under the same lock, before this wait can end
+        // or the receiver can be dropped. Reported as the console going away
         // rather than as an answer nobody gave.
         Err(RecvTimeoutError::Disconnected) => Waited::Stopped,
     }
@@ -772,16 +813,15 @@ impl ConsoleHandle {
         self.state.push_line("", &prompt, true, false, false);
 
         let waited = wait_for_answer(&receiver, &self.state.prompt_wait_ms);
-        {
-            let mut prompts = self
-                .state
-                .prompts
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if matches!(prompts.open, Some((asked_by, _)) if asked_by == self.session) {
-                prompts.open = None;
-            }
+        if matches!(waited, Waited::TimedOut) {
+            // The bound was crossed, and the readout reports it whether or not
+            // the ending below recovers a reply that landed with it: the wait
+            // consumed the bound either way, and the bound is the rule and not
+            // a capacity (`docs/limits/console.prompt-wait.md`).
+            let bound = self.state.prompt_wait_ms.load(Ordering::Relaxed);
+            ferroan_diag::refuse(CONSOLE_PROMPT_WAIT, Kind::Hard, bound, bound, "console");
         }
+        let waited = self.state.end_wait(waited, &receiver, self.session);
         match waited {
             // `RemoteConsole.cs` 304–309: the flag clears and the answer is
             // echoed as input, `Output(cmdinput, String.Empty, false, false,
@@ -798,11 +838,7 @@ impl ConsoleHandle {
             }
             Waited::SessionGone => Answer::SessionGone,
             Waited::Stopped => Answer::Stopped,
-            Waited::TimedOut => {
-                let bound = self.state.prompt_wait_ms.load(Ordering::Relaxed);
-                ferroan_diag::refuse(CONSOLE_PROMPT_WAIT, Kind::Hard, bound, bound, "console");
-                Answer::TimedOut
-            }
+            Waited::TimedOut => Answer::TimedOut,
         }
     }
 }
@@ -1808,6 +1844,107 @@ mod tests {
         let body = lines(&state, &id).await;
         assert!(body.contains("ended TimedOut"), "{body}");
         assert!(!body.contains("Input=\"true\""), "{body}");
+    }
+
+    /// The gap `console.prompt-wait` leaves between its crossing and its ending:
+    /// the bound has expired, the slot is not yet taken, and the answering post
+    /// takes the slot and sends under the lock. The ending re-checks the channel
+    /// after its own take, so the answer is recovered — the post was answered
+    /// `200` and the text reached the handler, not dropped into a channel nobody
+    /// reads again. The slot is opened here and the receiver held and never read,
+    /// so no handler is parked to wake: the bound is crossed by the real wait and
+    /// the ending is called directly, so the interleaving is the test's and not a
+    /// race.
+    #[tokio::test]
+    async fn an_answer_that_lands_with_the_bound_is_delivered_not_dropped() {
+        let state = console();
+        let asker = session_id(&state).await;
+        let asker = Uuid::parse_str(&asker).expect("the id the console assigned");
+        let (sender, receiver) = channel::<Reply>();
+        state.prompts.lock().unwrap().open = Some((asker, sender));
+
+        // The bound is crossed for real: nothing is sent and the wait runs out.
+        state.set_prompt_wait_ms(50);
+        let crossed = wait_for_answer(&receiver, &state.prompt_wait_ms);
+        assert!(matches!(crossed, Waited::TimedOut));
+
+        // The gap: the answer's post takes the slot and sends under the lock
+        // before the wait's ending has run.
+        assert!(matches!(state.answer("y"), Fed::Answered));
+
+        // The ending takes the slot — there is none left — and re-checks the
+        // channel: the answer is recovered, exactly once.
+        let ended = state.end_wait(Waited::TimedOut, &receiver, asker);
+        assert!(
+            matches!(&ended, Waited::Answered(text) if text == "y"),
+            "the answer that landed with the bound was lost: {ended:?}"
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+
+    /// The other arm of the same disjunction: the ending runs before the answer
+    /// lands. It takes the slot, so the answer finds no question and is
+    /// `Fed::Closed` — `session_command` resolves it as the command it spells,
+    /// the pin's reading of a post after `m_expectingInput` clears at 304 — and
+    /// nothing is sent into a channel nobody reads again.
+    #[tokio::test]
+    async fn an_answer_that_lands_after_the_bound_is_a_command_not_an_answer() {
+        let state = console();
+        let asker = session_id(&state).await;
+        let asker = Uuid::parse_str(&asker).expect("the id the console assigned");
+        let (sender, receiver) = channel::<Reply>();
+        state.prompts.lock().unwrap().open = Some((asker, sender));
+
+        state.set_prompt_wait_ms(50);
+        let crossed = wait_for_answer(&receiver, &state.prompt_wait_ms);
+        assert!(matches!(crossed, Waited::TimedOut));
+        let ended = state.end_wait(crossed, &receiver, asker);
+        assert!(
+            matches!(ended, Waited::TimedOut),
+            "nothing landed with the bound: {ended:?}"
+        );
+        assert!(!state.question_open());
+        assert!(matches!(state.answer("y"), Fed::Closed));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    /// The bound end to end: the question is parked, the bound expires and the
+    /// handler ends with `ended TimedOut`, and an answer post lands after it. No
+    /// question is open by then, so the post is the command it spells — the pin
+    /// resolves a post after the flag clears at 304 the same way — and the text
+    /// is not lost into a channel nobody reads again. `show version` is a
+    /// command Ferroan resolves, so its version line is the witness that the
+    /// post was dispatched and not swallowed; the dispatch echoes it as input
+    /// and writes the next prompt, as the pin's command path does, and the
+    /// question stays closed.
+    #[tokio::test]
+    async fn a_late_answer_after_the_bound_is_dispatched_as_a_command() {
+        let state = console();
+        register_asking(&state);
+        state.set_prompt_wait_ms(100);
+        let id = session_id(&state).await;
+        let asking = dispatch_ask(&state, &id);
+        let response = asking.await.expect("the dispatch finished");
+        assert_eq!(response.status(), HttpStatus::OK);
+
+        let body = lines(&state, &id).await;
+        assert!(body.contains("ended TimedOut"), "{body}");
+        assert!(!body.contains("Input=\"true\""), "{body}");
+        assert!(!state.question_open());
+
+        // The late post: no question is open, so it is the command it spells.
+        let (status, _, _) = text(
+            session_command(
+                State(Arc::clone(&state)),
+                format!("ID={id}&COMMAND=show version"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, HttpStatus::OK);
+        let after = lines(&state, &id).await;
+        assert!(after.contains("Ferroan 0.1.0"), "{after}");
+        assert!(!state.question_open(), "the post opened no question");
     }
 
     #[tokio::test]
