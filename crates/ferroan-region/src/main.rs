@@ -6164,7 +6164,10 @@ mod tests {
     /// the store write the pin's `UpdateLandObject` event chain reaches (D39:
     /// the default parcel only; the frame never runs SQL, D6/Q74), the writer
     /// task runs it, and the file the region reopens holds the edits. The
-    /// store is the same seeded fixture the C# evidence leg drives.
+    /// store is the same seeded fixture the C# evidence leg drives; its
+    /// bitmap column is the writer's fallback value itself, so this test's
+    /// private copy carries a one-bit-distinct column and the reopened row's
+    /// bitmap assertion tells a retained column from the fallback.
     #[tokio::test]
     async fn a_viewer_edit_of_the_default_parcel_is_stored_by_the_writer() {
         let dir = ferroan_testkit::TempDir::new("ferroan-region-land-edit");
@@ -6175,6 +6178,38 @@ mod tests {
         let connection = format!("Data Source={};Version=3", path.display());
         let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
         let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        // The fixture's seeded column is the writer's fallback value
+        // itself — 512 bytes of `0xFF`, the `DEFAULT_BITMAP_LEN`
+        // substitution `store_land_object` makes for a missing bitmap — so
+        // an assertion on the reopened row cannot tell a retained column
+        // from the fallback. This copy's column becomes a one-bit-distinct
+        // one: byte 0 keeps bits 1-7 and loses bit 0, which the legacy
+        // 64-stride (`bitmap_cells`) maps to cell 0, the southwest corner —
+        // away from the overlay's centre. The fixture's single seeded
+        // parcel takes the one unclaimed cell back through `fill_unclaimed`
+        // (`parcels.len() == 1`, D80's area recount), so the grid, the
+        // default parcel's identity and the edits' target are unchanged,
+        // and the reopened row must answer these bytes.
+        let mut distinct = vec![0xff_u8; 512];
+        distinct[0] = 0xFE;
+        let hex: String = distinct
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        let updated =
+            sqlx::query(&format!("UPDATE land SET Bitmap = x'{hex}' WHERE RegionUUID = ?1"))
+                .bind(region.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+        assert_eq!(updated.rows_affected(), 1, "the fixture holds one land row");
+        ferroan_db::close_sqlx_pool(&pool).await;
 
         // The startup load: this store's parcels, then the frame.
         let parcels = ferroan_scene::parcels::open_stored_parcels(
@@ -6297,8 +6332,8 @@ mod tests {
         assert_eq!(stored.flags, current.flags, "the echoed flags are stored");
         assert_eq!(
             map.stored_bitmap(1).map(<[u8]>::to_vec),
-            Some(vec![0xff_u8; 512]),
-            "the row's own bitmap comes back"
+            Some(distinct),
+            "the row's own bytes come back, not the writer's whole-region fallback"
         );
     }
 
