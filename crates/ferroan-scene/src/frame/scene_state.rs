@@ -388,6 +388,15 @@ pub(super) struct Scene {
     /// feed this queue from the frame's own request loop, as the Q573 posts
     /// do.
     pub(super) inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// The `llModifyLand` brushes waiting for the loop's map (Q458), as
+    /// `(owner, input)` pairs in post order: the handler posts and the
+    /// loop's `drain_script_brushes` takes, right after the answer that
+    /// posted it (`frame/run.rs`). The `Scene`'s own field and not a
+    /// thread-local: the answer and the drain belong to one scene by
+    /// construction, no brush can reach another scene's drain, and the
+    /// queue dies with the scene when the loop leaves. The cap is
+    /// `script.modify-land-brushes`.
+    pub(super) pending_script_brushes: Vec<(Uuid, crate::terrain_brush::BrushInput)>,
     /// Tests only: every `(root, data)` pair [`submit_inertia`] has forwarded
     /// to the worker, in hand-off order. The worker accepts each value and
     /// writes nothing, so this record is the only observation that the
@@ -404,6 +413,14 @@ pub(super) struct Scene {
     /// (`PhysicsActor.cs` 541), leaves nothing to read.
     #[cfg(test)]
     pub(super) float_on_water_forwarded: Vec<(u32, bool)>,
+    /// Tests only: every `(root, call)` pair the Q472 vehicle handlers
+    /// forwarded to the worker through [`Scene::forward_vehicle`], in call
+    /// order, refusals included. The worker's controller keeps the record the
+    /// pin's `PhysActor` keeps and nothing in a scene reads it back, so like
+    /// [`submit_inertia`]'s and [`Scene::float_on_water_forwarded`]'s records
+    /// this is the only observation that the forward ran.
+    #[cfg(test)]
+    pub(super) vehicle_forwarded: Vec<(u32, VehicleForward)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     pub(super) allow_damage: bool,
@@ -553,6 +570,21 @@ pub(super) struct Scene {
     /// pin's `AddRegion` fallback (`UpdateBakedMap`, 752-758:
     /// `m_baked = m_channel.MakeCopy()` when `Scene.Bakedmap` is null).
     pub(super) baked: Option<Heightmap>,
+    /// One heightmap mutation a scene call answered and the frame loop has
+    /// not yet applied (Q519): `osSetTerrainHeight`/`osTerrainSetHeight`'s
+    /// cell write or `osTerrainFlush`'s taint of every patch. The running map
+    /// is a local of the frame loop and `scene_call` holds it immutably, so
+    /// the mutation waits here and [`super::run`] applies it after `answer`
+    /// and before the next request is answered — the same iteration, so a
+    /// script's next call reads what this one wrote.
+    pub(super) pending_height_mutation: Option<super::scene_os_terrain_height::HeightMutation>,
+    /// `LSLSystemAPI.m_lastOsTerrainFlush` (`LSLSystemAPI.cs` 13484, Q519):
+    /// the last flush stamp per running script session, the 60-second
+    /// throttle the pin's `osTerrainFlush` runs before its gate. Every stamp
+    /// prunes the expired entries and the cap
+    /// (`region.terrain-flush-stamps`) evicts the oldest, so only sessions
+    /// that flushed inside the window are kept.
+    pub(super) terrain_flush_stamps: Vec<(SessionId, Instant)>,
     /// `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
@@ -699,6 +731,16 @@ pub(super) struct Scene {
     /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
     /// as `time_dilation` is shared with the region.
     pub(super) wall_override: Arc<Mutex<Option<i64>>>,
+    /// The collision-sound clock cell (Q611): a fixed millisecond instant
+    /// [`Scene::collision_now_ms`] reads when a test injects one, and `None`
+    /// reads the scene clock. The pin reads two boot-based clocks through
+    /// this behaviour — `Util.GetTimeStampMS` for the group windows and
+    /// `Util.EnvironmentTickCount` for the part window — and one millisecond
+    /// clock feeds both, the tick mask and the subtract rule
+    /// ([`crate::collision_sounds`]) reproducing the pin's arithmetic on it.
+    /// Shared with [`TerrainFrame::collision_clock`] the way
+    /// `wall_override` is; the frame never writes it from the handle side.
+    pub(super) collision_clock: Arc<Mutex<Option<i64>>>,
     /// The attached-sound seam's record sink (Q612's first-pass review,
     /// check 4): the six arguments [`Self::send_sound`]'s attached branch
     /// passes to [`Self::play_attached_sound`], recorded by the seam's

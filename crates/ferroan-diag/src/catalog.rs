@@ -228,6 +228,29 @@ pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
 /// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
 /// text with no bound would eventually wrap the block it lands in.
 pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
+/// Bytes one NPC chat line may carry at a say, shout, whisper or broadcast
+/// door (Q630). The pin reads no cap: `SendOnChatFromClient`
+/// (`NPCAvatar.cs` 255–278) only trims and raises what it is given, and the
+/// chat module then cuts the line to its first 1000 UTF-16 code units past
+/// 1100 (`ChatModule.cs` 260–261), the cut Ferroan's viewer path applies too.
+/// The cut only runs past 1100, so a line of 1100 units or fewer arrives whole
+/// and what the module emits is at most 1100 code units. One code unit carries
+/// at most three UTF-8 bytes — a BMP code point above U+07FF is three, and an
+/// astral pair is two units for four — so that is at most 3300 bytes, the cut
+/// alone leaving at most 1000 units and 3000. What a viewer receives is
+/// narrower still:
+/// `SendChatMessage` writes the line through `Util.StringToBytes1024`
+/// (`LLClientView.cs` 1137, `Util.cs` 2905–2916), truncated to 1024 bytes, and
+/// Ferroan's `chat_packet` caps the same field (`chat.rs` 587–590). 4096 sits
+/// above each of these, so the bound never truncates or shortens a line it
+/// admits, which is either admitted whole or refused. A line past it is one the
+/// pin would have cut and delivered, so refusing it is a divergence and the
+/// shape every size from outside takes here; 4096 is the class the viewer's own
+/// chat arrives in (`udp.datagram`, 4096 bytes). An admitted line past 1100
+/// UTF-16 code units is cut to 1000 for the viewer and is past
+/// `script.listen-text-bytes`'s 1024, so no listen sees it either. Charged
+/// before the text is trimmed, copied or kept, under the route `npc.chat`.
+pub const NPC_CHAT_BYTES: &str = "region.npc-chat-bytes";
 /// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
 /// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
 /// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
@@ -514,6 +537,22 @@ pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
 /// starts it holds. A full queue refuses the post: the copy stays and the
 /// script hears the refusal the way the pin's `catch` hears an exception.
 pub const REGION_REMOTE_LOAD_JOBS: &str = "region.remote-load-jobs";
+/// Response jobs the frame's queue holds (`region.response-jobs`, Q665). One
+/// job is one admitted `InventoryDeclined`, `TaskInventoryDeclined` or
+/// `TaskInventoryAccepted` message whose copy the region's response worker
+/// moves; an `InventoryAccepted` never queues, because its arm reads no
+/// service and the frame forwards it at once.
+pub const REGION_RESPONSE_JOBS: &str = "region.response-jobs";
+/// Folder collections one response job's bulk walk reads
+/// (`region.response-walk-folders`, Q665): the `GetFolderContent` reads
+/// `SendBulkUpdateInventoryFolderRecursive` makes over the folder a decline or
+/// a task accept moves. Past the ceiling the walk stops and posts no packet.
+pub const REGION_RESPONSE_WALK_FOLDERS: &str = "region.response-walk-folders";
+/// Item rows one response job's bulk walk collects
+/// (`region.response-walk-items`, Q665): the rows the walk's packets
+/// accumulate before the frame delivers them. The same stop as the
+/// walk-folder ceiling's.
+pub const REGION_RESPONSE_WALK_ITEMS: &str = "region.response-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -613,6 +652,13 @@ pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// refuses both at open and reports this limit, as the backup interval does
 /// (`region.backup-frames`).
 pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
+/// Flush stamps the frame keeps for the pin's per-script
+/// `m_lastOsTerrainFlush` (`region.terrain-flush-stamps`, Q519). The pin's
+/// field dies with its script instance and needs no bound; Ferroan's frame
+/// keeps one entry per running session that flushed inside the 60-second
+/// window, a collection bounded only by the region's script count, so it
+/// prunes the expired first and evicts the oldest at the cap, reporting here.
+pub const REGION_TERRAIN_FLUSH_STAMPS: &str = "region.terrain-flush-stamps";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 /// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
 /// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
@@ -725,6 +771,10 @@ pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 /// first two; the sim name's bound is Ferroan's cut where the pin writes the
 /// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
+/// God-mark resolutions in flight for one region: each carries the account and
+/// group lookups `LandManagementModule.cs` 2417 and 2422 make, which only the
+/// region can answer (Q706).
+pub const PARCEL_GOD_MARKS: &str = "parcel.god-marks";
 /// Bytes one text string of an outbound `ParcelMediaUpdate` may carry before
 /// the cut reports it (Q661): 255 for the `MediaURL`, `MediaType` and
 /// `MediaDesc`, the three fields `LLClientView.SendParcelMediaUpdate`
@@ -1008,6 +1058,14 @@ pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies
 /// byte charge to trip on, so the walk counts its reads and a rule whose reads
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_GET_READS: &str = "script.prim-params-get-reads";
+/// The `llModifyLand` brushes one scene may hold for its loop's map
+/// (Q458): the scene-call handler posts the brush to the scene's own
+/// queue — the frame's map is immutable inside the call — and the loop's
+/// drain hook applies it right after the answer, so one answered call
+/// leaves one brush waiting; the cap guards a future second push path,
+/// and a brush past it is dropped silently — the pin's own drop shape —
+/// and reported here.
+pub const SCRIPT_MODIFY_LAND_BRUSHES: &str = "script.modify-land-brushes";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
@@ -1072,6 +1130,9 @@ pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
 pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
 /// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
 pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
+/// Bytes the shout a killed `iwStringCodec` call parks may hold before the shim's
+/// fixed buffer for it cuts it; the cut reports with the observed length.
+pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

@@ -278,6 +278,15 @@ void ferroan_limit_refuse(const char *id, unsigned long long configured,
 /// anything. See `bindings/string_codec.cpp`.
 int32_t ferroan_codec_sleep_take(void);
 void ferroan_codec_sleep_clear(void);
+/// Q350's codec shout channel. `ferroan_codec_shout_take` writes the shout text
+/// a killed `iwStringCodec` call parked NUL terminated into `buf`, cut at a
+/// character boundary, and answers the bytes written or 0 for none;
+/// `ferroan_codec_shout_clear` only clears it. The kill path below speaks a
+/// parked shout on DEBUG_CHANNEL before the stop, as the pin's chat carries the
+/// hash arm's shout before the null-push stop it follows. Both run on the script
+/// thread inside a run and neither keeps anything. See `bindings/string_codec.cpp`.
+size_t ferroan_codec_shout_take(char *buf, size_t cap);
+void ferroan_codec_shout_clear(void);
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,6 +2160,33 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         }
         t_host_kill.assign(err);
         drain_arenas();
+        // Q350's parked shout: the codec's hash arm with a bad output codec
+        // shouts through `LSLError` and then answers the null the VM refuses to
+        // push (`HalcyonStringCodec.cs` 219-224,
+        // `Interpreter.Actions.cs` 28-31), and the pin's chat carries that
+        // shout line before the stop's. The Rust entry parks the shout text
+        // when it answers the kill; only that answer parks one, so every other
+        // kill reads an empty channel and is unchanged. The registry has
+        // drained above, so a say that refuses at the script's memory ceiling
+        // cannot cross a live arena here either.
+        //
+        // The buffer carries the pin's own cap on this text, not the 512 bytes
+        // every other shim message uses: `ShoutError` speaks its text through
+        // `CapChatBytes`, which cuts at `MaxChatBytes` — 1,024 UTF-8 bytes, back
+        // to the start of the split character (`LSLSystemAPI.cs` 662, 1563,
+        // 1570-1582) — and the parked text already carries the two prefixes that
+        // cap applies to. 1,025 bytes hold that cap plus the NUL
+        // `say_on_debug_channel` reads, and `ferroan_codec_shout_take`'s cut
+        // walks back to the same boundary, so the shout Ferroan speaks is the
+        // pin's at every length. A text past the cap is cut the way the pin cuts
+        // it and reports under `script.codec-parked-shout-bytes`, which the
+        // pin's silent cut has no readout for.
+        constexpr size_t kParkedShoutBytes = 1025;
+        char parked_shout[kParkedShoutBytes];
+        if (ferroan_codec_shout_take(parked_shout, sizeof(parked_shout)) > 0) {
+            lua_settop(L, top);
+            say_on_debug_channel(L, parked_shout);
+        }
         luaL_error(L, "%s", err);
         return 0;
     }
@@ -3422,6 +3458,187 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
 // src/bindings/ and edits nothing here; the file is regenerated under
 // OUT_DIR whenever the scan's inputs change.
 #include "ferroan_bindings.inc"
+
+// The F1.1 math family (Q335). Phlox at Pin10 declares every call in
+// LSLSystemAPI.cs 1365-1383 as (float)Math.X of float arguments: the
+// argument narrows to float first, the math call runs on the widened double,
+// and the result narrows back to float. The engine's own builtins
+// (VM/src/lll.cpp) differ from that in five places: Sin, Cos and Tan pass
+// the raw double through without the float narrowing; Log and Log10 return 0
+// for a non-positive argument instead of -Infinity and NaN; Atan2 maps every
+// infinity pair to NaN and a -0 result to +0; Pow maps a base of -1 with an
+// infinite exponent to NaN and a -0 result to +0; and Fabs keeps the sign of
+// -0 where Math.Abs(float) returns +0. These replacements follow Phlox, and
+// each is the plain platform call, which is what .NET's Math.X runs. .NET 10
+// and the platform libm agree bit for bit on every case the recordings in
+// fixtures/script-oracle name, except the sign of llLog(-1)'s NaN, which is
+// the .NET build's (ll_log below; docs/found/Q335.md).
+// luaSL_pushfloat narrows the double result to float before the push
+// (llsl.h 111), which is the (float) cast of the C# line. The argument is
+// narrowed with (float)luaL_checknumber, the same narrowing the engine's own
+// Atan2, Sqrt, Pow, Log, Log10, Acos, Asin and Fabs builtins apply.
+
+int ll_sin(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::sin((double)f));
+    return 1;
+}
+
+int ll_cos(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::cos((double)f));
+    return 1;
+}
+
+int ll_tan(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::tan((double)f));
+    return 1;
+}
+
+int ll_atan2(lua_State *L) {
+    // Phlox: (float)Math.Atan2(y, x). A NaN argument is NaN, an infinity
+    // pair keeps the libm quadrant (atan2(+inf, +inf) is +pi/4), and
+    // atan2(-0, -0) stays -pi; .NET 10 and the platform libm agree on all
+    // three, so no special case is written here.
+    float y = (float)luaL_checknumber(L, 1);
+    float x = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::atan2((double)y, (double)x));
+    return 1;
+}
+
+int ll_sqrt(lua_State *L) {
+    // Phlox: (float)Math.Sqrt(f). A negative argument is NaN and NaN stays
+    // NaN. The call is not substituted with a quiet NaN: .NET's Math.Sqrt
+    // runs the hardware sqrt with no domain check, and the platform call
+    // runs the same hardware, so the two return the same NaN bits on every
+    // platform — the sign-set one on Linux x86-64 (float32 0xffc00000, the
+    // bits the pinned llSqrt(-1) returns, measured against the built pin's
+    // LSLSystemAPI on .NET 10.0.114; docs/found/Q335.md) and the positive
+    // default NaN on ARM64. A substituted positive NaN would differ from
+    // the pin on x86-64.
+    //
+    // The direct call has one side effect the pin's managed call does not
+    // expose: glibc's sqrt raises the masked FE_INVALID flag and leaves
+    // errno = EDOM on a negative argument (measured on this platform). The
+    // flag is masked by default, changes no computation, and the pin's own
+    // hardware sqrt on the same platform raises the same flag — the equal
+    // bits are the proof. errno is thread-local to this one script thread,
+    // and nothing on it — neither the pinned engine nor Ferroan's Rust host
+    // — reads errno except after a failing libc call, so the residue cannot
+    // change an observable result. A per-architecture NaN constant table
+    // that avoided the flag would restate the hardware's behaviour and be
+    // wrong wherever the two parts disagree; the call is the port.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::sqrt((double)f));
+    return 1;
+}
+
+int ll_pow(lua_State *L) {
+    // Phlox: (float)Math.Pow(b, e). pow(0, 0) is 1, pow(0, -1) is
+    // +Infinity, a negative base with a fractional exponent is NaN, and
+    // pow(-1, +-inf) is 1; .NET 10 follows the C99 rules the platform libm
+    // follows, so the plain call is the port.
+    float b = (float)luaL_checknumber(L, 1);
+    float e = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::pow((double)b, (double)e));
+    return 1;
+}
+
+int ll_acos(lua_State *L) {
+    // Phlox: (float)Math.Acos(f). Outside [-1, 1] the result is NaN and a
+    // NaN argument stays NaN. Math.Acos calls the platform acos, so the
+    // plain call is the port, NaN bits included (docs/found/Q335.md).
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::acos((double)f));
+    return 1;
+}
+
+int ll_asin(lua_State *L) {
+    // Phlox: (float)Math.Asin(f). The same domain rules as Acos, and the
+    // plain call for the same reason.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::asin((double)f));
+    return 1;
+}
+
+int ll_log(lua_State *L) {
+    // Phlox: (float)Math.Log(f). log(0) is -Infinity, a negative argument
+    // is NaN, and a NaN argument keeps its sign. Math.Log calls the
+    // platform log, so the plain call is the port. The sign of the NaN for
+    // a negative argument is not the pin's to give: on Linux it is the
+    // .NET build's. Microsoft's builds bind log@GLIBC_2.2.5, the compat
+    // wrapper, which answers the positive NaN (float32 0x7fc00000); a
+    // runtime built against a current glibc binds log@GLIBC_2.29, which
+    // answers the sign-set NaN (0xffc00000), as this call does. Both were
+    // measured with the same glibc, CPU and pin (docs/found/Q335.md). A
+    // substituted constant would follow one build and also lose a NaN
+    // argument's sign, which both builds keep.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::log((double)f));
+    return 1;
+}
+
+int ll_log10(lua_State *L) {
+    // Phlox: (float)Math.Log10(f). The same domain rules as Log. glibc has
+    // one log10 symbol, so .NET and this call bind the same function.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::log10((double)f));
+    return 1;
+}
+
+int ll_fabs(lua_State *L) {
+    // Phlox: Math.Abs(f) on the float. Math.Abs(-0.0f) is +0.0f on .NET 10,
+    // which is what fabs gives; fabs(NaN) is NaN.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::fabs((double)f));
+    return 1;
+}
+
+int ll_abs(lua_State *L) {
+    // Phlox: i == int.MinValue ? i : Math.Abs(i) (LSLSystemAPI.cs 1371).
+    // The engine's own Abs builtin already does this; the replacement keeps
+    // the one contract in one place. luaL_checkinteger returns an int, the
+    // LSL integer width, as the engine's builtin reads it.
+    int val = luaL_checkinteger(L, 1);
+    if (val == std::numeric_limits<int>::min()) {
+        luaSL_pushnativeinteger(L, val);
+        return 1;
+    }
+    luaSL_pushnativeinteger(L, val < 0 ? -val : val);
+    return 1;
+}
+
+void register_math(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_sin, "Sin");
+        lua_rawsetfield(L, -2, "Sin");
+        lua_pushcfunction(L, ll_cos, "Cos");
+        lua_rawsetfield(L, -2, "Cos");
+        lua_pushcfunction(L, ll_tan, "Tan");
+        lua_rawsetfield(L, -2, "Tan");
+        lua_pushcfunction(L, ll_atan2, "Atan2");
+        lua_rawsetfield(L, -2, "Atan2");
+        lua_pushcfunction(L, ll_sqrt, "Sqrt");
+        lua_rawsetfield(L, -2, "Sqrt");
+        lua_pushcfunction(L, ll_pow, "Pow");
+        lua_rawsetfield(L, -2, "Pow");
+        lua_pushcfunction(L, ll_acos, "Acos");
+        lua_rawsetfield(L, -2, "Acos");
+        lua_pushcfunction(L, ll_asin, "Asin");
+        lua_rawsetfield(L, -2, "Asin");
+        lua_pushcfunction(L, ll_log, "Log");
+        lua_rawsetfield(L, -2, "Log");
+        lua_pushcfunction(L, ll_log10, "Log10");
+        lua_rawsetfield(L, -2, "Log10");
+        lua_pushcfunction(L, ll_fabs, "Fabs");
+        lua_rawsetfield(L, -2, "Fabs");
+        lua_pushcfunction(L, ll_abs, "Abs");
+        lua_rawsetfield(L, -2, "Abs");
+    }
+    lua_pop(L, 1);
+}
 
 // The F1.2 integer conversion and modular power family (Q336). Phlox at
 // Pin10 7dbaf74dd6 declares the four at LSLSystemAPI.cs 1377-1379 and
@@ -4914,6 +5131,15 @@ void register_formatstrings(lua_State *L) {
     pure_set(L, "FormatString", format_iw_string);
     pure_set(L, "iwFormatString", format_iw_string);
     lua_pop(L, 1);
+}
+
+// The F1.1 math family installs into both builtin tables from this one
+// setup (Q335), at the same three sites the F1.2 family does: the
+// default-script run, the region start and the quanta sessions, so a
+// scheduled script and a default script resolve the twelve the same way.
+void populate_math(IEnvironment &, lua_State *L) {
+    register_math(L, "ll");
+    register_math(L, "llcompat");
 }
 
 // The F1.2 family installs into both builtin tables from this one setup
@@ -9702,7 +9928,7 @@ void register_list_text(lua_State *L, const char *table) {
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and
+// P4.F1.7, the F1.1, F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and
 // search families, the five JSON functions of P4.F2.6 and P4.F2.7 (Q360,
 // Q361), the list statistics and randomize of P4.F2.4b (Q358), the three
 // list sorts of P4.F2.4 (Q357), the list text of P4.F2.5 (Q359), the list
@@ -9724,6 +9950,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_scene(L, "ll");
     register_iw(L);
     register_scene(L, "iw");
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
@@ -10593,6 +10820,10 @@ int ran_code(int event) {
     // Q372: the completed request the module's pump posted to the prim's
     // scripts reports its own code, the shape the dataserver code took.
     case Luau::LSLEvent::HttpResponse: return FERROAN_RAN_HTTP_RESPONSE;
+    // Q450c: the object_rez post the region delivers to the scripts of the
+    // prim a rez named (`LSLSystemAPI.cs` 6418-6423 at Pin10), through the
+    // same posted-event path as every other kind.
+    case Luau::LSLEvent::ObjectRez: return FERROAN_RAN_OBJECT_REZ;
     default: return 0;
     }
 }
@@ -11424,7 +11655,7 @@ void register_start_reset(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the minimum
 // event delay binding, the memory functions, the region clock pair, the
-// P4.F1.7 string bindings, the F1.2,
+// P4.F1.7 string bindings, the F1.1, F1.2,
 // F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five JSON functions of P4.F2.6 and
 // P4.F2.7, the list accessors of P4.F2.1 (Q354), the scene-call
 // bindings of Q432c and the four URL calls (P4.F3.9,
@@ -11497,6 +11728,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_start_timer(L, "llcompat");
     register_start_reset(L, "ll");
     register_start_reset(L, "llcompat");
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
@@ -11717,7 +11949,16 @@ struct HeadEvent {
     int32_t lm_num = 0;
     const uint8_t *lm_text = nullptr;
     size_t lm_text_len = 0;
-    const uint8_t *lm_key = nullptr; // 16 bytes
+    // The key crosses as its text (Q371's fix): the pin builds the event from
+    // `id ?? UUID.Zero.ToString()` (LSLSystemAPI.cs 3082), only a null
+    // becoming the zero key, so the post carries the id's own text — a
+    // compressed key's canonical spelling, an LSL-mode key's raw text — and
+    // the push below is the engine's string-to-key cast, which compresses the
+    // canonical spelling and keeps every other text. The length is bounded
+    // where the post was taken (POST_KEY_BYTES, script.scene-key-bytes) and
+    // checked again at the boundary, as the str's is.
+    const uint8_t *lm_key = nullptr;
+    size_t lm_key_len = 0;
     // The `http_response` event's values (Q372): the request id's text, the
     // status and the body, as the module's pump posts every completed
     // request to the prim it belongs to (HttpRequest.cs 94-100 at Pin10).
@@ -11730,6 +11971,19 @@ struct HeadEvent {
     int32_t hr_status = 0;
     const uint8_t *hr_body = nullptr;
     size_t hr_body_len = 0;
+    // The `object_rez` event's one argument (Q450c): the rezzed object's root
+    // key. The pin's `PostObjectRez` posts it as the text of the root's uuid
+    // (`LSLSystemAPI.cs` 6420 at Pin10, `new object[] { rootKey }`), the engine
+    // interns that text as a key and the handler's own declaration is
+    // `object_rez( key id )` (builtins.txt 1643 at SLua a02d459a,
+    // SupportedEventList.cs 237-242's `{VarType.Key}`), so the Rust side sends
+    // the same 16 bytes the pin's text parses to — `Uuid::as_bytes()`, the
+    // order `parse_uuid_str` assembles — and the pusher below pushes them the
+    // way the listen head's speaker key and the control head's agent ride. The
+    // event's detect array is the empty one the call builds
+    // (`new DetectParams[0]`, 6420), so the head carries no array. The entry
+    // refuses a head without the full 16 bytes, so the pusher reads them whole.
+    const uint8_t *oz_key = nullptr; // 16 bytes
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -11943,19 +12197,44 @@ void push_email_args(lua_State *handler, void *ctx) {
 // `{Integer, Integer, String, Key}`), and the engine's own declaration is the
 // same (`builtins.txt` 1640 at SLua a02d459a). The sender is the sender prim's
 // link number, not the link number the call targeted, and Phlox sends it as it
-// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817), a
-// divergence from the Phlox reference this row does not reproduce (D124). The
-// key is the caller's 16 bytes, pushed the way the listen handler's key is
-// (`luaSL_pushuuidbytes`), so the handler's own `(string)id` and `==` behave as
-// the pin's: the text formats back to the hyphenated UUID and the comparison
-// compares the interned userdata. The bounds are the caps
-// ferroan_executor_region_continue refuses a longer event at.
+// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817, and
+// only when `PrimCount == 1`), a divergence from the Phlox reference this row
+// does not reproduce (D124). The key is the caller's id text (Q371's fix):
+// the pin's body coalesces only a null (3082) and delivers the text, and the
+// engine converts the posted parameter to its declared Key through the
+// string-to-key cast `luaSL_pushuuidlstring` (llsl.cpp 1231-1253) — the same
+// push the remote_data head's keys ride — which strict-parses the text and
+// interns the canonical dashed spelling as the engine's compact key (NULL_KEY
+// among them, its zero text compressing back to the zero key) and keeps every
+// other text as the LSL-mode raw-text key, so the handler's own
+// `(string)id` gives the script's own text back, `id == NULL_KEY` compares the
+// interned userdata and a text the engine does not compress arrives as the
+// text the pin delivers. Substituting the zero key for a refused spelling
+// would lose the id. The bounds are the caps ferroan_executor_region_continue
+// refuses a longer event at.
 void push_link_message_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     luaSL_pushnativeinteger(handler, head->lm_sender);
     luaSL_pushnativeinteger(handler, head->lm_num);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->lm_text), head->lm_text_len);
-    luaSL_pushuuidbytes(handler, head->lm_key);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->lm_key),
+                          head->lm_key_len);
+}
+
+// The `object_rez()` handler's one argument — the rezzed root's key
+// (LSLSystemAPI.cs 6418-6423 at Pin10 7dbaf74dd6, the post at 6420), pushed
+// from the head the drive was handed (Q450c). The key crosses as the engine
+// holds a key: its 16 bytes pushed compactly, the same push the listen head's
+// speaker key, the dataserver head's query key and the control head's agent
+// ride (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247), and the same
+// representation the pin's own post lands — it passes the root uuid's text and
+// the engine's string-to-key cast interns it to these same 16 bytes. The
+// script's `(string)id` therefore prints what the post carried, which is what
+// the recording reads back. The entry refuses a head whose key is null, so the
+// push reads the full 16.
+void push_object_rez_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->oz_key);
 }
 
 // The work clock of a drive (Q630a). The engine reads its quanta clock at
@@ -12296,6 +12575,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::LSLEventBit::HttpResponse;
                     kind_event = Luau::LSLEvent::HttpResponse;
                     break;
+                case FERROAN_HEAD_OBJECT_REZ:
+                    // The rezzed object's key (Q450c): the mask bit is the
+                    // engine's own — `LSLEventBit::ObjectRez`, the bit of
+                    // `LSLEvent::ObjectRez` 31 in `LSLBuiltins.h`'s
+                    // `LUAU_LSL_EVENTS`, which `lslEventBit` holds for any
+                    // index 1 to 64 — and the entry validated the kind and the
+                    // key's presence at the boundary, as the control case's
+                    // agent is. A state with no `object_rez` handler takes the
+                    // drop below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::ObjectRez;
+                    kind_event = Luau::LSLEvent::ObjectRez;
+                    break;
                 default:
                     break;
                 }
@@ -12436,6 +12728,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // words the head carries (Q475), in the order the handler
             // declares them.
             result = script->callEventHandler(event, push_control_args, &head);
+        } else if (event == Luau::LSLEvent::ObjectRez) {
+            // The rezzed object's key (Q450c): the one argument the head
+            // carries, posted by the region to every script of the prim the
+            // rez named, as the pin's `PostObjectRez` posts it to the calling
+            // prim's lane (`LSLSystemAPI.cs` 6418-6423 at Pin10).
+            result = script->callEventHandler(event, push_object_rez_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -14853,11 +15151,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_lm_text,
                                                 size_t head_lm_text_len,
                                                 const uint8_t *head_lm_key,
+                                                size_t head_lm_key_len,
                                                 const uint8_t *head_hr_key,
                                                 size_t head_hr_key_len,
                                                 int32_t head_hr_status,
                                                 const uint8_t *head_hr_body,
                                                 size_t head_hr_body_len,
+                                                const uint8_t *head_oz_key,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -14914,9 +15214,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under
     // script.chat-name / script.chat-bytes, a longer remote_data text under
-    // script.remote-data-post-bytes (Q443) and a longer link_message text
-    // under script.link-message-bytes (Q243); these are the same caps at the
-    // C boundary.
+    // script.remote-data-post-bytes (Q443), a longer link_message text under
+    // script.link-message-bytes (Q243) and a longer link_message key text
+    // under script.scene-key-bytes (Q371's fix); these are the same caps at
+    // the C boundary.
     HeadEvent head;
     head.kind = head_kind;
     head.channel = head_channel;
@@ -14952,17 +15253,20 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.lm_text = head_lm_text;
     head.lm_text_len = head_lm_text_len;
     head.lm_key = head_lm_key;
+    head.lm_key_len = head_lm_key_len;
     head.hr_key = head_hr_key;
     head.hr_key_len = head_hr_key_len;
     head.hr_status = head_hr_status;
     head.hr_body = head_hr_body;
     head.hr_body_len = head_hr_body_len;
+    head.oz_key = head_oz_key;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
         head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
-        head_kind != FERROAN_HEAD_HTTP_RESPONSE) {
+        head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
+        head_kind != FERROAN_HEAD_OBJECT_REZ) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -15009,7 +15313,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
     if (head_kind == FERROAN_HEAD_LINK_MESSAGE &&
         (head_lm_text == nullptr || head_lm_key == nullptr ||
-         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES)) {
+         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES ||
+         head_lm_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES)) {
         write_cstr(err, err_cap, "posted link_message event is not valid");
         return 1;
     }
@@ -15018,6 +15323,16 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_hr_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_hr_body_len > FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES)) {
         write_cstr(err, err_cap, "posted http_response event is not valid");
+        return 1;
+    }
+    // An object_rez head's key is the fixed 16 bytes the pusher reads whole
+    // (Q450c), as a control head's agent is: a null pointer is the only
+    // invalid shape, the length being the type and not a parameter. The Rust
+    // side borrows the bytes out of the session's posted queue
+    // (`SessionPost::ObjectRez`), so the null is a caller fault and is refused
+    // here before anything runs.
+    if (head_kind == FERROAN_HEAD_OBJECT_REZ && head_oz_key == nullptr) {
+        write_cstr(err, err_cap, "posted object_rez event is not valid");
         return 1;
     }
     *lane_parked = 0;
@@ -16578,7 +16893,7 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
+// A quanta script sees the memory functions, the F1.1, F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
 // structural list and search families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8, the three list sorts of P4.F2.4 (Q357) and the five JSON functions of
 // P4.F2.6 and P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
@@ -16599,6 +16914,7 @@ int capture_print(lua_State *L) {
 // `llcompat`, the compat table.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_listaccess(environment, L);

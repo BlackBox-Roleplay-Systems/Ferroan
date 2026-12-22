@@ -1793,6 +1793,63 @@ static class VehicleStepOracle
             }
         }
 
+        // ---- 45-48. Q165 / P3.22a: the ground branch of `StepCore`
+        // (`VehicleController.cs` 1786-1800 `GravityShare`, 2275-2283
+        // `GravityShareBelow`, 2294-2302 `GravityShareAbove`, all three ending in
+        // `if (GroundVehicle && _body.HasCollision) share *= GroundGravityFactor`,
+        // and 408-409 `GroundVehicle`: Car, Motorcycle and Sled). The share is
+        // written to the body by `ApplyGravity` (1808-1811) inside the step, and
+        // the access log's `SetGravityFactor` is the write.
+        // At the section's own 1 the branch multiplies by one and changes no
+        // trajectory, so the integrated car recording (`fixtures/jolt-record/car.txt`,
+        // which carries the share per heartbeat and reads 1 at every one of them)
+        // cannot tell the branch from a port that never ran it. These four cases
+        // are the branch on this channel, where the share is the write itself:
+        // 45 is the stock InWorldz car in contact at the section's value, 46 the
+        // same run at the pin's own fifth (`VehicleGroundTests.cs` 25 sets the key
+        // to "0.2" and 85-95 judge the run by it), 47 the car in the air at that
+        // fifth — the guard's contact half — and 48 a boat in contact at it, the
+        // guard's ground-vehicle half. Each is one collision step of the
+        // channel's Update on the stock configuration (InWorldz, the legacy
+        // presets the shipped section effective-selects, JoltConfig.cs 305-308),
+        // with the rig's own defaults so the share is the only thing the branch
+        // can move: buoyancy 0 and the gravity multiplier 1, so the base share is
+        // 1 and the recorded write is the factor alone. ----
+        foreach ((string name, Vehicle type, bool contact, float factor) in new[]
+        {
+            ("ground-share-contact", Vehicle.TYPE_CAR, true, 1f),
+            ("ground-share-fifth", Vehicle.TYPE_CAR, true, 0.2f),
+            ("ground-share-air", Vehicle.TYPE_CAR, false, 0.2f),
+            ("ground-share-boat", Vehicle.TYPE_BOAT, true, 0.2f),
+        })
+        {
+            var rig = new Rig(
+                new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz, Presets = VehiclePresetSet.Legacy },
+                type,
+                gravity: true);
+            rig.Car.GroundGravityFactor = factor;
+            if (contact)
+                rig.Body.ContactMu = 0.8f;
+            rig.Body.Log = true;
+            rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                name,
+                "rig " + (type == Vehicle.TYPE_CAR ? "car" : "boat") + " inworldz legacy gravity=true "
+                    + "GroundGravityFactor=" + factor.ToString("0.#", CultureInfo.InvariantCulture)
+                    + (contact ? " ContactMu=0.8" : " no contact")
+                    + "; 1x StepUpdate(Update,1); clock frozen at t0",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "ground_factor " + Fx(rig.Car.GroundGravityFactor),
+                    "ground_contact " + (contact ? "1" : "0"),
+                    "ground_share " + Fx(rig.Body.ViewGravityFactor),
+                    "ground_multiplier " + Fx(rig.Body.GravityMultiplier),
+                });
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
