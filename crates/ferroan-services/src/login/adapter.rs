@@ -640,6 +640,15 @@ impl LoginStores for ServiceStores {
                 .await
                 .map_err(|_| Failure)?;
             let bytes = list.iter().map(friend_row_bytes).sum();
+            // Dominated by the store's own cumulative bound on every
+            // reachable state: its per-row text counts the 36-byte principal
+            // and the flag columns beside the friend name, where the row
+            // measured here counts the 16-byte uuid, the name and eight flag
+            // bytes, at the same 1 MiB. The refusal that arrives on this
+            // route is therefore the store's, as `D-Q36g1` records and the
+            // method battery's friends test names; the measurement stands
+            // behind the store's bound as that decision's defense, and the
+            // adapter's own unit test measures the route at the cap.
             list_bytes("login friends", bytes)?;
             Ok(Some(list))
         })
