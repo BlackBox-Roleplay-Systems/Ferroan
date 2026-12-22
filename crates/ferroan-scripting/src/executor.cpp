@@ -20065,7 +20065,7 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
 // refuses with the pin's text on DEBUG_CHANNEL while the take-controls bit is
 // missing (3420-3429, ShoutError 658-663) and writes the Control record when
 // the bit is set (3439-3440), llRequestPermissions asks the host for the bit
-// (3324-3403) and revokes take-controls at request time when the granter is
+// (3324-3404) and revokes take-controls at request time when the granter is
 // another agent or the mask lacks the bit (3354-3357), and a zero agent or a
 // zero mask asks nothing (3345-3352, whose lifecycle half is the region's).
 // The host's answer applies as handleScriptAnswer applies it (3301-3322):
@@ -20421,7 +20421,7 @@ void revoke_take_controls(PermsRecord &record) {
     }
 }
 
-// llRequestPermissions (LSLSystemAPI.cs 3324-3403): the engine's half is the
+// llRequestPermissions (LSLSystemAPI.cs 3324-3404): the engine's half is the
 // question. The pin validates the agent, hooks the agent's client and sends
 // the question with the prim's id and the mask asked; the answer path
 // (ferroan_executor_perms_answer) applies what comes back. A zero agent or a

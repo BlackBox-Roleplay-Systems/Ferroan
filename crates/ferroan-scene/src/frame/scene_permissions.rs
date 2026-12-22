@@ -16,9 +16,9 @@
 //! [docs/found/Q795.md](../../../../docs/found/Q795.md).
 //!
 //! The pin's bodies are, all at Pin10 `7dbaf74dd6`: `LSLSystemAPI.cs`
-//! 3324-3403 (`llRequestPermissions`), 3301-3322 (`handleScriptAnswer`),
-//! 3201-3220 (`PermsChange`), 3238-3263 (`GetImplicitPermissions`),
-//! 3266-3285 (`RequestImplicitPermissions`), 3472-3502 (`EndPermissions`),
+//! 3324-3404 (`llRequestPermissions`), 3301-3322 (`handleScriptAnswer`),
+//! 3201-3222 (`PermsChange`), 3238-3264 (`GetImplicitPermissions`),
+//! 3266-3285 (`RequestImplicitPermissions`), 3472-3503 (`EndPermissions`),
 //! 3509-3522 (`ControlsHolder`), 3413-3419 (`llGetPermissions`), with the
 //! region's own `LLClientView.SendScriptQuestion` (`LLClientView.cs`
 //! 12481-12499) and `HandleScriptAnswerYes` (10121-10125). The grant is written
@@ -31,13 +31,13 @@
 //! Six parts of the pin's flow have no counterpart here, each recorded in
 //! [docs/found/Q809.md](../../../../docs/found/Q809.md): the
 //! `ClearGrantClaim`/`ForgetExperienceGrant` pair (3333-3334) and the
-//! experience terms of `PermsChange` (3201-3220), which is the experience
+//! experience terms of `PermsChange` (3201-3222), which is the experience
 //! permissions row's (22040, out of Q809's scope); `IsScriptMuted`
 //! (3375-3379, 3587), Ferroan holding no script-mute list so the test
 //! answers the pin's own `mutes == null` branch; `IsTempAttachment`
 //! (3339-3343, 3579), whose second conjunct reads
 //! `ParentGroup.FromItemID` and Ferroan's runtime attachment registry carries no
-//! from-item id; `GetImplicitPermissions`' bot leg (3252-3261), whose owner
+//! from-item id; `GetImplicitPermissions`' bot leg (3253-3262), whose owner
 //! lives on the NPC module's own record behind `Scene::npc_attachments` and
 //! that trait carrying no owner reader; `RequestParcelCheck` (3493-3494), which
 //! Q475 recorded as a no-op until Phase 5 supplies parcel script rules; and
@@ -62,13 +62,13 @@ use super::*;
 
 use ferroan_diag::{REGION_PERMS_OPEN_QUESTIONS, REGION_PERMS_QUESTION_TEXT};
 
-/// `SlConst.PERMISSION_ATTACH` (`SlConst.cs` 213 at Pin10): one of the bits
+/// `SlConst.PERMISSION_ATTACH` (`SlConst.cs` 211 at Pin10): one of the bits
 /// [`IMPLICIT_ATTACHMENT`] grants an attachment's wearer.
 const PERM_ATTACH: i32 = 32;
 /// `SlConst.PERMISSION_TRACK_CAMERA` (`SlConst.cs` 220 at Pin10): the camera
 /// bit both implicit grants carry.
 const PERM_TRACK_CAMERA: i32 = 1024;
-/// `SlConst.PERMISSION_CONTROL_CAMERA` (`SlConst.cs` 211 at Pin10): the camera
+/// `SlConst.PERMISSION_CONTROL_CAMERA` (`SlConst.cs` 213 at Pin10): the camera
 /// bit both implicit grants carry.
 const PERM_CONTROL_CAMERA: i32 = 2048;
 /// `ALL_PERMISSIONS` (`LSLSystemAPI.cs` 3454 at Pin10): the sentinel
@@ -126,7 +126,7 @@ pub(super) struct PermsQuestion {
 }
 
 impl Scene {
-    /// `llRequestPermissions` (Q809): `LSLSystemAPI.cs` 3324-3403 at Pin10
+    /// `llRequestPermissions` (Q809): `LSLSystemAPI.cs` 3324-3404 at Pin10
     /// `7dbaf74dd6`, in the pin's order. The call answers the pin's own
     /// `void`: every branch ends in silence, the absent granter's 200 ms pause
     /// rides [`SceneAnswer::ValueDelayed`]'s sleep, and the
@@ -142,7 +142,7 @@ impl Scene {
     /// of. An unparseable agent is that test's silent return.
     ///
     /// The child-agent check the dispatch names for this call is not the pin's:
-    /// `llRequestPermissions` carries none (3324-3403 has no such test, and the
+    /// `llRequestPermissions` carries none (3324-3404 has no such test, and the
     /// child return at 3430-3431 is `llTakeControls`'), so a child granter is
     /// present here and is asked (docs/found/Q809.md).
     pub(super) fn scene_request_permissions(&mut self, call: &SceneCall) -> SceneAnswer {
@@ -320,8 +320,16 @@ impl Scene {
     /// `AgentID` and `SessionID` in its own `AgentData` block, which the
     /// circuit's id check holds against the viewer's session before this runs.
     ///
+    /// Every field the answer carries is bounded before it is used, which is the
+    /// dispatch's fifth bullet: `task_id` and `item_id` are compared against the
+    /// one registry entry and never taken as a size or an index, `agent` is the
+    /// circuit's authenticated one and not the packet's, and `questions` — the
+    /// only word a viewer chooses — is AND-ed against the mask the request asked
+    /// for (3314), so no answer writes a bit nothing asked for and no field of it
+    /// reaches a length, a count or a capacity.
+    ///
     /// The pin's `PermsChange` also writes the `SilentEstateManagement`
-    /// misc attribute (3203-3205) and ends an experience grant (3211-3217);
+    /// misc attribute (3203-3206) and ends an experience grant (3211-3217);
     /// Ferroan's bridge holds no per-session attribute map and experience
     /// permissions are 22040's, so neither rides here (docs/found/Q809.md).
     pub(super) fn script_answer(
@@ -379,7 +387,7 @@ impl Scene {
         self.post_run_time_permissions(item_id, mask);
     }
 
-    /// `GetImplicitPermissions` (3238-3263 at Pin10), the two legs Ferroan can
+    /// `GetImplicitPermissions` (3238-3264 at Pin10), the two legs Ferroan can
     /// answer: an attachment's wearer and a sitter anywhere on the linkset. The
     /// pin's third leg — a bot owned by the object's owner, or one sitting on a
     /// part its owner owns, granted `PERMISSION_TRIGGER_ANIMATION` — has no
@@ -407,12 +415,12 @@ impl Scene {
         0
     }
 
-    /// `EndPermissions` (3472-3502 at Pin10) with `releaseControls` and
+    /// `EndPermissions` (3472-3503 at Pin10) with `releaseControls` and
     /// `forgetControls` both true, which is the only shape every caller in
     /// `llRequestPermissions` and `handleScriptAnswer` uses. The grant end is
     /// the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
     /// with it, and any other revoke clears those bits and keeps the granter
-    /// while the mask is non-zero (3498-3501).
+    /// while the mask is non-zero (3498-3502).
     ///
     /// The release leg is Q475's `scene_release_controls` holder scan and
     /// unregistration, duplicated rather than called because that method takes
@@ -425,7 +433,7 @@ impl Scene {
         let grant = self.objects.part_item_grant(local_id, item);
         // 3486 and 3499 read `item?.PermsGranter ?? UUID.Zero` and
         // `item.PermsMask`: a gone row reads as the zero grant, the holder scan
-        // still runs, and 3497 returns before the write.
+        // still runs, and 3498 returns before the write.
         let (granter, mask) = grant.unwrap_or((Uuid::nil(), 0));
         let had_record = self
             .presences
