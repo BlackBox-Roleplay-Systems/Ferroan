@@ -118,9 +118,21 @@ this file does not do.
 The record: the bytes the recipe must produce, and the two numbers
 build-deterministic.sh holds and checks against its own output at the end.
 Re-produced on 22 December 2026 from two clean builds in two different scratch
-directories, each with its own depth-1 checkout of both pinned commits; the
-refusal was proved by changing one option, DOUBLE_PRECISION to ON, which builds
-and is then refused here.
+directories, each with its own depth-1 checkout of both pinned commits; the two
+outputs are byte-identical, which is also the proof that the symver header's
+absolute -include path does not reach the bytes.
+
+The refusal of a build that is not this file was proved by changing one option,
+-DUSE_ASSERTS=ON: that builds the same target, passes the SSE2 guard and the
+symbol floor, and is then refused here at 3,435,160 bytes and SHA-256
+9e6ba499a6f99a3858cbaf29529cd41955415b04b7114b23bc8db62dff957d35. Two other
+one-option changes are refused earlier and by a different check, and a fourth
+by the target itself: -DDOUBLE_PRECISION=ON stops at the build, because joltc
+names its target joltc_double under that option and --target joltc then has no
+rule; -DCMAKE_BUILD_TYPE=Debug stops at the output's name, which joltc's
+CMAKE_DEBUG_POSTFIX "d" makes libjoltcd.so; and
+-DINTERPROCEDURAL_OPTIMIZATION=ON builds and links but the symbol floor catches
+it first. docs/found/Q153.md records all four with their exit statuses.
 
 SHA-256 3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5
 Size   2709968 bytes

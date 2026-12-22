@@ -47,11 +47,13 @@ bytes that are not the record's each stop the script with its own message.
 ## How the C# side consumes it
 
 Pin10's loader checks the native's SHA-256 against the builds it records, and
-records only the JoltPhysics.Native package's stock files
-(`JoltNative.cs` 149-159 at `7dbaf74dd6`). It refuses an unrecorded file
-unless the region runs with `[Jolt] AllowUnrecordedNative = true`
-(`JoltConfig.cs` 107, 238 and 510; `JoltScene.cs` 453), the key the module's
-own refusal message names for a build you made yourself. So the live harness
+records only the JoltPhysics.Native package's stock files (`JoltNative.cs`
+149-159, in `Source/OpenSim.Region.PhysicsModules.Jolt.Backend/` at
+`7dbaf74dd6`; the linux-x64 row there is the hash `PROVENANCE.txt` measures
+against). It refuses an unrecorded file unless the region runs with
+`[Jolt] AllowUnrecordedNative = true` (`JoltConfig.cs` 107, 238 and 510 and
+`JoltScene.cs` 453, both in `Source/OpenSim.Region.PhysicsModules.Jolt/`), the
+key the module's own refusal message names for a build you made yourself. So the live harness
 builds this library, overlays the result over the package's linux-x64
 `libjoltc.so` in the published region output and writes that key for a
 `--physics jolt` run: `Locate` (`JoltNative.cs` 236) checks
