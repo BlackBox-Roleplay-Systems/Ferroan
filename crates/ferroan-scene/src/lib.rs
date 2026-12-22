@@ -204,6 +204,7 @@ mod walk_capture;
 mod water;
 pub mod wind;
 pub mod wind_volumes;
+pub mod xfer;
 pub mod xfer_upload;
 mod xml;
 

@@ -228,6 +228,13 @@ pub enum AvatarPacket {
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
     /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
     TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+    /// `SendXferPacket` (Q735): one chunk of an Xfer download the frame's
+    /// `XferModule` produced, already framed as the message the circuit
+    /// encodes. C# hand-builds the datagram with the flag byte clear — "Xfer
+    /// control must provide reliabialty" (`LLClientView.cs` 2991–2996) — and
+    /// writes it on the task category (3037), so the circuit carries it plain
+    /// and not reliable, as it does `SimStats`.
+    Xfer(ferroan_protocol::msgs::SendXferPacket),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// access or the ban bucket, built by the frame for the requesting viewer.
     /// C# writes it reliable on the task category (`OutPacket`,
