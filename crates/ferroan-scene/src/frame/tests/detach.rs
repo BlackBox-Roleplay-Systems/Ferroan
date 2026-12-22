@@ -62,7 +62,7 @@ fn owner() -> Uuid {
 }
 
 /// The fixture root's starting rotation, a 90° yaw and deliberately not the
-/// identity: the pin's `UpdateGroupRotationR` at 874–877 runs only when the
+/// identity: the pin's `UpdateGroupRotationR` at 875–878 runs only when the
 /// rotation it is handed is not the identity, so the grounded form — which
 /// hands `Quaternion.Identity` — leaves the group wearing this, and a gate
 /// that always wrote would be caught by the read below rather than hidden
@@ -276,19 +276,19 @@ fn a_ground_drop_rezzes_the_worn_group_and_answers_the_viewer() {
 
     drop_post(&mut scene, agent, 1);
 
-    // 872: the drop point is the offset turned by the wearer's rotation added
+    // 874: the drop point is the offset turned by the wearer's rotation added
     // to their position. The pose is identity, so the expectation is the
     // literal and not a second transcription of the same multiplication.
     let root = root_part(&scene);
     assert_eq!(root.group_position, [66.5, 64.0, 25.0]);
-    // 874–877: the grounded form hands an identity rotation and the gate
+    // 875–878: the grounded form hands an identity rotation and the gate
     // skips the write, so the group keeps the rotation it wore; the temporary
     // flag is clear.
     assert_eq!(root.rotation, FIXTURE_ROTATION);
     assert_eq!(root.flags & crate::prim_flags::TEMPORARY_ON_REZ, 0);
     // 863: the point the root wore is the last-attach-point it saved.
     assert_eq!(root.shape.last_attach_point, DETACH_WORN_POINT);
-    // 868: every part's state byte is zero, the child included.
+    // 869: every part's state byte is zero, the child included.
     assert_eq!(root.shape.state, 0);
     let child = scene
         .objects
@@ -356,7 +356,7 @@ fn a_ground_drop_rezzes_the_worn_group_and_answers_the_viewer() {
 }
 
 /// The positioned form (826–903) writes the rotation only when it is not
-/// identity (874–877), and the no-position form's is.
+/// identity (875–878), and the no-position form's is.
 #[test]
 fn the_positioned_form_writes_the_rotation_and_the_grounded_form_does_not() {
     let (mut scene, agent, _feed, _save_rx, _delete_rx) = detach_scene();
@@ -891,7 +891,7 @@ fn the_detach_outcomes_match_the_detach_oracle() {
         // cases that move nothing are held to.
         let before = root_part(&scene);
         let (before_position, before_rotation) = (before.group_position, before.rotation);
-        // 874–877 hands the write only a rotation that is not the identity, so
+        // 875–878 hands the write only a rotation that is not the identity, so
         // the absolute value agrees across two scenes exactly when the case
         // turns the group and not when it leaves it alone.
         let writes_rotation = get("drop-rotation")
@@ -1228,7 +1228,7 @@ fn detach_vec4(text: &str) -> [f32; 4] {
 fn detach_uncompared(call: &str, key: &str, writes_rotation: bool) -> Option<&'static str> {
     match key {
         "after rotation" if !writes_rotation => Some(
-            "874–877 writes the rotation only when it is handed one that is not the identity, so the group keeps the rotation it wore — and this side and the pin wear different ones",
+            "875–878 writes the rotation only when it is handed one that is not the identity, so the group keeps the rotation it wore — and this side and the pin wear different ones",
         ),
         "after position" | "after rotation" if call != "detach-positioned" => Some(
             "the landing point is the wearer's pose turned by the offset, and the fixture records neither their position nor their rotation",

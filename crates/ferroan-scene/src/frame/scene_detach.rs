@@ -307,8 +307,8 @@ impl Scene {
     /// then under the `AttachmentsSyncLock` (852) the rez gate (854), the
     /// appearance detach and the save queue (858–861), the last-attach-point
     /// save (863), the lift and the field clears (865–869), the rezzed state
-    /// (871–878), the physics re-apply (880), the rezzed stamp (882), the
-    /// backup attach (884), the parcel taint (886), the undo clear (888), the
+    /// (873–878), the physics re-apply (882), the rezzed stamp (884), the
+    /// backup attach (885), the parcel taint (886), the undo clear (888), the
     /// inventory delete (891) and the viewer reply (892) — then past the lock
     /// the on-attach trigger (895), the permission and camera clears (898–899)
     /// and the update schedules (900–903).
@@ -316,7 +316,7 @@ impl Scene {
     /// Five of the pin's calls have no Ferroan counterpart at this part and
     /// are recorded in [docs/found/Q571d.md](../../../../docs/found/Q571d.md):
     /// `so.AttachedAvatar = UUID.Zero` (867), the group-side wearer field Q571a
-    /// does not keep; `so.AttachToBackup()` (884), the backup event's
+    /// does not keep; `so.AttachToBackup()` (885), the backup event's
     /// persistence subscription; `TriggerParcelPrimCountTainted()` (886), the
     /// parcel row's "not fired" stance (Q649); `rootPart.ClearUndoState()`
     /// (888), object undo which Ferroan does not hold; and
@@ -325,8 +325,8 @@ impl Scene {
     /// nothing to resume, and the script thread's resume has no asynchronous
     /// door for the frame thread to call (D6).
     ///
-    /// `rootPart.SetParentLocalId(0)` (871) is a no-op on a root, whose parent
-    /// is already 0, and `so.AbsolutePosition = absolutePos` (872) lands as the
+    /// `rootPart.SetParentLocalId(0)` (873) is a no-op on a root, whose parent
+    /// is already 0, and `so.AbsolutePosition = absolutePos` (874) lands as the
     /// root's `group_position` inside the scene's `detach_to_ground` door,
     /// which carries the 863, 868, 872, 877 and 880 writes in one edit pass
     /// because the pin's five land in one lock with no read between them.
@@ -419,7 +419,7 @@ impl Scene {
         // 872's position, 877's `RemFlag(PrimFlags.TemporaryOnRez)` and 880's
         // `ApplyPhysics` mark, in one pass.
         self.objects.detach_to_ground(root, point, absolute_pos);
-        // 874–877: `UpdateGroupRotationR`, only when the rotation is not
+        // 875–878: `UpdateGroupRotationR`, only when the rotation is not
         // identity — the 818 form's is, so a packet drop never writes one.
         if absolute_rot != IDENTITY_ROTATION {
             self.objects.script_update_rotation(root, absolute_rot);

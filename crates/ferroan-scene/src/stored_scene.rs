@@ -1207,7 +1207,7 @@ fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
 /// The ground detach's three writes to the root's own part:
 /// `RootPart.Shape.LastAttachPoint` (`AttachmentsModule.cs` 863),
 /// `AbsolutePosition`'s `m_rootPart.GroupPosition` (975) and
-/// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (877), the last of which is
+/// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880), the last of which is
 /// the pin's bare `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209) and
 /// schedules nothing of its own.
 fn ground_root_writes(part: &mut ObjectPart, point: u8, pos: [f32; 3]) {
@@ -7630,12 +7630,12 @@ impl StoredScene {
     /// avatars' `sitSOGmoved` (986–989) has no sitter on a group that stops
     /// being an attachment, and `TriggerParcelPrimCountTainted` (998) is the
     /// parcel row's "not fired" stance (Q649). `rootPart.SetParentLocalId(0)`
-    /// (871) is a no-op on a root, whose parent is already 0, and
-    /// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (877) is the bit clear
+    /// (873) is a no-op on a root, whose parent is already 0, and
+    /// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880) is the bit clear
     /// below — the pin's `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209),
     /// which schedules no update of its own.
     ///
-    /// The mark the pin's `so.ApplyPhysics()` (880) leaves is the dirty set
+    /// The mark the pin's `so.ApplyPhysics()` (882) leaves is the dirty set
     /// the frame's physics sync reads (`take_physics_dirty`, 7081), and the
     /// `Rezzed` stamp at 882 is [`Self::stamp_rezzed`], which the caller
     /// raises beside it. `false` is a hidden or unknown root. (Q571d)
