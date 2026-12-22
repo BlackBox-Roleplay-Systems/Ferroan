@@ -18,6 +18,8 @@ The recording is the pin's own console, not a Ferroan round trip: `RemoteConsole
 
 `answer` is `null` in the last case: nothing answered it.
 
+One value in a recorded body is a token and not the pin's: every `<SessionID>` reads `<session>`. `HandleHttpStartSession` assigns it with `UUID.Random()` (`RemoteConsole.cs` 417), so it is a different id on every run and a recording that kept it could never verify twice; AGENTS.md section 4 has a fixture's session ids replaced. The element, its position and the rest of the `/StartSession/` reply are recorded as the pin wrote them, and `crates/ferroan-log/tests/console_prompt.rs` compares that reply's body no further than the presence of `<SessionID>` and `<HelpTree>`, because Ferroan assigns its own id.
+
 ## What the two sides agree on, and the one field they do not
 
 `crates/ferroan-log/tests/console_prompt.rs` drives Ferroan's console over a real listener through the same five cases and compares every line's `Prompt`, `Command`, `Input` and text, and every form's status, content type and body. The `number` attribute is recorded as evidence and not compared: the pin's counter starts at the loop's first command prompt and echoes a dispatched command as input at 309, while Ferroan pushes a prompt when a session opens and echoes only `show version`, so the two do not start together. Both sides' numbers must increase.

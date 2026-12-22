@@ -75,7 +75,10 @@ static class ConsolePromptProgram
                 testCase.Drive(driver, testCase);
                 testCase.Posts = driver.Posts;
             }
-            string text = JsonSerializer.Serialize(fixture, JsonOptions);
+            // The trailing newline is what the other recorded fixtures carry, so
+            // `digest.txt` covers the file as it sits in the tree and not as the
+            // serializer alone writes it.
+            string text = JsonSerializer.Serialize(fixture, JsonOptions) + "\n";
             byte[] bytes = new UTF8Encoding(false).GetBytes(text);
             string digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
             string casesPath = Path.Combine(directory, "observations.json");

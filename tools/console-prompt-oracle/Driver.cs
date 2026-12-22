@@ -173,7 +173,18 @@ sealed class Driver : IDisposable
         if (poll is null)
             throw new InvalidOperationException($"no poll handler was registered for {id}");
         current = new Session(id, UUID.Parse(id), poll.Url);
-        return observed with { Body = observed.Body.Replace(id, "<session>") };
+        // `UUID.Random()` (`RemoteConsole.cs` 417) assigns a different id on every
+        // run and a fixture's session ids are replaced (AGENTS.md section 4), so
+        // the recorded reply carries the token and `verify` compares the same
+        // bytes twice. `Post` recorded the raw entry and `Posts` is the list the
+        // case is recorded from, so the entry in the list is the one rewritten
+        // and not only the copy returned.
+        Observed recorded = observed with { Body = observed.Body.Replace(id, "<session>") };
+        if (Posts.Count == 0 || !ReferenceEquals(Posts[Posts.Count - 1], observed))
+            throw new InvalidOperationException(
+                "the StartSession reply is not the last form recorded");
+        Posts[Posts.Count - 1] = recorded;
+        return recorded;
     }
 
     public Observed Post(string path, string body)
