@@ -878,23 +878,12 @@ impl ListenManager {
     /// delivery snapshots the `(item, handle)` pairs and looks each one up
     /// again before it posts, so a removed registration is simply not found.
     /// The pin's rate record outlives the removal — only `Forget` (429–439)
-    /// frees it, with the script's unload — and so does this one. Nor does this
-    /// manager release a whole item's registrations when its script leaves, as
-    /// the pin releases them on every end: `ReleaseScriptResources` calls
-    /// `Forget` on an unload and `Remove(UUID)` (416–423, "on a reset, a state
-    /// change, when it stops and when it unloads") on the rest
-    /// (`LSLSystemAPI.cs` 810–811). What the gap costs is the region's budget.
-    /// A script that leaves — de-rezzed, faulted or reset — spends its listens
-    /// for the life of the region, so the 1000 the shipped ini allows are taken
-    /// for good by every script that ever held one and `llListen` answers -1
-    /// region-wide while the count stands at the cap, with no readout naming
-    /// the scripts that spent it. P4.11 (Q245) owns the reset and the unload
-    /// and P4.13c (Q249) the saved record. The trigger is not where this
-    /// manager is: a session closes on the script thread, at `close_faulted`
-    /// (`thread.rs` 1876–1906, whose `lane.forget(item)` at 1905 is the same
-    /// moment), and [D6](../../docs/DECISIONS.md) keeps the frame's thread and
-    /// the script thread's apart, so releasing them from there is a hand-off
-    /// and not a line. `docs/found/Q366.md` carries the observation.
+    /// frees it, with the script's unload — and so does this one. A whole
+    /// item's registrations leave through [`Self::remove_all`] and
+    /// [`Self::forget`], the pin's two ends, and neither is `llListenRemove`:
+    /// the trigger for each is the script's own end, run on the frame's thread
+    /// where this manager lives (`scene_listen.rs`'s two handlers), and the
+    /// handle-by-handle removal above is the only one a script calls.
     pub fn remove(&mut self, item: Uuid, handle: i32) {
         let Some(by_handle) = self.by_item.get_mut(&item) else {
             return;
@@ -911,6 +900,63 @@ impl ListenManager {
         if by_handle.is_empty() {
             self.by_item.remove(&item);
         }
+    }
+
+    /// `Remove(UUID itemID)` of the pin's (`PhloxListenManager.cs` 415–423,
+    /// whose body is `RemoveAllOf` 369–374): every registration the item holds
+    /// leaves its map and the channel index together, the region's count drops
+    /// by how many went, and an item with nothing left is gone from the map.
+    /// The rate record stays, as in the pin — only [`Self::forget`] frees it.
+    ///
+    /// The pin's own summary on this method names four ends and overstates one
+    /// of them. `OnScriptReset` (`LSLSystemAPI.cs` 691–697), `OnFreshStart`
+    /// (703) and `OnStateChange` (704) reach it, the first two and the third
+    /// through `ReleaseScriptResources` (807–811); a **stop** does not —
+    /// `OnScriptStopped` (720–725) clears the sensor repeat, the owed
+    /// dataserver replies and the taken controls and leaves the listens
+    /// registered, "a stopped script's chat is dropped by the scheduler", so a
+    /// start carries on with them. Ferroan's ends are the same three plus the
+    /// unload's, and the drive loop that runs them is where the release is
+    /// made: a state change's fresh `state_entry` arms its own listens in a
+    /// later slice of the same drive, so a release that landed after the drive
+    /// would drop those with the old ones.
+    pub fn remove_all(&mut self, item: Uuid) {
+        let Some(by_handle) = self.by_item.remove(&item) else {
+            return;
+        };
+        let went = by_handle.len();
+        self.listen_count = self.listen_count.saturating_sub(went);
+        for entry in by_handle.values() {
+            if let Some(list) = self.by_channel.get_mut(&entry.channel) {
+                list.retain(|(listed, held)| !(listed == &item && held == &entry.handle));
+                if list.is_empty() {
+                    self.by_channel.remove(&entry.channel);
+                }
+            }
+        }
+    }
+
+    /// `Forget(UUID itemID)` of the pin's (`PhloxListenManager.cs` 429–439):
+    /// [`Self::remove_all`], plus the item's listen-rate record, which outlives
+    /// every removal and is freed only at the script's unload. The pin's `Forget`
+    /// also drops the item's cap run and logs its refusals since the last line;
+    /// Ferroan keeps no cap run — a refusal reports through `ferroan-diag` at
+    /// the call that hit it (`refuse`/`drop_bound` above), so there is no run to
+    /// retire and no line to write here.
+    ///
+    /// **No production caller yet.** Ferroan holds no path that unloads a held
+    /// session: a derez command touches the rez counts and nothing else
+    /// (`thread.rs`'s `Command::Derez`), and the four session-close paths are
+    /// kills and faults, which the pin does not release on either —
+    /// `TerminateWithError` and `OnScriptStopped` release nothing
+    /// (`docs/found/Q372.md` records the same shape for the HTTP door, whose
+    /// `forget` stayed "the seam the wiring row reaches"). This is that seam
+    /// for listens: the unload row reaches it, and until then the rate record
+    /// of a script that never unloads is the only thing this manager keeps
+    /// past a reset. `docs/found/Q366.md` carries the observation.
+    pub fn forget(&mut self, item: Uuid) {
+        self.remove_all(item);
+        self.rate_tracker.remove(&item);
     }
 
     /// A pattern that timed out switches the listener off, exactly as
@@ -3123,6 +3169,185 @@ could be what refuses it and the name check would show nothing"
             5,
             "the non-reused registrations changed the count"
         );
+    }
+
+    /// The pin's whole-item end (Q366's review FIX): `Remove(UUID)`
+    /// (`PhloxListenManager.cs` 415–423, whose body is `RemoveAllOf`
+    /// 369–374) drops every registration one item holds, the region's count
+    /// with them and the channel index entry with each, and leaves another
+    /// item's alone. Each assertion below is one a manager that kept the
+    /// registrations fails: the count stays at three, the released item's own
+    /// channel still delivers, and a fresh registration of the released item
+    /// comes back as 3 through the free-handle scan instead of 1.
+    #[test]
+    fn remove_all_releases_one_items_registrations_and_not_another() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0xC00);
+        let other = Uuid::from_u128(0xC01);
+        let host = Uuid::from_u128(0xD00);
+        let key = Uuid::from_u128(0xE00);
+        let mine = manager.add(item, host, 5, "", key, "hello");
+        let also_mine = manager.add(item, host, 6, "Named", key, "world");
+        // The other item holds a channel of its own, so a delivery on 5 or 6
+        // can only be one of the released item's.
+        let theirs = manager.add(other, host, 7, "", key, "hello");
+        assert!(mine > 0 && also_mine > 0 && theirs > 0, "a registration was refused");
+        assert_eq!(manager.listen_count(), 3);
+
+        manager.remove_all(item);
+
+        assert_eq!(
+            manager.listen_count(),
+            1,
+            "the released item's registrations still counted"
+        );
+        let say = |channel: i32, sink: &mut ReplaySink, manager: &mut ListenManager| {
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_SAY,
+                    channel,
+                    speaker_name: "Named",
+                    speaker_key: key,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                    destination: Uuid::nil(),
+                },
+                &|who| {
+                    if who == host {
+                        Some([0.0_f32; 3])
+                    } else {
+                        None
+                    }
+                },
+                &|_| None,
+                sink,
+            );
+        };
+        let mut sink = ReplaySink::new();
+        say(5, &mut sink, &mut manager);
+        say(6, &mut sink, &mut manager);
+        assert_eq!(
+            sink.delivered.len(),
+            0,
+            "the released item's registrations still delivered"
+        );
+        say(7, &mut sink, &mut manager);
+        assert_eq!(
+            sink.delivered.len(),
+            1,
+            "the other item's registration went with the released item's"
+        );
+        // The released item numbers from 1 again, by the free-handle scan: the
+        // filters it arms now are not the ones it held, so this is not the
+        // reuse branch handing a handle back.
+        assert_eq!(
+            manager.add(item, host, 8, "Other", key, "again"),
+            1,
+            "the released item did not renumber from 1"
+        );
+        assert_eq!(manager.listen_count(), 2);
+        // An item that holds nothing releases nothing, as the pin's empty-map
+        // guard is.
+        manager.remove_all(Uuid::from_u128(0xCFF));
+        assert_eq!(manager.listen_count(), 2, "releasing an absent item changed the count");
+    }
+
+    /// `Forget` is `Remove(UUID)` plus the item's listen-rate record
+    /// (`PhloxListenManager.cs` 429–439), the record a removal keeps on purpose
+    /// and the pin frees only at the unload. Both ends release the
+    /// registrations, so the count and the free-handle scan read the same under
+    /// either; the spent window is the one that tells them apart, and a manager
+    /// whose `forget` was `remove_all` fails the second half of this.
+    #[test]
+    fn forget_frees_the_rate_record_remove_all_keeps() {
+        for end in [false, true] {
+            let mut manager = ListenManager::new(ListenLimits {
+                max_listen_events_per_second: 1,
+                ..ListenLimits::default()
+            });
+            // One pinned second, so the window the cap spends is the window
+            // the release has to free.
+            manager.set_current_second(|| 1_764_806_400_i64);
+            let item = Uuid::from_u128(0x1C00);
+            let host = Uuid::from_u128(0x1D00);
+            let speaker = Uuid::from_u128(0x1E00);
+            assert!(manager.add(item, host, 5, "", Uuid::nil(), "") > 0);
+            let mut sink = ReplaySink::new();
+            for _ in 0..2 {
+                manager.deliver_chat(
+                    &Chat {
+                        kind: CHAT_SAY,
+                        channel: 5,
+                        speaker_name: "Named",
+                        speaker_key: speaker,
+                        message: "hello",
+                        speaker_position: [0.0, 0.0, 0.0],
+                        destination: Uuid::nil(),
+                    },
+                    &|who| {
+                        if who == host {
+                            Some([0.0_f32; 3])
+                        } else {
+                            None
+                        }
+                    },
+                    &|_| None,
+                    &mut sink,
+                );
+            }
+            assert_eq!(
+                sink.delivered.len(),
+                1,
+                "the one-per-second cap let two deliveries through"
+            );
+            assert_eq!(manager.dropped_listen_events(), 1, "the cap dropped nothing");
+
+            if end {
+                manager.forget(item);
+            } else {
+                manager.remove_all(item);
+            }
+            assert_eq!(manager.listen_count(), 0, "the end left a registration behind");
+            assert_eq!(
+                manager.add(item, host, 5, "", Uuid::nil(), ""),
+                1,
+                "the released item did not renumber from 1"
+            );
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_SAY,
+                    channel: 5,
+                    speaker_name: "Named",
+                    speaker_key: speaker,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                    destination: Uuid::nil(),
+                },
+                &|who| {
+                    if who == host {
+                        Some([0.0_f32; 3])
+                    } else {
+                        None
+                    }
+                },
+                &|_| None,
+                &mut sink,
+            );
+            if end {
+                assert_eq!(
+                    sink.delivered.len(),
+                    2,
+                    "`Forget` left the spent window in place and rate limited a re-armed listen"
+                );
+            } else {
+                assert_eq!(
+                    sink.delivered.len(),
+                    1,
+                    "`Remove(UUID)` freed the rate record, which only `Forget` frees"
+                );
+                assert_eq!(manager.dropped_listen_events(), 2);
+            }
+        }
     }
 
     /// The whisper and shout range arms: Phlox gives a Whisper the
