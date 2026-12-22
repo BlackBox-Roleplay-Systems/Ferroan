@@ -892,9 +892,9 @@ fn a_pattern_past_the_bound_stops_the_call_with_the_limit_id() {
     let stopped = |call: SceneAnswer| -> String {
         match call {
             SceneAnswer::Failed(text) => text.into_owned(),
-            SceneAnswer::Valued { shout, .. } => {
-                panic!("a bound answered the shout {shout}, not the stop")
-            }
+            SceneAnswer::ValueDelayed {
+                shout: Some(shout), ..
+            } => panic!("a bound answered the shout {shout}, not the stop"),
             other => panic!("osListenRegex answered {other:?}, not the stop"),
         }
     };
@@ -996,23 +996,27 @@ fn oslistenregex_answers_through_the_frame() {
     // first, or that carried an engine message beside it fails here.
     let shouted = |call: SceneAnswer| -> String {
         match call {
-            SceneAnswer::Valued { value, shout } => {
+            SceneAnswer::ValueDelayed {
+                value,
+                shout: Some(shout),
+                ..
+            } => {
                 assert!(
                     matches!(value, SceneValue::Int(-1)),
                     "a shout rode a value that is not -1"
                 );
-                shout.into_owned()
+                shout
             }
             other => panic!("osListenRegex answered {other:?}, not a shout beside -1"),
         }
     };
     assert_eq!(
         shouted(regex(76, "(unclosed", NIL_KEY, "", name)),
-        "Name regex is invalid."
+        "Script error: Name regex is invalid."
     );
     assert_eq!(
         shouted(regex(77, "", NIL_KEY, "(unclosed", message)),
-        "Message regex is invalid."
+        "Script error: Message regex is invalid."
     );
     // The bad key: -1 with no shout, whatever the bitfield names.
     match regex(78, "(unclosed", "not-a-key", "(unclosed", 3) {
@@ -1215,16 +1219,17 @@ fn the_denied_call_stops_the_script_through_the_frame() {
 /// The recording's own regex script through the frame's region start, on a
 /// region that allows the call: the shout path end to end, which is the one
 /// part of this row no other case reads. The handler answers
-/// [`SceneAnswer::Valued`] and `oslistenregex_answers_through_the_frame`
-/// inspects that answer, but the shout reaches the drive's outbox only through
-/// the shim's drain — `set_pending_shout`, `ferroan_scene_take_shout` and
-/// `host_shout` — and nothing else in the suite runs a script far enough to
-/// speak one. Here the file's two `shout` lines are decoded and compared
+/// [`SceneAnswer::ValueDelayed`] with the shout and a zero sleep, and
+/// `oslistenregex_answers_through_the_frame` inspects that answer, but the
+/// shout reaches the drive's outbox only through the shim's own pause —
+/// `scene_answer_pause` speaking the text the frame cut and prefixed — and
+/// nothing else in the suite runs a script far enough to speak one. Here the
+/// file's two `shout` lines are decoded and compared
 /// whole against what the run said on the debug channel, the eight `reg` lines
 /// against the channel-0 says in the run's order, and the script is shown to
 /// have run on past both refusals to the bad key and the lines after it. A
-/// removed drain, a `set_pending_shout` that never runs, or a missing
-/// `Script error: ` prefix fails this and fails no other case.
+/// handler that answered the shout as a plain value, one that carried the
+/// sentence unprefixed, or a missing part fails this and fails no other case.
 #[test]
 fn the_pattern_shouts_reach_the_debug_channel_through_a_real_run() {
     let lines = listen_handles_lines();
@@ -1327,7 +1332,7 @@ fn the_pattern_shouts_reach_the_debug_channel_through_a_real_run() {
 /// The bad pattern in the `osListenRegex` calls is what fixes the order: 14059
 /// answers before 14061 compiles, so a call whose part is missing and whose
 /// name would shout answers the plain -1. A handler that ran the pattern check
-/// first answers `Valued` and fails here.
+/// first answers a shout and fails here.
 #[test]
 fn a_missing_part_is_a_kept_minus_one_where_ll_listen_stops() {
     let frame = listen_handles_frame(LISTEN_HANDLES_INI, REGEX_PART);
@@ -1529,7 +1534,9 @@ fn listen_collect(
             speaker_key: Uuid::from_u128(SPEAKER),
             message,
             speaker_position: [0.0; 3],
+            destination: Uuid::nil(),
         },
+        &|_| None,
         &|_| None,
         &mut collector,
     );

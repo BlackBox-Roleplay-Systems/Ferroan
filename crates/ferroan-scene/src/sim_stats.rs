@@ -64,7 +64,8 @@ use std::time::{Duration, Instant};
 
 use ferroan_physics::{StatsInputs, StatsReport, accumulate_frame, report_stats};
 use ferroan_scripting::{
-    RegionInputs, RegionReport, ScriptThread, reported_viewer_stats, sim_stats_message,
+    RegionInputs, RegionReport, ScriptThread, VIEWER_STAT_IDS, reported_viewer_stats,
+    sim_stats_message,
 };
 
 use crate::avatars::AvatarPacket;
@@ -90,6 +91,15 @@ pub(crate) struct LiveScene {
     pub root_agents: i32,
     /// `GetChildAgentCount`.
     pub child_agents: i32,
+    /// `SceneGraph.GetRootNPCCount`: the NPCs the scene holds. The pin's
+    /// managed `NPCs` stat reads this (`MonitorModule.cs` 408 at Pin10
+    /// `7dbaf74dd6`), which counts the root presences flagged as NPCs
+    /// (`SceneGraph.cs` 845–853). The NPC cap does not read it: that compares
+    /// `Scene.GetRootNPCCount`, which at this pin returns the root-agent count
+    /// (`Scene.cs` 5708–5711, [TB308](../../../docs/TRANQUILLITY_BUGS.md)),
+    /// and Ferroan's cap takes the caller's count as `npc::NpcModule::cap_allows`
+    /// documents (Q628).
+    pub npcs: i32,
     /// `GetTotalObjectsCount`: every part in the scene.
     pub total_prims: i32,
     /// `GetActiveObjectsCount`: the parts with a physical actor.
@@ -97,6 +107,66 @@ pub(crate) struct LiveScene {
     /// `ForEachRootClient` in `Scene.SendSimStatsPackets`: the open root
     /// viewers' feeds.
     pub feeds: Vec<Arc<ViewerFeed>>,
+}
+
+/// The figures the region's monitor page, its managed stats and
+/// `monitor report` publish (P5.79, Q700).
+///
+/// Two sources, as the pin has them. `viewer_stats` is
+/// `Scene.StatsReporter.LastReportedSimStats`, the array the reporter replaces
+/// every three seconds (`SimStatsReporter.cs` 96, 123, 258 and 403 at Pin10
+/// `7dbaf74dd6`), the script fields written into it before the packet goes
+/// out; it is the same array `SendSimStats` reads, so a monitor and the
+/// viewer stat beside it cannot drift. The counts are the scene graph's, read
+/// as the last frame left them: `GetRootAgentCount`, `GetChildAgentCount`,
+/// `GetRootNPCCount`, `GetTotalObjectsCount` and `GetActiveObjectsCount`.
+///
+/// Before the first report every slot is 0, which is what the pin's initial
+/// array holds (`SimStatsReporter.cs` 123) and what a monitor published
+/// before the first heartbeat published.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatsSnapshot {
+    /// The reporter's 41 viewer slots, the script fields included.
+    pub viewer_stats: [f32; VIEWER_STAT_IDS.len()],
+    /// `SceneGraph.GetRootAgentCount`.
+    pub root_agents: i32,
+    /// `SceneGraph.GetChildAgentCount`.
+    pub child_agents: i32,
+    /// `SceneGraph.GetRootNPCCount`.
+    pub npcs: i32,
+    /// `SceneGraph.GetTotalObjectsCount`.
+    pub total_prims: i32,
+    /// `SceneGraph.GetActiveObjectsCount`.
+    pub active_prims: i32,
+}
+
+impl Default for StatsSnapshot {
+    /// What a region with no scene publishes: the pin's initial zero array and
+    /// an empty scene graph.
+    fn default() -> Self {
+        Self {
+            viewer_stats: [0.0; VIEWER_STAT_IDS.len()],
+            root_agents: 0,
+            child_agents: 0,
+            npcs: 0,
+            total_prims: 0,
+            active_prims: 0,
+        }
+    }
+}
+
+impl StatsSnapshot {
+    /// One viewer slot by its `StatsIndex` position (`SimStats.cs` 104–161 at
+    /// Pin10 `7dbaf74dd6`).
+    ///
+    /// Every slot the monitors and the managed stats read is below
+    /// `StatsIndex.ViewerArraySize` (41), the array's length here, so the
+    /// index is in range for every name the region publishes. A slot past the
+    /// end reads 0 rather than panicking, so a name whose slot is missing
+    /// keeps the constant the page already emitted instead of stopping it.
+    pub fn stat(&self, slot: usize) -> f32 {
+        self.viewer_stats.get(slot).copied().unwrap_or(0.0)
+    }
 }
 
 /// One closed interval, ready for the script thread.
@@ -223,6 +293,19 @@ impl StatsShared {
         self.agent_updates = self.agent_updates.wrapping_add(count);
     }
 
+    /// What the monitor page, the managed stats and `monitor report` read:
+    /// the last published array beside the scene counts the last frame left.
+    pub fn snapshot(&self) -> StatsSnapshot {
+        StatsSnapshot {
+            viewer_stats: self.last_reported.unwrap_or([0.0; VIEWER_STAT_IDS.len()]),
+            root_agents: self.live.root_agents,
+            child_agents: self.live.child_agents,
+            npcs: self.live.npcs,
+            total_prims: self.live.total_prims,
+            active_prims: self.live.active_prims,
+        }
+    }
+
     /// `statsHeartBeat` at `now`: take and reset the frame sums
     /// (`ResetFrameStats`), then the FPS transform. The agent update count
     /// is read and reset too (`ResetValues`).
@@ -271,6 +354,10 @@ pub(crate) fn lock(shared: &Mutex<StatsShared>) -> std::sync::MutexGuard<'_, Sta
 /// Close one interval and hand it to the script thread, which writes the
 /// three script fields and sends the packet to each root viewer. The script
 /// time and events reset even with no viewer, as the reporter's do.
+///
+/// The thread also records the array it sent (`StatsShared::last_reported`)
+/// before the feeds take their packet, so the monitor page, the managed stats
+/// and `monitor report` read the floats the viewers were just given (Q700).
 pub(crate) fn publish(shared: &Arc<Mutex<StatsShared>>, thread: &ScriptThread, now: Instant) {
     let interval = lock(shared).close(now);
     let region = interval.region();
@@ -434,6 +521,7 @@ mod tests {
             object_capacity: 22,
             root_agents: 1,
             child_agents: 2,
+            npcs: 0,
             total_prims: 3,
             active_prims: 2,
             feeds: vec![Arc::clone(&feed)],
@@ -509,6 +597,7 @@ mod tests {
             object_capacity: 22,
             root_agents: 1,
             child_agents: 2,
+            npcs: 0,
             total_prims: 3,
             active_prims: 2,
             feeds: vec![Arc::clone(&feed)],
@@ -598,16 +687,10 @@ mod tests {
         for (name, index) in [
             (
                 "active scripts",
-                ferroan_scripting::VIEWER_SLOT_ACTIVE_SCRIPTS as usize,
+                ferroan_scripting::VIEWER_SLOT_ACTIVE_SCRIPTS,
             ),
-            (
-                "script eps",
-                ferroan_scripting::VIEWER_SLOT_SCRIPT_EPS as usize,
-            ),
-            (
-                "script ms",
-                ferroan_scripting::VIEWER_SLOT_SCRIPT_MS as usize,
-            ),
+            ("script eps", ferroan_scripting::VIEWER_SLOT_SCRIPT_EPS),
+            ("script ms", ferroan_scripting::VIEWER_SLOT_SCRIPT_MS),
         ] {
             assert_eq!(
                 values[index].to_bits(),
@@ -617,5 +700,88 @@ mod tests {
                 values[index]
             );
         }
+    }
+
+    /// The array the region's status layer reads is the array `SendSimStats`
+    /// sends (Q700): the same floats in every slot, except the unacked-byte
+    /// slot, which the array keeps in bytes and the sender divides.
+    #[test]
+    fn the_published_array_is_the_packet_the_viewer_receives() {
+        use ferroan_scripting::{VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS};
+        let script = Arc::new(ScriptThread::start().unwrap());
+        let feed = Arc::new(ViewerFeed::new(crate::terse::AvatarBoard::default()));
+        let shared = Arc::new(Mutex::new(StatsShared::new(1.0, Instant::now())));
+        lock(&shared).set_live(LiveScene {
+            region_x: 0,
+            region_y: 0,
+            region_flags: 0,
+            object_capacity: 0,
+            root_agents: 2,
+            child_agents: 3,
+            npcs: 4,
+            total_prims: 5,
+            active_prims: 6,
+            feeds: vec![Arc::clone(&feed)],
+        });
+        lock(&shared).add_agent_updates(5);
+        // Before the first report the published array is the pin's initial
+        // zeros (`SimStatsReporter.cs` 123). The counts are not: `set_live`
+        // above already wrote them, and a frame that has not run yet leaves
+        // them where the last one put them.
+        let before = lock(&shared).snapshot();
+        assert!(
+            before.viewer_stats.iter().all(|slot| *slot == 0.0),
+            "{:?}",
+            before.viewer_stats
+        );
+        assert_eq!(before.root_agents, 2);
+        assert_eq!(before.npcs, 4);
+        publish(&shared, &script, Instant::now());
+        // The report runs on the script thread (D6), and the closure records the
+        // array before it sends, so the snapshot is read after the viewer has
+        // its packet: that is the order the status layer sees it in too.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let message = loop {
+            let packets = feed.take_avatar_packets(8);
+            if let Some(AvatarPacket::SimStats(message)) = packets.into_iter().next() {
+                break message;
+            }
+            assert!(Instant::now() < deadline, "no report");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let snapshot = lock(&shared).snapshot();
+        assert_eq!(snapshot.root_agents, 2);
+        assert_eq!(snapshot.child_agents, 3);
+        assert_eq!(snapshot.npcs, 4);
+        assert_eq!(snapshot.total_prims, 5);
+        assert_eq!(snapshot.active_prims, 6);
+        // The script account has written slots 19, 28 and 37 by the time the
+        // array is recorded, and the loop below compares those three against
+        // the packet like every other slot.
+        let stat = |id: u32| {
+            message
+                .stat
+                .iter()
+                .find(|stat| stat.stat_id == id)
+                .map(|stat| stat.stat_value)
+                .unwrap_or(f32::NAN)
+        };
+        for (slot, id) in VIEWER_STAT_IDS.iter().enumerate() {
+            if slot == VIEWER_SLOT_UNACKED_BYTES {
+                continue;
+            }
+            assert_eq!(
+                snapshot.viewer_stats[slot],
+                stat(*id),
+                "slot {slot} (stat id {id})"
+            );
+        }
+        // Slot 15 is the one the sender rescales: the array keeps the byte
+        // count and the packet carries kilobytes. Nothing measures a total
+        // here, so both are 0.
+        assert_eq!(
+            stat(24),
+            snapshot.viewer_stats[VIEWER_SLOT_UNACKED_BYTES] / 1024.0
+        );
     }
 }

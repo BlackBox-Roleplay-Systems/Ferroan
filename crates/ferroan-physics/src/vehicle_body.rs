@@ -133,7 +133,16 @@ pub trait VehicleBody {
     /// The nearest thing along a ray other than the vehicle itself: the distance
     /// from the origin to it. None when the ray hits nothing within
     /// `max_distance`, or the host casts none.
-    fn cast_ray_nearest(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<f32> {
+    ///
+    /// `&mut self`: the motor-height rule that asks for it runs once per
+    /// Update on the host's body (Q161), and a native host's ray cast reaches
+    /// the scene, which it holds by mutable reference.
+    fn cast_ray_nearest(
+        &mut self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Option<f32> {
         let _ = (origin, direction, max_distance);
         None
     }
@@ -278,13 +287,38 @@ impl<'a, 'b> VehicleStepProvider<'a, 'b> {
     /// Lets the next Update's collision steps run the controller. Called on the
     /// host's thread before the Update.
     pub fn arm(&mut self, mass: f32, inertia_diagonal: Vec3, has_collision: bool) {
+        self.arm_with_dedup(mass, inertia_diagonal, has_collision, f32::NAN);
+    }
+
+    /// Q161 (P3.20b): the arm snapshot a native host carries between Updates.
+    /// C#'s `Arm` (`VehicleStepProvider.cs` 69-78) takes mass, inertia and the
+    /// collision flag and resets the gravity-factor dedup; a host that arms once
+    /// per Update and runs the Update's steps through one provider resumes each
+    /// step with the dedup its steps left, so this is `arm` with the persisted
+    /// factor instead of the reset. The native host is
+    /// `VehicleStepForceProvider` of `native.rs`.
+    pub(crate) fn arm_with_dedup(
+        &mut self,
+        mass: f32,
+        inertia_diagonal: Vec3,
+        has_collision: bool,
+        applied_gravity_factor: f32,
+    ) {
         self.mass = mass;
         self.inertia = inertia_diagonal;
         self.has_collision = has_collision;
         self.gravity_multiplier = self.host.gravity_multiplier;
         self.wind = self.host.wind;
-        self.applied_gravity_factor = f32::NAN;
+        self.applied_gravity_factor = applied_gravity_factor;
         self.armed = true;
+    }
+
+    /// The gravity-factor dedup the steps left: the last factor written to the
+    /// engine, or NaN before the first. A native host carries it across the
+    /// Update's steps and hands it to the next `arm_with_dedup`, as C#'s
+    /// `_appliedGravityFactor` lives on the provider between its `Arm`s.
+    pub(crate) fn applied_gravity_factor(&self) -> f32 {
+        self.applied_gravity_factor
     }
 
     pub fn disarm(&mut self) {
@@ -491,7 +525,7 @@ mod tests {
     use crate::vehicle_params::{P_ANGULAR_MOTOR, P_LINEAR_MOTOR};
     use crate::vehicle_step::VehicleController;
     use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     /// One single-precision value as 8 hex bits, the fixture's spelling.
     fn bit(value: f32) -> String {
@@ -705,7 +739,7 @@ mod tests {
     fn a_step_that_was_not_armed_does_nothing() {
         let host = test_host();
         let mut body = TestBody::new();
-        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Rc::new(|| 0));
+        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Arc::new(|| 0));
         car.process_type_change(2);
         let provider = VehicleStepProvider::new(&host);
         assert!(!provider.armed());
@@ -736,7 +770,7 @@ mod tests {
     fn the_listener_runs_the_armed_step_and_disarms_on_the_last() {
         let host = test_host();
         let mut body = TestBody::new();
-        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Rc::new(|| 0));
+        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Arc::new(|| 0));
         car.process_type_change(2);
         // The motor set on the host's body acts from the next step.
         car.process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut body);
@@ -777,7 +811,7 @@ mod tests {
     fn the_provider_reads_and_writes_back_in_the_pins_order() {
         let host = test_host();
         let mut body = TestBody::new();
-        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Rc::new(|| 0));
+        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Arc::new(|| 0));
         car.process_type_change(2);
         // Both motors set, so the controller changes both velocities and both
         // write-backs happen, in order.

@@ -1,0 +1,5 @@
+# TB45
+
+| # | Found | C# file | What went wrong | Fixed in | Pin that brought it in | Regenerated |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB45 | 22 Nov 2026, Q23d | `Source/OpenSim.Services.FSAssetService/FSAssetService.cs` `Store(AssetBase, bool force)` (line 784, `1d7abb8337`) and the commented update in `Source/OpenSim.Data.MySQL/MySQLFSAssetData.cs` `Store` (line 268) | `force` is unused, so `force import` does not overwrite the stored hash. The commented MySQL statement is `set hash = ?hash, access_time = UNIX_TIMESTAMP() where id = ?id` | [#524](https://github.com/OpenSim-NGC/OpenSim-Tranquillity/pull/524), merged on `develop` (Pin10 `7dbaf74dd6`; carried on `dev-build` since Pin8) | `c401bceecd` (Pin8, `dev-build`) | `cargo xtask asset fsassets-cross` forces a store through the pin's plugin (`AssetOracle fdb put` with `force`) and through Rust and compares the rows; no TB45 line. `live assets --backend fsassets` no longer prints TB45: its probe is an ordinary C# store, which keeps the hash on every pin |

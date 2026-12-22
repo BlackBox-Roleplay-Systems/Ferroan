@@ -11,6 +11,13 @@
 // show whether toppick holds the integer 0 or the text "0", which is the whole
 // of the SQLite pick defect: a stored 1 and a stored 0 both parse to false.
 //
+// `dump` with `FERROAN_PROFILES_BACKEND=postgres` is the same dump over
+// Npgsql, the driver the pinned PGSQL plugin opens, scoped to the ids the
+// run owns: a uuid column arrives as a boxed `System.Guid`, a `boolean` as a
+// `System.Boolean`, an `integer` as a `System.Int32` and a `varchar` or
+// `text` as a `System.String`, and those four are what decide the plugin's
+// hard `(string)`, `(int)` and `Convert.To*` casts there.
+//
 // `dump-mysql` is the same dump over MySqlConnector, the driver the pinned
 // MySQL plugin opens, scoped to the ids the run owns: the MySQL cross-read runs
 // on the shared server the other database cross-reads use, so a whole-table
@@ -36,6 +43,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MySqlConnector;
+using Npgsql;
 using OpenMetaverse;
 using OpenSim.Data;
 
@@ -228,37 +236,6 @@ static class StoreProbe
         }
 
         return root;
-    }
-
-    /// The owned ids one MySQL dump scopes by, read from the probe body
-    /// `{"owned": [ids]}`. Every entry is a non-empty string of at most
-    /// [`MaxOwnedIdChars`] characters and the list is at most [`MaxInputs`]
-    /// entries; anything else is refused, because the ids arrive on stdin like
-    /// every other probe body.
-    public static List<string> ReadOwnedIds(string text)
-    {
-        JsonNode body = JsonNode.Parse(text)
-            ?? throw new InvalidOperationException("the mysql dump wants {\"owned\": [ids]}");
-        if (body is not JsonObject objectBody || objectBody["owned"] is not JsonArray array)
-            throw new InvalidOperationException("the mysql dump wants {\"owned\": [ids]}");
-
-        var owned = new List<string>();
-        foreach (JsonNode node in array)
-        {
-            if (owned.Count == MaxInputs)
-                throw new InvalidOperationException("the owned id list passed its bound");
-            string id = node is JsonValue value
-                ? value.GetValue<string>()
-                : throw new InvalidOperationException("every owned id is a string");
-            if (id.Length == 0 || id.Length > MaxOwnedIdChars)
-                throw new InvalidOperationException(
-                    "every owned id is a non-empty string of at most "
-                        + MaxOwnedIdChars.ToString(CultureInfo.InvariantCulture) + " characters");
-            owned.Add(id);
-        }
-        if (owned.Count == 0)
-            throw new InvalidOperationException("the mysql dump wants at least one owned id");
-        return owned;
     }
 
     /// The one id a fill probe reads, from the body `{"id": "..."}`. The bounds
@@ -577,4 +554,168 @@ static class StoreProbe
             ["$truncated"] = true,
         };
     }
+    /// The column each table is scoped by in the PostgreSQL dump: the uuid key a
+    /// test's rows carry their owner in, which is the column the store writes and
+    /// the cleanup deletes by. Every one of the six is a `uuid` column on this
+    /// backend, so the owned ids bind as Guids and the statement never compares a
+    /// uuid column with text — the comparison the pinned plugin's own app-data
+    /// statements lose (`PGSQLUserProfilesData.cs` 970 and 1031).
+    static readonly Dictionary<string, string> PsqlScopeKeys = new()
+    {
+        ["classifieds"] = "creatoruuid",
+        ["userdata"] = "UserId",
+        ["usernotes"] = "useruuid",
+        ["userpicks"] = "creatoruuid",
+        ["userprofile"] = "useruuid",
+        ["usersettings"] = "useruuid",
+    };
+
+    /// The six tables the pinned PostgreSQL plugin reads and writes, over
+    /// Npgsql, scoped to the ids the run owns. Every value is recorded with the
+    /// CLR type the driver materialises it as, which is what decides the
+    /// plugin's hard `(string)`, `(int)` and `Convert.To*` casts there, and with
+    /// the same bounds [`Dump`] keeps.
+    public static JsonObject DumpPostgres(string ado, List<string> owned)
+    {
+        var root = new JsonObject();
+        using var connection = new NpgsqlConnection(ado);
+        connection.Open();
+
+        foreach (string table in Tables)
+        {
+            var entry = new JsonObject();
+            root[table] = entry;
+
+            if (!PsqlTableExists(connection, table))
+            {
+                entry["missing"] = true;
+                continue;
+            }
+
+            if (!PsqlTryColumns(connection, table, out List<string> names))
+            {
+                entry["missing"] = true;
+                continue;
+            }
+
+            entry["columns"] = new JsonArray(names.Select(name => (JsonNode)JsonValue.Create(name)).ToArray());
+
+            // One statement per table, scoped by the owner column with one bound
+            // parameter per owned id, so neither the ids nor the column names are
+            // ever spliced into the statement text.
+            string scope = PsqlScopeKeys[table];
+            var scopeSql = new StringBuilder(
+                $"SELECT {string.Join(", ", names.Select(PsqlQuote))} FROM {PsqlQuote(table)} WHERE {PsqlQuote(scope)} IN (");
+            using var scopeCommand = connection.CreateCommand();
+            for (int index = 0; index < owned.Count; index++)
+            {
+                if (!Guid.TryParse(owned[index], out Guid id))
+                    throw new InvalidOperationException(
+                        "every owned id is a uuid this driver can bind");
+                if (index > 0)
+                    scopeSql.Append(", ");
+                // Npgsql binds a `:name` parameter, which is the spelling the
+                // pinned plugin's own statements use; `$n` is not its syntax and
+                // the server would see a placeholder no bind supplies.
+                scopeSql.Append(':').Append("Id").Append(index.ToString(CultureInfo.InvariantCulture));
+                // The two-argument constructor: Npgsql types a `Guid` as
+                // `uuid`, which is what every scope column in the six tables is.
+                scopeCommand.Parameters.Add(
+                    new NpgsqlParameter("Id" + index.ToString(CultureInfo.InvariantCulture), id));
+            }
+            scopeSql.Append($") LIMIT {MaxRows + 1}");
+            scopeCommand.CommandText = scopeSql.ToString();
+
+            using var reader = scopeCommand.ExecuteReader();
+            var rows = new JsonArray();
+            bool truncated = false;
+            int kept = 0;
+            while (reader.Read())
+            {
+                if (kept == MaxRows)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                var row = new JsonObject();
+                var clr = new JsonObject();
+                for (int index = 0; index < names.Count; index++)
+                {
+                    object cell = reader.GetValue(index);
+                    row[names[index]] = Value(cell);
+                    clr[names[index]] = cell == null || cell is DBNull
+                        ? "null"
+                        : cell.GetType().FullName;
+                }
+
+                row["$clr"] = clr;
+                rows.Add(row);
+                kept++;
+            }
+
+            entry["rows"] = rows;
+            entry["truncated_rows"] = truncated;
+        }
+
+        return root;
+    }
+
+    /// The owned ids one server dump scopes by, read from the probe body
+    /// `{"owned": [ids]}`. Every entry is a non-empty string of at most
+    /// [`MaxOwnedIdChars`] characters and the list is at most [`MaxInputs`]
+    /// entries; anything else is refused, because the ids arrive on stdin like
+    /// every other probe body.
+    public static List<string> ReadOwnedIds(string text)
+    {
+        JsonNode body = JsonNode.Parse(text)
+            ?? throw new InvalidOperationException("the server dump wants {\"owned\": [ids]}");
+        if (body is not JsonObject objectBody || objectBody["owned"] is not JsonArray array)
+            throw new InvalidOperationException("the server dump wants {\"owned\": [ids]}");
+
+        var owned = new List<string>();
+        foreach (JsonNode node in array)
+        {
+            if (owned.Count == MaxInputs)
+                throw new InvalidOperationException("the owned id list passed its bound");
+            string id = node is JsonValue value
+                ? value.GetValue<string>()
+                : throw new InvalidOperationException("every owned id is a string");
+            if (id.Length == 0 || id.Length > MaxOwnedIdChars)
+                throw new InvalidOperationException(
+                    "every owned id is a non-empty string of at most "
+                        + MaxOwnedIdChars.ToString(CultureInfo.InvariantCulture) + " characters");
+            owned.Add(id);
+        }
+        if (owned.Count == 0)
+            throw new InvalidOperationException("the server dump wants at least one owned id");
+        return owned;
+    }
+
+    static bool PsqlTableExists(NpgsqlConnection connection, string table)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT COUNT(*) FROM information_schema.tables "
+            + "WHERE table_schema = 'public' AND table_name = :t";
+        command.Parameters.Add(new NpgsqlParameter("t", table));
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
+    }
+
+    static bool PsqlTryColumns(
+        NpgsqlConnection connection,
+        string table,
+        out List<string> names)
+    {
+        names = new List<string>();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT * FROM {PsqlQuote(table)} LIMIT 0";
+        using var reader = command.ExecuteReader();
+        for (int index = 0; index < reader.FieldCount && names.Count < MaxColumns; index++)
+            names.Add(reader.GetName(index));
+
+        return true;
+    }
+
+    static string PsqlQuote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
 }

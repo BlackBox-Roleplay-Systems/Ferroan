@@ -100,18 +100,47 @@ pub fn land_layers(map: &Heightmap) -> Vec<TerrainLayer> {
     let copy = copy_matrix();
     let mut layers = Vec::new();
     for (px, py) in spiral(map.width() / 16, map.height() / 16) {
-        let mut bits = BitPack::new();
-        bits.pack_bits(STRIDE, 16);
-        bits.pack_byte(16);
-        bits.pack_byte(kind);
-        write_patch(&mut bits, map, px, py, large, &quant, &copy);
-        bits.pack_byte(END_OF_PATCHES);
-        layers.push(TerrainLayer {
-            kind,
-            data: bits.bytes().to_vec(),
-        });
+        layers.push(patch_layer(map, px, py, large, kind, &quant, &copy));
     }
     layers
+}
+
+/// The one-patch `LayerData` the running region sends when a viewer's
+/// terrain check finds this patch tainted (P5.18k, Q624):
+/// `SendToClients`' legacy branch calls `SendLayerData([px, py])` per patch
+/// (`TerrainModule.cs` 1153-1161), and that method packs the patch through
+/// `CreatePatchFromTerrainData` between the same stride, patch-size, type and
+/// end-marker bytes the arrival spiral uses — the split at `BytePos > 900`
+/// (LLClientView.cs 1827-1856) cannot run on a single patch. The tables are
+/// rebuilt per call, as [`land_layers`] builds them per call; the frame sends
+/// at most one check's patches per due frame.
+pub(crate) fn land_patch_layer(map: &Heightmap, px: i32, py: i32) -> TerrainLayer {
+    let large = map.width() > REGION || map.height() > REGION;
+    let kind = if large { LAND_EXTENDED } else { LAND };
+    let quant = quantize_table();
+    let copy = copy_matrix();
+    patch_layer(map, px, py, large, kind, &quant, &copy)
+}
+
+fn patch_layer(
+    map: &Heightmap,
+    px: i32,
+    py: i32,
+    large: bool,
+    kind: u8,
+    quant: &[f32; 256],
+    copy: &[usize; 256],
+) -> TerrainLayer {
+    let mut bits = BitPack::new();
+    bits.pack_bits(STRIDE, 16);
+    bits.pack_byte(16);
+    bits.pack_byte(kind);
+    write_patch(&mut bits, map, px, py, large, quant, copy);
+    bits.pack_byte(END_OF_PATCHES);
+    TerrainLayer {
+        kind,
+        data: bits.bytes().to_vec(),
+    }
 }
 
 /// Each patch's bits as [`land_layers`] packs it, without the layer header

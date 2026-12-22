@@ -62,13 +62,13 @@ A file drawn from several sources lists all of them.
 
 ## Assets
 
-Textures, sounds, fonts, avatar definitions and default content have their own licences. Check each before copying, and record it in [NOTICE.md](../NOTICE.md).
+Textures, sounds, fonts, avatar definitions and default content have their own licences. Check each before copying, and record it in its own file under [notice/](../notice/).
 
 ## After porting
 
-- Record any new source origin in [NOTICE.md](../NOTICE.md).
+- Record any new source origin in its own file under [notice/](../notice/): add your own entry file and never edit another entry or the shared [NOTICE.md](../NOTICE.md) list ([D-Q790](decisions/D-Q790-docs-one-file-per-entry.md)).
 - Note the source revisions in the PR.
 - Because of the freeze ([D7](DECISIONS.md)), check the C# history since the pinned revision for bug fixes, and carry them over.
-- Record a bug found in the C# in [TRANQUILLITY_BUGS.md](TRANQUILLITY_BUGS.md). A pin move that brings in its fix regenerates the affected fixtures against the fixed behavior, changes Ferroan to match, and moves the row to Fixed.
+- Record a bug found in the C# in its own file under [tranquillity-bugs/](tranquillity-bugs/): add your own entry file and never edit another entry or the shared [TRANQUILLITY_BUGS.md](TRANQUILLITY_BUGS.md) list ([D-Q790](decisions/D-Q790-docs-one-file-per-entry.md)). A pin move that brings in its fix regenerates the affected fixtures against the fixed behavior, changes Ferroan to match, and records the fix in the entry.
 
 Ferroan code is MIT, so it may be reused elsewhere, including in Tranquillity, as long as the MIT notice and any source notices a file carries come with it. Fixes found while porting still go to Tranquillity as separate C# changes ([D7](DECISIONS.md)).

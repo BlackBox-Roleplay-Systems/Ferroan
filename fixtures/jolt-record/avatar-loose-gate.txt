@@ -1,0 +1,160 @@
+format 1
+channel backend
+scenario avatar-loose-gate
+baseline det-886e0886-linux-x64
+source JoltPhysicsBackend.cs 3255-3281
+source_gate JoltPhysicsBackend.cs 4246
+source_settings JoltPhysicsBackend.cs 4250-4254
+source_overlap JoltPhysicsBackend.cs 4776-4799
+source_unique JoltPhysicsBackend.cs 4894-4912
+native_file libjoltc.so
+native_size 2701768
+native_sha256 27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B
+native_rid linux-x64
+native_origin Rebuilt
+dt 3DBA2E8C
+settle_steps 2
+ground_half 40A00000 40A00000 3E800000
+ground_pos 00000000 00000000 BE800000
+desc_position 00000000 00000000 3F428F5C
+desc_orientation 00000000 00000000 00000000 3F800000
+desc_half_height 3EE66666
+desc_radius 3E99999A
+desc_mass 42A00000
+desc_friction 3F000000
+desc_max_slope 3F5F66F3
+desc_step_height 3EE66666
+desc_push_strength 3F800000
+desc_jump_speed 40800000
+desc_wants_contact_events 0
+desc_user_data 4244
+case in-air
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F59999A 00000000 3E8CCCCD
+  box_motion dynamic
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 00000000 3F428F5C
+  char_gstate InAir
+  char_ground FFFFFFFF
+  char_supported 0
+case dynamic-in-path
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F59999A 00000000 3E8CCCCD
+  box_motion dynamic
+  box_layer dynamic
+  verdict 1
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case static-in-path
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F59999A 00000000 3E8CCCCD
+  box_motion static
+  box_layer static
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case dynamic-far
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3FD33333 00000000 3E8CCCCD
+  box_motion dynamic
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case dynamic-lateral
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F59999A 3F59999A 3E8CCCCD
+  box_motion dynamic
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case dynamic-high
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F59999A 00000000 3F666666
+  box_motion dynamic
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case dynamic-low
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3CA3D70A
+  box_pos 3F59999A 00000000 3CA3D70A
+  box_motion dynamic
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case slow
+  velocity 3BA3D70A 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F000000 00000000 3E8CCCCD
+  box_motion dynamic
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case static-motion-dynamic-layer
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 0
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F59999A 00000000 3E8CCCCD
+  box_motion static
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1
+case flying
+  velocity 4083126F 00000000 00000000
+  dt 3DBA2E8C
+  flying 1
+  box_half 3E19999A 3ECCCCCD 3E19999A
+  box_pos 3F59999A 00000000 3E8CCCCD
+  box_motion dynamic
+  box_layer dynamic
+  verdict 0
+  char_pos 00000000 30FA0C4D 3F400001
+  char_gstate OnGround
+  char_ground 00800000
+  char_supported 1

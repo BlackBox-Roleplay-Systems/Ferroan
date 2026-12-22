@@ -18,13 +18,15 @@
 //!
 //! Ferroan patches that pinned tree (D167, Q418; Q481 added the two `ll*`
 //! files; Q476 added the list-entry type sniff and the strict UUID parse's
-//! dash check). The engine is built from a
-//! copy, `slua-patched`, never from the pristine `slua-src` the sources
-//! fingerprint checks. The copy takes the four unified diffs
+//! dash check, Q548 the `bot*` declarations; Q247 added the state import
+//! setter). The engine is built from a copy, `slua-patched`, never from the
+//! pristine `slua-src` the sources fingerprint checks. The copy takes the
+//! five unified diffs
 //! [`PATCH_DIFFS`] lists, each applied strictly (every context and removed
 //! line must match at the hunk's own line, with no fuzz), and the declaration
-//! files among [`PATCH_FILES`], appended to `builtins.txt`.
-//! The patch fingerprint is SHA-256 over all six in the same
+//! files among [`PATCH_FILES`], `ossl-builtins.txt` holding the generated
+//! `os*`, `iw*` and `bot*` names, appended to `builtins.txt`.
+//! The patch fingerprint is SHA-256 over all seven in the same
 //! path-and-bytes form, in the order [`PATCH_FILES`] lists them. Either
 //! fingerprint not matching stops the build. The build also writes
 //! `ferroan_ossl_forms.inc` from the declarations for the shim.
@@ -60,6 +62,7 @@ const PATCH_FILES: &[&str] = &[
     "ll-declarations.patch",
     "ll-entry-type-sniff.patch",
     "ll-uuid-dash-check.patch",
+    "state-import.patch",
 ];
 
 /// The diffs of [`PATCH_FILES`], applied to the copy in this order, before the
@@ -70,13 +73,14 @@ const PATCH_DIFFS: &[&str] = &[
     "ll-declarations.patch",
     "ll-entry-type-sniff.patch",
     "ll-uuid-dash-check.patch",
+    "state-import.patch",
 ];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "c590c69d50edca2ad1303cd8395eb167b78e07a4a7d172ba502f7046e4d03277";
+const PATCH_FINGERPRINT: &str = "8c446539d3fc13bb64ce9c2df082861fb55798ac9393b03ff924b655abe9e3e9";
 
-/// The most parameters one OSSL or `iw*` form may declare. Keep equal to
-/// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
+/// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
+/// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
 const OSSL_MAX_PARAMS: usize = 12;
 
 const TARGETS: &[&str] = &[
@@ -642,6 +646,8 @@ fn write_ossl_forms(manifest: &Path, out: &Path) -> Result<(), Fail> {
             "ossl"
         } else if name.starts_with("iw") {
             "iw"
+        } else if name.starts_with("bot") {
+            "bot"
         } else {
             return Err(bad());
         };

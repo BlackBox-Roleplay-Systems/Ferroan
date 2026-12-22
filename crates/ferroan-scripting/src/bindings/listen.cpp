@@ -15,7 +15,8 @@
 // text through the scene reader and the manager does the parse.
 //
 // Ferroan's frame thread answers the call (D39): the handler in
-// crates/ferroan-scene/src/frame.rs owns the region's `ListenManager`, which
+// crates/ferroan-scene/src/frame/scene_listen.rs owns the region's
+// `ListenManager`, which
 // the pin's script API reaches as `m_ScriptEngine.ListenManager`, and it is
 // the handler that parses the key and takes the handle `Add` gives. The saved
 // record is P4.13c (Q249) — Ferroan holds no `RuntimeState.ActiveListens`
@@ -34,6 +35,17 @@
 // environment registered it after `register_scene` and would have kept it over
 // this entry.
 //
+// The session's live listen count (Q245's `SessionState.listens`) is fed by
+// the answer this binding got, not by the call: P4.6's counting seam handed
+// out a handle per call and never refused, and Q366 retired it, so the count
+// now reads the registrations the region frame's manager answered. A positive
+// handle is one the script holds and the -1 a cap, a text bound or a refused
+// pattern answers counts for nothing; `scene_invoke` returns 1 only for the
+// integer this marker names, so the read below is that status' value and
+// nothing else. `ferroan_session_listen_armed` is defined below this include
+// site in executor.cpp, after `StartRecord`, and the signature is its own.
+void ferroan_session_listen_armed(lua_State *L);
+
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
 // register_scene site in executor.cpp, where FerroanSceneArgs, scene_invoke
@@ -64,5 +76,9 @@ int ll_listen(lua_State *L) {
     args.text[2] = msg;
     args.text_len[2] = len;
     args.text_count = 3;
-    return scene_invoke(L, FERROAN_SCENE_LISTEN, args);
+    int pushed = scene_invoke(L, FERROAN_SCENE_LISTEN, args);
+    if (pushed == 1 && lua_tonumberx(L, -1, nullptr) > 0.0) {
+        ferroan_session_listen_armed(L);
+    }
+    return pushed;
 }

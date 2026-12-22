@@ -1,0 +1,5 @@
+# `script.sort-items`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.sort-items` | 131,072 entries | `crates/ferroan-scripting/src/functions/list_sort.rs`, `crates/ferroan-scripting/src/executor.cpp` | hard | no | `llListSort` (`LSLSystemAPI.cs` 16159–16188) copies the whole source into one `object[stride]` chunk per stride and `llSortListStrided` (16323–16362) into one `object[stride]` group per stride, then sorts those; neither caps the source, and a Phlox list entry costs `IntPtr.Size` heap bytes plus the element's own (`LSL_Types.cs` 825), the reasoning `script.parse-list-entries` follows. Ferroan refuses a source list past 131,072 entries in the shim, before it sizes the marshalling block or copies any element, so an overlong list allocates nothing on the script thread. No work bound sits on top of it: the sort is .NET's introsort, O(n log n) comparisons over that n — about 2.2×10^6 at the cap, milliseconds — where `script.parse-search-steps` bounds a naive scan of the same order of magnitude of data. The readout's observed value is the entry count that crossed the bound. |

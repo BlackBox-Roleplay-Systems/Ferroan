@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -624,10 +640,13 @@ dependencies = [
 name = "ferroan-modules"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "base64 0.22.1",
  "ferroan-diag",
  "ferroan-outbound",
  "image",
+ "log",
+ "owned_ttf_parser",
  "pnj2k",
  "serde_json",
  "sha2",
@@ -702,12 +721,14 @@ dependencies = [
  "flate2",
  "hyper",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -721,6 +742,8 @@ dependencies = [
  "ferroan-http",
  "ferroan-log",
  "ferroan-services",
+ "flate2",
+ "serde_json",
  "tokio",
  "tracing",
 ]
@@ -730,23 +753,28 @@ name = "ferroan-scene"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "ferroan-capture",
  "ferroan-config",
  "ferroan-db",
  "ferroan-diag",
  "ferroan-format",
  "ferroan-llsd",
+ "ferroan-modules",
  "ferroan-physics",
  "ferroan-protocol",
  "ferroan-regex",
  "ferroan-scripting",
+ "ferroan-services",
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
  "futures-util",
  "glam",
+ "image",
  "log",
  "md-5",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2",
@@ -777,6 +805,7 @@ dependencies = [
  "ferroan-config",
  "ferroan-diag",
  "ferroan-format",
+ "ferroan-llsd",
  "ferroan-physics",
  "ferroan-protocol",
  "ferroan-regex",
@@ -789,6 +818,7 @@ dependencies = [
  "sha2",
  "tracing",
  "uuid",
+ "xml",
 ]
 
 [[package]]
@@ -805,13 +835,16 @@ dependencies = [
  "ferroan-diag",
  "ferroan-http",
  "ferroan-llsd",
+ "ferroan-regex",
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
  "futures-util",
+ "http-body-util",
  "iana-time-zone",
  "indexmap",
  "md-5",
+ "reqwest",
  "serde_json",
  "sha1",
  "sha2",
@@ -1618,6 +1651,15 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "owned_ttf_parser"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
+dependencies = [
+ "ttf-parser",
+]
 
 [[package]]
 name = "oxijolt-sys"
@@ -2757,6 +2799,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3221,12 +3269,14 @@ dependencies = [
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
+ "pnj2k",
  "reqwest",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
  "sqlx",
+ "tar",
  "tokio",
  "tracing",
  "tracing-subscriber",

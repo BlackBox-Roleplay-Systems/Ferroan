@@ -7,12 +7,17 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
-//   SupportRadiusOf 3170, MakeCharacterSettings 3172-3183,
-//   BuildStandingCapsule 3744-3758, RemoveCharacter 3760-3793,
-//   SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
+//   SupportRadiusOf 3170, MakeCharacterSettings 3172-3187,
+//   LooseObjectInStep 3255-3281, BuildStandingCapsule 3744-3758,
+//   RemoveCharacter 3760-3793, SetCharacterTransform 3795-3807,
+//   ReGroundCharacter 3819-3839, CharacterShapeMaxPenetrationDepth 3862,
+//   SetShapeWithoutScratch 3864-3865, SetCharacterShape 3867-3902,
+//   SetCharacterMass 3904-3912, ReplaceCharacterForSupportRadius
+//   3917-3932, SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
 //   StepCharacter 4102-4319, SetClear 4335-4343,
-//   SetCharacterBuoyancy 4428-4434, the Step phase 1 at 5131-5147
-//   and the record at 5530-5589),
+//   SetCharacterBuoyancy 4428-4434, DefaultCollideSettings 4734-4745,
+//   OverlapBox 4776-4799, CollectUniqueBodies 4894-4912, the Step phase 1
+//   at 5131-5147 and the record at 5530-5589),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
@@ -78,15 +83,53 @@
 //! the strike path 3630-3645 is a later row's) — stays untouched by every
 //! step.
 //!
+//! Q148 (P3.14b) adds the step-up gate's sweep and six more recordings.
+//! `LooseObjectInStep` (3255-3281) is ported as `loose_object_in_step`, over
+//! an `OverlapBox` query (4776-4799) of its own: the box's own convex
+//! radius, no wake margin, Jolt's default collide settings (4734-4745), the
+//! Dynamic filter, and the eight-body cap in first-hit order
+//! (`CollectUniqueBodies` 4894-4912). The step reads it at 4246, and
+//! `the_step_turns_the_step_up_off_for_a_loose_box` closes the wiring: a
+//! dynamic box in the feet path hands the controller zero step-up and a
+//! static box in the same place the descriptor's step height.
+//! `avatar-platform.txt` and `avatar-platform-drop.txt` are the harness's
+//! own platform scenarios: the avatar stands on the fixed 4 x 4 x 0.5 m box
+//! whose top is 3 m above the course at (170, 60), and a second arrives 3 m
+//! above that box, falls and lands on it — the same `StepCharacter` path with
+//! a prim as the ground. `avatar-stand-15.txt` and `avatar-stand-60.txt` run
+//! the harness's stand at 15 and 60 degrees: inside the descriptor's
+//! MaxSlopeAngle (50 degrees) the ground hold answers and the avatar neither
+//! creeps nor moves; outside it the ground state is OnSteepGround, gravity
+//! resumes (4205) and collide-and-slide sends it down the face to the flat,
+//! where the step's zeroed horizontal intent and the hold stop it.
+//! `avatar-stairs.txt` is the oracle's own staircase — three fixed boxes, two
+//! 0.3 m risers inside the StepHeight (0.45) and a wall whose 0.6 m riser is
+//! over it: the avatar steps up the two treads and is stopped at the wall's
+//! face, asked velocity still the walk and reported velocity gone.
+//! `avatar-loose-gate.txt` is a backend-direct probe of the pin's private
+//! method itself, reflected and asked at ten cases over a settled character:
+//! the dynamic box in the feet path is the one true verdict, and each of the
+//! nine false ones removes a term — the ground state, the Dynamic filter, the
+//! reach, the lateral and vertical extents, the swept floor's lift, the speed
+//! floor, the record's motion, the Flying flag. The recording's case lines
+//! compare against the port's own gate read-out, `read_character_step_up_gate`,
+//! so a term wrong in the port answers where the pin answers, and the
+//! trajectory half of "the avatar does not step up onto the loose object" —
+//! the box being pushed and moved out of the capsule — is the contact row's
+//! mechanism (P3.14c, Q149).
+//!
 //! Paths these recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
 //! port, and the scene holds no body that could produce it:
 //!   - the contact listener, `WireCharacter`, `NoteCharacterBodyContact`,
 //!     `FinishCharacterContacts`, `CarriedVelocity` and the loose-object
-//!     handling (the contact row, P3.3f): the only contact an avatar here
-//!     takes is the terrain's, which is not loose, so `CarriedVelocity` is
-//!     null, `LooseObjectInStep` finds no dynamic body to step onto and the
-//!     step-up stays on;
+//!     handling's push half (the contact row, P3.14c): the gate's sweep is
+//!     ported (Q148) and answers in a scene with dynamic bodies, but
+//!     `LooseAtSide` has no writer here, the controller's contact settings
+//!     stay Jolt's defaults, and no scenario recording places a dynamic body
+//!     an avatar meets, so the step-up stays on in every recorded step; the
+//!     loose object's own motion — the push, `MoveOutOfCapsule` and the
+//!     strike — is that row's mechanism;
 //!   - `SweepCharacterAgainstSensors` (the sensor rows): the scene holds no
 //!     sensor;
 //!   - `StrikeAvatarsInTheWay` and `UpdateCastBySpeed` (the avatar rows):
@@ -125,11 +168,12 @@
 //! listener it gates.
 
 use super::{
-    INVALID_BODY, LAYER_AVATAR, LAYER_QUERY, NativeError, RegionScene, identity_quat,
-    quarter_turn_x, system_lock, zero_vec,
+    INVALID_BODY, LAYER_AVATAR, LAYER_DYNAMIC, LAYER_QUERY, NativeError, RegionScene,
+    convex_radius, identity_quat, native_vec, quarter_turn_x, system_lock, zero_vec,
 };
 use crate::character::{MarkerDesc, at_least, lesser};
 use oxijolt_sys::*;
+use std::os::raw::c_void;
 use std::sync::atomic::AtomicU32;
 
 /// `PushStrengthBaseNewtons` (714): the descriptor's push strength scales to
@@ -148,6 +192,15 @@ const SET_OUT_CLEARANCE: f32 = 0.01;
 /// carries while the avatar flies, so it presses nothing it touches with its
 /// weight.
 const FLYING_CHARACTER_MASS: f32 = 0.001;
+
+/// `CharacterShapeMaxPenetrationDepth` (3862): `float.MaxValue`.
+/// `CharacterVirtual::SetShape` draws on the joltc TempAllocator only to test
+/// the new shape for penetration, and it does that only below this depth
+/// (CharacterVirtual.cpp:1550 at v5.6.0); at it the shape is exchanged and no
+/// allocator is touched. Every swap in this port goes through
+/// [`RegionScene::set_character_shape`] at this one value, as the pin's does
+/// through `SetShapeWithoutScratch` (3864-3865).
+const CHARACTER_SHAPE_MAX_PENETRATION_DEPTH: f32 = f32::MAX;
 
 /// `MinQuaternionLengthSq` (2037): an orientation below this length squared
 /// is unusable.
@@ -206,6 +259,89 @@ pub struct SceneCharacterState {
     pub user_data: u32,
 }
 
+/// The size probe's read-out (Q151): what `SetCharacterShape` (3867-3902) and
+/// `SetCharacterMass` (3904-3912) leave of the record and of the controller,
+/// so `avatar-size.txt`'s `before_*` and `after_*` lines compare against what
+/// the port really carries instead of against a second derivation of the two
+/// methods inside the test.
+#[cfg(test)]
+pub struct SceneCharacterShape {
+    /// `rec.CapsuleHalfHeight` and `rec.CapsuleRadius` (5542-5543), the
+    /// record's unclamped copies of what the setter was given.
+    pub capsule_half_height: f32,
+    pub capsule_radius: f32,
+    /// `rec.SupportRadius` (5544): the radius the supporting plane was built
+    /// from, and the field the rebuild at 3893 decides on.
+    pub support_radius: f32,
+    /// `rec.Mass` (5562): what a loose object striking the avatar meets, and
+    /// what `StepCharacter` reads at 4260.
+    pub mass: f32,
+    /// `CharacterVirtual.Mass`, the property 4261-4262 writes: the mass the
+    /// controller carries against its supports. It follows the record only at
+    /// a step, or at a rebuild that takes the record's mass into its settings.
+    pub controller_mass: f32,
+    /// `JoltCharacter.StandHalf` (90), the actor's own sum of the two capsule
+    /// fields, which the terrain-edit lift reads.
+    pub stand_half: f32,
+    /// `rec.MarkerBodyId` (3890-3892) and the marker's scene handle: the body
+    /// the query marker keeps across a size change.
+    pub marker_body: u32,
+    pub marker_handle: u32,
+    /// `rec.UserData` (5536), the descriptor's user data.
+    pub user_data: u32,
+    /// `JPH_CharacterVirtual_GetID`: the controller's `CharacterID`, which
+    /// Jolt's counter hands out (CharacterID.h 74-92). A size change that
+    /// moves the supporting radius rebuilds the controller and takes a new
+    /// id; one that does not keeps the old.
+    pub controller_id: u32,
+    /// The supporting plane the controller carries (3176-3177), read back
+    /// through `JPH_CharacterBase_GetSupportingVolume`. Its distance is
+    /// `-SupportRadiusOf(rec.CapsuleRadius)`, so it says whether the plane the
+    /// controller was built over is the new radius's.
+    pub support_plane_distance: f32,
+}
+
+/// The loose-gate probe's read-out (Q148): the step-up gate's verdict for one
+/// character at one explicit velocity and dt, with the controller state the
+/// gate read — the position bits, the ground state, the ground body id and
+/// the supported flag — so a recording's case lines compare against what the
+/// port's gate really saw and not against a second derivation of 3255-3281
+/// inside the test.
+#[cfg(test)]
+pub struct GateReadout {
+    pub verdict: bool,
+    pub position: [f32; 3],
+    /// `JPH_GroundState`: 0 OnGround, 1 OnSteepGround, 2 NotSupported,
+    /// 3 InAir.
+    pub ground_state: u8,
+    /// The ground body's Jolt body id, the controller's `GroundBodyId`.
+    pub ground: u32,
+    pub supported: bool,
+}
+
+/// The position probe's read-out (Q150): the controller's pose and its raw
+/// ground id, what `SetCharacterTransform` (3795-3807) writes and what
+/// `ReGroundCharacter` (3819-3839) clears, read back through the Jolt getters.
+/// The pin's probe (`avatar-position.txt`) reflects the same fields off the
+/// controller and the record, so the recording's writes and refusals compare
+/// against what the port really carries: the rotation and the controller's own
+/// velocity are in no state line, and the scene state's ground is the scene
+/// handle while the pin's trace names the Jolt id.
+#[cfg(test)]
+pub struct PoseReadout {
+    /// `CharacterVirtual.Position`, the controller's own pose.
+    pub position: [f32; 3],
+    /// `CharacterVirtual.Rotation`, which the position set writes beside the
+    /// position.
+    pub rotation: [f32; 4],
+    /// `CharacterVirtual.LinearVelocity`, the controller's own velocity — the
+    /// lane a position set carries and a reground clears.
+    pub linear_velocity: [f32; 3],
+    /// The ground body's Jolt body id, the controller's `GroundBodyId`, raw:
+    /// `u32::MAX` (the invalid id) when the controller has touched no ground.
+    pub ground: u32,
+}
+
 /// One character: the controller, the two shapes it references, its query
 /// marker, and the `JoltCharacterRecord` fields (5530) `StepCharacter`
 /// reads. The tuning fields the step does not read stay with the descriptor
@@ -247,6 +383,26 @@ pub(crate) struct CharacterEntry {
     /// descriptor the lift's law produces carries `CapsuleFromSize`'s own
     /// floors, as the C# instance's capsule does.
     pub(crate) stand_half: f32,
+    /// `JoltCharacterRecord.CapsuleHalfHeight` and `CapsuleRadius`
+    /// (`JoltPhysicsBackend.cs` 3070-3071): the descriptor's own values, the
+    /// record's unclamped copy. The step-up gate's sweep reads the pair to
+    /// find the avatar's feet (3264-3265), as it reads `rec.StepHeight` (Q148).
+    pub(crate) capsule_half_height: f32,
+    pub(crate) capsule_radius: f32,
+    /// `JoltCharacterRecord.SupportRadius` (5544): the radius the supporting
+    /// plane was built from, `SupportRadiusOf` (3170) over the descriptor's.
+    /// `CharacterVirtual` takes its supporting volume only at creation (joltc
+    /// has no call to change it, 3168-3169), so a size change that moves the
+    /// radius rebuilds the controller (`ReplaceCharacterForSupportRadius`,
+    /// 3917-3932) and this is the field that decides it (3893).
+    pub(crate) support_radius: f32,
+    /// `JoltCharacterRecord.MaxSlopeAngle` (5545) and `PushStrength` (5547):
+    /// the record's own copies of the descriptor's tuning. A rebuild reads
+    /// them back (3920) with the record's mass and its new radius, so the port
+    /// keeps them per character rather than re-deriving them from a descriptor
+    /// that no longer exists.
+    pub(crate) max_slope_angle: f32,
+    pub(crate) push_strength: f32,
     pub(crate) user_data: u32,
     /// Test read-out only: the `ExtendedUpdateSettings` the last step handed
     /// `CharacterVirtual.ExtendedUpdate`, or `None` before the first step.
@@ -320,8 +476,6 @@ impl RegionScene {
         {
             return Err(NativeError::Bounds);
         }
-        let half = at_least(0.01, desc.half_height);
-        let radius = at_least(0.01, desc.radius);
         let push_allowance = at_least(0.0, self.settings.avatar_push_max_speed);
         let position = vec3(desc.position);
         let rotation = quat(desc.orientation);
@@ -334,38 +488,20 @@ impl RegionScene {
         // destroyed before the error returns, and the one that survives goes
         // into the entry, whose destroys are `remove_character` and `Drop`.
         // The marker body is created through the body interface and removed
-        // the same way.
+        // the same way. `cook_standing_capsule` hands its pair over on the one
+        // path that returns it and destroys both on every other.
         // Lifetime: `desc`, `settings`, `position` and `rotation` are locals
         // or borrows the creates copy out of before returning; the entry
         // stores copies of the tuning fields, not pointers into them.
         // Threading: the caller is the physics thread and holds
         // `system_lock`, so no `Update2` or destroy runs during the creates.
-        // Bounds: the capsule clamps are the C# `MathF.Max` values; the
-        // marker layer is `LAYER_QUERY`, one of the ten configured layers;
-        // at most one body is added, against the table the system was created
-        // with; the entry this pushes is one of at most
-        // `REGION_MAX_CHARACTERS`, checked before this block runs.
+        // Bounds: the capsule clamps are the C# `MathF.Max` values, taken
+        // inside `cook_standing_capsule`; the marker layer is `LAYER_QUERY`,
+        // one of the ten configured layers; at most one body is added, against
+        // the table the system was created with; the entry this pushes is one
+        // of at most `REGION_MAX_CHARACTERS`, checked before this block runs.
         unsafe {
-            let capsule = JPH_CapsuleShape_Create(half, radius);
-            if capsule.is_null() {
-                return Err(NativeError::Cook);
-            }
-            let inner = capsule.cast::<JPH_Shape>();
-            let rt = JPH_RotatedTranslatedShapeSettings_Create2(
-                &zero_vec(),
-                &quarter_turn_x(),
-                inner.cast_const(),
-            );
-            if rt.is_null() {
-                JPH_Shape_Destroy(inner);
-                return Err(NativeError::Cook);
-            }
-            let wrapper = JPH_RotatedTranslatedShapeSettings_CreateShape(rt).cast::<JPH_Shape>();
-            JPH_ShapeSettings_Destroy(rt.cast());
-            if wrapper.is_null() {
-                JPH_Shape_Destroy(inner);
-                return Err(NativeError::Cook);
-            }
+            let (wrapper, inner) = cook_standing_capsule(desc.half_height, desc.radius)?;
             // MakeCharacterSettings (3172) over the `Init` defaults; the
             // cooked wrapper is the one field the settings take from here.
             let mut settings = character_settings(desc, &self.settings);
@@ -419,6 +555,13 @@ impl RegionScene {
                 marker_id = id;
                 self.register_handle(id);
                 marker_slot = self.handles.get(&id).copied().unwrap_or(0);
+                // Q162 (P3.20c): the record `CreateCharacter` makes for the
+                // marker (`JoltPhysicsBackend.cs` 3116, Pin9) is a marker's:
+                // `PushContact`'s stamp skips its pairs (1621), as it skips
+                // an avatar marker's in C#.
+                if let Some(law) = self.sink.law() {
+                    law.carry_marker(id);
+                }
             }
             handle = self.char_slots.add();
             marker = marker_id;
@@ -444,6 +587,14 @@ impl RegionScene {
                 loose_at_side: false,
                 buoyancy: 0.0,
                 stand_half: desc.half_height + desc.radius,
+                capsule_half_height: desc.half_height,
+                capsule_radius: desc.radius,
+                // `SupportRadius = SupportRadiusOf(desc.CapsuleRadius)`
+                // (3072): the same 0.01 floor `BuildStandingCapsule` (3744)
+                // puts under the shape it cooked.
+                support_radius: at_least(0.01, desc.radius),
+                max_slope_angle: desc.max_slope_angle,
+                push_strength: desc.push_strength,
                 user_data: desc.user_data,
                 #[cfg(test)]
                 last_extended: None,
@@ -560,6 +711,298 @@ impl RegionScene {
         Ok(())
     }
 
+    /// `SetCharacterTransform` (`JoltPhysicsBackend.cs` 3795-3807): the
+    /// position set, which the actor's `Position` setter
+    /// (`JoltCharacter.cs` 281-293, the teleport or direct set ScenePresence
+    /// writes) forwards while the character is valid. The pin checks the
+    /// position finite and the orientation usable (`IsFinite`/`IsUsable`
+    /// 2033-2041) before it takes the table and counts a refused one
+    /// (`CountRejectedNonFinite` 2044-2045, called at 3797); this port refuses
+    /// it with `Bounds` and leaves the character, and does not move that
+    /// counter, as the character setters' refusals do not either
+    /// (docs/found/Q145.md). A handle the scene does not hold answers `Body`,
+    /// as the pin's `TryGet` miss does.
+    ///
+    /// Under the gate `StepCharacter` runs under — this port's `system_lock`,
+    /// for the reason [`Self::re_ground_character`] states — a record with a
+    /// live controller takes the position and the rotation and is marked
+    /// `Placed`, so the next step reads the placed set-out (4287-4292) and
+    /// `SetClear` (4335-4343). The setter writes no velocity: a position set
+    /// carries the velocity the character had, and the un-bury that clears it
+    /// is [`Self::re_ground_character`].
+    pub(crate) fn set_character_transform(
+        &mut self,
+        handle: u32,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) -> Result<(), NativeError> {
+        if !position.iter().all(|v| v.is_finite()) || !usable_orientation(orientation) {
+            return Err(NativeError::Bounds);
+        }
+        let entry = self.entry_mut(handle)?;
+        let ch = entry.character;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the setters write its pose.
+        // Lifetime: `vec3(position)` and `quat(orientation)` are temporaries
+        // Jolt copies from.
+        // Threading: this call holds `system_lock`, so no `Update2` or
+        // destroy runs during the writes; callers must not hold it themselves
+        // (the mutex is not reentrant).
+        // Bounds: one controller and two finite, usable vectors.
+        unsafe {
+            JPH_CharacterVirtual_SetPosition(ch, &vec3(position));
+            JPH_CharacterVirtual_SetRotation(ch, &quat(orientation));
+        }
+        entry.placed = true;
+        Ok(())
+    }
+
+    /// `SetCharacterMass` (3904-3912): the record's own mass, which
+    /// `StepCharacter` hands the controller at its next step
+    /// (`rec.Flying ? FlyingCharacterMass : rec.Mass`, 4260-4262). The pin
+    /// checks the value before the table, counts a non-finite or a
+    /// non-positive one (`CountRejectedNonFinite`, called at 3906) and leaves
+    /// the stored mass; the controller's own mass is not written here, so a
+    /// size change whose supporting radius does not move leaves the controller
+    /// carrying the old mass until its next step — `avatar-size.txt`'s
+    /// `radius-kept` case records exactly that. This port refuses and leaves
+    /// the stored one, and does not move that counter, as
+    /// `set_character_movement`'s and `set_character_buoyancy`'s refusals do
+    /// not either (docs/found/Q145.md). A handle the scene does not hold
+    /// answers `Body`, as the pin's `TryGet` miss does.
+    pub(crate) fn set_character_mass(&mut self, handle: u32, mass: f32) -> Result<(), NativeError> {
+        // The pin's guard, verbatim at 3906: `!float.IsFinite(mass) ||
+        // !(mass > 0f)`. The first arm refuses a NaN and both infinities;
+        // the second refuses a zero and every negative — `!(mass > 0f)` is
+        // true for all of them, and for a NaN too, which the first arm has
+        // already caught. The port's two arms refuse exactly that set.
+        if !mass.is_finite() || mass <= 0.0 {
+            return Err(NativeError::Bounds);
+        }
+        let entry = self.entry_mut(handle)?;
+        entry.mass = mass;
+        Ok(())
+    }
+
+    /// `SetCharacterShape` (3867-3902): the avatar's new capsule, on its live
+    /// controller and on its query marker. The pin checks both floats before
+    /// the table and counts a non-finite one (3869); this port refuses and
+    /// leaves the character alone, and does not move that counter, as the
+    /// character setters' refusals do not either (docs/found/Q145.md).
+    ///
+    /// Under the locks the pin takes (3870-3871: `_characterGate` inside
+    /// `_simLock`, because `CharacterVirtual::SetShape` draws on the
+    /// joltc TempAllocator at `joltc.cpp:8223`) this port takes
+    /// `system_lock`, the one lock its whole native surface is under. The
+    /// swap runs at [`CHARACTER_SHAPE_MAX_PENETRATION_DEPTH`], the pin's
+    /// `float.MaxValue` (3862): at that depth Jolt exchanges the shape and
+    /// touches no allocator (CharacterVirtual.cpp:1550 at v5.6.0), which is
+    /// what lets the call run off the step thread at all.
+    ///
+    /// On a swap the old shape pair leaves and the record's copies, the
+    /// stand half and the marker's shape take the new ones (3884-3889) — the
+    /// marker keeps its body id, so a query finds the avatar at its new size
+    /// and no longer at its old one. A radius that moved rebuilds the
+    /// controller, because `CharacterVirtual` takes its supporting volume only
+    /// at creation (3893-3894). On a refused swap the pin disposes the pair it
+    /// built and keeps the old shape (3896-3900); so does this port, and it
+    /// answers `Ok` as the pin's `void` does.
+    ///
+    /// The caller must not hold `system_lock` (the mutex is not reentrant).
+    pub(crate) fn set_character_shape(
+        &mut self,
+        handle: u32,
+        half_height: f32,
+        radius: f32,
+    ) -> Result<(), NativeError> {
+        if !half_height.is_finite() || !radius.is_finite() {
+            return Err(NativeError::Bounds);
+        }
+        let index = self
+            .characters
+            .iter()
+            .position(|entry| entry.handle == handle)
+            .ok_or(NativeError::Body)?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `cook_standing_capsule` hands the pair over on its one
+        // success path and destroys both on every failure path of its own.
+        // This block only cooks and swaps; the pair it returns is the caller's
+        // from here, and the pair a refused swap built is destroyed below.
+        // Lifetime: `half_height` and `radius` are copied floats. The
+        // controller holds the wrapper by native reference from the swap on,
+        // and the entry and the marker body keep it alive until
+        // `remove_character`.
+        // Threading: this call holds `system_lock`, so no `Update2`, no other
+        // character phase and no destroy runs during the swap; callers must
+        // not hold it themselves (the mutex is not reentrant).
+        // Bounds: two finite floats under the pin's 0.01 floor; one
+        // controller, one shape and one layer each, all of this scene's, and
+        // `LAYER_AVATAR` is one of the ten configured.
+        let (wrapper, inner, swapped) = unsafe {
+            let (wrapper, inner) = cook_standing_capsule(half_height, radius)?;
+            let swapped = JPH_CharacterVirtual_SetShape(
+                self.characters[index].character,
+                wrapper.cast_const(),
+                CHARACTER_SHAPE_MAX_PENETRATION_DEPTH,
+                LAYER_AVATAR,
+                self.system,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            (wrapper, inner, swapped)
+        };
+        if !swapped {
+            // SAFETY: the refused swap's pair is this block's alone — the
+            // entry still holds its own, untouched, exactly as 3896-3900
+            // leaves it. Ownership, lifetime, threading and bounds are as in
+            // the block above, and neither destroy runs twice.
+            unsafe {
+                JPH_Shape_Destroy(wrapper);
+                JPH_Shape_Destroy(inner);
+            }
+            return Ok(());
+        }
+        let entry = &mut self.characters[index];
+        // SAFETY: the entry's own pair leaves here and the new one takes its
+        // place, so each of the four is destroyed exactly once — the old two
+        // by this call, the new two by `remove_character` or `Drop`. Ownership,
+        // lifetime, threading and bounds are as in the block above.
+        unsafe {
+            JPH_Shape_Destroy(entry.wrapper);
+            JPH_Shape_Destroy(entry.inner);
+            entry.wrapper = wrapper;
+            entry.inner = inner;
+        }
+        entry.capsule_half_height = half_height;
+        entry.capsule_radius = radius;
+        // `JoltCharacter.StandHalf` (90) is the actor's own sum of the two
+        // fields the setter just wrote (399), and the terrain-edit lift reads
+        // it (`ReGroundAvatarsOnTerrainChange`, `JoltScene.cs` 3672-3689).
+        entry.stand_half = half_height + radius;
+        // The query marker carries the capsule too (3890-3892): queries find
+        // the avatar at its new size. The body id does not change, so the old
+        // shape is gone from it rather than joined by a new one.
+        if entry.marker != 0 {
+            // SAFETY: the marker body is this scene's, created by
+            // `add_character` (3091-3097) and destroyed by `remove_character`,
+            // and the id is one of its own or zero, which the test excludes.
+            // `wrapper` is the shape the entry now owns and the body
+            // native-references, as at creation; `false` is the pin's
+            // `updateMassProperties` and `DontActivate` its activation.
+            // Ownership, lifetime, threading and bounds are as in the block
+            // above.
+            unsafe {
+                JPH_BodyInterface_SetShape(
+                    self.bodies,
+                    entry.marker,
+                    wrapper.cast_const(),
+                    false,
+                    JPH_Activation_DontActivate,
+                );
+            }
+        }
+        if at_least(0.01, radius) != entry.support_radius {
+            Self::replace_character_for_support_radius(entry, &self.settings, self.system);
+        }
+        Ok(())
+    }
+
+    /// `ReplaceCharacterForSupportRadius` (3917-3932): build the avatar's
+    /// controller again from the record's current state, over the supporting
+    /// plane its present radius gives. The new one is made before the old is
+    /// let go, so a failure leaves the avatar as it was; the pin's own failure
+    /// path is a throw out of `new CharacterVirtual` inside a `lock`, which
+    /// would leave the record's controller pointing at a shape pair the swap
+    /// had already replaced. This port keeps the old controller instead — it
+    /// now carries the new shape, so nothing leaks and `remove_character`
+    /// still destroys all of it — and answers nothing, as the pin's method is
+    /// `void`. **D257** records the divergence and why the port cannot throw;
+    /// docs/found/Q151.md carries it beside the row's measurements.
+    ///
+    /// The avatar-vs-avatar registry and `WireCharacter`'s contact handlers
+    /// have no writer in this port (the module note), so there is nothing to
+    /// remove and nothing to re-wire. The caller holds `system_lock`.
+    fn replace_character_for_support_radius(
+        entry: &mut CharacterEntry,
+        scene: &super::SceneSettings,
+        system: *mut JPH_PhysicsSystem,
+    ) {
+        let old = entry.character;
+        let mut position = zero_vec();
+        let mut rotation = identity_quat();
+        let mut velocity = zero_vec();
+        // SAFETY:
+        // Ownership: `old` is this entry's controller and is destroyed below;
+        // the replacement takes its place in the entry, whose destroys are
+        // `remove_character` and `Drop`.
+        // Lifetime: the three getters copy out; nothing stored points at the
+        // temporaries.
+        // Threading: the caller holds `system_lock`, so no step or destroy
+        // runs between the reads and the create.
+        // Bounds: one controller, one vector and one quaternion each.
+        unsafe {
+            JPH_CharacterVirtual_GetPosition(old, &mut position);
+            JPH_CharacterVirtual_GetRotation(old, &mut rotation);
+            JPH_CharacterVirtual_GetLinearVelocity(old, &mut velocity);
+        }
+        let mut settings = character_settings_for(
+            entry.capsule_radius,
+            entry.max_slope_angle,
+            entry.mass,
+            entry.push_strength,
+            scene,
+        );
+        settings.base.shape = entry.wrapper.cast_const();
+        // SAFETY:
+        // Ownership: the controller this returns is the replacement and
+        // nothing else takes it — on null the caller leaves `old` in the entry
+        // and destroys nothing here; below, the replacement is stored in the
+        // entry and `old` is destroyed once, after it is fully wired.
+        // Lifetime: `settings` is a local the create copies out of, including
+        // the `base.shape` pointer, which is `entry.wrapper` — the shape the
+        // entry owns and the marker body native-references, so it outlives the
+        // new controller. `position`, `rotation` and `user_data` are copied
+        // values.
+        // Threading: the caller holds `system_lock`, so no `Update2`, no step
+        // and no destroy runs during the create; callers must not hold it
+        // themselves (the mutex is not reentrant).
+        // Bounds: one controller, one scene, one shape each, all of this
+        // scene's; the settings come from `character_settings_for`, which
+        // applies the pin's own 0.01 floor and the scene's layer mask.
+        let replacement = unsafe {
+            JPH_CharacterVirtual_Create(
+                &settings,
+                &position,
+                &rotation,
+                u64::from(entry.user_data),
+                system,
+            )
+        };
+        if replacement.is_null() {
+            return;
+        }
+        // SAFETY:
+        // Ownership: the replacement was created here and the entry takes it;
+        // `old` is destroyed once, after the replacement is fully wired, in
+        // the pin's order (3927-3929).
+        // Lifetime: `settings` is a local the create copies out of; the shape
+        // it points at is `entry.wrapper`, which outlives the call.
+        // Threading: the caller holds `system_lock`.
+        // Bounds: one controller, one slope angle, one user data and one
+        // vector.
+        unsafe {
+            JPH_CharacterBase_SetMaxSlopeAngle(base(replacement), entry.max_slope_angle);
+            JPH_CharacterVirtual_SetUserData(replacement, u64::from(entry.user_data));
+            JPH_CharacterVirtual_SetLinearVelocity(replacement, &velocity);
+            JPH_CharacterBase_Destroy(base(old));
+        }
+        entry.character = replacement;
+        entry.support_radius = at_least(0.01, entry.capsule_radius);
+    }
+
     /// `ReGroundAvatarsOnTerrainChange` (`JoltScene.cs` 3672-3689): after a
     /// terrain edit, lift every avatar now below the new surface onto it.
     /// The decision is `TryComputeUnbury`'s (3629-3633) over the just-cooked
@@ -641,6 +1084,12 @@ impl RegionScene {
         }
         if entry.marker != 0 {
             self.release_handle(entry.marker);
+            // Q162 (P3.20c): the marker's record dies with the body, as
+            // `RemoveBody` removes one (`JoltPhysicsBackend.cs` 2241, Pin9),
+            // so a recycled id never inherits the marker flag.
+            if let Some(law) = self.sink.law() {
+                law.retire_stamp(entry.marker);
+            }
         }
         self.char_slots.remove(handle);
         self.note(format!("RemoveCharacter handle={handle}"));
@@ -705,6 +1154,137 @@ impl RegionScene {
                 // Bounds: one controller of this scene.
                 let mass = unsafe { JPH_CharacterVirtual_GetMass(entry.character) };
                 (mass, entry.mass, entry.flying)
+            })
+    }
+
+    /// Test read-out: the controller's max-slope cosine and its max
+    /// strength — the two settings `MakeCharacterSettings` (3172) writes from
+    /// the tuning it is handed (`MaxSlopeAngle` at 3178, `MaxStrength` as
+    /// `MathF.Max(0f, pushStrength) * PushStrengthBaseNewtons` at 3180, over
+    /// the 100 N at 714), and the two `ReplaceCharacterForSupportRadius`
+    /// (3917-3932) re-derives from the record's own copies at 3920 and
+    /// re-writes on the replacement at 3923 — or `None` when the scene holds
+    /// no such character. The recording's size cases read no slope or
+    /// strength line, so this is the only read-out of what a rebuild carries.
+    #[cfg(test)]
+    pub(crate) fn read_character_tuning(&self, handle: u32) -> Option<(f32, f32)> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| {
+                // SAFETY:
+                // Ownership: `entry.character` was created by `add_character`
+                // or by `replace_character_for_support_radius` and is
+                // destroyed by `remove_character`, by a further rebuild, or
+                // by `Drop`; nothing else touches it between two steps.
+                // Lifetime: the two getters copy a float out; no pointer
+                // escapes.
+                // Threading: the caller holds `system_lock`, so no step or
+                // rebuild runs during the read.
+                // Bounds: one controller of this scene.
+                unsafe {
+                    let cos_slope = JPH_CharacterBase_GetCosMaxSlopeAngle(base(entry.character));
+                    let strength = JPH_CharacterVirtual_GetMaxStrength(entry.character);
+                    (cos_slope, strength)
+                }
+            })
+    }
+
+    /// Test read-out: the record's and the controller's shape state for one
+    /// character, or `None` when the scene holds no such character. The pin's
+    /// size probe reflects the same fields off the record and the controller
+    /// (`avatar-size.txt`), so the recording's `before_*` and `after_*` lines
+    /// compare against what the port really carries — the two capsule fields,
+    /// the supporting radius, both masses, the stand half, the marker's body
+    /// and handle, the controller's id and the supporting plane it was built
+    /// over — instead of against a second derivation of 3867-3902 inside the
+    /// test.
+    #[cfg(test)]
+    pub(crate) fn read_character_shape(&self, handle: u32) -> Option<SceneCharacterShape> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| {
+                // SAFETY:
+                // Ownership: `entry.character` was created by `add_character`
+                // or by `replace_character_for_support_radius` and is
+                // destroyed by `remove_character`, by a further rebuild, or by
+                // `Drop`; nothing else touches it between two steps.
+                // Lifetime: the four getters copy out; the plane is a local
+                // the struct copies a float from, so no pointer escapes.
+                // Threading: the caller holds `system_lock`, so no step or
+                // rebuild runs during the read.
+                // Bounds: one controller, one plane of three floats and one
+                // id, all of this scene's.
+                unsafe {
+                    let controller_mass = JPH_CharacterVirtual_GetMass(entry.character);
+                    let controller_id = JPH_CharacterVirtual_GetID(entry.character);
+                    let mut plane = JPH_Plane {
+                        normal: zero_vec(),
+                        distance: 0.0,
+                    };
+                    JPH_CharacterBase_GetSupportingVolume(base(entry.character), &mut plane);
+                    SceneCharacterShape {
+                        capsule_half_height: entry.capsule_half_height,
+                        capsule_radius: entry.capsule_radius,
+                        support_radius: entry.support_radius,
+                        mass: entry.mass,
+                        controller_mass,
+                        stand_half: entry.stand_half,
+                        marker_body: entry.marker,
+                        marker_handle: entry.marker_handle,
+                        user_data: entry.user_data,
+                        controller_id,
+                        support_plane_distance: plane.distance,
+                    }
+                }
+            })
+    }
+
+    /// Test read-out: the controller's pose and its raw ground id for one
+    /// character, or `None` when the scene holds no such character. Q150's
+    /// position probe reflects the same fields off the pin's controller
+    /// (`avatar-position.txt`), so the recording's transform writes, its
+    /// carried and cleared velocities and its ground comparisons read back
+    /// through the getters below instead of through a second derivation of
+    /// 3795-3807 and 3819-3839 inside the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_pose(&self, handle: u32) -> Option<PoseReadout> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| {
+                // SAFETY:
+                // Ownership: `entry.character` was created by `add_character`
+                // and is destroyed by `remove_character` or by `Drop`; nothing
+                // else touches it between two steps.
+                // Lifetime: the getters copy out into locals; no pointer
+                // escapes.
+                // Threading: this call holds `system_lock`, so no step or
+                // destroy runs during the read.
+                // Bounds: one controller, two vectors, one quaternion and one
+                // id, all of this scene's.
+                unsafe {
+                    let mut position = zero_vec();
+                    let mut rotation = identity_quat();
+                    let mut velocity = zero_vec();
+                    JPH_CharacterVirtual_GetPosition(entry.character, &mut position);
+                    JPH_CharacterVirtual_GetRotation(entry.character, &mut rotation);
+                    JPH_CharacterVirtual_GetLinearVelocity(entry.character, &mut velocity);
+                    let ground = JPH_CharacterBase_GetGroundBodyId(base(entry.character));
+                    PoseReadout {
+                        position: arr3(position),
+                        rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                        linear_velocity: arr3(velocity),
+                        // Raw, as the pin's trace and state name it: the
+                        // invalid id (u32::MAX) when the controller has
+                        // touched no ground.
+                        ground,
+                    }
+                }
             })
     }
 
@@ -801,6 +1381,132 @@ impl RegionScene {
             }
         }
         self.removed_ids.clear();
+    }
+
+    /// `LooseObjectInStep` (3255-3281): whether a loose object — a dynamic
+    /// body other than the character's own ground — lies in the box the
+    /// avatar's feet sweep this step, below its step height: the level
+    /// velocity's reach plus Jolt's 0.1 m predictive contact distance, the
+    /// capsule's radius around it, and the step height tall, lifted 0.05 m
+    /// off the feet. The step-up gate at 4246 reads it: an avatar whose feet
+    /// path holds a loose object does not step up onto it — the comment at
+    /// 4242-4245 names the three-times-speed flip-over a step-up onto a light
+    /// box caused — it pushes it instead. The push and the move-out are the
+    /// contact row's mechanism (P3.14c, Q149); until that row lands, the
+    /// gate's answer decides `WalkStairsStepUp` and nothing else.
+    ///
+    /// The ground exclusion (3273: a found body that is the character's own
+    /// ground is skipped) is defensive here as it is there: the sweep's floor
+    /// is 0.05 m above the feet and a body the avatar stands on has its top
+    /// at the feet, so no ground body reaches the sweep. The layer is checked
+    /// twice as the pin checks it twice — the collector's filter is the live
+    /// one, and a held body's native layer is its record's layer
+    /// (`note_sensor_destroyed`'s note) — so the loop reads the motion the
+    /// held record carries and skips the ground.
+    fn loose_object_in_step(&self, index: usize, velocity: [f32; 3], dt: f32) -> bool {
+        let entry = &self.characters[index];
+        let ch = entry.character;
+        // `level` zeroes the vertical lane (3257): a falling or climbing
+        // avatar's vertical motion never reaches the sweep.
+        let level = [velocity[0], velocity[1], 0.0];
+        let speed = length(level);
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the read touches no other state.
+        // Lifetime: the getter copies one enum out; no pointer escapes.
+        // Threading: the caller holds `system_lock`, so no step runs during
+        // the reads.
+        // Bounds: one controller of this scene.
+        let ground_state = unsafe { JPH_CharacterBase_GetGroundState(base(ch)) };
+        if entry.flying || speed < 0.01 || ground_state != JPH_GroundState_OnGround {
+            return false;
+        }
+        let dir = [level[0] / speed, level[1] / speed, 0.0];
+        let reach = speed * dt + 0.1;
+        let pos = position_of(ch);
+        let feet = pos[2] - entry.capsule_half_height - entry.capsule_radius;
+        let r = entry.capsule_radius;
+        let from = [pos[0], pos[1], 0.0];
+        let to = [from[0] + dir[0] * reach, from[1] + dir[1] * reach, 0.0];
+        let center = [
+            (from[0] + to[0]) * 0.5,
+            (from[1] + to[1]) * 0.5,
+            feet + 0.05 + entry.step_height * 0.5,
+        ];
+        let half = [
+            (to[0] - from[0]).abs() * 0.5 + r,
+            (to[1] - from[1]).abs() * 0.5 + r,
+            entry.step_height * 0.5,
+        ];
+        // `OverlapBox` (4776-4799) at the Dynamic filter. The identity
+        // orientation the pin passes is usable (2037), and the centre and the
+        // half-extents are finite whenever the controller's position and the
+        // velocity are: the create refuses a non-finite descriptor and
+        // `set_character_movement` refuses a non-finite intent, and the pushes
+        // fold into finite velocities. The sweep answers empty on a
+        // non-finite input, as the pin's guard does.
+        let found = loose_object_sweep(self.system, center, half);
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller; the read touches no
+        // other state.
+        // Lifetime: the getter copies one id out.
+        // Threading: the caller holds `system_lock`.
+        // Bounds: one controller of this scene; one id the system issued.
+        let ground = unsafe { JPH_CharacterBase_GetGroundBodyId(base(ch)) };
+        for id in found {
+            if id == ground {
+                continue;
+            }
+            if self.find_held(id).is_some_and(|held| held.dynamic()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Test read-out: the step-up gate's verdict for one character at an
+    /// explicit velocity and dt, without stepping (3255-3281, the call the
+    /// step makes at 4246). The loose-gate probe's Rust half (`avatar-loose-
+    /// gate.txt`) calls this between heartbeats and compares the verdict, and
+    /// the controller state the gate read, against the pin's own
+    /// `LooseObjectInStep` answers — the only way a recording of a private
+    /// method's verdicts can be met by what the port really computes.
+    #[cfg(test)]
+    pub(crate) fn read_character_step_up_gate(
+        &self,
+        handle: u32,
+        velocity: [f32; 3],
+        dt: f32,
+    ) -> Option<GateReadout> {
+        let _guard = system_lock();
+        let index = self
+            .characters
+            .iter()
+            .position(|entry| entry.handle == handle)?;
+        let entry = &self.characters[index];
+        let ch = entry.character;
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the reads touch no other state.
+        // Lifetime: the getters copy out; no pointer escapes.
+        // Threading: this read-out holds `system_lock`, so no step runs
+        // during the reads.
+        // Bounds: one controller of this scene.
+        let (position, ground_state, ground, supported) = unsafe {
+            (
+                position_of(ch),
+                JPH_CharacterBase_GetGroundState(base(ch)),
+                JPH_CharacterBase_GetGroundBodyId(base(ch)),
+                JPH_CharacterBase_IsSupported(base(ch)),
+            )
+        };
+        Some(GateReadout {
+            verdict: self.loose_object_in_step(index, velocity, dt),
+            position,
+            ground_state: ground_state as u8,
+            ground,
+            supported,
+        })
     }
 
     /// `StepCharacter` (4102), the walk branch and everything after it that
@@ -914,9 +1620,12 @@ impl RegionScene {
         }
         entry.step_velocity = new_vel;
         entry.jump_requested = false;
-        // The Z-up remap of the stair settings (4242-4254). The step-up stays
-        // on: `LooseAtSide` has no writer here and `LooseObjectInStep` finds
-        // no dynamic body in a scene with none. The pin hands the flying
+        // The Z-up remap of the stair settings (4242-4254), behind the
+        // step-up gate (4246): `LooseAtSide` — no writer here yet, the
+        // contact row writes it — and `LooseObjectInStep`'s sweep, which
+        // Q148 wires: a dynamic box in the feet path turns the step-up off
+        // and the avatar pushes it instead, the push being the contact row's
+        // mechanism (P3.14c). The pin hands the flying
         // avatar the stick-to-floor sweep too (4249: `rec.Flying || gz < 0f`;
         // `hovering` has no writer here, so the pin's `!hovering` term is
         // always true). Jolt runs the sweep only when the character leaves
@@ -927,9 +1636,13 @@ impl RegionScene {
         // effect in this port; its value is the one the test read-out below
         // returns, so a term wrong in any of the three ways the battery names
         // fails the recordings rather than passing beside them.
-        let step_up = !entry.loose_at_side;
-        let stick = entry.flying || gz < 0.0;
-        let ext = extended_update(entry.step_height, step_up, stick);
+        //
+        // The gate reads the record through the scene's own tables, so it
+        // runs on the index while the entry borrow above has ended.
+        let step_up =
+            !self.characters[index].loose_at_side && !self.loose_object_in_step(index, new_vel, dt);
+        let stick = self.characters[index].flying || gz < 0.0;
+        let ext = extended_update(self.characters[index].step_height, step_up, stick);
         // What the controller is about to be handed, kept for the test
         // read-out: the very binding the call below passes. The pin builds
         // these settings as a local at 4250 and stores none, so without this
@@ -939,13 +1652,13 @@ impl RegionScene {
         // the term.
         #[cfg(test)]
         {
-            entry.last_extended = Some(ext);
+            self.characters[index].last_extended = Some(ext);
         }
         // A flying avatar has no weight to give (4256-4262).
-        let character_mass = if entry.flying {
+        let character_mass = if self.characters[index].flying {
             FLYING_CHARACTER_MASS
         } else {
-            entry.mass
+            self.characters[index].mass
         };
         // SAFETY:
         // Ownership: `ch`, the settings struct and the body interface are
@@ -1003,7 +1716,9 @@ impl RegionScene {
                 displacement[2] / dt,
             ];
             let mut cleared = false;
-            if entry.placed && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK {
+            if self.characters[index].placed
+                && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK
+            {
                 moved = [0.0; 3];
                 let set_out = [
                     displacement[0] - new_vel[0] * dt,
@@ -1012,8 +1727,8 @@ impl RegionScene {
                 ];
                 cleared = set_clear(ch, set_out);
             }
-            entry.moved_velocity = [moved[0], moved[1], moved[2] + late];
-            entry.placed = false;
+            self.characters[index].moved_velocity = [moved[0], moved[1], moved[2] + late];
+            self.characters[index].placed = false;
             // Where it stands is found again where it was left, after a
             // set-out (4312-4318).
             if cleared {
@@ -1120,6 +1835,108 @@ fn apply_pushes(
     [vel[0] + after[0], vel[1] + after[1], after[2]]
 }
 
+/// The gate sweep's body cap: the pin's `stackalloc BodyId[8]` (3269) and
+/// `CollectUniqueBodies`'s stop at the caller's buffer capacity
+/// (4894-4912).
+const GATE_SWEEP_CAP: usize = 8;
+
+/// The gate sweep's collector: the distinct Dynamic-layer bodies of one
+/// synchronous query, in first-hit order, capped at [`GATE_SWEEP_CAP`]. The
+/// pin's query filter drops the other layers and this collector drops them
+/// the same way; a body the scene does not hold cannot be found — every body
+/// of this scene is in `prims` or `more_bodies`, and the terrain and the
+/// markers are not on the Dynamic layer — so the cap keeps the pin's first
+/// eight, in the pin's order.
+struct GateHits {
+    bodies: *mut JPH_BodyInterface,
+    ids: Vec<u32>,
+}
+
+unsafe extern "C" fn gate_hit(
+    context: *mut c_void,
+    hit: *const oxijolt_sys::JPH_CollideShapeResult,
+) -> f32 {
+    // SAFETY: `loose_object_sweep` exclusively lends the stack collector for
+    // this synchronous call on the owner thread. Jolt owns one valid result
+    // and its live body ID for this callback. The no-lock interface belongs
+    // to the same idle system.
+    let (hits, id, layer) = unsafe {
+        let hits = &mut *context.cast::<GateHits>();
+        let id = (*hit).bodyID2;
+        let layer = oxijolt_sys::JPH_BodyInterface_GetObjectLayer(hits.bodies, id);
+        (hits, id, layer)
+    };
+    if hits.ids.len() < GATE_SWEEP_CAP && layer == LAYER_DYNAMIC && !hits.ids.contains(&id) {
+        hits.ids.push(id);
+    }
+    if hits.ids.len() == GATE_SWEEP_CAP {
+        -f32::MAX
+    } else {
+        f32::MAX
+    }
+}
+
+/// The gate's `OverlapBox` query (4776-4799) at the Dynamic filter: the
+/// distinct Dynamic-layer bodies overlapping the box at `center` with
+/// `half` extents, in first-hit order, up to eight. Unlike
+/// `overlap_dynamic_bodies` the extents are the caller's own — no wake
+/// margin grows them — and the answer keeps first-hit order instead of
+/// sorting, as `CollectUniqueBodies` does. The collision settings are Jolt's
+/// own defaults, which are the pin's `DefaultCollideSettings` values
+/// (4734-4745): the 1e-4 tolerances, the zero separation distance, the
+/// active-edge and back-face modes. The orientation is the identity the pin
+/// passes (3270), usable by construction (2037).
+fn loose_object_sweep(
+    system: *mut JPH_PhysicsSystem,
+    center: [f32; 3],
+    half: [f32; 3],
+) -> Vec<u32> {
+    if !center.iter().all(|n| n.is_finite()) || !half.iter().all(|n| n.is_finite()) {
+        return Vec::new();
+    }
+    let mut transform = std::mem::MaybeUninit::uninit();
+    let mut settings = std::mem::MaybeUninit::uninit();
+    // SAFETY: this caller holds the system and owns the temporary shape
+    // reference, released after the synchronous query. Jolt initializes both
+    // local outputs. The owner thread runs between updates, and the query and
+    // collector cannot outlive this call. The extents are the sweep's own
+    // finite half-extents of a capsule geometry, the collector stores at most
+    // the eight ids the pin's stack buffer holds, and the body interface is
+    // the system's own no-lock one for this idle moment.
+    unsafe {
+        let shape = JPH_BoxShape_Create(&native_vec(half), convex_radius(half));
+        if shape.is_null() {
+            return Vec::new();
+        }
+        let mut hits = GateHits {
+            bodies: JPH_PhysicsSystem_GetBodyInterfaceNoLock(system),
+            ids: Vec::with_capacity(GATE_SWEEP_CAP),
+        };
+        JPH_RMat4_RotationTranslation(
+            transform.as_mut_ptr(),
+            &identity_quat(),
+            &native_vec(center),
+        );
+        JPH_CollideShapeSettings_Init(settings.as_mut_ptr());
+        JPH_NarrowPhaseQuery_CollideShape(
+            JPH_PhysicsSystem_GetNarrowPhaseQuery(system),
+            shape.cast(),
+            &native_vec([1.0; 3]),
+            transform.as_ptr(),
+            settings.as_ptr(),
+            &mut native_vec([0.0; 3]),
+            Some(gate_hit),
+            (&raw mut hits).cast(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        JPH_Shape_Destroy(shape.cast());
+        hits.ids
+    }
+}
+
 /// `SetClear` (4335-4343): out sideways, left `SetOutClearance` further on,
 /// clear of the face. Returns whether it was moved.
 fn set_clear(ch: *mut JPH_CharacterVirtual, set_out: [f32; 3]) -> bool {
@@ -1159,6 +1976,60 @@ fn base(ch: *mut JPH_CharacterVirtual) -> *mut JPH_CharacterBase {
     ch.cast()
 }
 
+/// `BuildStandingCapsule` (3744-3761): cook a Z-up standing capsule and return
+/// both halves, `(wrapper, inner)`. Jolt's `CapsuleShape` axis is Y, so the
+/// capsule is wrapped in a `RotatedTranslatedShape` rotated Y->Z
+/// (`CapsuleYToZ`, 710); the wrapper holds a native reference to the inner and
+/// the two are destroyed together, by `remove_character` or by the swap in
+/// `set_character_shape`. Each axis takes the pin's `MathF.Max(0.01f, …)`
+/// floor, which `add_character` (3042) and `SetCharacterShape` (3876) both
+/// reach through here.
+///
+/// A null from any of the three calls is the cook refusal `RequireCooked`
+/// answers, and the inner capsule leaves with it — the pin's `catch` at
+/// 3757-3760 disposes the capsule and rethrows, and the binding turns the
+/// throw into the same refusal.
+///
+/// The caller holds `system_lock`, so no `Update2` or destroy runs during the
+/// cook, and the returned pair is the caller's to destroy exactly once.
+///
+/// SAFETY:
+/// Ownership: the three creates hand over ownership of what they return; every
+/// early return below destroys what it already holds and returns nothing, and
+/// the one success path returns both pointers to the caller, which stores them
+/// in a `CharacterEntry` whose destroys are `remove_character` and `Drop`.
+/// Lifetime: `zero_vec()` and `quarter_turn_x()` are temporaries the settings
+/// constructor copies from before returning; nothing stored points at them.
+/// Threading: the caller is the physics thread and holds `system_lock`.
+/// Bounds: two finite floats, each clamped; at most one capsule, one settings
+/// and one wrapper are alive from this call.
+pub(crate) unsafe fn cook_standing_capsule(
+    half_height: f32,
+    radius: f32,
+) -> Result<(*mut JPH_Shape, *mut JPH_Shape), NativeError> {
+    let capsule = JPH_CapsuleShape_Create(at_least(0.01, half_height), at_least(0.01, radius));
+    if capsule.is_null() {
+        return Err(NativeError::Cook);
+    }
+    let inner = capsule.cast::<JPH_Shape>();
+    let rt = JPH_RotatedTranslatedShapeSettings_Create2(
+        &zero_vec(),
+        &quarter_turn_x(),
+        inner.cast_const(),
+    );
+    if rt.is_null() {
+        JPH_Shape_Destroy(inner);
+        return Err(NativeError::Cook);
+    }
+    let wrapper = JPH_RotatedTranslatedShapeSettings_CreateShape(rt).cast::<JPH_Shape>();
+    JPH_ShapeSettings_Destroy(rt.cast());
+    if wrapper.is_null() {
+        JPH_Shape_Destroy(inner);
+        return Err(NativeError::Cook);
+    }
+    Ok((wrapper, inner))
+}
+
 /// `MakeCharacterSettings` (3172) over the `JPH_CharacterVirtualSettings_Init`
 /// defaults, as the binding's `ToNative` writes them: the explicit fields over
 /// everything `Init` set. The caller fills in the one field that is a pointer:
@@ -1166,6 +2037,28 @@ fn base(ch: *mut JPH_CharacterVirtual) -> *mut JPH_CharacterBase {
 /// not taken from a per-call `Init` — see `character_settings_defaults`.
 pub(crate) fn character_settings(
     desc: &MarkerDesc,
+    scene: &super::SceneSettings,
+) -> JPH_CharacterVirtualSettings {
+    character_settings_for(
+        desc.radius,
+        desc.max_slope_angle,
+        desc.mass,
+        desc.push_strength,
+        scene,
+    )
+}
+
+/// The same six fields the pin's `MakeCharacterSettings` (3172-3187) writes,
+/// over the values a caller holds rather than over a descriptor. The create
+/// reaches it through [`character_settings`] (3043);
+/// `ReplaceCharacterForSupportRadius` (3920) reaches it over a record, whose
+/// radius, slope, mass and push strength the record keeps of its own. The
+/// shape stays the caller's to fill: both callers cook one first.
+pub(crate) fn character_settings_for(
+    radius: f32,
+    max_slope_angle: f32,
+    mass: f32,
+    push_strength: f32,
     scene: &super::SceneSettings,
 ) -> JPH_CharacterVirtualSettings {
     let mut settings = character_settings_defaults();
@@ -1180,12 +2073,12 @@ pub(crate) fn character_settings(
             y: 0.0,
             z: 1.0,
         },
-        distance: -at_least(0.01, desc.radius),
+        distance: -at_least(0.01, radius),
     };
-    settings.base.maxSlopeAngle = desc.max_slope_angle;
+    settings.base.maxSlopeAngle = max_slope_angle;
     settings.base.enhancedInternalEdgeRemoval = scene.avatar_enhanced_edge_removal;
-    settings.mass = desc.mass;
-    settings.maxStrength = at_least(0.0, desc.push_strength) * PUSH_STRENGTH_BASE_NEWTONS;
+    settings.mass = mass;
+    settings.maxStrength = at_least(0.0, push_strength) * PUSH_STRENGTH_BASE_NEWTONS;
     settings
 }
 
@@ -1593,6 +2486,11 @@ mod tests {
                     loose_at_side: false,
                     buoyancy: 0.0,
                     stand_half: 0.0,
+                    capsule_half_height: 0.0,
+                    capsule_radius: 0.0,
+                    support_radius: 0.0,
+                    max_slope_angle: 0.0,
+                    push_strength: 0.0,
                     user_data: 0,
                     #[cfg(test)]
                     last_extended: None,

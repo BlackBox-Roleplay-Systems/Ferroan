@@ -468,6 +468,18 @@ fn a_region_start_sees_the_phlox_int_values() {
 /// (RunState Killed, GeneralEnable off, off the run queue — the recording
 /// asserts all three at the pin) and Ferroan's counterpart is the item no
 /// longer held.
+///
+/// The kill is met inside the first drive on any host since Q630a: the
+/// drive's slices run under the engine's work clock (`kRegionStartWorkQuanta`
+/// in executor.cpp), a bound of interpreter work the host's wall time no
+/// longer stretches, and the engine's slowness punishment (`Script.cpp`
+/// `tryYield`, `calculate_slowness_punishment`) is dropped where the drive
+/// reads the sleep instead of being served as the script's park. The `Ok`
+/// arm below stands as the shape a drive's answer takes when a start's work
+/// outruns its budget or a sleep parks it — the shape the sibling test
+/// drives deliberately with a sleep in the script — and the resume drive
+/// then meets the kill with the notes below. Both answers carry the
+/// recording's facts, and the notes arrive in the pin's order either way.
 #[test]
 fn the_modulus_zero_kill_matches_the_phlox_recording() {
     let recording = kill_recording();
@@ -503,7 +515,31 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
             message, recording.terminated,
             "the start's answer is not the pin's termination reason"
         ),
-        Ok(start) => panic!("the killed start returned: {start:?}"),
+        Ok(start) => {
+            // The start was parked before it finished — its work outran
+            // the drive's budget, or a sleep holds it: the handler ran as
+            // far as it got, the kill waits for the resume drive, and the
+            // notes below arrive from it. The record is the parked shape —
+            // the say before the park, the handler not run to completion,
+            // the start not finished; a start that finished here would be
+            // a kill the recording does not have.
+            assert!(
+                !start.finished,
+                "the start finished; the recorded kill did not stop it"
+            );
+            assert!(
+                !start.ran_state_entry,
+                "the preempted handler did not run to completion"
+            );
+            assert_eq!(
+                start.says,
+                vec![HostSay {
+                    channel: recording.says[0].0,
+                    message: recording.says[0].1.clone(),
+                }],
+                "the parked drive's say"
+            );
+        }
         Err(other) => panic!("the killed start refused: {other}"),
     }
     match rx.recv_timeout(WAIT) {

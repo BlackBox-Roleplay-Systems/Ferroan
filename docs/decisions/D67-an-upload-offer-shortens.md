@@ -1,0 +1,5 @@
+# D67
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D67 | An upload offer shortens the name and the description | At `c401bceecd`, the offer copies the name and the description, and the inventory store later shortens a name past 64 characters and a description past 128 (TB82). The asset is built with the name and the type, so its description stays empty, and only the inventory item receives the offer description. The capability POST reads the whole body. A mesh fee includes the model, and that body is often past 64 KiB. C# accepts it up to 250 MiB. A viewer needs that fee to succeed, and does not need a name or description longer than the inventory columns. Ferroan shortens both fields when the offer is accepted, counting UTF-16 code units and leaving out a character that would not fit. The stored item matches the columns. The stored asset description is empty. The offer body uses the existing 8 MiB capability bound (`region.cap-body-bytes`). The live uploads scenario sends a short offer and still passes. There is no live compare of a mesh fee past 64 KiB | Recorded by QR27 |
