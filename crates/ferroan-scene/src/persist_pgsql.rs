@@ -49,9 +49,10 @@
 //! `INSERT INTO prims … where not EXISTS` per part, the same pair for
 //! `primshapes`, then the part's `primitems` rows deleted and re-inserted. The
 //! pin's `StoreObject` writes no item rows and the backup pass reaches them
-//! through `SceneObjectPartInventory.ProcessInventoryBackup`, which is how the
-//! MySQL half documents the same batch (docs/found/Q74.md). A part that left the
-//! group keeps its old rows until [`remove_group`].
+//! through `SceneObjectPartInventory.ProcessInventoryBackup`, the same batch
+//! [`crate::persist_mysql`] documents and docs/found/Q75.md records for that
+//! backend. A part that left the group keeps its old rows until
+//! [`remove_group`], as on SQLite (docs/found/Q74.md).
 //!
 //! The pin sends each prim's pair as one command text and Npgsql runs the two
 //! statements together. PostgreSQL's extended protocol refuses more than one
