@@ -1026,6 +1026,20 @@ fn oslistenregex_answers_through_the_frame() {
     // A refused call registered nothing, so the next handle is the one after
     // the five that took.
     assert_eq!(handle(regex(79, "", NIL_KEY, "", 0)), 6);
+    // The empty key is bad for the same reason and the plan names it beside the
+    // other (`docs/plans/PHASE4-FUNCTIONS-COMMS.md` 132: "A bad key, including
+    // an empty string, returns -1 with no shout (14060)"). It is a distinct
+    // input and not a second spelling of the one above: `uuid_try_parse`
+    // refuses under 32 characters, so both fail at that guard, but a handler
+    // that read an empty text as the zero key the way `llListen` reads a failed
+    // parse (5327-5328) would register this call and answer a handle instead.
+    // The recording's own key argument is `NULL_KEY`, whose canonical text
+    // parses, and the file carries no empty-key line, so this case is the
+    // frame's and not the recording's.
+    match regex(80, "", "", "", 0) {
+        SceneAnswer::Value(SceneValue::Int(-1)) => {}
+        other => panic!("an empty key answered {other:?}, not -1"),
+    }
 
     // The file's three refusals and its two shouts, in order.
     assert_eq!(listen_handles_want(&lines, "badname"), -1);
