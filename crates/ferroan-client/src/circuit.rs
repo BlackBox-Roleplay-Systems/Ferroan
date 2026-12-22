@@ -1115,7 +1115,10 @@ impl CountingSocket {
     }
 
     fn set_health(&self, health: Arc<ferroan_scene::FrameHealth>) {
-        *self.health.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(health);
+        *self
+            .health
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(health);
     }
 
     fn health(&self) -> Option<Arc<ferroan_scene::FrameHealth>> {

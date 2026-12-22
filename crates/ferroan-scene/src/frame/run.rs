@@ -310,7 +310,9 @@ pub(super) fn run(
             // `Scene.GetHealth` reads at 6064 and 6072. Written before the wait
             // below, as the pin writes it before its sleep at 1984, so the age a
             // query reads includes the frame's own pacing. Q805.
-            scene.health.note_frame(crate::frame_health::FrameHealth::now());
+            scene
+                .health
+                .note_frame(crate::frame_health::FrameHealth::now());
             next = next_tick(next, now);
             continue;
         }

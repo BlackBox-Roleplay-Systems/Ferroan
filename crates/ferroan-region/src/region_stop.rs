@@ -287,7 +287,13 @@ async fn within<T>(
         Ok(value) => Some(value),
         Err(_) => {
             let millis = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX);
-            ferroan_diag::drop_bound(ferroan_diag::REGION_STOP_BOUND, ferroan_diag::Kind::Hard, millis, millis, step);
+            ferroan_diag::drop_bound(
+                ferroan_diag::REGION_STOP_BOUND,
+                ferroan_diag::Kind::Hard,
+                millis,
+                millis,
+                step,
+            );
             None
         }
     }
@@ -424,9 +430,13 @@ impl RegionStop {
         }
         // The admissions the drive spawned outlive the drive task, so they are
         // aborted and their staged closes taken (startup.rs 1886–1887).
-        if within(Some(self.bound), simulation.abort_every_admission(), "admissions")
-            .await
-            .is_none()
+        if within(
+            Some(self.bound),
+            simulation.abort_every_admission(),
+            "admissions",
+        )
+        .await
+        .is_none()
         {
             tracing::warn!(
                 "ferroan-region: the region stop ran past its bound aborting the admissions"

@@ -424,10 +424,7 @@ mod tests {
             last_incoming: NOW - (PACKET_WINDOW_MS - 1),
             ..fresh
         });
-        assert_eq!(
-            health.read_at(NOW).flags & FLAG_INCOMING,
-            FLAG_INCOMING
-        );
+        assert_eq!(health.read_at(NOW).flags & FLAG_INCOMING, FLAG_INCOMING);
         health.set_stamps(HealthStamps {
             last_incoming: NOW - PACKET_WINDOW_MS,
             ..fresh
@@ -437,10 +434,7 @@ mod tests {
             last_outgoing: NOW - (PACKET_WINDOW_MS - 1),
             ..fresh
         });
-        assert_eq!(
-            health.read_at(NOW).flags & FLAG_OUTGOING,
-            FLAG_OUTGOING
-        );
+        assert_eq!(health.read_at(NOW).flags & FLAG_OUTGOING, FLAG_OUTGOING);
         health.set_stamps(HealthStamps {
             last_outgoing: NOW - PACKET_WINDOW_MS,
             ..fresh

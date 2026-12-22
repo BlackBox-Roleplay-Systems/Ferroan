@@ -801,7 +801,9 @@ async fn stage_workers(
                 let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
-                        let backup_tx = object_backup.as_ref().map(ferroan_region::region_stop::LiveBackup::sender);
+                        let backup_tx = object_backup
+                            .as_ref()
+                            .map(ferroan_region::region_stop::LiveBackup::sender);
                         take_drive = Some(ferroan_region::take_drive::spawn(
                             inbox,
                             inventory,
@@ -2012,12 +2014,6 @@ async fn stage_shutdown(
             .unwrap_or_else(|poison| poison.into_inner())
             .close();
     }
-    let saved = finish_object_backup(
-        terrain_hold,
-        &mut object_backup,
-        &mut simulation,
-        None,
-    )
-    .await;
+    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation, None).await;
     finish_region(outcome, deregistered, saved)
 }

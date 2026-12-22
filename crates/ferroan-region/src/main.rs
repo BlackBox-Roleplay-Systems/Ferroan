@@ -6004,12 +6004,7 @@ mod tests {
         simulation.keep_scene(Arc::clone(&frame));
         let saved = tokio::time::timeout(
             Duration::from_secs(15),
-            finish_object_backup(
-                Some(Arc::clone(&frame)),
-                &mut backup,
-                &mut simulation,
-                None,
-            ),
+            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation, None),
         )
         .await
         .expect("shutdown backup timed out while the circuit held the frame");

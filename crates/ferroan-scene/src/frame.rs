@@ -8006,16 +8006,20 @@ impl TerrainFrame {
     /// arrives are dropped without an answer, whose waits answer that error
     /// too. The frame does not restart, and a second call is harmless.
     ///
-    /// Production shuts a frame down by dropping it — [`Drop`] sends this
-    /// request and then joins the thread, which finds it finished — and a
-    /// region process holds its frame for the life of the listener that
-    /// reads it, so no production state stops a frame under a caller. The
-    /// method exists for the tests that drive a stopped frame's refusal
-    /// arms: the region's admin bodies answer "the region's scene is not
-    /// running" through the pin's catch shape when a door refuses (Q691's
-    /// review round), and no reachable production state answers that throw.
-    /// [`Self::start_without_map`] is the constructor the same tests build
-    /// the frames with.
+    /// Production stops a frame two ways. A region process drops it at
+    /// shutdown, and [`Drop`] sends this request and then joins the thread,
+    /// which finds it finished. A runtime stop of one region —
+    /// `ferroan_region::region_stop::RegionStop::stop`, the path the
+    /// remote-admin listener calls (Q805) — sends it without joining, as
+    /// `Scene.Close()` returns while the pin's heartbeat thread may still be
+    /// inside one more frame (`Scene.cs` 455, written only at 1685–1687, and
+    /// the loop's exit condition at 1752). The tests that drive a stopped
+    /// frame's refusal arms are no longer the only callers: the region's
+    /// admin bodies answer "the region's scene is not running" through the
+    /// pin's catch shape when a door refuses (Q691's review round), and a
+    /// region a runtime stop has closed answers it too once Q690 wires those
+    /// bodies. [`Self::start_without_map`] is the constructor the same tests
+    /// build the frames with.
     pub fn stop(&self) {
         let _ = self.tx.send(Request::Stop);
     }
@@ -8247,7 +8251,9 @@ fn answer(
             // does this one. Read before the insert below, which would otherwise
             // make every arrival a new presence. Q805.
             if !presences.contains_key(&agent) {
-                scene.health.note_login(crate::frame_health::FrameHealth::now());
+                scene
+                    .health
+                    .note_login(crate::frame_health::FrameHealth::now());
             }
             let avatar = presences
                 .entry(agent)
@@ -12395,7 +12401,8 @@ impl Scene {
         // `Scene.cs` 3476 through `AddNewAgent(npcAvatar, PresenceType.Npc)`
         // (Q627): a created NPC is an agent add, so it stamps `m_LastLogin` the
         // way a viewer login does. Q805.
-        self.health.note_login(crate::frame_health::FrameHealth::now());
+        self.health
+            .note_login(crate::frame_health::FrameHealth::now());
         self.presences.insert(agent_id, avatar);
         // `CompleteMovement(npcAvatar, false)` (234): root promotion, the
         // arrival's turn to the look a fresh presence gets, the parcel stamp
