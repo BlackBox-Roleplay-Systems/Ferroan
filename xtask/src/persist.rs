@@ -642,34 +642,41 @@ async fn land_edit_rust(
         .ok_or_else(|| "the owner edit did not store".to_owned())?;
     let bitmap = map.stored_bitmap(current.local_id).map(<[u8]>::to_vec);
     let pool = open_store(path).await?;
-    store_land_object(
-        &pool,
-        region,
-        &StoredLand {
-            parcel: edited.clone(),
-            bitmap: bitmap.clone(),
-        },
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    // SetParcelOtherCleanTime (LandManagementModule.cs 2375-2390): the
-    // permissions gate is the Q647-proven call at 2384; this leg runs the
-    // store half — the assignment at 2387 and the same UpdateLandObject the
-    // pin reaches at 2389, through the same event chain.
-    let mut cleaned = edited;
-    cleaned.other_clean_time = CLEAN_SECONDS;
-    store_land_object(
-        &pool,
-        region,
-        &StoredLand {
-            parcel: cleaned,
-            bitmap,
-        },
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    // The pool closes on every outcome, the way the production writer's
+    // `write_land` does for the same statement: a failure returns the error
+    // after the close, not before it, so it cannot leave connections open.
+    let result = async {
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel: edited.clone(),
+                bitmap: bitmap.clone(),
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        // SetParcelOtherCleanTime (LandManagementModule.cs 2375-2390): the
+        // permissions gate is the Q647-proven call at 2384; this leg runs the
+        // store half — the assignment at 2387 and the same UpdateLandObject the
+        // pin reaches at 2389, through the same event chain.
+        let mut cleaned = edited;
+        cleaned.other_clean_time = CLEAN_SECONDS;
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel: cleaned,
+                bitmap,
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+    .await;
     pool.close().await;
-    Ok(())
+    result
 }
 
 /// Direction B's Ferroan leg: load the file C# edited, check every stored
@@ -697,11 +704,13 @@ async fn land_direction_b(path: &Path, expected: &serde_json::Value) -> Result<(
     compare_land(&parcel, map.stored_bitmap(parcel.local_id), expected)?;
     let bitmap = map.stored_bitmap(parcel.local_id).map(<[u8]>::to_vec);
     let pool = open_store(path).await?;
-    store_land_object(&pool, region, &StoredLand { parcel, bitmap })
+    // The pool closes on every outcome, as the production writer's `write_land`
+    // does for the same statement.
+    let result = store_land_object(&pool, region, &StoredLand { parcel, bitmap })
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string());
     pool.close().await;
-    Ok(())
+    result
 }
 
 /// Every field the pin's read recorded for the parcel, against what
