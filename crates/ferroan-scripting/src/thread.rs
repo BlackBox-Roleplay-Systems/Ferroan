@@ -124,8 +124,9 @@ use ferroan_diag::{
     SCRIPT_LINK_MESSAGE_POST, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
     SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
     SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_RUN_QUEUE, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES,
+    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit,
+    refuse,
 };
 use uuid::Uuid;
 
@@ -156,12 +157,13 @@ use crate::lane::{
     LaneRegistration, LaneStats, parse_request,
 };
 use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
+use crate::part_facts::PartFactsAsk;
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::runtime::SharedRuntime;
 use crate::scene::{SceneBridge, SceneOwner, SessionId, drive_context};
 use crate::service::{
     ServiceDoorSource, ServiceHost, ServiceMail, admit_email_post, email_next_body,
-    no_services_door,
+    email_registrations, no_services_door,
 };
 use crate::slots::{assign_global_slots, state_names};
 use crate::snapshot::SNAPSHOT_BYTES;
@@ -1130,6 +1132,14 @@ enum Command {
     /// commands run in order.
     ServiceSource {
         source: Arc<dyn ServiceDoorSource>,
+        reply: Sender<bool>,
+    },
+    /// The seat the region frame installs for the email family's lane bodies
+    /// (Q370): the part-facts ask over the frame's own request channel, the
+    /// scene bridge's own shape, for the same reason — it must be in place
+    /// before the first script runs, and commands run in order.
+    PartFactsAsk {
+        ask: Arc<dyn PartFactsAsk>,
         reply: Sender<bool>,
     },
     /// Register the body an LSL function's lane call runs (P4.21).
@@ -5396,8 +5406,12 @@ impl ScriptThread {
     /// and its callers ignore the answer.
     ///
     /// The `str` is bounded before the command queues, under
-    /// `script.link-message-bytes`; the key is fixed at 16 bytes and the two
-    /// integers are the caller's own.
+    /// `script.link-message-bytes`; the `id`'s key text is bounded the same
+    /// way, under `script.scene-key-bytes` — the key text cap the scene
+    /// boundary already enforced where the call crossed it, enforced here on
+    /// every post the thread takes, so the head the drive hands the engine
+    /// always carries a text the boundary's own check would have answered. The
+    /// two integers are the caller's own.
     pub fn post_link_message(
         &self,
         item: Uuid,
@@ -5414,6 +5428,19 @@ impl ScriptThread {
             );
             return Err(ScheduleError::Engine(
                 "link_message text exceeds the cap".to_owned(),
+            ));
+        }
+        let key_len = u64::try_from(post.key.len()).unwrap_or(u64::MAX);
+        if key_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_SCENE_KEY_BYTES,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                key_len,
+                "script.scene",
+            );
+            return Err(ScheduleError::Engine(
+                "link_message key text exceeds the cap".to_owned(),
             ));
         }
         self.submit(Command::PostLinkMessage { item, post })
@@ -5858,6 +5885,25 @@ impl ScriptThread {
         Ok(())
     }
 
+    /// Installs the seat the email family's lane bodies ask the frame for their
+    /// prim facts through (Q370), the service source's own shape: commands run
+    /// in order, so every region start after this boxes its email bodies over
+    /// it. `docs/decisions/D-Q370-service-lane-prim-facts-request.md` records
+    /// why the facts are neither a [`ServiceDoor`] reach nor a scene call. A
+    /// thread that never gets one boxes the bodies with no ask, which answers
+    /// the pin's `World == null` on every path — no send, and the 20-second
+    /// sleep the `finally` carries either way.
+    pub fn set_part_facts_ask(&self, ask: Arc<dyn PartFactsAsk>) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::PartFactsAsk { ask, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        rx.recv().map_err(|_| ScheduleError::Closed)?;
+        Ok(())
+    }
+
     fn submit_stats(&self, command: Command) -> Result<(), StatsError> {
         match self.send_reserved(command, Slot::Command) {
             Ok(()) => Ok(()),
@@ -6142,6 +6188,12 @@ fn script_main(
     // region with no service modules, and every start then boxes the
     // no-services door, whose answers are the pin's missing-module returns.
     let mut service_source: Option<Arc<dyn ServiceDoorSource>> = None;
+    // The seat the region frame installed for the email family's lane bodies
+    // (Q370): the part-facts ask over the frame's own request channel. `None`
+    // is a region that installed none, and every start then boxes the email
+    // bodies with no ask, which answers the pin's `World == null` on every
+    // path and still sleeps.
+    let mut part_facts_ask: Option<Arc<dyn PartFactsAsk>> = None;
     // The region sessions' own run queue and sleep heap, apart from the
     // injected-clock lists the schedule commands drive, on the thread's own
     // monotonic clock.
@@ -6345,9 +6397,27 @@ fn script_main(
                                     // the failure value is never used.
                                     kind: LaneKind::Async,
                                     failure: LaneAnswer::Void,
-                                    body: email_next_body(door),
+                                    body: email_next_body(door.clone()),
                                 },
                             );
+                            // Q370's three calls, over the same door and the
+                            // frame's part-facts seat: `llEmail` on the async
+                            // lane as `Shim_llEmail` routes it
+                            // (`SyscallShim.cs` 2331-2343) and both
+                            // `llTargetedEmail` forms on the service lane as
+                            // their two `Defer` shims do (6350-6356 and
+                            // 7148-7155), one registration serving both
+                            // overloads as the pin's one LSL name does. The
+                            // facts they send and the recipient rules they read
+                            // come from the frame, not from this thread
+                            // (D-Q370), so a start with no ask boxes the bodies
+                            // with `None` and they answer the pin's
+                            // `World == null`.
+                            for (function, registration) in
+                                email_registrations(door.clone(), part_facts_ask.clone())
+                            {
+                                lane.register_for(item, function, registration);
+                            }
                             // The run-time mark goes in before the first
                             // drive, as the pin's fresh `RuntimeState` is
                             // built with its start reading before
@@ -7701,6 +7771,11 @@ fn script_main(
             Command::ServiceSource { source, reply } => {
                 note(&ran);
                 service_source = Some(source);
+                let _ = reply.send(true);
+            }
+            Command::PartFactsAsk { ask, reply } => {
+                note(&ran);
+                part_facts_ask = Some(ask);
                 let _ = reply.send(true);
             }
             Command::Clock { done } => {
@@ -9459,6 +9534,12 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }
 
         fn account_email(&self, _id: Uuid) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn email_send(&self, _request: &crate::service::EmailSend) -> Option<&'static str> {
+            // This door holds a mail to read and no module to send through;
+            // Q370's send proofs build their own.
             None
         }
     }
@@ -11284,7 +11365,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// drops an unregistered item's post, `XmlRequest.cs` 121-126), one byte
     /// past the cap is refused before the command queues on its own text, and
     /// the refusal reports on `script.link-message-bytes` with the length that
-    /// would have been copied.
+    /// would have been copied. The `id`'s key text is the post's second bound,
+    /// on its own id: the key text cap the scene boundary enforces where the
+    /// call crosses it (`script.scene-key-bytes`, 64 bytes), enforced here on
+    /// every post the thread takes — a key at the cap accepted, one byte past
+    /// it refused before the command queues and reported on that id.
     #[test]
     fn the_link_message_text_cap_holds_at_its_recorded_size() {
         assert_eq!(POST_LINK_TEXT_BYTES, 1_048_576);
@@ -11296,7 +11381,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     sender_link: 1,
                     num: 42,
                     text: Arc::from(vec![b'h'; 1_048_576]),
-                    key: [0x42; 16],
+                    key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
                 },
             )
             .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
@@ -11308,7 +11393,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     sender_link: 1,
                     num: 42,
                     text: Arc::from(vec![b'h'; 1_048_577]),
-                    key: [0x42; 16],
+                    key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
                 },
             )
             .unwrap_err();
@@ -11320,6 +11405,43 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(
             limit_hits("script.link-message-bytes", "refuse") > before,
             "the refused post must report on script.link-message-bytes"
+        );
+        // The key text's own bound: at the cap accepted, a byte past it refused
+        // before the command queues and reported on script.scene-key-bytes.
+        let at_cap = vec![b'k'; POST_KEY_BYTES];
+        thread
+            .post_link_message(
+                item(243),
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: Arc::from(b"hello".to_vec()),
+                    key: Arc::from(at_cap.clone()),
+                },
+            )
+            .unwrap_or_else(|error| panic!("a post at the key cap was refused: {error}"));
+        let mut over_cap = at_cap;
+        over_cap.push(b'k');
+        let key_before = limit_hits("script.scene-key-bytes", "refuse");
+        let error = thread
+            .post_link_message(
+                item(243),
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: Arc::from(b"hello".to_vec()),
+                    key: Arc::from(over_cap),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("link_message key text exceeds the cap")),
+            "the key-past-cap post was not refused on its own cap: {error}"
+        );
+        assert!(
+            limit_hits("script.scene-key-bytes", "refuse") > key_before,
+            "the refused key post must report on script.scene-key-bytes"
         );
         thread.stop().unwrap();
     }
@@ -11400,7 +11522,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     sender_link: 1,
                     num: 42,
                     text: Arc::from(b"hello".to_vec()),
-                    key: [0x42; 16],
+                    key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
                 },
             )
             .unwrap();

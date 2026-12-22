@@ -653,6 +653,13 @@ pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// refuses both at open and reports this limit, as the backup interval does
 /// (`region.backup-frames`).
 pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
+/// Flush stamps the frame keeps for the pin's per-script
+/// `m_lastOsTerrainFlush` (`region.terrain-flush-stamps`, Q519). The pin's
+/// field dies with its script instance and needs no bound; Ferroan's frame
+/// keeps one entry per running session that flushed inside the 60-second
+/// window, a collection bounded only by the region's script count, so it
+/// prunes the expired first and evicts the oldest at the cap, reporting here.
+pub const REGION_TERRAIN_FLUSH_STAMPS: &str = "region.terrain-flush-stamps";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 /// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
 /// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
@@ -901,6 +908,14 @@ pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
 pub const EMAIL_THROTTLE_KEYS: &str = "email.throttle-keys";
 pub const EMAIL_MAILBOXES: &str = "email.mailboxes";
+/// The local-prim set one part-facts answer carries (Q370): the region's whole
+/// prim population, which the pin's `IsLocal` walks per lookup and bounds
+/// nothing (`EmailModule.cs` 316-327 at Pin10). Ferroan copies it across the
+/// frame's request channel for the email family's lane bodies, so it carries
+/// the region's own object bound as its cap and reports a hard refusal past it;
+/// a region that admits no more parts than the cap answers the pin's own
+/// membership for every prim it holds.
+pub const EMAIL_LOCAL_PRIMS: &str = "email.local-prims";
 pub const SCRIPT_HTTP_URL_BYTES: &str = "script-http.url-bytes";
 pub const SCRIPT_HTTP_REQUEST_BYTES: &str = "script-http.request-bytes";
 pub const SCRIPT_HTTP_HEADER_COUNT: &str = "script-http.header-count";
@@ -1052,6 +1067,14 @@ pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies
 /// byte charge to trip on, so the walk counts its reads and a rule whose reads
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_GET_READS: &str = "script.prim-params-get-reads";
+/// The `llModifyLand` brushes one scene may hold for its loop's map
+/// (Q458): the scene-call handler posts the brush to the scene's own
+/// queue — the frame's map is immutable inside the call — and the loop's
+/// drain hook applies it right after the answer, so one answered call
+/// leaves one brush waiting; the cap guards a future second push path,
+/// and a brush past it is dropped silently — the pin's own drop shape —
+/// and reported here.
+pub const SCRIPT_MODIFY_LAND_BRUSHES: &str = "script.modify-land-brushes";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
