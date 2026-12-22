@@ -79,11 +79,17 @@
 //     the heartbeats the key is sent on and the heartbeat it is zeroed on,
 //     derived from the recording's own rate, repeat and hold, which the replay
 //     feeds as the harness fed it.
-//   - whether the run held an angular motor at all, read off the controller at
-//     the second heartbeat (`AngularMotorSet`). The scenario holds the forward
-//     key alone (Harness.cs 1000), so this is 0 and the replay sends the linear
-//     motor only: a zero the pin never sent is still a call the pin did not
-//     make (the reason `CarOracle.cs` carries the same word).
+//   - the run's own motors, read off the controller at the second heartbeat,
+//     after the scenario's first press has landed and been stepped: the two
+//     vectors `ParamsVec` holds (`LinearMotorDirection` the value the setter
+//     stored through `HeldLinearMotor` before it called `SetLinearMotor`,
+//     VehicleController.cs 685-688 and 773-775) and whether an angular motor is
+//     held at all (`AngularMotorSet`). The words are the pin's answers, not a
+//     transcription of the scenario's call at Harness.cs 1001, which holds the
+//     forward key alone - so the angular word is the preset's zero and the
+//     replay sends the linear motor only: a zero the pin never sent is still a
+//     call the pin did not make (the reason `CarOracle.cs` carries the same
+//     word). `Confirm` refuses a recording whose read never happened.
 //   - the airborne proof, per sample: `touching`, the actor's `IsColliding`
 //     (`Harness.cs` 2016), which for a vehicle is its ground check. This run
 //     never touches - buoyancy 1 holds it up and the ground is 40 m below - so
@@ -116,7 +122,7 @@ using OpenSim.Region.PhysicsModules.Jolt.Harness;
 using OpenSim.Region.PhysicsModules.Jolt.Vehicles;
 using OpenSim.Region.PhysicsModules.SharedBase;
 // The enum `Harness.MakeVehicle` and the param codes `Run.SetFloat` take
-// (Harness.cs 639, 647, and the scenario's calls at 998-1000).
+// (Harness.cs 639, 647, and the scenario's calls at 998-999).
 // `OpenSim.Region.PhysicsModules.Jolt.Vehicles` declares a second, equal
 // `Vehicle`, and this is the one the harness's own scenario names.
 using HarnessVehicle = OpenSim.Region.PhysicsModules.SharedBase.Vehicle;
@@ -365,10 +371,20 @@ static partial class RecordOracle
         text.Append('\n');
         text.Append("vehicle_flags ").Append(watch.Flags.ToString("X8", CultureInfo.InvariantCulture)).Append('\n');
 
-        // The forward key the scenario holds (Harness.cs 1000) and the angular
-        // key it does not.
-        text.Append("motor ").Append(F(15f)).Append(' ').Append(F(0f)).Append(' ').Append(F(0f)).Append('\n');
-        text.Append("angular_motor ").Append(F(0f)).Append(' ').Append(F(0f)).Append(' ').Append(F(0f)).Append('\n');
+        // The forward key the scenario holds (Harness.cs 1001) and the angular
+        // key it does not - both read off the run's own controller at the second
+        // heartbeat, after the scenario's first press has landed and been
+        // stepped, so the words are the pin's answer and not transcribed from
+        // the scenario's call. `Confirm` refuses a recording whose read never
+        // happened, and the replay feeds these two words back as its input.
+        Vector3 motor = watch.LinearMotor;
+        Vector3 angularMotor = watch.AngularMotor;
+        text.Append("motor ")
+            .Append(F(motor.X)).Append(' ').Append(F(motor.Y)).Append(' ').Append(F(motor.Z))
+            .Append('\n');
+        text.Append("angular_motor ")
+            .Append(F(angularMotor.X)).Append(' ').Append(F(angularMotor.Y)).Append(' ').Append(F(angularMotor.Z))
+            .Append('\n');
         text.Append("angular_motor_held ")
             .Append(watch.AngularMotorHeld ? "1" : "0")
             .Append('\n');
@@ -494,10 +510,21 @@ static partial class RecordOracle
         /// <summary>Whether the run held an angular motor, read off the
         /// controller at the second heartbeat - after the first step has drained
         /// the first `HoldMotor`, and before any release could clear it. The
-        /// scenario holds the forward key alone (Harness.cs 1000), so this is 0
+        /// scenario holds the forward key alone (Harness.cs 1001), so this is 0
         /// and a replay that sent the zero the pin never sent would feed the
         /// controller a call the pin did not make.</summary>
         public bool AngularMotorHeld;
+
+        /// <summary>The linear and angular motor vectors the run's own controller
+        /// holds after the scenario's first press, read at the second heartbeat
+        /// by `ReadMotor` and written as the recording's `motor` and
+        /// `angular_motor` words.</summary>
+        public Vector3 LinearMotor;
+        public Vector3 AngularMotor;
+
+        /// <summary>Whether that read happened. `Confirm` refuses a recording
+        /// whose motor words were never sourced from a live run.</summary>
+        public bool MotorRead;
 
         /// <summary>The run's controller, kept from `Read` so the heartbeat read
         /// reaches its internal members without reflecting the actor again.</summary>
@@ -554,9 +581,16 @@ static partial class RecordOracle
             Flags = (int)(ExtendedVehicleFlags)Member(props, "Flags");
         }
 
-        /// <summary>Reads whether the run held an angular motor, at the second
-        /// heartbeat - the first has not stepped yet, and the release is seven
-        /// seconds away.</summary>
+        /// <summary>Reads the run's motors at the second heartbeat - the first
+        /// has not stepped yet, and the release is seven seconds away: whether an
+        /// angular motor is held, and the two vectors the controller holds, which
+        /// are the recording's `motor` and `angular_motor` words. The linear word
+        /// is what the scenario's first press left in
+        /// `ParamsVec[VehVectorParam.LinearMotorDirection]`, the value the
+        /// setter stored through `HeldLinearMotor` before it called
+        /// `SetLinearMotor` (VehicleController.cs 685-688, the hold at
+        /// 773-775), so the word is the pin's own answer and not a transcription
+        /// of the scenario's call at Harness.cs 1001.</summary>
         public void ReadMotor(Run run)
         {
             int index = _heartbeats++;
@@ -565,6 +599,9 @@ static partial class RecordOracle
             if (Controller == null)
                 throw new InvalidOperationException("heartbeat 1 has no controller to read");
             AngularMotorHeld = (bool)Member(Controller, "AngularMotorSet");
+            LinearMotor = Controller.GetVecParam(VehVectorParam.LinearMotorDirection);
+            AngularMotor = Controller.GetVecParam(VehVectorParam.AngularMotorDirection);
+            MotorRead = true;
         }
 
         /// <summary>Refuses to record when the run's words are not the stock
@@ -620,6 +657,18 @@ static partial class RecordOracle
                     "the run released at " + ReleaseAt.ToString("R", CultureInfo.InvariantCulture)
                     + " s, not at this channel's hold "
                     + AirplaneHold.ToString("R", CultureInfo.InvariantCulture));
+            // The two motor words the recording carries are read off the run's
+            // controller at the second heartbeat. A recording whose read never
+            // happened would be writing literals again, and a non-finite one
+            // would hand the replay an input the pin never held.
+            if (!MotorRead)
+                throw new InvalidOperationException(
+                    "the run's motors were never read at heartbeat 1, so its motor words are not the pin's");
+            if (!float.IsFinite(LinearMotor.X) || !float.IsFinite(LinearMotor.Y)
+                || !float.IsFinite(LinearMotor.Z) || !float.IsFinite(AngularMotor.X)
+                || !float.IsFinite(AngularMotor.Y) || !float.IsFinite(AngularMotor.Z))
+                throw new InvalidOperationException(
+                    "the run's motor vectors are not finite: " + LinearMotor + " and " + AngularMotor);
         }
 
         public float Float(VehFloatParam key) => FloatValues[key];
