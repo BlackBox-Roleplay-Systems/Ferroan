@@ -584,34 +584,63 @@ async fn the_scene_side_home_reads_the_column_the_csharp_store_wrote() {
     );
     assert!(!stored_use_estate_sun(&connection).await);
 
-    // The model's own default is the pin's field initializer, true
-    // (`RegionSettings.cs` 363), so a model that never loaded would store true
-    // and this test would pass for the wrong reason. The save below therefore
-    // goes through the value the *store* holds, which is false.
-    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
-    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-    let settings = frame.settings_save_inbox().expect("the queue is there");
-    let worker = spawn_write_worker_with_settings(
-        Arc::clone(&frame),
-        inbox,
-        settings,
-        Some(ObjectStore {
-            connection: connection.clone(),
-            kind: ObjectStoreKind::Sqlite,
-        }),
-        STORED_REGION,
-    );
-    let (done_tx, done) = oneshot::channel();
-    frame
-        .save_region_settings(false, Some(done_tx))
-        .expect("the post");
-    assert!(done.await.expect("the save answers").is_ok());
-    drop(jobs);
-    worker.await.expect("the worker ends");
+    // The scene-side home, built the way startup builds it: the loaded row
+    // through `RegionInfoModel::new`, which is the production path
+    // (`RegionInfoSettings::from_stored` at region_info.rs 296). The assertion
+    // is not vacuous because the model's own default is the pin's field
+    // initializer, true (`RegionSettings.cs` 363): a home that never read the
+    // row would answer true and fail here, while the stored column and the
+    // pin's loader both say false.
     assert!(
-        !stored_use_estate_sun(&connection).await,
-        "the column the C# side wrote is still what the C# side wrote"
+        ferroan_scene::RegionInfoSettings::default().use_estate_sun,
+        "the pin's fresh `RegionSettings` starts at true, so the row's false is a read"
     );
+    let loaded = match open_region_settings(&connection, STORED_REGION, ObjectStoreKind::Sqlite)
+        .await
+        .expect("the store reads")
+    {
+        SettingsSource::Row(Some(row)) => *row,
+        other => panic!("the C#-written row is gone: {other:?}"),
+    };
+    let model = ferroan_scene::RegionInfoModel::new(
+        "Q803",
+        "",
+        100,
+        100,
+        Some(&loaded),
+        None,
+    );
+    assert!(
+        !model.settings.use_estate_sun,
+        "the scene-side home read the column the C# side wrote"
+    );
+    assert_eq!(
+        dump["use_estate_sun"].as_bool(),
+        Some(model.settings.use_estate_sun),
+        "the model agrees with the pin's own read of the same file"
+    );
+
+    // The three inert properties answer the pin's constants over its empty
+    // setters (`RegionSettings.cs` 377-407), whatever the row kept: the stored
+    // row carries `fixed_sun` 1, `sun_position` 1.25 and a non-zero
+    // `sun_vector`, and the model still answers false, 0 and Zero.
+    assert!(!model.settings.fixed_sun(), "`FixedSun` is the constant false");
+    assert_eq!(model.settings.sun_position(), 0.0, "`SunPosition` is 0");
+    assert_eq!(model.settings.sun_vector(), [0.0; 3], "`SunVector` is Zero");
+
+    // The loaded row itself, which is where the two sides differ and why the
+    // model's getters are constants and not reads of it. The pin's
+    // `BuildRegionSettings` assigns all three through the properties whose
+    // setters are empty (`RegionSettings.cs` 377-407), so the object it loads
+    // holds Zero, false and 0 whatever the columns carry; Ferroan's load
+    // hard-codes `fixed_sun` false (settings.rs 992) and retains the other
+    // two columns as data, which settings.rs 156-158 records and no handshake
+    // field reads. Every save writes the constants over them anyway —
+    // `prepared` at settings.rs 488-490 is what the test above proves — so
+    // the retained values never reach a row the pin could read differently.
+    assert!(!loaded.fixed_sun, "the load hard-codes the constant false");
+    assert_eq!(loaded.sun_position, 1.25, "the legacy column is retained as data");
+    assert_eq!(loaded.sun_vector, [0.25, -0.5, 0.75], "the legacy columns are retained");
 }
 
 /// The queue is bounded and the bound reports: four saves the frame has
