@@ -1,0 +1,141 @@
+linux-x64 libjoltc.so
+
+A deterministic rebuild of
+  joltc b6057a04ce0bf01997c0cd8f6b34ca9a87f405d2
+  Jolt Physics cf16769bb0ede9c45d57d06068ff0689e9702f5c (v5.7.0)
+
+The library itself is not in this repository. What Git carries is the recipe
+(build-deterministic.sh), the forced-include header beside it, this record, the
+decision docs/decisions/D-Q153-deterministic-joltc-5-7.md and the notice
+notice/jolt-native-deterministic-5-7.md. The 2,709,968-byte file is built from
+the recipe wherever it is needed, and the recipe refuses to finish unless the
+bytes it produced are the two numbers at the foot of this file. That is the
+landing shape P3.15's build half took (the dispatch's instruction as
+docs/found/Q801.md records it on 20 December 2026): a public repository's
+history keeps the recipe and its hash, not the artifact.
+
+These are the two commits docs/REFERENCES.md and the Q153 blocker record name
+for the JoltPhysics.Native 1.3.0 package that Pin10's Jolt backend binds
+through JoltPhysicsSharp 2.26.0. The package file's exported JPH_* surface is
+identical to this file's apart from the 35 debug-renderer and draw symbols
+listed below. That equality is the measured support for the attribution above,
+not a proof of it - the commit naming is REFERENCES.md's - but a package built
+from a different joltc commit would not present the same surface.
+
+This file is not that package's linux-x64 library. The package file is not
+built with CROSS_PLATFORM_DETERMINISTIC, and Pin10 records its own hash:
+SHA-256 1ACCF71DC32C4125C161C989AF26D1EDAC9C8361AD7B3DA0EF23B55EC5D43232
+(JoltNative.cs 152 at 7dbaf74dd6, re-measured from the restored 1.3.0 package
+on 18 December 2026). This file is the deterministic 5.7 the C# side of the
+live Jolt comparison is built to run, under D-Q153 (the maintainer's choice
+of 17 December 2026): the live harness's Pin10 C# region would otherwise run
+non-deterministic Jolt 5.7 while Ferroan and the P3.57 recording run
+deterministic 5.6. Ferroan keeps oxijolt-sys 1.6.0 (Jolt 5.6.0, joltc
+886e0886) and the four physics Jolt oracles keep the Pin9 deterministic 5.6
+native (D157); nothing here changes either, and no bit-for-bit equality
+between the 5.6 and 5.7 generations is claimed or expected.
+
+Rebuild it with the build-deterministic.sh beside it. The script takes a
+scratch directory, which must sit outside this repository's working tree and
+which it refuses when it does not, and optional paths to the two checkouts
+above, which it only reads; it then fetches the two pinned commits at depth 1
+when no path is given and configures joltc with the Unix Makefiles generator,
+the same options the Pin9 deterministic 5.6 rebuild uses:
+
+  CMAKE_BUILD_TYPE=Release
+  CMAKE_OSX_ARCHITECTURES empty. joltc caches "x86_64;arm64" by default. That value matches
+    "arm64", and Jolt then skips every x86 instruction-set flag, so the empty value is required.
+  JOLT_PHYSICS_ROOT pointing at the Jolt checkout
+  CROSS_PLATFORM_DETERMINISTIC=ON
+  DOUBLE_PRECISION=OFF
+  USE_ASSERTS=OFF
+  debug renderer off (DEBUG_RENDERER_IN_DEBUG_AND_RELEASE and DEBUG_RENDERER_IN_DISTRIBUTION)
+  profiler off (PROFILER_IN_DEBUG_AND_RELEASE and PROFILER_IN_DISTRIBUTION)
+  FLOATING_POINT_EXCEPTIONS_ENABLED=OFF
+  GENERATE_DEBUG_SYMBOLS=OFF
+  INTERPROCEDURAL_OPTIMIZATION=OFF
+  ENABLE_ALL_WARNINGS=OFF
+  GPU backends off (JPH_USE_DX12, JPH_USE_VK, JPH_USE_MTL)
+  SSE2 only, the same floor as the stock package files: USE_SSE4_1, USE_SSE4_2, USE_AVX, USE_AVX2,
+    USE_AVX512, USE_LZCNT, USE_TZCNT, USE_F16C and USE_FMADD all OFF
+  CMAKE_C_FLAGS and CMAKE_CXX_FLAGS force-include glibc-fmodf-symver.h, which is
+    __asm__(".symver fmodf,fmodf@GLIBC_2.2.5");
+
+joltc sets OBJECT_LAYER_BITS to 32 before Jolt's option default of 16, so the
+library is 32-bit object layers, the width the binding expects; the script
+checks the cache. The script then builds the joltc target and strips the
+shared library with strip and no extra flags, and writes the result to
+<scratch-dir>/libjoltc.so. That stripped output is the file this record names;
+the repository holds no copy of it, and the script's last act is to compare
+the output's SHA-256 and size against the two numbers below and exit non-zero
+when either differs.
+
+Toolchain that produced the recorded bytes, as the script prints it on every
+run (measured 22 December 2026, on the two rebuilds this record's SHA-256 was
+re-produced from):
+  compiler: gcc (GCC) 16.2.1 20260810
+  linker: GNU ld (GNU Binutils) 2.47
+  cmake: cmake version 4.5.1
+  strip: GNU strip (GNU Binutils) 2.47
+  glibc: ldd (GNU libc) 2.44
+
+The same compiler, CMake and strip as the Pin9 deterministic 5.6 file's
+PROVENANCE.txt names, so the two deterministic files come from one toolchain.
+The bytes depend on the toolchain, so a rebuild elsewhere prints a different
+SHA-256 and the script's check at the end fails; that is the check saying the
+toolchain differs, not the build being wrong. The script prints the linker and
+the glibc beside the other three for exactly that diagnosis.
+
+The stripped file requires GLIBC symbols no newer than 2.34 and GLIBCXX symbols
+no newer than 3.4.22 (measured on this file), the same glibc floor as the
+JoltPhysics.Native package files and the Pin9 5.6 rebuild. fmodf is bound to
+GLIBC_2.2.5. Its NEEDED set is libstdc++.so.6, libm.so.6, libgcc_s.so.1 and
+libc.so.6, the same four the package file and the 5.6 rebuild need.
+
+The debug renderer is off, so this file does not export JPH_DebugRenderer_*,
+JPH_BodyDrawFilter_*, JPH_PhysicsSystem_Draw* or JPH_Shape_Draw: measured
+against the restored package file, the whole difference is those 35 symbols,
+and nothing in Pin10 calls them (a grep of every file under Source/ at
+7dbaf74dd6 for those names and for DrawBodies, DrawConstraints, DrawWireBox
+and PhysicsSystem_Draw finds no reference; the binding's wrappers are only
+invoked from that tree). It exports 1312 defined dynamic symbols. The
+package file exports 1346, and the totals close: its 35 extra are the draw
+symbols above, and this file adds exactly one symbol the package lacks,
+std::thread::_M_thread_deps_never_run() (_ZNSt6thread24_M_thread_deps_never_runEv),
+which the Pin9 5.6 file exports too - 1346 - 35 + 1 = 1312. The Pin9
+deterministic 5.6 file exports 1227, which this file contains whole (85
+added between 5.6 and 5.7, none removed).
+
+Functional check on the recorded bytes: joltc's own samples/01_HelloWorld at
+b6057a04ce compiles and links against this file and runs its whole scene - a
+static floor box, a dynamic sphere dropped at -5 m/s, a character virtual and
+a six-DOF constraint setup - stepping to rest in 48 steps; two runs of that
+sample are byte-identical. That sample exercises shapes, bodies, the body
+interface, stepping and sleep, not the OpenSim backend; the backend's own
+comparison against this native is the live-harness work P3.15 carries, which
+this file does not do.
+
+The record: the bytes the recipe must produce, and the two numbers
+build-deterministic.sh holds and checks against its own output at the end.
+Re-produced on 22 December 2026 from two clean builds in two different scratch
+directories, each with its own depth-1 checkout of both pinned commits; the
+refusal was proved by changing one option, DOUBLE_PRECISION to ON, which builds
+and is then refused here.
+
+SHA-256 3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5
+Size   2709968 bytes
+
+Licences for the code compiled into this file:
+  licenses/joltc-MIT.txt (joltc, MIT, Copyright (c) Amer Koleci and Contributors)
+  licenses/Jolt-Physics-MIT.txt (Jolt Physics, MIT, Copyright 2021 Jorrit Rouwe)
+notice/jolt-native-deterministic-5-7.md records this file.
+
+Nothing in Ferroan links this library. It exists for the C# side: the live
+harness builds it from the recipe, overlays the result over the package's
+linux-x64 file in the published region output and runs the region with
+[Jolt] AllowUnrecordedNative = true, the key Pin10's own loader names for "a
+build you made yourself" (JoltConfig.cs 107, 238 and 510, JoltScene.cs 453,
+JoltNative.cs Check and EnsureLoaded). That overlay, its key and the hash check
+on the overlaid file are the live harness's work under P3.15b (Q153b); the
+recipe and this record are what the repository carries, and no production
+Ferroan code path reads either.
