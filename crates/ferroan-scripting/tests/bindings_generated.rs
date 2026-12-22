@@ -1,38 +1,42 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The generated host-binding tables of Q432b and the scene-call tables of
-//! Q432c against the sources they are generated from.
+//! The generated host-binding tables of Q432b, the scene-call tables of
+//! Q432c and the lane-call list of Q370 against the sources they are generated
+//! from.
 //!
 //! `build.rs` scans `src/bindings/` and writes five files under `OUT_DIR`:
-//! the C++ include the shim compiles (the pure and scene id enums, the
-//! binding fragments, `register_pure` and `register_scene`), the Rust
-//! `PURE_*` constants, the Rust dispatch `ferroan_pure_call` includes, the
-//! scene `SCENE_*` constants the frame's handler reads from `scene_ids`, and
-//! the scene dispatch `ferroan_scene_call` includes. This test re-runs the
-//! one scan and the one generator — the same `bindings_gen.rs` the build
-//! script includes — over the same directory and holds every artifact byte
-//! for byte against what is on disk, so a binding file edited without a
-//! regeneration, a stale `OUT_DIR` and a nondeterministic generator all fail
-//! here. The parsers' refusals are checked on synthetic markers: a repeated
-//! id, a repeated name, a trampoline defined twice, a name registered twice
-//! on one table, an argument list past `FerroanPureArgs` or
-//! `FerroanSceneArgs`, a scene marker carrying `rust`, a scene value that is
-//! neither read nor write, and the malformed fields.
+//! the C++ include the shim compiles (the pure, scene and lane id enums, the
+//! binding fragments, `register_pure`, `register_scene` and the
+//! `FERROAN_LANE_ENTRIES` list), the Rust `PURE_*` constants, the Rust
+//! dispatch `ferroan_pure_call` includes, the scene `SCENE_*` constants the
+//! frame's handler reads from `scene_ids`, and the scene dispatch
+//! `ferroan_scene_call` includes. This test re-runs the one scan and the one
+//! generator — the same `bindings_gen.rs` the build script includes — over the
+//! same directory and holds every artifact byte for byte against what is on
+//! disk, so a binding file edited without a regeneration, a stale `OUT_DIR`
+//! and a nondeterministic generator all fail here. The parsers' refusals are
+//! checked on synthetic markers: a repeated id, a repeated name, a trampoline
+//! defined twice, a name registered twice on one table, an argument list past
+//! `FerroanPureArgs` or `FerroanSceneArgs`, a scene marker carrying `rust`, a
+//! scene value that is neither read nor write, a lane marker carrying any of
+//! the other kinds' keys or sitting outside the lane's own grammar, and the
+//! malformed fields.
 //!
 //! What this test does not prove is that the generated code is correct C++
 //! or Rust: the conformance suite and the script-oracle recordings run every
 //! binding through a real script, and those are the pass rule for the
 //! behaviour. This test holds the artifacts to the sources.
 //!
-//! Three of its tests tie the generated registration to the shim that calls
+//! Four of its tests tie the generated registration to the shim that calls
 //! it, because a table mismatch registers nothing and fails nowhere: the
 //! `register_pure` call sites against the pure markers' `tables`, per call
 //! site and against the three environments the shim makes; the
 //! `register_scene` call sites against the scene markers' `tables` the same
-//! way, and against the environments installing the pure bindings; and the
+//! way, and against the environments installing the pure bindings; the
 //! hand-written `register_iw` against the markers that belong on the `iw`
-//! table.
+//! table; and the lane list's expansion against the scope `register_lane` is
+//! defined in and the one populate site the hand-written lane lines sit in.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -41,7 +45,8 @@ mod bindings_gen {
 }
 
 use bindings_gen::{
-    Arg, BindingFile, Gate, Marker, MarkerKind, ResultKind, SceneArg, SceneMark, SceneResult,
+    Arg, BindingFile, Gate, LaneMark, Marker, MarkerKind, ResultKind, SceneArg, SceneMark,
+    SceneResult,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -1268,5 +1273,436 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
     assert_eq!(
         iw_functions, pure_functions,
         "the environments installing the pure bindings are {pure_functions:?} and the environments installing the `iw` table are {iw_functions:?}"
+    );
+}
+
+// A valid lane marker with the fields a test varies (Q370).
+fn lane_marker(
+    id: i64,
+    name: &str,
+    lane: LaneMark,
+    args: &str,
+    result: SceneResult,
+    lsl: &str,
+) -> Marker {
+    Marker {
+        line: 1,
+        id,
+        name: name.to_string(),
+        kind: MarkerKind::Lane {
+            lane,
+            args: args
+                .chars()
+                .map(|c| match c {
+                    's' => SceneArg::Text,
+                    'k' => SceneArg::Key,
+                    _ => SceneArg::Int,
+                })
+                .collect(),
+            result,
+        },
+        lsl: lsl.to_string(),
+        cfn: String::new(),
+        tables: vec!["ll".to_string(), "llcompat".to_string()],
+        gate: Gate::Checked,
+    }
+}
+
+#[test]
+fn the_parser_reads_a_shipped_lane_marker() {
+    // The three markers the email family ships, as they stand in
+    // src/bindings/email.cpp and src/bindings/targeted_email.cpp.
+    let email = bindings_gen::parse_marker_line(
+        "// ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll,llcompat lane=async",
+        39,
+    )
+    .expect("the shipped lane form parses");
+    assert_eq!(email.line, 39);
+    assert_eq!(email.id, 37000);
+    assert_eq!(email.name, "EMAIL");
+    assert_eq!(
+        email.kind,
+        MarkerKind::Lane {
+            lane: LaneMark::Async,
+            args: vec![SceneArg::Text, SceneArg::Text, SceneArg::Text],
+            result: SceneResult::Void,
+        }
+    );
+    assert_eq!(email.lsl, "Email");
+    // A lane marker carries no trampoline: the one C entry that crosses the
+    // boundary serves every deferred call and names the body by its LSL name.
+    assert_eq!(email.cfn, "");
+    assert_eq!(email.tables, vec!["ll".to_string(), "llcompat".to_string()]);
+    // The two overloads of one LSL name, on the service lane.
+    let three = bindings_gen::parse_marker_line(
+        "// ferroan-binding id=37001 name=TARGETED_EMAIL args=iss result=void lsl=TargetedEmail tables=ll,llcompat lane=service",
+        37,
+    )
+    .expect("the three-argument form parses");
+    let four = bindings_gen::parse_marker_line(
+        "// ferroan-binding id=37002 name=TARGETED_EMAIL4 args=isss result=void lsl=TargetedEmail tables=ll,llcompat lane=service",
+        38,
+    )
+    .expect("the four-argument form parses");
+    assert_eq!(three.id, 37001);
+    assert_eq!(four.id, 37002);
+    assert_eq!(three.lsl, four.lsl);
+    for marker in [&three, &four] {
+        assert_eq!(
+            marker.kind,
+            MarkerKind::Lane {
+                lane: LaneMark::Service,
+                args: match marker.id {
+                    37001 => vec![SceneArg::Int, SceneArg::Text, SceneArg::Text],
+                    _ => vec![
+                        SceneArg::Int,
+                        SceneArg::Text,
+                        SceneArg::Text,
+                        SceneArg::Text,
+                    ],
+                },
+                result: SceneResult::Void,
+            },
+            "id {} is not the shape its marker names",
+            marker.id
+        );
+    }
+}
+
+#[test]
+fn the_parser_refuses_a_malformed_lane_marker() {
+    // The lane grammar's own refusals, on top of the malformed-marker refusals
+    // `the_parser_refuses_a_malformed_marker` holds: a lane value that is not
+    // one of the pin's two shims, and the four keys the other two kinds own.
+    let refused = [
+        "// ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll lane=worker",
+        "// ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll lane=async rust=email_body",
+        "// ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll lane=async cfn=ll_email",
+        "// ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll lane=async gate=none",
+        "// ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll lane=async scene=read",
+        "// ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll",
+    ];
+    for line in refused {
+        assert!(
+            bindings_gen::parse_marker_line(line, 1).is_err(),
+            "the parser accepted a malformed lane marker: {line}"
+        );
+    }
+}
+
+// The argument list a lane marker's `args` spelling names, in the scene
+// alphabet's three lane letters. Panicking on any other letter is the point: the
+// lane's wire parses text, key and integer and nothing else, so a spelling
+// carrying a float or a list is a test-authoring error and not a marker to
+// compare.
+fn lane_args(spelling: &str) -> Vec<SceneArg> {
+    spelling
+        .chars()
+        .map(|c| match c {
+            's' => SceneArg::Text,
+            'k' => SceneArg::Key,
+            'i' => SceneArg::Int,
+            other => panic!("`{other}` is not a lane argument"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_shipped_lane_markers_match_the_signatures_they_name() {
+    // The three shipped markers read off the disk and held against the
+    // signatures the pin declares. Nothing generated reads a lane marker's
+    // `args` — a lane call has no dispatch arm to check a count in — so a marker
+    // whose `args` did not match the signature it names would ship as a lie and
+    // fail nowhere; this is the check that catches one. The signatures are the
+    // engine's `builtins.txt` 75 and 502 and the pin's `Defaults.cs`
+    // 4617-4622, quoted in each binding file's own comment.
+    let expected: [(i64, &str, &str, &str, LaneMark, SceneResult); 3] = [
+        // `void llEmail( string address, string subject, string msg )`
+        (
+            37000,
+            "EMAIL",
+            "Email",
+            "sss",
+            LaneMark::Async,
+            SceneResult::Void,
+        ),
+        // `void llTargetedEmail( integer target, string subject, string msg )`
+        (
+            37001,
+            "TARGETED_EMAIL",
+            "TargetedEmail",
+            "iss",
+            LaneMark::Service,
+            SceneResult::Void,
+        ),
+        // `void llTargetedEmail( integer target_type, string address, string
+        //  subject, string message )`
+        (
+            37002,
+            "TARGETED_EMAIL4",
+            "TargetedEmail",
+            "isss",
+            LaneMark::Service,
+            SceneResult::Void,
+        ),
+    ];
+    let scanned = shipped_bindings();
+    let shipped: Vec<(&str, &Marker)> = scanned
+        .iter()
+        .flat_map(|file| {
+            file.markers
+                .iter()
+                .filter(|marker| matches!(marker.kind, MarkerKind::Lane { .. }))
+                .map(move |marker| (file.file.as_str(), marker))
+        })
+        .collect();
+    assert_eq!(
+        shipped.len(),
+        expected.len(),
+        "the bindings directory ships {} lane markers and this test names {}",
+        shipped.len(),
+        expected.len()
+    );
+    for (id, name, lsl, args, lane, want_result) in expected {
+        let (source, marker) = *shipped
+            .iter()
+            .find(|(_, marker)| marker.id == id)
+            .unwrap_or_else(|| panic!("no shipped lane marker carries id {id}"));
+        assert_eq!(marker.name, name, "id {id}");
+        assert_eq!(marker.lsl, lsl, "id {id}");
+        assert_eq!(
+            marker.tables,
+            vec!["ll".to_string(), "llcompat".to_string()],
+            "id {id} is not on both tables the generated registration derives an LSL name for"
+        );
+        let MarkerKind::Lane {
+            lane: got_lane,
+            args: got_args,
+            result,
+        } = &marker.kind
+        else {
+            panic!("id {id} is not a lane marker");
+        };
+        assert_eq!(*got_lane, lane, "id {id} is on the wrong lane");
+        assert_eq!(
+            got_args,
+            &lane_args(args),
+            "id {id}'s `args` do not match the signature {source} names"
+        );
+        assert_eq!(*result, want_result, "id {id}");
+    }
+}
+
+#[test]
+fn the_lane_grammar_refuses_what_the_scene_grammar_admits() {
+    // The three bounds a lane marker sits under, each one over its bound: the
+    // tables the generated registration derives the LSL name by prefixing `ll`,
+    // the argument kinds the lane's wire parses, and the answers the lane can
+    // push. The scene grammar admits every one of them, so each refusal below is
+    // the lane kind's own and not `parse_scene_args`'s or `parse_scene_result`'s,
+    // and each names the lane in its text.
+    let base = "// ferroan-binding id=37000 name=EMAIL result=void lsl=Email tables={tables} lane=async args={args}";
+    let refused = [
+        ("the `iw` table", base.replace("{tables}", "iw").replace("{args}", "s")),
+        ("the `bot` table", base.replace("{tables}", "bot").replace("{args}", "s")),
+        ("a list argument", base.replace("{tables}", "ll").replace("{args}", "sl")),
+        ("a float argument", base.replace("{tables}", "ll").replace("{args}", "sf")),
+        ("a vector argument", base.replace("{tables}", "ll").replace("{args}", "sv")),
+        (
+            "a float answer",
+            "// ferroan-binding id=37000 name=EMAIL args=s result=float lsl=Email tables=ll lane=async"
+                .to_string(),
+        ),
+        (
+            "a list answer",
+            "// ferroan-binding id=37000 name=EMAIL args=s result=list lsl=Email tables=ll lane=async"
+                .to_string(),
+        ),
+        (
+            "a rotation answer",
+            "// ferroan-binding id=37000 name=EMAIL args=s result=rotation lsl=Email tables=ll lane=async"
+                .to_string(),
+        ),
+    ];
+    for (what, line) in refused {
+        let error = bindings_gen::parse_marker_line(&line, 1)
+            .expect_err(&format!("a lane marker over its {what} bound was accepted"));
+        assert!(
+            error.contains("lane"),
+            "the refusal for {what} does not name the lane kind: {error}"
+        );
+    }
+    // The bounds each one is over, admitted: both tables, text key and integer,
+    // and void int text and key.
+    let admitted = [
+        "// ferroan-binding id=37000 name=EMAIL args=s result=void lsl=Email tables=ll lane=async",
+        "// ferroan-binding id=37001 name=TARGETED_EMAIL args=kis result=int lsl=TargetedEmail tables=ll,llcompat lane=service",
+        "// ferroan-binding id=37002 name=TARGETED_EMAIL4 args=ssss result=text lsl=TargetedEmail tables=ll,llcompat lane=service",
+        "// ferroan-binding id=37003 name=KEYED args=k result=key lsl=Keyed tables=llcompat lane=async",
+    ];
+    for line in admitted {
+        bindings_gen::parse_marker_line(line, 1).unwrap_or_else(|error| {
+            panic!("the lane marker was refused at its bound: {error}: {line}")
+        });
+    }
+}
+
+#[test]
+fn the_lane_generators_emit_the_ids_and_the_registration() {
+    // The three shipped ids on synthetic files: the lane enum, and one
+    // `register_lane` entry per (table, LSL name) pair. The two
+    // `llTargetedEmail` overloads are one entry per table, because the pin has
+    // one LSL name and the compiler picks the form by the call's argument
+    // count; a lane marker never appears in the pure or the scene artifacts.
+    let files = vec![file(
+        "email.cpp",
+        vec![lane_marker(
+            37000,
+            "EMAIL",
+            LaneMark::Async,
+            "sss",
+            SceneResult::Void,
+            "Email",
+        )],
+    )];
+    let two = vec![file(
+        "targeted_email.cpp",
+        vec![
+            lane_marker(
+                37001,
+                "TARGETED_EMAIL",
+                LaneMark::Service,
+                "isi",
+                SceneResult::Void,
+                "TargetedEmail",
+            ),
+            lane_marker(
+                37002,
+                "TARGETED_EMAIL4",
+                LaneMark::Service,
+                "isis",
+                SceneResult::Void,
+                "TargetedEmail",
+            ),
+        ],
+    )];
+    let inc = bindings_gen::generate_inc(&two);
+    assert!(
+        inc.contains("FERROAN_LANE_TARGETED_EMAIL = 37001,")
+            && inc.contains("FERROAN_LANE_TARGETED_EMAIL4 = 37002,"),
+        "the lane enum is missing:\n{inc}"
+    );
+    assert!(
+        !inc.contains("FERROAN_PURE_TARGETED_EMAIL")
+            && !inc.contains("FERROAN_SCENE_TARGETED_EMAIL"),
+        "a lane marker leaked into the pure or scene enum:\n{inc}"
+    );
+    let entries = inc
+        .lines()
+        .filter(|line| line.contains("register_lane((L)"))
+        .count();
+    assert_eq!(
+        entries, 2,
+        "the two overloads of one LSL name register twice per table:\n{inc}"
+    );
+    for table in ["ll", "llcompat"] {
+        assert!(
+            inc.contains(&format!(
+                "register_lane((L), \"{table}\", \"llTargetedEmail\", \"TargetedEmail\");"
+            )),
+            "the {table} table is missing its one entry:\n{inc}"
+        );
+    }
+    // One marker on one table is one entry, and the full name is the `ll`
+    // prefix the registration derives.
+    let alone = bindings_gen::generate_inc(&files);
+    assert!(
+        alone.contains("register_lane((L), \"ll\", \"llEmail\", \"Email\");"),
+        "{alone}"
+    );
+    assert!(
+        !alone.contains("FERROAN_LANE_TARGETED_EMAIL"),
+        "a lane marker from another file leaked into this scan:\n{alone}"
+    );
+    // The pure and scene ids and dispatches stay empty for a scan of lane
+    // markers only, and the empty lane list is the no-op macro.
+    for pure in [
+        bindings_gen::generate_ids(&two),
+        bindings_gen::generate_dispatch(&two),
+        bindings_gen::generate_scene_ids(&two),
+        bindings_gen::generate_scene_dispatch(&two),
+    ] {
+        assert!(
+            !pure.contains("TARGETED_EMAIL"),
+            "a lane marker leaked into another artifact:\n{pure}"
+        );
+    }
+    let empty = bindings_gen::generate_inc(&[file("nothing.cpp", Vec::new())]);
+    // The no-op macro's semicolon is held here and not only in the generator:
+    // `register_lane_bindings` expands the macro as a bare statement with no
+    // semicolon after it (`executor.cpp`, the include's one expansion), so a
+    // form that does not terminate its own replacement leaves a tree with no
+    // lane marker unable to compile — which is the state this branch exists for,
+    // since the three shipped markers are what keeps the other form alive. The
+    // assertion is the whole line and not a substring, so a form that lost the
+    // semicolon to a later edit fails here.
+    assert!(
+        empty
+            .lines()
+            .any(|line| line == "#define FERROAN_LANE_ENTRIES(L) ((void)(L));"),
+        "a scan with no lane marker is not a terminated no-op macro:\n{empty}"
+    );
+}
+
+#[test]
+fn the_lane_registration_sits_at_register_lanes_own_scope() {
+    // The tie the first shape of the generated lane list broke: `register_lane`
+    // is defined at column 0 far below the include that carries the list, so a
+    // function the include generated named it in the anonymous namespace above
+    // and the link failed with an undefined symbol. The list is therefore a
+    // macro, expanded once at `register_lane`'s own scope, and the expansion is
+    // called from the one populate site the hand-written lane lines sit in.
+    let shim = executor_cpp();
+    let lines: Vec<&str> = shim.lines().collect();
+    let definition = lines
+        .iter()
+        .position(|line| line.starts_with("void register_lane_bindings(lua_State *L) {"))
+        .unwrap_or_else(|| panic!("executor.cpp defines no register_lane_bindings"));
+    let register_lane = lines
+        .iter()
+        .position(|line| line.starts_with("void register_lane(lua_State *L"))
+        .unwrap_or_else(|| panic!("executor.cpp defines no register_lane"));
+    assert!(
+        definition > register_lane,
+        "register_lane_bindings is defined at line {} and register_lane at line {}, so the \
+         macro it expands cannot see the function",
+        definition + 1,
+        register_lane + 1
+    );
+    let sites = call_sites(&lines, "register_lane_bindings(L)");
+    assert_eq!(
+        sites.len(),
+        1,
+        "register_lane_bindings is called from {} sites, and the lane entries must be \
+         installed once per environment",
+        sites.len()
+    );
+    let hand_written = call_sites(&lines, "register_lane(L, \"");
+    assert!(
+        !hand_written.is_empty(),
+        "the hand-written lane lines moved, and this tie needs one to compare against"
+    );
+    for site in &hand_written {
+        assert_eq!(
+            site.function, sites[0].function,
+            "a hand-written lane registration sits in {} and the generated one in {}, so a \
+             table that fills one does not fill the other",
+            site.function, sites[0].function
+        );
+    }
+    // The macro the include carries, and the one the definition expands.
+    assert!(
+        shim.contains("FERROAN_LANE_ENTRIES(L)"),
+        "executor.cpp does not expand the generated lane list"
     );
 }
