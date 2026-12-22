@@ -1,0 +1,95 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+env culture=
+source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (RegionLoaded 106-151, HandleDebugAttachmentsLog 160-171, HandleDebugAttachmentsStatus 173-177, SendConsoleOutput 253-259, HandleSetAutoGrantAttachPerms 261-282)
+source Source/OpenSim.Region.ClientStack.LindenCaps/RegionConsoleModule.cs (SendConsoleOutput 110-120, RunCommand 122-132, AddCommand 151-154)
+source Source/OpenSim.Region.Framework/Scenes/SceneBase.cs (AddCommand overloads 531-593)
+source Source/OpenSim.Region.Framework/Scenes/Scene.cs (StoreExtraSetting 6776-6792)
+sender handler bodies transcribed over the fixture scene name; the three refusals and the four success outputs' texts are read out of the pin's handler bodies — the interpolated ones as templates whose holes the session's state fills by name — and the only pinned runtime primitive is int.TryParse
+invoker the region console appends the invoker UUID to the parsed words (RunCommand 125-126) and the handler drops it (263-264); the Ferroan remote console has no invoker, so each verdict is over the words after the registered ones
+scene Ferroan Test
+register AttachModule shared=false words=set auto_grant_attach_perms shorthelp=set auto_grant_attach_perms true|false longhelp=Allow objects owned by the region owner or estate managers to obtain attach permissions without asking the user descriptivehelp=
+register Debug shared=false words=debug attachments log shorthelp=debug attachments log [0|1] longhelp=Turn on attachments debug logging descriptivehelp=  <= 0 - turns off debug logging\n  >= 1 - turns on attachment message debug logging
+register Debug shared=false words=debug attachments status shorthelp=debug attachments status longhelp=Show current attachments debug status descriptivehelp=
+register Users shared=true words=attachments show shorthelp=attachments show [<first-name> <last-name>] longhelp=Show attachment information for avatars in this simulator. descriptivehelp=If no name is supplied then information for all avatars is shown.
+case status-default
+cmd debug attachments status
+out Settings for Ferroan Test
+out Debug logging level: 0
+level 0
+extra-absent
+case log-one
+cmd debug attachments log 1
+out Set attachments debug level to 1 in Ferroan Test
+level 1
+extra-absent
+case log-two
+cmd debug attachments log 1 2
+out Usage: debug attachments log [0|1]
+level 1
+extra-absent
+case log-garbage
+cmd debug attachments log maybe
+out Usage: debug attachments log [0|1]
+level 1
+extra-absent
+case log-negative
+cmd debug attachments log -1
+out Set attachments debug level to -1 in Ferroan Test
+level -1
+extra-absent
+case log-plus
+cmd debug attachments log +1
+out Set attachments debug level to 1 in Ferroan Test
+level 1
+extra-absent
+case log-zero
+cmd debug attachments log 0
+out Set attachments debug level to 0 in Ferroan Test
+level 0
+extra-absent
+case log-no-arg
+cmd debug attachments log
+out Usage: debug attachments log [0|1]
+level 0
+extra-absent
+case status-extra
+cmd debug attachments status ignore me
+out Settings for Ferroan Test
+out Debug logging level: 0
+level 0
+extra-absent
+case set-true
+cmd set auto_grant_attach_perms true
+out auto_grant_attach_perms set to true
+level 0
+extra auto_grant_attach_perms true
+case set-false
+cmd set auto_grant_attach_perms false
+out auto_grant_attach_perms set to false
+level 0
+extra auto_grant_attach_perms false
+case set-same
+cmd set auto_grant_attach_perms false
+out auto_grant_attach_perms set to false
+level 0
+extra auto_grant_attach_perms false
+case set-garbage
+cmd set auto_grant_attach_perms maybe
+out Command parameter error
+level 0
+extra auto_grant_attach_perms false
+case set-noval
+cmd set auto_grant_attach_perms
+out Command parameter error
+level 0
+extra auto_grant_attach_perms false
+case set-case
+cmd set auto_grant_attach_perms TRUE
+out Command parameter error
+level 0
+extra auto_grant_attach_perms false
+case set-extra
+cmd set auto_grant_attach_perms true extra
+out Command parameter error
+level 0
+extra auto_grant_attach_perms false

@@ -122,6 +122,49 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
     Ok(())
 }
 
+/// The rotation arithmetic the port runs, as the pin's OpenMetaverse types
+/// answer it from the CPU (`Sse41.IsSupported`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RotationArithmetic {
+    /// The `Sse41.IsSupported` branch: both normalizes divide by the square
+    /// root, and `Quaternion.Normalize` sums the four squares pairwise.
+    Sse41,
+    /// The scalar branch: both normalizes multiply by `1/sqrt`, and the
+    /// quaternion square sum runs left to right. Every non-x86 host answers
+    /// this, as `Sse41.IsSupported` answers there.
+    Scalar,
+}
+
+/// The rotation arithmetic the port runs on this host. The host's CPU
+/// answers once per process, as it does in C#.
+pub fn rotation_arithmetic() -> RotationArithmetic {
+    // SAFETY: the call is the process-wide query of `ferroan_executor.h`:
+    // no pointer, no buffer and no thread affinity, and it answers 0 or 1.
+    let path = unsafe { ferroan_executor_rotation_arithmetic() };
+    if path == 1 {
+        RotationArithmetic::Sse41
+    } else {
+        RotationArithmetic::Scalar
+    }
+}
+
+/// Forces the rotation arithmetic every later normalize runs: `None`
+/// restores the host's answer. The force is process-wide and takes effect
+/// on the next normalize, on whichever thread reads it; a test drives one
+/// host against both of the pin's recordings with it, and production callers
+/// leave the host's answer in place.
+pub fn force_rotation_arithmetic(arithmetic: Option<RotationArithmetic>) {
+    let path = match arithmetic {
+        Some(RotationArithmetic::Sse41) => 1,
+        Some(RotationArithmetic::Scalar) => 0,
+        None => -1,
+    };
+    // SAFETY: the call stores the selector in the shim's own atomic and
+    // answers nothing: no pointer, no buffer and no thread affinity. The
+    // shim reads it as one of its two valid selections or the host's answer.
+    unsafe { ferroan_executor_rotation_arithmetic_force(path) };
+}
+
 /// Bytes one saved thread payload may carry, saved out and restored in.
 ///
 /// The engine's `serializeState` writes the payload and `restoreState` reads
@@ -383,6 +426,9 @@ pub enum RanEvent {
     /// — the state has no `object_rez` handler — leaves no ran entry, as the
     /// pin's trace never runs a dropped event.
     ObjectRez,
+    /// A posted `linkset_data` event ran to completion (Q440): one of the
+    /// linkset's scripts took the store change the frame posted to it.
+    LinksetData,
     /// A posted `on_damage` event ran to completion (Q474): one of the worn
     /// attachment's scripts took the batch the region's damage delivery
     /// posted to it, and may have adjusted it through `llAdjustDamage`.
@@ -429,6 +475,7 @@ impl RanEvent {
             | Self::LinkMessage
             | Self::HttpResponse
             | Self::ObjectRez
+            | Self::LinksetData
             | Self::OnDamage
             | Self::FinalDamage => return None,
         })
@@ -448,10 +495,10 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-four: the
-    /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez` and the
-    /// two damage events Q474 adds). The codes are `ferroan_executor.h`'s
-    /// ran-event codes.
+    /// (the drive's own completion list only carries these twenty-five: the
+    /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
+    /// `linkset_data` and the two damage events Q474 adds). The codes are
+    /// `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -476,8 +523,9 @@ impl RanEvent {
             20 => Some(Self::Control),
             21 => Some(Self::HttpResponse),
             22 => Some(Self::ObjectRez),
-            23 => Some(Self::OnDamage),
-            24 => Some(Self::FinalDamage),
+            23 => Some(Self::LinksetData),
+            24 => Some(Self::OnDamage),
+            25 => Some(Self::FinalDamage),
             _ => None,
         }
     }
@@ -521,6 +569,7 @@ impl fmt::Display for RanEvent {
             Self::LinkMessage => "LINK_MESSAGE",
             Self::HttpResponse => "HTTP_RESPONSE",
             Self::ObjectRez => "OBJECT_REZ",
+            Self::LinksetData => "LINKSET_DATA",
             Self::OnDamage => "ON_DAMAGE",
             Self::FinalDamage => "FINAL_DAMAGE",
         })
@@ -3016,11 +3065,11 @@ fn region_continue_inner(
         // argument the handler reads (`PhloxEngine.cs` 1882 and 1905's
         // `new object[] { batch.Count }`). The detect records stay on the
         // scene side until the `llDetectedDamage` row lands them, so the
-        // head carries no array; code 12 — `FERROAN_HEAD_DAMAGE`, one past
-        // the object_rez kind's, which origin/main's Q450c published at 11
+        // head carries no array; code 13 — `FERROAN_HEAD_DAMAGE`, one past
+        // the linkset_data kind's, which origin/main's Q440 published at 12
         // on this merge and main's is the published one each time.
         Some(crate::events::PostRef::Damage(damage)) => {
-            head_kind = 12;
+            head_kind = 13;
             head_channel = 0;
             head_name = core::ptr::null();
             head_name_len = 0;
@@ -3061,6 +3110,54 @@ fn region_continue_inner(
             // arm was written): a damage head carries none of them, and the
             // call below reads all five whatever the kind, so they take the
             // defaults the `None` arm gives them.
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+        }
+        // A linkset_data head (Q440) carries none of the listen,
+        // remote_data, object, dataserver, link-message, packed-mail,
+        // http-response or object-rez payloads: its three figures — the
+        // action, the name and the value — ride the `ld_*` bindings below,
+        // which the post-match block reads off the queue's payload (kind 12,
+        // FERROAN_HEAD_LINKSET_DATA in `ferroan_executor.h` — the
+        // object_rez kind published 11 on the merge onto origin/main's
+        // Q450c — and the whitelist beside it).
+        Some(crate::events::PostRef::LinksetData(_)) => {
+            head_kind = 12;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -3150,6 +3247,28 @@ fn region_continue_inner(
         head_email = core::ptr::null();
         head_email_len = 0;
     }
+    // The `linkset_data` head's three values (Q440): the action code and the
+    // two texts the queue's payload holds, borrowed for the call as every
+    // head's payload is. The texts are each bounded at `POST_LINKSET_BYTES`
+    // when the event was posted (`ScriptThread::post_linkset_data` refuses a
+    // longer one on `script.linkset-data-bytes`), and the boundary checks the
+    // same cap for the kind (FERROAN_EXECUTOR_POST_LINKSET_BYTES in
+    // `ferroan_executor.h`). A non-linkset-data head passes the action's zero
+    // and two null pointers, as the boundary refuses them for its kind.
+    let (head_ld_action, head_ld_name, head_ld_name_len, head_ld_value, head_ld_value_len);
+    if let Some(crate::events::PostRef::LinksetData(post)) = head {
+        head_ld_action = post.action;
+        head_ld_name = post.name.as_ptr();
+        head_ld_name_len = post.name.len();
+        head_ld_value = post.value.as_ptr();
+        head_ld_value_len = post.value.len();
+    } else {
+        head_ld_action = 0;
+        head_ld_name = core::ptr::null();
+        head_ld_name_len = 0;
+        head_ld_value = core::ptr::null();
+        head_ld_value_len = 0;
+    }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
@@ -3170,11 +3289,11 @@ fn region_continue_inner(
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
     // for a link message's text, Q243, `POST_KEY_BYTES` for its key text,
-    // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372),
+    // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372, and
+    // `POST_LINKSET_BYTES` for a linkset-data event's name and value, Q440),
     // checked when the event was posted, and at `EMAIL_POST_BYTES` plus its
     // twenty bytes of headers for an email, Q273a, checked when the event was
-    // posted and
-    // again at the boundary. An object head's `head_count` is the detect
+    // posted and again at the boundary. An object head's `head_count` is the detect
     // record count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
     // `head_event` is one the shim checks against the engine's
     // touch-to-land-collision range; a damage head's `head_event` is one of
@@ -3241,6 +3360,11 @@ fn region_continue_inner(
             head_lm_text_len,
             head_lm_key,
             head_lm_key_len,
+            head_ld_action,
+            head_ld_name,
+            head_ld_name_len,
+            head_ld_value,
+            head_ld_value_len,
             head_hr_key,
             head_hr_key_len,
             head_hr_status,
@@ -5747,6 +5871,11 @@ unsafe extern "C" {
         head_lm_text_len: usize,
         head_lm_key: *const u8,
         head_lm_key_len: usize,
+        head_ld_action: i32,
+        head_ld_name: *const u8,
+        head_ld_name_len: usize,
+        head_ld_value: *const u8,
+        head_ld_value_len: usize,
         head_hr_key: *const u8,
         head_hr_key_len: usize,
         head_hr_status: i32,
@@ -6018,6 +6147,8 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+    fn ferroan_executor_rotation_arithmetic() -> c_int;
+    fn ferroan_executor_rotation_arithmetic_force(path: c_int);
     fn ferroan_executor_perms_open(
         source: *const u8,
         len: usize,

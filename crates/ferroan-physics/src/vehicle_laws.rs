@@ -152,7 +152,12 @@ pub const HOVER_MIN_TIMESTEP_SCALE: f32 = 0.03;
 /// The decay clock that switches a linear motor off.
 pub const MOTOR_OFF_CLOCK: f32 = MAX_DECAY_TIMESTEP_SCALE * 10.0;
 
-const AT_HOVER_HEIGHT_TOLERANCE: f32 = 0.05;
+/// The hover butter zone's tolerance, times the efficiency. Crate-visible for
+/// one reason: the record channel's balloon replay (Q169) computes the band the
+/// recording's `butter` word claims the pin's own private
+/// `HalcyonVehicleLaws.AtHoverHeightTolerance` holds, so the two are compared
+/// rather than the recording's word echoed back. It is not public API.
+pub(crate) const AT_HOVER_HEIGHT_TOLERANCE: f32 = 0.05;
 const MIN_HOVER_DAMPING_VELOCITY_BEFORE_ZEROING: f32 = 0.01;
 const HOVER_DAMPING_MULTIPLIER: f32 = 2.0;
 const MIN_PHYSX_FORCE: f32 = 0.001;

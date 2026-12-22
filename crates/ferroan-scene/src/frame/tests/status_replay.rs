@@ -1325,6 +1325,17 @@ fn ran_name(event: RanEvent) -> &'static str {
         // carries for it, so the two vocabularies agree, as the second
         // break's arm did.
         RanEvent::ObjectRez => "OBJECT_REZ",
+        // Q440's, which arrived on the merge this round lands on and is the
+        // fourth time a variant has left this match non-exhaustive, and the
+        // first the row's own variant caused rather than one main grew: the
+        // row's own scripts never post one, and the arm is here for the same
+        // reason the rest are, so a variant the engine grows cannot reach a
+        // trace comparison unnamed. The word is the pin's own —
+        // `SupportedEventList.cs` 60 at Pin10 7dbaf74dd6 spells the event
+        // `LINKSET_DATA`, which is also what `events.rs`'s post-payload name
+        // carries for it, so the two vocabularies agree, as the third break's
+        // arm did.
+        RanEvent::LinksetData => "LINKSET_DATA",
         // Q474's two damage events, which arrived on the merge this round lands
         // on. Unlike the control, http-response and object-rez variants above —
         // which main grew between rounds — these two are the merging row's own,

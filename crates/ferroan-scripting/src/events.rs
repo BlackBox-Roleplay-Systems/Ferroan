@@ -640,6 +640,59 @@ pub struct LinkMessagePost {
 /// `script.scene-key-bytes`, refused on the same post and reported there.
 pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
 
+/// The three values one posted `linkset_data` event carries: the store's
+/// action code, the entry's name and the entry's value, in the order the
+/// pin's `PostLinksetData` builds them (`LSLSystemAPI.cs` 17147-17154 at
+/// Pin10 `7dbaf74dd6` — `action`, `name ?? string.Empty`,
+/// `value ?? string.Empty`) and the order the handler's own parameters are
+/// in (`SupportedEventList.cs` 329-334's `{Integer, String, String}`, the
+/// engine's declaration the same, `builtins.txt` 1651 at SLua `a02d459a`).
+/// The action codes are the pin's `ScriptBaseClass.LINKSETDATA_*`
+/// (`LSL_Constants.cs` 1147-1150): RESET 0, UPDATE 1, DELETE 2 and
+/// MULTIDELETE 3, the last one Q442's multi-delete's and no body here
+/// posting it. The event's detect array is the empty one the post path
+/// carries: `PostObjectLinksetDataEvent` passes a null `DetectParams`
+/// (`PhloxEngine.cs` 2070-2076 at Pin10) and `ConvertDetectParams` turns
+/// even that into `Array.Empty` (2477-2479), so the payload carries no
+/// array of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksetDataPost {
+    /// The store action: 0 a reset, 1 an update, 2 a delete.
+    pub action: i32,
+    /// The entry's name, empty for a reset. Shared, not owned: the frame's
+    /// fan-out offers one event to every LSL item of the linkset, and a
+    /// `Vec` here would copy the whole text once per item. The cap is
+    /// enforced in front of that fan-out — the frame's handler refuses an
+    /// oversized text before it walks the linkset's items — and again
+    /// inside `ScriptThread::post_linkset_data`, on every post that reaches
+    /// the thread from elsewhere. Cloning this field is a reference count,
+    /// so the walk's cost stays in the items and the bound fixes what one
+    /// fan-out can hold.
+    pub name: Arc<[u8]>,
+    /// The entry's value, empty for a delete and for a reset. Shared, as
+    /// `name` is: a write past the byte quota carries its whole value to
+    /// every script of the linkset, the pin bounding no text it posts.
+    pub value: Arc<[u8]>,
+}
+
+/// The cap on a posted `linkset_data` event's name and value bytes, each.
+/// Ferroan's own bound, not the pin's: `PostLinksetData` builds its
+/// `EventParams` from the write call's own strings and bounds no text
+/// (`LSLSystemAPI.cs` 17147-17154 at Pin10), so the only ceiling the pin
+/// has is the engine's script memory limit — 131072 bytes on both engines
+/// (`MemoryInfo.MAX_MEMORY`, `MemoryInfo.cs` 26 at Pin10; the SLua engine's
+/// `kDefaultMemoryLimit`, `Executor.h` 24), which the pin's own quota write
+/// already answers to. 1,048,576 is the script-chunk buffer bound
+/// (`script.chunk-bytes`, `executor.rs`'s `CHUNK_BYTES`), the number the
+/// other script-supplied-text bounds reuse (`script.json-bytes`,
+/// `script.scene-list-bytes`, `script.link-message-bytes`), and it is above
+/// every text the scene-call bridge can hand a handler: the two text
+/// arguments of `llLinksetDataWrite` crossed it under that bound already
+/// (`pure_string`'s cap, `executor.cpp`), so no post this row's fan-out
+/// makes can be longer. A post past it is refused before the command queues
+/// and reported under `script.linkset-data-bytes`.
+pub const POST_LINKSET_BYTES: usize = 1_048_576;
+
 /// The values one posted `http_response` event carries beside the script
 /// item it belongs to (Q372, P4.F3.8): the request id, the status and the
 /// body, as the pin's HTTP pump posts them to every script of the prim a
@@ -838,9 +891,10 @@ impl DamagePost {
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
 /// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
-/// event with the request id, status and body (Q372), an `object_rez` event
-/// with the rezzed root's key (Q450c) or a damage event with the batch's count
-/// and the adjust handoff (Q474).
+/// event with the request id, status and body (Q372), a `linkset_data`
+/// event with the store's three (Q440), an `object_rez` event with the
+/// rezzed root's key (Q450c) or a damage event with the batch's count and
+/// the adjust handoff (Q474).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -887,6 +941,16 @@ pub enum SessionPost {
     /// detect array is the empty one the pin passes
     /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event, with the three values its `linkset_data()`
+    /// handler reads and the empty detect array the post path carries (Q440):
+    /// the frame posts one to every script of the linkset when a
+    /// `llLinksetData*` body changes the store, as the pin's
+    /// `PostObjectLinksetDataEvent` fans out to every prim of the group and
+    /// `DrainPrimLane` posts to every `LSLText` item in it
+    /// (`PhloxEngine.cs` 2070-2088 at Pin10). A script whose state has no
+    /// `linkset_data()` drops it at delivery, as the pin's `FindEventHandler`
+    /// does.
+    LinksetData(LinksetDataPost),
     /// An `http_response` event, with the values its `http_response()`
     /// handler reads (Q372): the module's pump posts every completed request
     /// to the prim it belongs to, the request id, the status and the body,
@@ -917,13 +981,14 @@ impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
-    /// a `link_message`, an `email` and an `object_rez` event ordinary ones —
-    /// the pin keeps past the depth limit only `ON_REZ`, `STATE_ENTRY`,
-    /// `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
-    /// `PhloxExecutionScheduler.cs` 1995-1997, whose four names carry no
-    /// `OBJECT_REZ`) — and a `dataserver` copy marked as another script's
-    /// answer the other-answer kind the half-depth pre-check drops
-    /// (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// a `link_message`, an `email`, an `object_rez` and a `linkset_data`
+    /// event ordinary ones — the pin keeps past the depth limit only
+    /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
+    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
+    /// four names carry no `OBJECT_REZ` or `LINKSET_DATA`) — and a
+    /// `dataserver` copy marked as another script's answer the other-answer
+    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs`
+    /// 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
@@ -935,6 +1000,7 @@ impl SessionPost {
             | Self::LinkMessage(_)
             | Self::Email(_)
             | Self::HttpResponse(_)
+            | Self::LinksetData(_)
             | Self::ObjectRez(_)
             | Self::Damage(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
@@ -968,6 +1034,8 @@ enum PostPayload {
     Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event's three values (Q440).
+    LinksetData(LinksetDataPost),
     /// An `http_response` event's three values (Q372); the metadata list is
     /// the empty table the push writes, and the payload carries no slot.
     Http(HttpResponsePost),
@@ -999,6 +1067,8 @@ pub enum PostRef<'a> {
     Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
+    /// A `linkset_data` event, with its three values (Q440).
+    LinksetData(&'a LinksetDataPost),
     /// An `http_response` event, with its three values (Q372).
     HttpResponse(&'a HttpResponsePost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
@@ -1018,8 +1088,8 @@ pub enum PostRef<'a> {
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
 /// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
-/// id, status and body (Q372) and an `ObjectRez` kind's the rezzed root's key
-/// (Q450c).
+/// id, status and body (Q372), a `LinksetData` kind's the store's three
+/// (Q440) and an `ObjectRez` kind's the rezzed root's key (Q450c).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -1027,8 +1097,8 @@ pub enum PostRef<'a> {
 /// collision event waits in while its script sleeps or runs (Q272), the queue
 /// a `dataserver` answer waits in while its script sleeps on the reader's own
 /// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
-/// and the queue an `email` event waits in (Q273a). Delivery takes the front,
-/// as that queue runs.
+/// the queue an `email` event waits in (Q273a) and the queue a `linkset_data`
+/// event waits in (Q440). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -1066,6 +1136,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
             Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
+            Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
@@ -1105,6 +1176,7 @@ impl PostedQueue {
             SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
             SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
+            SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
@@ -1127,6 +1199,7 @@ impl PostedQueue {
             Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
             Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
+            Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
@@ -1207,7 +1280,9 @@ impl PostedQueue {
     /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
     /// `DATASERVER`), `CHANGED` for a changed event, `CONTROL` for a control
     /// event (Q432d), `LINK_MESSAGE` for a link message (Q243), `EMAIL` for
-    /// an email event (Q273a) and `OBJECT_REZ` for an `object_rez` event
+    /// an email event (Q273a), `LINKSET_DATA` for a linkset-data event (Q440,
+    /// the pin's enum member at 60 in `SupportedEventList.cs`'s
+    /// `LINKSET_DATA`) and `OBJECT_REZ` for an `object_rez` event
     /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
     /// at 47, whose value is 24), as the harness's `QueueText` spells the event
     /// types.
@@ -1222,6 +1297,7 @@ impl PostedQueue {
             Some(PostPayload::Changed(_)) => "CHANGED",
             Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
+            Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),
