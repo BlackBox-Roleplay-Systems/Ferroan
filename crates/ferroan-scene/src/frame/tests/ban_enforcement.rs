@@ -591,6 +591,43 @@ fn the_restricted_line_packet_carries_its_status() {
     );
 }
 
+/// The order inside one parcel (478-487): a parcel carrying both list bits,
+/// a live ban row for the avatar and no access row answers the line leg at
+/// [`COLLISION_BANNED`] — the ban test runs first (480 before 485), so the
+/// restricted answer never leaves on this parcel. The two single-list line
+/// tests cannot see the order: each carries one list, so the other check's
+/// gate stays closed either way, and the oracle's only both-flags row
+/// (`ban-reason-overwrites-restricted`) drives `enforce`, not `line`. This
+/// case, and its recorded row
+/// `the-both-flags-parcel-answers-collision-banned`, kill the swap: the
+/// restricted check first would answer [`COLLISION_NOT_ON_ACCESS_LIST`] here.
+///
+/// The avatar stands at 128 m, above the 100 m safe height, so the first leg
+/// clears it (364-368) and the only send is the line's.
+#[test]
+fn the_both_flags_parcel_answers_collision_banned() {
+    let parcels = one_parcel(USE_BAN_LIST | USE_ACCESS_LIST, vec![live(STRANGER, BAN)]);
+    let (mut scene, sent) = ban_scene(&parcels);
+    landed(&mut scene, &sent, STRANGER, [128.0, 128.0, 128.0]);
+    both_legs(&mut scene, STRANGER, [128.0, 128.0, 128.0]);
+
+    scene.ban_enforcement_movement(None);
+
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "481: only send one");
+    let element = String::from_utf8_lossy(&sent[0]).into_owned();
+    assert!(
+        element.contains(&format!(
+            "<key>SequenceID</key><integer>{COLLISION_BANNED}</integer>"
+        )),
+        "480's status, not 485's, on the parcel that answers both: {element}"
+    );
+    assert!(
+        element.contains("<key>LocalID</key><integer>1</integer>"),
+        "the parcel's own local id: {element}"
+    );
+}
+
 /// Lines stay off (522-529): `TaxFree` and the show flag each answer the
 /// walk before it runs, so neither sends a packet however the lists stand.
 /// The estate flag is the live model's, read at the pin's 528 gate, and the
