@@ -1159,6 +1159,24 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 /*
+ * The rotation arithmetic the port runs, as the pin's OpenMetaverse types
+ * answer it: 1 for the Sse41.IsSupported branch the port follows with the
+ * divide and the pairwise quaternion square sum, 0 for the scalar branch it
+ * follows with the reciprocal multiply and the left-to-right sum. The host's
+ * CPU answers once per process; every non-x86 architecture answers 0, as
+ * Sse41.IsSupported does there.
+ */
+int ferroan_executor_rotation_arithmetic(void);
+
+/*
+ * Forces the rotation arithmetic for every later call: 0 the scalar branch,
+ * 1 the SSE4.1 branch, any other value restores the host's answer. A test
+ * drives one host against both of the pin's recordings with it; production
+ * callers leave the host's answer in place.
+ */
+void ferroan_executor_rotation_arithmetic_force(int path);
+
+/*
  * The process-wide limit reporter for the native bounds inside the shim.
  * The shim calls it on the thread that runs a script when such a bound
  * refuses; `configured` is the bound and `observed` the value that crossed
