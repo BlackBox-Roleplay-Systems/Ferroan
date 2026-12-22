@@ -696,22 +696,15 @@ async fn finish_object_backup(
     simulation: &mut SimulationState,
 ) -> Result<(), String> {
     let mut failure: Option<String> = None;
+    // The answer is collected first and both sends made after it, so the
+    // frame's flush and the writer's channel are settled before either send
+    // goes out. `None` is the no-answer shape: no frame, or a flush that was
+    // not collected — the finish message still goes out below.
+    let mut answer = None;
     if let Some(frame) = frame.as_ref() {
         match frame.force_backup() {
             Ok(pending) => match pending.wait().await {
-                Ok(answer) => {
-                    // Q648: the answer's land write rides the batch message —
-                    // this blocking send puts it on the channel before the
-                    // finish message below, so a full channel at the frame's
-                    // flush cannot lose the edit.
-                    if let Some(live) = backup.as_ref()
-                        && let Err(error) =
-                            send_backup(live, answer.batch, answer.land, false).await
-                    {
-                        tracing::error!("ferroan-region: shutdown backup failed: {error}");
-                        remember(&mut failure, error);
-                    }
-                }
+                Ok(collected) => answer = Some(collected),
                 Err(error) => {
                     let error = error.to_string();
                     tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
@@ -726,10 +719,8 @@ async fn finish_object_backup(
         }
     }
     if let Some(live) = backup.as_ref()
-        && let Err(error) =
-            send_backup(live, ferroan_scene::BackupBatch::default(), None, true).await
+        && let Err(error) = send_shutdown_backup(live, answer).await
     {
-        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
         remember(&mut failure, error);
     }
     simulation.release_scene();
@@ -737,6 +728,41 @@ async fn finish_object_backup(
     if let Some(live) = backup.take() {
         drop(live.tx);
         let _ = live.task.await;
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// The shutdown's two sends to the writer, in order (Q648): the `Backup(true)`
+/// answer's batch — carrying the pending default-parcel store write the frame's
+/// flush could not put on a full channel — and then the finish message the
+/// writer exits on. Both are blocking sends on the writer's channel, so the
+/// land write is on the channel ahead of the finish message and the writer
+/// stores it before it exits. `answer` is `None` when the frame produced no
+/// answer, and the finish message still goes out. A first failure does not stop
+/// the second: the pin's `StoreLandObject` and the object backup are separate
+/// calls and one failing never stops the other, so both errors are remembered.
+///
+/// [`finish_object_backup`] and the full-channel shutdown test both call this,
+/// so the send that reads `answer.land` is the one the test drives rather than
+/// a copy of it: the test hands over the answer a full channel produced and
+/// asserts on what the reopened store holds.
+async fn send_shutdown_backup(
+    live: &LiveBackup,
+    answer: Option<ferroan_scene::ForcedBackupAnswer>,
+) -> Result<(), String> {
+    let mut failure = None;
+    if let Some(answer) = answer
+        && let Err(error) = send_backup(live, answer.batch, answer.land, false).await
+    {
+        tracing::error!("ferroan-region: shutdown backup failed: {error}");
+        remember(&mut failure, error);
+    }
+    if let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), None, true).await {
+        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
+        remember(&mut failure, error);
     }
     match failure {
         Some(error) => Err(error),
@@ -6242,11 +6268,13 @@ mod tests {
             .unwrap();
 
         // Shutdown: the finish message goes out behind the writes and the
-        // writer exits on it.
+        // writer exits on it. No `Backup(true)` answer is taken here — the
+        // frame's own flush had room for both edits — so the helper skips its
+        // batch send and only the finish message goes out, the arm
+        // `finish_object_backup` takes when the frame produced no answer.
         let live = backup.take().unwrap();
-        send_backup(&live, ferroan_scene::BackupBatch::default(), None, true)
-            .await
-            .unwrap();
+        let saved = send_shutdown_backup(&live, None).await;
+        assert!(saved.is_ok(), "{saved:?}");
         drop(live.tx);
         live.task.await.unwrap();
         drop(frame);
@@ -6280,7 +6308,10 @@ mod tests {
     /// meets — the state a loaded region reaches at shutdown. The `Backup(true)`
     /// answer carries the pending write, the region's blocking send puts it on
     /// the channel before the finish message, and the reopened store holds the
-    /// edit.
+    /// edit. Both sends are [`send_shutdown_backup`], the helper
+    /// `finish_object_backup` calls, driven on the answer the frame produced:
+    /// the production line that carries the pending write is the line under
+    /// test, not a sequence this test writes out beside it.
     #[tokio::test]
     async fn a_full_channel_at_shutdown_still_stores_the_default_parcel_edit() {
         let dir = ferroan_testkit::TempDir::new("ferroan-region-land-shutdown");
@@ -6335,10 +6366,11 @@ mod tests {
             .wait()
             .await
             .expect("the frame answers the backup");
-        let land = answer
+        let pending = answer
             .land
+            .as_ref()
             .expect("the full channel left the write for the answer to carry");
-        assert_eq!(land.parcel.other_clean_time, 4242);
+        assert_eq!(pending.parcel.other_clean_time, 4242);
 
         // The writer starts now: the fillers, then the batch message carrying
         // the answer's land write, then the finish message it exits on.
@@ -6359,12 +6391,12 @@ mod tests {
                 },
             ),
         };
-        send_backup(&live, answer.batch, Some(land), false)
-            .await
-            .unwrap();
-        send_backup(&live, ferroan_scene::BackupBatch::default(), None, true)
-            .await
-            .unwrap();
+        // The production shutdown sequence on that answer. The helper reads
+        // `answer.land` itself, so dropping the write there — the loss 5338124
+        // fixed — leaves the reopened store below without the edit and reddens
+        // this test.
+        let saved = send_shutdown_backup(&live, Some(answer)).await;
+        assert!(saved.is_ok(), "{saved:?}");
         drop(live.tx);
         live.task.await.unwrap();
         drop(frame);
