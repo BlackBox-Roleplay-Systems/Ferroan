@@ -1004,6 +1004,10 @@ impl SceneBridge for FrameBridge {
         self.in_flight.store(false, Ordering::Release);
         answer
     }
+
+    fn release_listens(&self, item: Option<Uuid>, forget: bool) {
+        self.deliver_release(item, forget);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1037,5 +1041,37 @@ impl FrameBridge {
                 SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
             }
         }
+    }
+
+    /// One listen release on the frame's request channel, blocked until it has
+    /// landed (Q366's review FIX). The wait is what makes the drive's ordering a
+    /// fact rather than an argument about the channel: the frame applies the
+    /// release here, on the thread that owns the registrations, and answers, so
+    /// the drive's next slice arms the fresh state's listens against an empty
+    /// item.
+    ///
+    /// A closed channel or a dropped reply is not an answer the script can act
+    /// on and not a failure the script caused: both mean the frame has stopped,
+    /// the region is closing and the session goes with it, so there is no
+    /// manager left to release from. The pin's release cannot fail and its
+    /// script carries on either way (`PhloxListenManager.Remove` 415–423 and
+    /// `Forget` 429–439 return void), so this returns nothing and reports
+    /// nothing. It takes no part in the one-in-flight rule [`SceneBridge::call`]
+    /// keeps: the release is the same thread's, made between two of its own
+    /// calls and never beside one.
+    pub(super) fn deliver_release(&self, item: Option<Uuid>, forget: bool) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ListenRelease {
+                item,
+                forget,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
     }
 }

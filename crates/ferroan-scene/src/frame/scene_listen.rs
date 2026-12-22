@@ -176,6 +176,33 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Void)
     }
 
+    /// The listen release a script end asks for (Q366's review FIX): the pin's
+    /// `PhloxListenManager.Remove(UUID)` (`PhloxListenManager.cs` 415–423) for a
+    /// reset, a fresh start and a state change, and `Forget` (429–439) for the
+    /// unload, which also frees the item's listen-rate record. The drive reaches
+    /// it through [`SceneBridge::release_listens`]
+    /// (`ferroan_scripting::SceneBridge`), and the frame's request loop runs it
+    /// here so the registrations leave on the thread that owns them (D39) before
+    /// the drive's next slice arms the fresh state's own.
+    ///
+    /// A stop is not one of the ends and neither is a kill or a fault:
+    /// `OnScriptStopped` (`LSLSystemAPI.cs` 720–725) leaves the listens
+    /// registered, "a stopped script's chat is dropped by the scheduler", and
+    /// `TerminateWithError` releases nothing, so the four session-close paths on
+    /// the script thread ask for no release. `None` is the pin's null item and
+    /// releases nothing, as `RemoveAllOf`'s empty-map guard is
+    /// (`PhloxListenManager.cs` 369–374).
+    pub(super) fn scene_listen_release(&mut self, item: Option<Uuid>, forget: bool) {
+        let Some(item) = item else {
+            return;
+        };
+        if forget {
+            self.listens.forget(item);
+        } else {
+            self.listens.remove_all(item);
+        }
+    }
+
     /// `osListenRegex` (Q366): the pin's body at `LSLSystemAPI.cs`
     /// 14056-14064, in its own order. The gate runs first — the marker carries
     /// no `gate` key, so the generated arm runs the master switch in front of

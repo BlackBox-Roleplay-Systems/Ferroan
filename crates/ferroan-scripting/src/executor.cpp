@@ -2353,6 +2353,18 @@ void ferroan_scene_key_refuse(uint64_t observed);
 /// the host and the session's own record for one without
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
 int32_t ferroan_scene_has_host();
+/// Releases one script item's listen registrations at a script end the pin
+/// releases on (Q366's review FIX): `forget` is 0 for the pin's
+/// `PhloxListenManager.Remove(UUID)` (415-423), reached from `OnScriptReset`,
+/// `OnFreshStart` and `OnStateChange` (`LSLSystemAPI.cs` 693, 703, 704 through
+/// `ReleaseScriptResources` 807-811), and 1 for `Forget` (429-439), the unload
+/// end, which also frees the item's listen-rate record. A stop is not one of
+/// the four (`OnScriptStopped` 720-725 releases nothing). The item is the
+/// calling drive's own, read on the Rust side from this thread's scene
+/// context, so no pointer crosses the boundary. The answer is 1 when the thread
+/// runs no drive and 0 otherwise; the drive discards it, because the pin's
+/// release cannot fail and the script carries on either way.
+int32_t ferroan_scene_release_listens(int32_t forget);
 }
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
@@ -12534,11 +12546,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.state_changed = 0;
             session.record.state_exit_dropped = 0;
             // OnScriptReset releases the script's listens
-            // (LSLSystemAPI.cs 691-697, 807-811): the count starts again
-            // with the fresh state's own registrations. Q366 feeds it from
-            // the answer the region frame's manager gave, and the manager
-            // dropped the item's whole dictionary, so its next Add numbers
-            // from 1 again (PhloxListenManager.cs 272-276, 371-373).
+            // (LSLSystemAPI.cs 691-697, 807-811): the item's registrations
+            // leave the region's manager here, on the frame's thread, and the
+            // count starts again with the fresh state's own. The release is a
+            // call and not an assumption about the manager: it has to land
+            // before this drive's next slice runs the default state's
+            // state_entry, whose own llListen would otherwise be dropped with
+            // the old registrations by a release made after the drive. The
+            // manager's Add then numbers from 1 again, by the reuse branch
+            // for filters the fresh state repeats and by the free-handle scan
+            // for filters it does not (PhloxListenManager.cs 241-276,
+            // 369-374). Q366 feeds the count from the answer the manager
+            // gave.
+            ferroan_scene_release_listens(0);
             session.record.active_listens = 0;
             session.record.reset = true;
             // The reset reloaded the default state, which zeroes the sleep
@@ -12593,10 +12613,14 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // The change releases the script's listens: Op_StateChg runs the
             // API's OnStateChange at the `state` statement, and the statement
             // ends the handler — nothing it registers survives, and the new
-            // state's own state_entry registers anew (Q245). The session's
-            // count goes back to 1 with them, as the manager's
-            // Remove(itemID) and its next Add do (LSLSystemAPI.cs 704,
-            // PhloxListenManager.cs 272-276, 371-373).
+            // state's own state_entry registers anew (Q245). The release is
+            // the same call the reset makes and for the same ordering reason:
+            // it has to land on the frame's thread before this drive's next
+            // slice arms the new state's own registrations (LSLSystemAPI.cs
+            // 704, 807-811; PhloxListenManager.cs 415-423). The session's
+            // count goes back to 1 with them, as the manager's next Add does
+            // (PhloxListenManager.cs 241-276).
+            ferroan_scene_release_listens(0);
             session.record.active_listens = 0;
             // The pin posts STATE_EXIT unconditionally and its delivery drops
             // it when the departing state has no handler (FindEventHandler's

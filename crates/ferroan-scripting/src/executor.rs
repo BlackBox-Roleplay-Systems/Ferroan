@@ -8098,6 +8098,41 @@ pub unsafe extern "C" fn ferroan_scene_has_host() -> c_int {
     i32::from(crate::scene::scene_context_present())
 }
 
+/// Releases one script item's listen registrations at a script end the pin
+/// releases on (Q366's review FIX). The pin's four ends all reach
+/// `PhloxListenManager` from `LSLSystemAPI`: `OnScriptReset` (691–697),
+/// `OnFreshStart` (703) and `OnStateChange` (704) through
+/// `ReleaseScriptResources` (807–811), which calls `Remove(UUID)` (415–423),
+/// and `OnScriptUnloaded` (705–712) through the same arm with `Forget`
+/// (429–439), which also frees the item's listen-rate record. A stop is not
+/// one of them (`OnScriptStopped` 720–725) and neither is a kill or a fault.
+///
+/// The shim runs it from the drive's own two release sites — the reset and the
+/// state change — and not from the host after the drive: the drive's later
+/// slices run the fresh state's `state_entry`, whose own `llListen` would be
+/// dropped with the old registrations if the release landed after it.
+///
+/// The item is the drive's own, read from this thread's scene context, so no
+/// pointer crosses the boundary. The answer is 1 when the thread runs no drive
+/// — a script the region did not start, which holds no registration in any
+/// manager — and 0 otherwise, the bridge's no-op for a store with nothing in
+/// it included. The shim discards it: the pin's release cannot fail, and the
+/// script carries on either way.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside the drive it is running. It
+/// reads this thread's context slot and keeps nothing across the call, and the
+/// bridge it reaches is the one the thread was given.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_release_listens(forget: c_int) -> c_int {
+    crate::scene::with_scene_context(|_owner, _session, item, bridge| {
+        bridge.release_listens(item, forget != 0);
+        0
+    })
+    .unwrap_or(1)
+}
+
 #[repr(C)]
 struct FerroanQuanta {
     _private: [u8; 0],
