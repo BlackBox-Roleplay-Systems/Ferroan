@@ -25,8 +25,8 @@ use ferroan_physics::{
 
 use crate::frame::NO_SUITABLE_SURFACE;
 use crate::frame::physics_sit::{
-    AVATAR_SIT_OFFSET, NO_SUITABLE_SURFACE_PHYSICS, RESTRICTED_LAND_SIT, SIT_INFLIGHT, SitRequest,
-    SitWait, submit_sit_rays, take_sit_answer,
+    AVATAR_SIT_OFFSET, NO_SUITABLE_SURFACE_PHYSICS, SIT_INFLIGHT, SitRequest, SitWait,
+    submit_sit_rays, take_sit_answer,
 };
 use crate::parcels::{LandAccess, Parcel, ParcelMap};
 use crate::prim_flags::{PHYS_NONE, PHYSICS};
@@ -907,7 +907,13 @@ fn the_in_flight_record_is_bounded_and_reports() {
 /// (`LandObject.cs` 809–830): an agent banned on the parcel, under the ban
 /// line, is refused with its own alert and seats nothing. The estate's four
 /// exemptions (811–821) are `ParcelMap::exempts`'s own, which the ban
-/// enforcement rows pin; this case is the clause they feed.
+/// enforcement rows pin; this case is the clause they feed. The alert is held
+/// against the pin's own literal, not against the constant it ports: the
+/// oracle cannot record this string (`TestLandChannel` answers the synthetic
+/// `NO LAND` parcel, so the ban clause never fires there —
+/// [docs/found/Q199a.md](../../../../../docs/found/Q199a.md)'s land-channel
+/// bullet), and an assertion importing the constant would compare it with
+/// itself.
 #[test]
 fn a_seat_the_land_channel_refuses_alerts_and_seats_nothing() {
     let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
@@ -919,7 +925,9 @@ fn a_seat_the_land_channel_refuses_alerts_and_seats_nothing() {
     let AvatarPacket::Alert(text) = &packets[0] else {
         panic!("expected the alert, got {:?}", packets[0]);
     };
-    assert_eq!(text, RESTRICTED_LAND_SIT);
+    // Transcribed from `ScenePresence.cs` 3734 at Pin10, leading space and
+    // all: a constant that lost either fails here.
+    assert_eq!(text, " Sit position on restricted land, try another spot");
     assert!(scene.presences[&agent].seat.is_none());
 }
 
