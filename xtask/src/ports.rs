@@ -408,11 +408,7 @@ pub(crate) fn alloc_slots(slots: &[Slot]) -> Result<Vec<u16>, String> {
 /// allocation; a `--hg` grid run allocates no dynamic port, so the raised floor
 /// is never reached on that run either.
 pub(crate) fn alloc_second_grid() -> Result<Vec<u16>, String> {
-    let ports = alloc_slots(&[
-        Slot::HGRobustPublic,
-        Slot::HGRobustPrivate,
-        Slot::HGRegion,
-    ])?;
+    let ports = alloc_slots(&[Slot::HGRobustPublic, Slot::HGRobustPrivate, Slot::HGRegion])?;
     let mut next = DYNAMIC_NEXT
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
