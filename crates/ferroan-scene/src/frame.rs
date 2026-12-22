@@ -9038,6 +9038,9 @@ fn answer(
         Request::ItemExperience { reply, .. } => {
             let _ = reply.send(item_experience);
         }
+        Request::LandmarkFetched { job, fetch } => {
+            scene.landmark_fetched(job, fetch);
+        }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
         }
@@ -9101,9 +9104,6 @@ fn answer(
         }
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
-        }
-        Request::LandmarkFetched { job, fetch } => {
-            scene.landmark_fetched(job, fetch);
         }
         Request::NpcChat {
             agent,
