@@ -548,7 +548,14 @@ pub(crate) async fn save_groups(
     Ok(())
 }
 
-/// [`crate::persist::remove_group`] on a PostgreSQL pool.
+/// [`crate::persist::remove_group`] on a PostgreSQL pool: `RemoveObject`'s
+/// three deletes as subqueries, prims last so the shapes and items still find
+/// their UUIDs, in the pin's own order (`PGSQLSimulationData.cs` 519–528). The
+/// pin selects by `SceneGroupID` alone and never reads its `regionUUID`
+/// argument, so the region id stays out of the predicates here too. The pin runs
+/// the three on one connection with no transaction (line 514's "Using the non
+/// transaction mode"); Ferroan wraps them, so a mid-way failure leaves the group
+/// whole instead of half deleted.
 pub(crate) async fn remove_group(pool: &Pool, group: Uuid) -> Result<(), ObjectError> {
     let Some(postgres) = pool.postgres() else {
         return Err(ObjectError::Store(
@@ -571,7 +578,14 @@ pub(crate) async fn remove_group(pool: &Pool, group: Uuid) -> Result<(), ObjectE
     Ok(())
 }
 
-/// [`crate::persist::store_default_parcel_if_absent`] on a PostgreSQL pool.
+/// [`crate::persist::store_default_parcel_if_absent`] on a PostgreSQL pool:
+/// `StoreLandObject`'s `RemoveLandObject` pair and then its `INSERT INTO land`,
+/// bound with `CreateLandParameters`' 45 values, and only when this region has
+/// no land row. The `COUNT` is Ferroan's own guard, as it is on the other two
+/// backends: the pin's `StoreLandObject` deletes and inserts unconditionally,
+/// on the strength of its comment that a region holds one `land` row (line 821).
+/// `RemoveLandObject`'s access delete finds nothing here, because the default
+/// parcel's path writes no `landaccesslist` row.
 pub(crate) async fn store_default_parcel_if_absent(
     pool: &Pool,
     region: Uuid,
