@@ -33087,6 +33087,7 @@ mod tests {
     mod status_replay;
     mod stored_arrival;
     mod teleports;
+    mod teleports_replay;
     mod text_replay;
     mod texture_animation_replay;
     mod texture_replay;
