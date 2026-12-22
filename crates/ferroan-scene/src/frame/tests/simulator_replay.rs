@@ -1694,7 +1694,12 @@ fn the_threats_section_matches_the_phlox_recording() {
 /// memory body ends the run with Ferroan's own reader-gap text — the state
 /// `docs/found/Q545.md` records, the pin's reading having no counterpart on
 /// a host with no `/proc`. The verdicts belong to the Linux replay above;
-/// this holds the gap is the gap and not a fabricated figure.
+/// this holds the gap is the gap and not a fabricated figure. The end is
+/// the start's answer, not a sink note: the gap throws inside the first
+/// drive, and a first drive's fault hands the says it made to the sink once
+/// and answers the fault itself as the start's refusal —
+/// [`RegionNote::Fault`] is a held session's later drives' shape, and a
+/// start that faults in its first drive is never held.
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn the_memory_calls_answer_the_reader_gap_off_linux() {
@@ -1708,11 +1713,12 @@ fn the_memory_calls_answer_the_reader_gap_off_linux() {
     );
 
     let frame = sim_frame(section);
-    let (_outcome, notes) = start_sim(&frame, section.asset_key(), source);
+    let (outcome, notes) = start_sim(&frame, section.asset_key(), source);
     let says = sink_says(&notes);
-    assert!(
-        says.len() >= 2,
-        "the threats run said {} lines before the gap: the two scene answers must arrive",
+    assert_eq!(
+        says.len(),
+        2,
+        "the threats run said {} lines before the gap: the two scene answers are all the script says before the memory call, and a swallowed throw would say six or a kill the shout",
         says.len()
     );
     let first = String::from_utf8_lossy(&says[0].message);
@@ -1733,22 +1739,16 @@ fn the_memory_calls_answer_the_reader_gap_off_linux() {
         "the threats run's version is not Ferroan's own"
     );
 
-    // The run ended on the reader gap, and the session went with it.
-    let end = notes
-        .iter()
-        .rev()
-        .find(|note| matches!(note, RegionNote::Fault(_) | RegionNote::Killed { .. }))
-        .unwrap_or_else(|| {
-            panic!("the threats run neither settled nor ended on an error: {notes:?}")
-        });
-    let message = match end {
-        RegionNote::Fault(message) | RegionNote::Killed { message } => message.clone(),
-        _ => unreachable!("the note was just matched"),
-    };
-    assert!(
-        message.contains("working set"),
-        "the run did not end on the reader gap: {message}"
-    );
+    // The run ended on the reader gap: the first drive's fault is the
+    // start's answer, carrying the gap's text, and the session went with
+    // it — a start that faults in its first drive is never held.
+    match &outcome {
+        RegionScriptOutcome::Refused(message) => assert!(
+            message.contains("working set"),
+            "the run did not end on the reader gap: {message}"
+        ),
+        other => panic!("the threats run's start answered {other:?}, not the reader gap's refusal"),
+    }
     assert!(
         sim_session(&frame).is_none(),
         "the gap's end left the session held"
