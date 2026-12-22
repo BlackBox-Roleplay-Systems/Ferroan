@@ -127,6 +127,7 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_gzip;
 mod framework_text;
 mod functions;
 mod halcyon;
@@ -138,6 +139,7 @@ mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
+mod part_facts;
 mod permissions;
 mod routing;
 mod runtime;
@@ -157,6 +159,7 @@ mod touchcollision;
 mod wallclock;
 mod write;
 mod xstate;
+mod zlib_deflate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
@@ -185,9 +188,10 @@ pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
     HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
-    QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
-    STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len, admit_memory_grow, admit_source_len,
-    admit_state_len,
+    QuantaRun, RanEvent, RegionStart, RotationArithmetic, SAY_LIST_BYTES, SAY_LIST_COUNT,
+    START_SAY_BYTES, START_SAYS, STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len,
+    admit_memory_grow, admit_source_len, admit_state_len, force_rotation_arithmetic,
+    rotation_arithmetic,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
@@ -266,9 +270,14 @@ pub use scene::{
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
+/// The prim facts a service-lane email body asks the frame for (Q370), and the
+/// seat the frame installs to answer them: `docs/decisions/D-Q370-service-lane-prim-facts-request.md`.
+pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 /// The service door (Q273a): the region's services a lane body reaches, and the
 /// per-session box the thread makes one of at a region start.
-pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+pub use service::{
+    EMAIL_POST_BYTES, EmailSend, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+};
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the

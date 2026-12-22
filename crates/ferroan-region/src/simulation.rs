@@ -283,8 +283,12 @@ pub struct SimulationState {
     /// migration, the clock reset, and the lookups and getters the 2.5 s
     /// delivery (Q5.80e), the cap handlers (Q5.80f) and the stage-2 sun rows
     /// (Q461) read. Shared by every clone; the mutex guards the state, and
-    /// the stores that will write it at runtime are Q5.80f's.
-    environment: Arc<Mutex<ferroan_scene::EnvironmentModule>>,
+    /// the stores that will write it at runtime are Q5.80f's. The guard is
+    /// tokio's and not std's: the runtime stores await the row write under
+    /// it — Q5.80d's push does, for the reset and `FromLightShare`
+    /// completions — and a std guard held across an await is neither `Send`
+    /// nor await-safe.
+    environment: Arc<tokio::sync::Mutex<ferroan_scene::EnvironmentModule>>,
     /// The UDP listener, once `serve` has bound it. Accept reserves the
     /// circuit code there, before the group and avatar lookups.
     circuit: Arc<OnceLock<CircuitServer>>,
@@ -678,10 +682,9 @@ impl SimulationState {
             admissions: Arc::new(Mutex::new(HashMap::new())),
             features: Default::default(),
             scene: None,
-            environment: Arc::new(Mutex::new(ferroan_scene::EnvironmentModule::new(
-                config.id,
-                config.name.clone(),
-            ))),
+            environment: Arc::new(tokio::sync::Mutex::new(
+                ferroan_scene::EnvironmentModule::new(config.id, config.name.clone()),
+            )),
             circuit: Arc::new(OnceLock::new()),
             login_connect_wait: config.login_connect_wait,
         }
@@ -896,6 +899,25 @@ impl SimulationState {
         self.scene = None;
     }
 
+    /// This region's id, for the object POST's destination check
+    /// (`LocalSimulationConnector.CreateObject` looks the scene up by the
+    /// destination uuid, Q78).
+    pub(crate) fn region_id(&self) -> Uuid {
+        self.region_id
+    }
+
+    /// The frame, when this process has one: an arriving object is taken on
+    /// the frame thread (D39, Q78).
+    pub(crate) fn frame(&self) -> Option<Arc<ferroan_scene::TerrainFrame>> {
+        self.scene.clone()
+    }
+
+    /// The control-plane gate, for the object POST's 403 as the agent POST's
+    /// is (`ControlPlaneAccess.Authorize`, Q78).
+    pub(crate) fn control_plane(&self) -> &ControlPlaneAccess {
+        &self.control_plane
+    }
+
     fn mark_child(&self, agent: Uuid, child: bool) {
         let Some(frame) = &self.scene else {
             return;
@@ -913,12 +935,12 @@ impl SimulationState {
     /// Install the environment module `Initialise` and `RegionLoaded`
     /// produced. Call this before the state is cloned onto another task.
     pub fn set_environment(&mut self, environment: ferroan_scene::EnvironmentModule) {
-        self.environment = Arc::new(Mutex::new(environment));
+        self.environment = Arc::new(tokio::sync::Mutex::new(environment));
     }
 
     /// The environment module shared by every clone. The lock guards the
     /// state; nothing writes it at runtime until Q5.80f's cap handlers.
-    pub fn environment(&self) -> Arc<Mutex<ferroan_scene::EnvironmentModule>> {
+    pub fn environment(&self) -> Arc<tokio::sync::Mutex<ferroan_scene::EnvironmentModule>> {
         Arc::clone(&self.environment)
     }
 
@@ -1013,6 +1035,10 @@ impl SimulationState {
     pub fn router(self) -> Router {
         Router::new()
             .route("/agent/{*path}", any(handle))
+            // The inbound `CreateObject` (P2.10c, Q78), answered by its own
+            // handler: the object id in the path is decoration, as the pin's
+            // `Utils.GetParams` being commented out leaves it.
+            .route("/object/{*path}", any(crate::object_in::handle))
             .with_state(self)
     }
 
@@ -2442,7 +2468,7 @@ fn json_reply(value: Value, close: bool) -> Response {
     response
 }
 
-fn is_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn is_gzip(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .is_some_and(|v| v == "application/x-gzip")

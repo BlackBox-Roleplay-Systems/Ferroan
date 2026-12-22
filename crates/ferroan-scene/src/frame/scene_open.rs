@@ -327,6 +327,8 @@ impl TerrainFrame {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            attachments: crate::attachments::AttachmentsModule::default(),
+            extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             default_landing: DEFAULT_NPC_LANDING,
@@ -438,6 +440,7 @@ impl TerrainFrame {
             sale_seam: None,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
+            return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());

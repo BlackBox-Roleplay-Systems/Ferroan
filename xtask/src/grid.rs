@@ -102,6 +102,10 @@ mod child_teleport_capture;
 mod edit_linkset;
 #[path = "edit_transform.rs"]
 mod edit_transform;
+/// The harness's second grid (Q37a1a): `--hg` runs bring an HG Robust, its
+/// account and one region of its own up beside the first grid.
+#[path = "grid_hg.rs"]
+mod grid_hg;
 #[path = "grid_capture.rs"]
 mod login_capture;
 #[path = "grid_probe.rs"]
@@ -252,6 +256,10 @@ struct RegionIni<'a> {
     viewer_cache: bool,
     name: &'a str,
     uuid: &'a str,
+    /// `[Estates] DefaultEstateOwnerUUID`: the account this region's estate
+    /// belongs to on the grid it serves. The first grid's regions name
+    /// [`live::ESTATE_OWNER`]; the second grid's names its own (Q37a1a).
+    estate_owner: &'a str,
     x: u32,
     y: u32,
     http_bind: Ipv4Addr,
@@ -327,7 +335,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         dir = region.regions_dir,
         http_port = region.http_port,
         http_bind = region.http_bind,
-        owner = live::ESTATE_OWNER,
+        owner = region.estate_owner,
         password = region.password,
         console_line = console_line,
     );
@@ -928,6 +936,11 @@ struct Grid {
     rust_assets: Option<crate::assets::Owned>,
     proxies: Option<crate::live_proxy::Proxies>,
     passwords: Vec<String>,
+    /// The second grid's HG Robust and region (Q37a1a), when `--hg` asked
+    /// for them. Neither carries a proxy or a capture; the region stops
+    /// before its Robust, as the first grid's regions stop before theirs.
+    hg_robust: Option<Proc>,
+    hg_region: Option<Proc>,
     _state: crate::grid_state::Run,
 }
 
@@ -938,6 +951,8 @@ impl Grid {
             [&mut self.home, &mut self.neighbour, &mut self.robust],
             self.proxies.as_ref(),
         );
+        drop(self.hg_region.take());
+        drop(self.hg_robust.take());
         drop(self.rust_assets.take());
         self.proxies
             .take()
@@ -1009,6 +1024,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 .to_string(),
         );
     }
+    if spec.hg && docker {
+        return Err(
+            "the Docker smoke run starts one grid; --hg needs a host run: cargo xtask live run <scenario> grid --hg"
+                .to_string(),
+        );
+    }
     let Some(row) = ferroan_bot::register::get(scenario) else {
         if ferroan {
             return Err(ferroan_bot::register::ferroan_denied());
@@ -1017,6 +1038,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     };
     if ferroan && matches!(row.ferroan, ferroan_bot::register::Ferroan::Deny) {
         return Err(ferroan_bot::register::ferroan_denied());
+    }
+    if spec.hg && row.runner == ferroan_bot::register::Runner::Handoff {
+        return Err(format!(
+            "--hg does not run with the {scenario} scenario: it stops the grid before a second grid starts"
+        ));
     }
     if let Some(message) = row.ferroan.require_message()
         && !ferroan
@@ -1065,6 +1091,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let region_metrics = needs_region_metrics.then(|| ports[6 + usize::from(rust_services)]);
     let robust_metrics = rust_services
         .then(|| ports[6 + usize::from(rust_services) + usize::from(needs_region_metrics)]);
+    // The second grid's slots (Q37a1a), allocated only when `--hg` asked
+    // for them: a run without `--hg` allocates exactly the ports it always
+    // did, and the slots carry no fixture port to rewrite. Taking them moves
+    // the dynamic floor past them; a run that does not take them keeps the
+    // whole tail for dynamic allocation.
+    let hg_ports = if spec.hg {
+        Some(crate::ports::alloc_second_grid()?)
+    } else {
+        None
+    };
     let root = grid_root();
     if root.exists() {
         fs::remove_dir_all(&root)
@@ -1101,6 +1137,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         rust_assets: None,
         proxies: None,
         passwords: vec![estate.clone(), chat.clone()],
+        hg_robust: None,
+        hg_region: None,
         _state: state,
     };
     let captures = ProxyPaths {
@@ -1420,6 +1458,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         login_only: ferroan || row.login_only,
         name: HOME_NAME,
         uuid: live::REGION_UUID,
+        estate_owner: live::ESTATE_OWNER,
         x: HOME_X,
         y: HOME_Y,
         http_bind: HOME_BIND,
@@ -1504,6 +1543,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             login_only: row.login_only,
             name: NEIGHBOUR_NAME,
             uuid: NEIGHBOUR_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: NEIGHBOUR_X + u32::from(ParcelSeed::scenario(scenario) == Some(ParcelSeed::Legacy)),
             y: NEIGHBOUR_Y,
             http_bind: NEIGHBOUR_BIND,
@@ -1547,6 +1587,27 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         &grid.passwords,
         docker,
     )?);
+    // The second grid (Q37a1a), when `--hg` asked for it: its HG Robust,
+    // its account and its region, after the first grid is fully up. Its
+    // estate password joins the redaction list before anything can print
+    // it; the witness lines join the report at the end of the run.
+    let hg_witness = if let Some(hg_allocated) = hg_ports.as_deref() {
+        let hg_estate = live::generate_password()?;
+        grid.passwords.push(hg_estate.clone());
+        let second = grid_hg::start_second_grid(
+            &root,
+            &publish,
+            &source,
+            hg_allocated,
+            &hg_estate,
+            &grid.passwords,
+        )?;
+        grid.hg_robust = Some(second.robust);
+        grid.hg_region = Some(second.region);
+        second.witness
+    } else {
+        String::new()
+    };
     let home_log = require_started(&grid.home, "home region")?.log.clone();
     let meter = watch_grid(&grid, ferroan, docker)?;
     let stored_appearance = if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
@@ -1814,6 +1875,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             if let Some(line) = grid_note {
                 report.lines.push('\n');
                 report.lines.push_str(&line);
+            }
+            if !hg_witness.is_empty() {
+                report.lines.push('\n');
+                report.lines.push_str(&hg_witness);
             }
             report
         }
@@ -3530,6 +3595,10 @@ struct RegionStart {
     login_only: bool,
     name: &'static str,
     uuid: &'static str,
+    /// `[Estates] DefaultEstateOwnerUUID` for this region's ini: the
+    /// account the region's estate belongs to on the grid it serves
+    /// (Q37a1a). The first grid's regions name [`live::ESTATE_OWNER`].
+    estate_owner: &'static str,
     x: u32,
     y: u32,
     http_bind: Ipv4Addr,
@@ -3788,6 +3857,7 @@ fn start_region_with(
         viewer_cache: spec.viewer_cache,
         name: spec.name,
         uuid: spec.uuid,
+        estate_owner: spec.estate_owner,
         x: spec.x,
         y: spec.y,
         http_bind: spec.http_bind,
@@ -4493,6 +4563,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_handoff_runner_carries_exactly_the_documented_pair() {
+        // The run_linux guard refuses --hg by runner class, and the docs
+        // name the scenarios that class carries. This pins the two together:
+        // a later row taking the Handoff runner reddens here instead of
+        // drifting from the docs unnoticed.
+        let handoff: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .filter(|scenario| scenario.runner == ferroan_bot::register::Runner::Handoff)
+            .map(|scenario| scenario.name)
+            .collect();
+        assert_eq!(
+            handoff,
+            ["store-handoff", "prim-load"],
+            "the Handoff runner's scenarios drifted from the documented pair"
+        );
+    }
+
+    #[test]
     fn hop_griduser_comparison_rejects_a_moved_position() {
         let user = "4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55";
         let row = format!(
@@ -4757,6 +4845,7 @@ mod tests {
             viewer_cache: false,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
@@ -5385,6 +5474,7 @@ mod tests {
             login_only: false,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
