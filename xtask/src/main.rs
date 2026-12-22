@@ -1741,7 +1741,7 @@ mod tests {
         // docs-only condition, and the Linux job, which has no needs edge;
         // macOS keeps its schedule- and manual-only condition, which already
         // excludes drafts. In live.yml it guards scope and the gate; the
-        // nine work jobs instead carry `github.event_name != 'pull_request'
+        // eleven work jobs instead carry `github.event_name != 'pull_request'
         // &&`, so a pull request never starts them and the full harness runs
         // only in the merge queue, on the push a landing produces, nightly or
         // by hand.
@@ -1753,13 +1753,15 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 2);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        // Nine, where this counted seven before Q591c split the `scenarios`
+        // Eleven, where this counted seven before Q591c split the `scenarios`
         // job into `scenarios_region`, `scenarios_services` and
-        // `scenarios_harness`. The count moves with the split, and that is the
-        // point of asserting it: a work job that loses the guard drops the
-        // count and fails here instead of running a live harness on a pull
-        // request, which is the load Q793 cut.
-        assert_eq!(live.matches(work_guard).count(), 9);
+        // `scenarios_harness`, and Q591d split `scenarios_region` into
+        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`.
+        // The count moves with the split, and that is the point of asserting
+        // it: a work job that loses the guard drops the count and fails here
+        // instead of running a live harness on a pull request, which is the
+        // load Q793 cut.
+        assert_eq!(live.matches(work_guard).count(), 11);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
