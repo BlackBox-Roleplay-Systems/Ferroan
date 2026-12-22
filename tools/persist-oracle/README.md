@@ -34,6 +34,9 @@ bitmap (512 bytes of `0xFF`), area 65536, local id 1, and the caller's owner,
 global id and claim date. `StoreLandObject` receives those through a small
 `ILandObject`. `LandObject`'s constructor still touches the scene when the
 scene is null, so the `write` row does not construct one; the `land-edit`
-leg constructs the real one it needs. No access row is written. The snapshot
-is the evidence that C# reads the file Ferroan wrote, and that Ferroan's load
-of the C# file wrote those same objects back.
+leg constructs the real one it needs. The `write` row's seeded parcel has no
+access row. The `land-edit` leg instead hands both stores the four-entry list
+its edit JSON carries — a duplicate pair plus two distinct entries, in
+injection order — before the pin's first-occurrence dedup writes three rows.
+The snapshot is the evidence that C# reads the file Ferroan wrote, and that
+Ferroan's load of the C# file wrote those same objects back.
