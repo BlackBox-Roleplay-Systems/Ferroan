@@ -102,11 +102,13 @@
 //! through ferroan-diag with the step in the route, and the stop carries on to
 //! the next step rather than abandoning the rest — a half-run save is worse than
 //! a slow one. The one wait a drop is not enough for is `save-join`: dropping a
-//! `JoinHandle` detaches its task, so a bound that fires there aborts the writer
-//! and records the crossing as a failure, rather than answering `Stopped` while
-//! a task this stop started still holds the region's object store. The bound is
-//! the five seconds the existing order already gives each of the three servers
-//! (`startup.rs` 1976, 1988 and 1997).
+//! `JoinHandle` detaches its task, so that leg's handle is held in `WriterGuard`,
+//! which cancels the writer on drop — whether the bound fired or the caller
+//! abandoned this `stop()` future inside the wait — and a crossing is recorded as
+//! a failure rather than answered `Stopped` while a task this stop started still
+//! holds the region's object store. The bound is the five seconds the existing
+//! order already gives each of the three servers (`startup.rs` 1976, 1988 and
+//! 1997).
 //!
 //! The one wait left outside the bound is the frame's own thread join, and it is
 //! outside for a reason: `TerrainFrame` exposes no handle to join, [`Drop`] joins
@@ -195,6 +197,27 @@ impl LiveBackup {
     }
 }
 
+/// The backup writer's handle, owned for the length of the leg that joins it.
+///
+/// [`finish_object_backup`] takes the [`LiveBackup`] out of `parts.save` before
+/// it waits on the writer, so from that point the handle has one owner — a local
+/// in that function — and a `stop()` future the caller abandons anywhere inside
+/// the wait would drop it without joining. Dropping a `JoinHandle` detaches the
+/// task: the writer keeps running, keeps holding the region's object store and
+/// keeps writing to it, with nothing able to observe or stop it, and the retry a
+/// released [`StopGuard`] invites finds no writer because `take()` emptied the
+/// slot. So this aborts on drop instead, which makes "whoever holds the handle
+/// joins it or cancels it" a property of the type rather than of every call
+/// site. The abort is a no-op once the task has exited, so the leg's own success
+/// passes through it unchanged.
+struct WriterGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// `Backup(true)` after the circuits have drained, then tell the writer to exit.
 /// The finish message is acknowledged before this drops the frame. The circuit's
 /// login callback can still hold that frame, so the writer must not wait for
@@ -257,18 +280,24 @@ pub async fn finish_object_backup(
     }
     simulation.release_scene();
     drop(frame);
-    if let Some(LiveBackup { tx, mut task }) = backup.take() {
+    if let Some(LiveBackup { tx, task }) = backup.take() {
         drop(tx);
         // The writer's exit is a wait like the other two: a task that never
         // returns would hold this caller past every bound the stop claims.
         //
-        // A bound that fires aborts the writer rather than letting the dropped
-        // wait detach it. [`within`] drops the future it timed out on, and
-        // dropping a `JoinHandle` leaves its task running with no owner: the
-        // writer would go on holding the region's object store and writing to
-        // it after the stop answered, with nothing able to observe or stop it.
+        // [`WriterGuard`] owns the handle for the length of this leg and aborts
+        // it on drop, because two ways for the leg to end without a join would
+        // otherwise leave the task running with no owner. A bound that fires is
+        // one: [`within`] drops the future it timed out on, and dropping a
+        // `JoinHandle` detaches the task behind it. A caller abandoning this
+        // `stop()` future anywhere inside the wait is the other, and it is the
+        // worse of the two here because `take()` has already emptied
+        // `parts.save` — the retry the [`StopGuard`] release invites would find no
+        // writer to join or abort, and the orphan would go on holding the
+        // region's object store and writing to it after the stop answered.
+        //
         // The crossing is remembered as a failure for the reason this function's
-        // doc gives for every other crossed wait — a stop never answers success
+        // doc gives for every other crossed wait: a stop never answers success
         // while a writer task it started is still live. Aborting is safe at the
         // writer's own await points: it holds at most one batch in hand
         // (`run_backup_writer`, `crates/ferroan-region/src/objects.rs`
@@ -276,18 +305,21 @@ pub async fn finish_object_backup(
         // each — `save_groups` at `crates/ferroan-scene/src/persist.rs` 382 and
         // `remove_group` at 423, D72's write rule — so an abort rolls that
         // transaction back instead of leaving a half-written batch. What it
-        // leaves is the batch unwritten, which is the failure this records, and
-        // the alternative it replaces lets the task outlive the region.
-        if within(bound, &mut task, "save-join").await.is_none() {
-            task.abort();
+        // leaves is the batch unwritten, which is the failure this records.
+        let mut writer = WriterGuard(task);
+        if within(bound, &mut writer.0, "save-join").await.is_none() {
             tracing::warn!(
-                "ferroan-region: the backup writer did not exit inside its bound and was aborted"
+                "ferroan-region: the backup writer did not exit inside its bound and is aborted with the leg"
             );
             remember(
                 &mut failure,
                 "the backup writer did not exit in time".to_owned(),
             );
         }
+        // The guard drops here, at the end of the leg and wherever this future is
+        // dropped inside it. Its abort is a no-op once the task has exited, so
+        // this one line covers the leg's own success and both ways it is cut
+        // short; the bound's crossing is reported above and remembered above.
     }
     match failure {
         Some(error) => Err(error),
@@ -407,16 +439,29 @@ struct Parts {
 ///
 /// So this releases the flag when the order has not run to its last step, which
 /// makes an abandoned stop recoverable. A retry is safe rather than merely
-/// possible because every step is idempotent: [`SimulationState::stop_accepting`]
-/// stores `false` (`crates/ferroan-region/src/simulation.rs` 938–940),
-/// `abort_every_admission` drains the map it aborts (788–802),
-/// `child_drive::close_staged_after_stop` takes what is left
-/// (`crates/ferroan-region/src/child_drive.rs` 102–105), `release_scene` assigns
-/// `None` (895–897) and [`TerrainFrame::stop`] sends a request the run loop
-/// answers once and refuses the next. The one leg that is *not* repeated is the
-/// save: a stop abandoned after [`finish_object_backup`] took the writer has
-/// already handed both batches to it, so the retry finds no writer and skips
-/// the leg rather than writing a second copy.
+/// possible because every step is idempotent when it runs to its end:
+/// [`SimulationState::stop_accepting`] stores `false`
+/// (`crates/ferroan-region/src/simulation.rs` 938–940), `abort_every_admission`
+/// drains the map it aborts (788–802), `release_scene` assigns `None` (895–897)
+/// and [`TerrainFrame::stop`] sends a request the run loop answers once and
+/// refuses the next.
+///
+/// Two legs are not idempotent when they are cut short, and both are recorded
+/// here rather than left to the next reader. The save is the first: a stop
+/// abandoned after [`finish_object_backup`] took the writer has already handed
+/// both batches to it, so the retry finds no writer and skips the leg rather
+/// than writing a second copy. The staged closes are the second and the worse of
+/// the two: `child_drive::close_staged_after_stop` drains the book before it
+/// sends anything (`crates/ferroan-region/src/child_drive.rs` 102–119 over
+/// `children.rs` 417–436), so a leg cut short — by its bound or by an abandoned
+/// caller — loses the closes not yet sent and no retry recovers them, the book
+/// being already empty. The loss is not silent: `region.stop-bound` reports the
+/// crossing with `staged-closes` as its route. Making it safe means re-staging
+/// what the leg did not reach, which changes a function origin/main's
+/// `stage_shutdown` calls unbounded and to completion
+/// (`crates/ferroan-region/src/startup.rs` 1897) and the book that belongs to
+/// another row, so it is recorded in
+/// [docs/found/Q805.md](../../../docs/found/Q805.md) instead of changed here.
 ///
 /// The release is a Ferroan answer to an abortable caller and not the pin's:
 /// [docs/found/Q805.md](../../../docs/found/Q805.md) records it beside the
@@ -984,6 +1029,105 @@ mod tests {
         assert!(
             stop.stopping(),
             "a finished stop leaves the guard set, as the pin's does"
+        );
+    }
+
+    /// A `stop()` abandoned inside the writer's own exit leg cancels the writer
+    /// instead of detaching it.
+    ///
+    /// This is the one window where a dropped `stop()` future can orphan the
+    /// writer task, and it is the reason [`super::WriterGuard`] exists. The two
+    /// save answers have crossed by the time the leg starts — on a writer that
+    /// never drains the queue is full after the first send and the second send
+    /// waits on it — so the second bound crossing puts the order inside
+    /// `finish_object_backup`'s `save-join` wait, with the [`super::LiveBackup`]
+    /// already taken out of `parts.save` and the handle in a local. Dropping the
+    /// future there without the guard detaches the task: it keeps the region's
+    /// object store, keeps writing, and no retry can reach it because the slot
+    /// is empty.
+    ///
+    /// The window is one bound long and both its edges run on the runtime's own
+    /// clock — the crossings are timeouts and the loop below wakes every
+    /// millisecond — so a host that stalls the whole runtime past the bound shows
+    /// up here as a finished handle and a message, not as a silent pass.
+    #[tokio::test]
+    async fn a_stop_abandoned_inside_the_writer_leg_cancels_the_writer() {
+        let region = frame();
+        let (tx, _rx) = mpsc::channel::<ferroan_scene::QueuedBackup>(1);
+        let (writer, dropped) = parked_writer();
+        let backup = LiveBackup::new(tx, writer);
+
+        let bound = Duration::from_secs(1);
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Writer Leg Region",
+            Some(Arc::clone(&region)),
+            simulation(),
+            None,
+            None,
+            Some(backup),
+            bound,
+        );
+        let _serial = BOUND_LOCK.lock().await;
+        let before = stop_bound_drops();
+
+        let first = tokio::spawn({
+            let stop = stop.clone();
+            async move { stop.stop().await }
+        });
+        // Two crossings: the answer wait on the parked writer, then the second
+        // send into the queue that is now full. The order cannot finish before a
+        // third, which is the leg's own wait.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while stop_bound_drops() - before < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first stop never reached the writer's exit leg"
+            );
+            assert!(
+                !first.is_finished(),
+                "the first stop ran to its last step inside its {bound:?} bound \
+                 before the polling loop saw the second crossing, so the window \
+                 was missed and this proves nothing about it"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        first.abort();
+        let Err(error) = first.await else {
+            panic!(
+                "the first stop ran to its last step instead of being cancelled, \
+                 so nothing was abandoned and the test proves less than it claims"
+            );
+        };
+        assert!(
+            error.is_cancelled(),
+            "the first stop's handle answered {error:?}, which is not a cancellation"
+        );
+        assert!(
+            awaited_the_drop(&dropped).await,
+            "the stop was abandoned inside the writer's exit leg and left the \
+             writer running with no owner"
+        );
+        assert!(
+            !stop.stopping(),
+            "an abandoned stop left the guard set, so the region can never be finished"
+        );
+
+        // The retry finishes the region. It finds no writer, because the
+        // abandoned stop's `take()` already emptied the slot, so the save leg is
+        // skipped and the order runs straight to the frame.
+        let answer = tokio::time::timeout(Duration::from_secs(30), stop.stop())
+            .await
+            .expect("the retry hung");
+        assert_eq!(
+            answer,
+            StopAnswer::Stopped,
+            "the retry was answered as already closing"
+        );
+        assert!(
+            door_closed(&region).await,
+            "the retry did not reach the frame"
         );
     }
 
