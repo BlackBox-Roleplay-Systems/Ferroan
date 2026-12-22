@@ -228,7 +228,9 @@ pub const DEFAULT_SHOUT_DISTANCE: i64 = 100;
 pub struct ListenLimits {
     /// `[LL-Functions] max_listens_per_script`. Below 1 means no limit,
     /// normalised to 2,147,483,647 — the reference's signed maximum, the
-    /// domain the handle lives in — and a larger value clamps to it.
+    /// domain the handle lives in — and a larger value clamps to it, though
+    /// the config reader refuses one first and keeps the default
+    /// (`config_int`).
     pub max_listens_per_script: i64,
     /// `[LL-Functions] max_listens_per_region`. Below 1 means no limit,
     /// normalised the same way, and a region cap below the script cap is
@@ -257,6 +259,16 @@ impl ListenLimits {
     /// whisper, say and shout distance with 10, 20 and 100. A key the file
     /// does not hold keeps its default, as Nini's `GetInt(key, default)`
     /// does, and so does a section the file does not hold.
+    ///
+    /// All six are 32-bit reads of the value the ini reader leaves, and
+    /// [`config_int`] records why the width and the absence of a `trim` of
+    /// this read's own are both the pin's. One difference is recorded rather
+    /// than shared: the pin wraps only the `[LL-Functions]` pair in a `try`,
+    /// so a malformed `[Chat]` distance or `MaxListenEventsPerSecond` throws
+    /// out of `PhloxEngine.Initialise` and the manager's constructor
+    /// (`PhloxEngine.cs` 279–285, `PhloxListenManager.cs` 206–207) instead of
+    /// keeping that one key's default, which is what this reader answers.
+    /// `docs/found/Q366.md` carries the measurement.
     ///
     /// The normalisation both readers apply on top — a cap below 1 means no
     /// limit, and a region cap below the script cap is raised to it — is
@@ -288,18 +300,36 @@ impl ListenLimits {
 /// the value is not an integer. Nini's `GetInt(key, default)` throws on the
 /// second; the three callers here each read their own key, so a throw ends
 /// that read alone and the default stands, which is what this answers.
+///
+/// The throw has two shapes this read has to share, and both are measured
+/// against the pin's own reader — `nini-core` 0.9.2.16, the version
+/// `Directory.Build.props` 29 pins at Pin10 — and not argued. `GetInt`
+/// returns an `Int32`, so a value outside the signed 32-bit domain throws an
+/// `OverflowException` and the default stands: an `i64` parse here would take
+/// `max_listens_per_region = 3000000000`, and `cap` would then raise it to
+/// 2,147,483,647, so one out-of-range line would lift the region's cap where
+/// the pin keeps 1000. And the value goes through [`csharp_int`], the pinned
+/// runtime's own integer rule, and never through a `str::trim` of this read's
+/// own: `Config`'s parser already skips the four ASCII white Nini's
+/// `IsWhitespace` admits at the front and trims every Unicode white off the
+/// back, which is the pair the pin's reader produces, and a `trim` on top of
+/// that would strip a leading `U+00A0`, `U+2000` or `U+3000` — which the pin
+/// answers with a `FormatException` and the default — into a value it reads.
 fn config_int(config: &Config, section: &str, key: &str, default: i64) -> i64 {
     config
         .get(section, key)
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
-        .unwrap_or(default)
+        .and_then(csharp_int)
+        .map_or(default, i64::from)
 }
 
 /// `[LL-Functions] max_listens_per_region` then
 /// `max_listens_per_script`, as `ReadListenCaps` reads the pair inside one
 /// `try` (`PhloxListenManager.cs` 156–167): a value that does not parse ends
 /// the read there, keeping what the read already took and the default for
-/// the key that failed and the one after it.
+/// the key that failed and the one after it. The pair goes through the same
+/// [`csharp_int`] at the pin's width, so an `OverflowException` on a value
+/// outside the signed 32-bit domain ends the read here exactly as the `try`
+/// ends it there.
 fn listen_caps(config: &Config) -> (i64, i64) {
     let mut per_region = DEFAULT_MAX_LISTENS_PER_REGION;
     let mut per_script = DEFAULT_MAX_LISTENS_PER_SCRIPT;
@@ -310,12 +340,47 @@ fn listen_caps(config: &Config) -> (i64, i64) {
         let Some(raw) = config.get("LL-Functions", key) else {
             continue;
         };
-        match raw.trim().parse::<i64>() {
-            Ok(parsed) => *value = parsed,
-            Err(_) => break,
+        match csharp_int(raw) {
+            Some(parsed) => *value = i64::from(parsed),
+            None => break,
         }
     }
     (per_region, per_script)
+}
+
+/// Nini `GetInt` over the text `ferroan-config`'s parser stored: the leading
+/// `U+0009` through `U+000D` and `U+0020`, then the trailing NULs, then the
+/// trailing white of that set again and no loop, then an optional sign and
+/// ASCII digits inside `i32`'s range. It is the rule
+/// `ferroan_services::parse_i32` carries, which `ferroan-region`'s `config.rs`
+/// calls and `ferroan-scene`'s `notecard.rs` copies; this crate depends on
+/// neither, and the engine does not reach up to the grid services for one
+/// strip, so the copy is here and the two above are its peers.
+///
+/// Every edge below is measured on the pin's own `nini-core` 0.9.2.16, loaded
+/// under .NET 10 and asked `IConfig.GetInt(key, 1000)`. Answering the value:
+/// `"8"`, `" 8 "`, `"+8"`, `"0008"`, `"8\0"`, `"8\0\0"`, `"8 \0"`, `"23\0"`,
+/// `"\v8"`, `"8\v"`, `"8\f"` and `"-0"`. Throwing a `FormatException`: a
+/// leading NUL, an interior NUL beside a space (`"8\0 \0"`), a leading
+/// `U+0085`, `U+00A0`, `U+2000`, `U+3000`, `U+1680` or `U+2007`, an empty
+/// value, `"8.0"`, `"0x10"` and `"1_000"`. Throwing an `OverflowException`:
+/// `3000000000`, `2147483648`, `-2147483649` and a twenty-digit value, while
+/// `2147483647` answers. `fixtures/friends/dotnet-parse.json`'s
+/// `integer_cases` holds the pin's own answers for twenty spellings of the
+/// same strip, and `ferroan-services`'s `dotnet.rs` is checked against them
+/// spelling by spelling.
+fn csharp_int(text: &str) -> Option<i32> {
+    let head = text.trim_start_matches(is_dotnet_integer_ws);
+    let without_nuls = head.trim_end_matches('\0');
+    without_nuls
+        .trim_end_matches(is_dotnet_integer_ws)
+        .parse()
+        .ok()
+}
+
+/// The six white the pin's integer parsers strip.
+fn is_dotnet_integer_ws(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ')
 }
 
 impl Default for ListenLimits {
@@ -1266,8 +1331,11 @@ fn regex_matches(pattern: &PreparedMatch, subject: &str) -> Filter {
 /// A cap as the constructor normalises it: below 1 means no limit, the
 /// reference's signed maximum (`PhloxListenManager.cs` 169–171 and
 /// 205–208), and a larger positive value clamps to the same maximum —
-/// the handle a registration gets is signed, and the reference's config
-/// reader cannot represent a cap beyond it.
+/// the handle a registration gets is signed. The config reader never
+/// delivers one of those larger values: it reads at the pin's `i32` width, so
+/// a cap the reference's reader cannot represent takes that key's default the
+/// way Nini's `OverflowException` does (`config_int`). The clamp is what a
+/// `ListenLimits` a caller builds in Rust meets.
 fn cap(value: i64) -> i32 {
     if value < 1 {
         i32::MAX
@@ -2696,8 +2764,10 @@ could be what refuses it and the name check would show nothing"
 
     /// The cap normalisation: below 1 means no limit, the reference's signed
     /// maximum (`PhloxListenManager.cs` 169–171 and 205–208), which is also
-    /// the domain the signed handle lives in; a cap the reference's reader
-    /// cannot represent clamps to the same maximum.
+    /// the domain the signed handle lives in; a cap a caller builds beyond it
+    /// clamps to the same maximum. The config reader never delivers one — it
+    /// reads at `i32`, so an over-width line takes that key's default
+    /// (`an_over_width_or_non_ascii_whitespace_cap_takes_the_default`).
     #[test]
     fn the_unlimited_cap_normalises_to_the_signed_maximum() {
         assert_eq!(cap(0), i32::MAX);
@@ -3866,6 +3936,115 @@ could be what refuses it and the name check would show nothing"
             (distance.say_distance, distance.shout_distance),
             (8, 16),
             "a malformed distance ended the reads beside it"
+        );
+    }
+
+    /// The pin's reader is 32-bit and takes the value as the ini reader leaves
+    /// it, and both halves are measured against `nini-core` 0.9.2.16 — the
+    /// version `Directory.Build.props` 29 pins at Pin10 — by loading that
+    /// assembly and calling `IConfig.GetInt(key, 1000)` on each line below.
+    /// `3000000000`, `2147483648`, `-3000000000` and a twenty-digit value each
+    /// throw an `OverflowException`, which `ReadListenCaps`'s one `try`
+    /// catches so the pair keeps 1000 and 65; a leading `U+00A0`, `U+2000`,
+    /// `U+3000`, `U+1680` or `U+2007` throws a `FormatException` to the same
+    /// end, because `int.Parse` allows only `U+0009`–`U+000D` and `U+0020` as
+    /// whitespace and Nini's own `IsWhitespace` skips only space, tab, CR and
+    /// LF at the front. The controls beside them are the shapes the pin does
+    /// take: ASCII padding at both ends, which Nini's reader strips and the
+    /// parser here strips with it; a trailing `U+00A0`, which both readers trim
+    /// off the back; and the two edges [`csharp_int`] exists for, a trailing
+    /// NUL and a leading vertical tab, which the pin answers and a bare
+    /// `parse::<i32>()` would refuse. An `i64` parse or a `str::trim` here
+    /// would turn the refusing cases red while lifting the region's cap to no
+    /// limit and leaving every control green, and dropping the strip for a bare
+    /// parse would turn the last two red — which is why each half is a case of
+    /// its own rather than one malformed value.
+    #[test]
+    fn an_over_width_or_non_ascii_whitespace_cap_takes_the_default() {
+        let limits =
+            |text: &str| ListenLimits::from_config(&Config::parse(text).expect("the ini parses"));
+        // Past the signed 32-bit domain in both directions: Nini throws an
+        // OverflowException, the one try ends the read, and the pair keeps
+        // 1000 and 65 — not a region cap lifted to 2,147,483,647.
+        for value in [
+            "3000000000",
+            "2147483648",
+            "99999999999999999999",
+            "-3000000000",
+        ] {
+            let over = limits(&format!(
+                "[LL-Functions]\nmax_listens_per_region = {value}\nmax_listens_per_script = 3\n"
+            ));
+            assert_eq!(
+                (over.max_listens_per_region, over.max_listens_per_script),
+                (
+                    DEFAULT_MAX_LISTENS_PER_REGION,
+                    DEFAULT_MAX_LISTENS_PER_SCRIPT
+                ),
+                "a cap of {value} past the signed domain did not end the pair read"
+            );
+        }
+        // The boundary itself is inside the domain and comes from the file, so
+        // the cases above are about the width and not about the comparison.
+        let edge = limits(
+            "[LL-Functions]\nmax_listens_per_region = 2147483647\nmax_listens_per_script = 3\n",
+        );
+        assert_eq!(
+            (edge.max_listens_per_region, edge.max_listens_per_script),
+            (2_147_483_647, 3),
+            "the signed maximum did not come from the file"
+        );
+        // The second key past the domain: the read keeps what it already took
+        // and the default for the key that failed, as the pin's try does.
+        let second = limits(
+            "[LL-Functions]\nmax_listens_per_region = 7\nmax_listens_per_script = 2147483648\n",
+        );
+        assert_eq!(
+            (second.max_listens_per_region, second.max_listens_per_script),
+            (7, DEFAULT_MAX_LISTENS_PER_SCRIPT),
+            "an over-width second cap did not end the read where it stood"
+        );
+        // Non-ASCII whitespace at the front: Nini's parser skips only space,
+        // tab, CR and LF, so `int.Parse` sees the separator and throws.
+        for pad in ['\u{a0}', '\u{2000}', '\u{3000}', '\u{1680}', '\u{2007}'] {
+            let padded = limits(&format!(
+                "[LL-Functions]\nmax_listens_per_region = {pad}7\nmax_listens_per_script = 3\n"
+            ));
+            assert_eq!(
+                (padded.max_listens_per_region, padded.max_listens_per_script),
+                (
+                    DEFAULT_MAX_LISTENS_PER_REGION,
+                    DEFAULT_MAX_LISTENS_PER_SCRIPT
+                ),
+                "a cap padded with U+{:04X} was read where the pin refuses it",
+                pad as u32
+            );
+        }
+        // The controls, and the four shapes they cover are the ones Nini
+        // answers. ASCII padding at both ends is stripped by Nini's reader and
+        // by this parser's `IsWhitespace` skip and trailing trim; a trailing
+        // non-ASCII space is trimmed off the back by both; and a trailing NUL
+        // and a leading vertical tab are what `csharp_int`'s strip is for, a
+        // bare `parse::<i32>()` on the stored text refusing both.
+        let ascii = limits("[LL-Functions]\nmax_listens_per_region = \t7 \n");
+        assert_eq!(
+            ascii.max_listens_per_region, 7,
+            "an ASCII-padded cap did not come from the file"
+        );
+        let trailing = limits("[LL-Functions]\nmax_listens_per_region = 7\u{a0}\n");
+        assert_eq!(
+            trailing.max_listens_per_region, 7,
+            "a trailing non-ASCII space did not trim as the pin's reader trims it"
+        );
+        let nulled = limits("[LL-Functions]\nmax_listens_per_region = 7\0\n");
+        assert_eq!(
+            nulled.max_listens_per_region, 7,
+            "a trailing NUL did not strip as the pin's reader strips it"
+        );
+        let vertical_tab = limits("[LL-Functions]\nmax_listens_per_region = \u{b}7\n");
+        assert_eq!(
+            vertical_tab.max_listens_per_region, 7,
+            "a leading vertical tab did not strip as the pin's reader strips it"
         );
     }
 
