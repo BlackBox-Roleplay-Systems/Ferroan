@@ -77,6 +77,8 @@ tools/profiles-oracle/bin/
 tools/profiles-oracle/obj/
 tools/npc-oracle/bin/
 tools/npc-oracle/obj/
+tools/attachments-oracle/bin/
+tools/attachments-oracle/obj/
 tools/linkset-data-oracle/bin/
 tools/linkset-data-oracle/obj/
 tools/parcel-id-oracle/bin/
@@ -89,6 +91,8 @@ tools/time-oracle/bin/
 tools/time-oracle/obj/
 tools/sit-oracle/bin/
 tools/sit-oracle/obj/
+tools/parcel-divide-oracle/probe/bin/
+tools/parcel-divide-oracle/probe/obj/
 tools/webutil-oracle/bin/
 tools/webutil-oracle/obj/
 tools/dwell-oracle/bin/
@@ -101,9 +105,13 @@ tools/hg-arrival-oracle/bin/
 tools/hg-arrival-oracle/obj/
 tools/scale-fold-oracle/bin/
 tools/scale-fold-oracle/obj/
+tools/xmlstate-oracle/bin/
+tools/xmlstate-oracle/obj/
 tools/lookat-oracle/bin/
 tools/lookat-oracle/obj/
 tools/casemap-oracle/bin/
 tools/casemap-oracle/obj/
+tools/sculpt-j2k-oracle/bin/
+tools/sculpt-j2k-oracle/obj/
 tools/single-oracle/bin/
 tools/single-oracle/obj/

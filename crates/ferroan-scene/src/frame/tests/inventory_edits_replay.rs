@@ -27,6 +27,7 @@
 use super::*;
 use crate::objects::InventoryItem;
 use crate::region_start::INV_TYPE_LSL;
+use ferroan_diag::{REGION_LANDMARK_FETCH_JOBS, REGION_LANDMARK_TEXT_BYTES};
 use ferroan_scripting::scene_ids::{
     SCENE_ALLOW_INVENTORY_DROP, SCENE_GET_INVENTORY_PERM_MASK, SCENE_REMOVE_INVENTORY,
     SCENE_REQUEST_INVENTORY_DATA, SCENE_SET_INVENTORY_PERM_MASK,

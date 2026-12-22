@@ -63,13 +63,20 @@ use uuid::Uuid;
 /// entries pass it with their `Via*` bit, and the viewer's own request does
 /// not.
 pub const SET_LAST_TO_TARGET: u32 = 1 << 1;
-/// `TeleportFlags.ViaLocation`.
+/// `TeleportFlags.ViaLocation` (`Constants.cs` 122): the estate handler's
+/// pre-start passes this value as the bare literal 16
+/// (`EstateRequestHandler.cs` 162 and 196), and the pin's
+/// `LLClientView.SendTeleportStart` (2303) writes it to `Info.TeleportFlags`
+/// unchanged. `fixtures/estate-handler/teleport-flags.json` measures the
+/// member out of the pin's compiled enum, so the number is recorded rather
+/// than read off a comment.
 pub const VIA_LOCATION: u32 = 1 << 4;
 /// `TeleportFlags.ViaHome`.
 pub const VIA_HOME: u32 = 1 << 5;
 /// `TeleportFlags.Godlike`.
 pub const GODLIKE: u32 = 1 << 9;
-/// `TeleportFlags.IsFlying`.
+/// `TeleportFlags.IsFlying` (`Constants.cs` 140, measured by the same
+/// recording).
 pub const IS_FLYING: u32 = 1 << 13;
 /// `LLClientView.SendLocalTeleport` writes this location id.
 pub const LOCATION_ID: u32 = 2;

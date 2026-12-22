@@ -305,10 +305,10 @@ pub struct RegionInfoWriteJob {
 
 /// One job on the region's write queue (Q621): the region-info write Q616
 /// added, one (260) terrain packet, one (260) `setregionterrain` packet
-/// (Q622), or one (260) `estatechangecovenantid` packet (Q724). All four
-/// paths mutate the same `Scene.RegionInfo.RegionSettings` object and persist
-/// it, so one worker serves all four and they cannot interleave a
-/// read-modify-write.
+/// (Q622), one (260) `estatechangecovenantid` packet (Q724), or one estate
+/// console setter (Q727). All five paths mutate the same
+/// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker serves
+/// all five and they cannot interleave a read-modify-write.
 pub enum RegionWriteJob {
     /// `setregioninfo` (260) or `DispatchRegionInfo`.
     Info(RegionInfoWriteJob),
@@ -322,6 +322,15 @@ pub enum RegionWriteJob {
     Water(WaterWrite),
     /// One `estatechangecovenantid` packet (260, Q724).
     Covenant(CovenantWriteJob),
+    /// One estate console setter (Q727): `EstateManagementCommands.cs`
+    /// `consoleSetTerrainTexture` (89-127), `consoleSetTerrainPBR` (128-165),
+    /// `consoleSetWaterHeight` (166-188) or `consoleSetTerrainHeights`
+    /// (189-243), past its argument parses and its region-coordinate filter.
+    /// One command is one assignment and one tail, and the tail runs whatever
+    /// the corner switch assigned — the console switches have no `default:`
+    /// case, so a corner they carry none for still saves and still resends the
+    /// handshake (122-124, 160-162, 183-185, 238-240).
+    Console(ferroan_scene::ConsoleWrite),
 }
 
 /// One (260) `estatechangecovenantid` packet (Q724): the converted covenant
@@ -427,7 +436,65 @@ async fn run_job(
                 tracing::warn!("ferroan-region: the water write failed: {error}");
             }
         }
+        RegionWriteJob::Console(write) => {
+            // The same silence again, and for a stronger reason than the three
+            // packet paths: the pin's console handler prints nothing at all
+            // (122-124, 160-162, 183-185, 238-240 are assignments and a
+            // fan-out, with no `Output` call), so there is no line a refusal
+            // could join.
+            if let Err(error) = write_console_job(frame, write, store, region).await {
+                tracing::warn!("ferroan-region: the estate console write failed: {error}");
+            }
+        }
     }
+}
+
+/// One estate console setter end to end (Q727): the model write on the frame
+/// thread, then the handler's own tail in the handler's own order —
+/// `RegionSettings.Save()` (122, 160, 183, 238) and
+/// `sendRegionHandshakeToAll()` (124, 162, 185, 240).
+///
+/// `TriggerRegionInfoChange()` (123, 161, 184, 239) is not here: it fires
+/// `OnRegionInfoChange`, whose only subscriber is the covenant check
+/// [docs/found/Q616.md] records as inert on a write that never touches
+/// `Covenant`, and the three viewer paths already leave it out.
+///
+/// The order is the console handlers' and **not** the viewer water path's
+/// (753-755): this one stores before it fans out, like the two terrain methods
+/// (681-683, 710-712), and it resends the handshake where that path sends
+/// `RegionInfo` to every client instead. A console water command therefore
+/// reaches the viewers through the handshake, which Q622's path does not.
+async fn write_console_job(
+    frame: &TerrainFrame,
+    write: ferroan_scene::ConsoleWrite,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    let moved = frame
+        .write_console(write)
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    // 122, 160, 183, 238: `RegionSettings.Save()`, the read-modify-write the
+    // other four jobs run. A console water command assigns `WaterHeight` alone
+    // (181), so only that job takes the water row; the three terrain setters
+    // never reach the water model and take the four terrain fields.
+    if let Some(water) = moved.water.as_ref() {
+        save_water_row(store, region, water).await?;
+    } else {
+        save_terrain_row(store, region, &moved.terrain).await?;
+    }
+    // 124, 162, 185, 240: `sendRegionHandshakeToAll()` (205-208), the walk over
+    // every open client. The packet is built from the terrain settings, so the
+    // water command resends the terrain it did not move.
+    frame
+        .send_region_handshake_to_all(moved.terrain)
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 /// One (260) water packet end to end (Q622): the model write and the
@@ -862,7 +929,11 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 /// pin parses with LitJson and Ferroan does not: those bodies answer 400
 /// here (docs/found/Q616.md). A body shorter than the header fails every
 /// test and lands in the same 400, as the pin's does.
-fn parse_body(body: &[u8]) -> Option<Llsd> {
+///
+/// `pub(crate)` because Q669's `UpdateExperience` reads a body through the
+/// same call; the refusal a `None` answers is each cap's own, the pin's
+/// handler throwing differently in the two places.
+pub(crate) fn parse_body(body: &[u8]) -> Option<Llsd> {
     if body.starts_with(b"<llsd>") || body.starts_with(b"<?xml") || body.starts_with(b"<? llsd/xml")
     {
         from_xml(body).ok()
@@ -881,7 +952,7 @@ fn parse_body(body: &[u8]) -> Option<Llsd> {
 /// a binary shorter than four bytes throws `IndexOutOfRangeException` out
 /// of `SetRegionInfobyCap` and the handler's catch answers 500.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CoercionThrow {
+pub(crate) enum CoercionThrow {
     IndexOutOfRange,
 }
 
@@ -892,7 +963,7 @@ enum CoercionThrow {
 /// form and coerces identically to `String` here (the two cases differ only
 /// in casing comparison, and both reject the empty string, `"0"` and
 /// `"false"`).
-fn osd_bool(value: &Llsd) -> bool {
+pub(crate) fn osd_bool(value: &Llsd) -> bool {
     match value {
         Llsd::Boolean(flag) => *flag,
         Llsd::Integer(number) => *number != 0,
@@ -920,7 +991,10 @@ fn osd_bool(value: &Llsd) -> bool {
 /// `Long:max` and `Long:min`) is unreachable here; a body carrying a
 /// 64-bit integer is a divergence of the parsers, recorded in
 /// docs/found/Q616.md.
-fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
+///
+/// `pub(crate)` because Q669's `UpdateExperience` reads `maturity` and
+/// `properties` through the same `OSD.AsInteger()` (1053–1054).
+pub(crate) fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
     match value {
         Llsd::Boolean(flag) => Ok(i32::from(*flag)),
         Llsd::Integer(number) => Ok(*number),
@@ -1027,7 +1101,7 @@ fn is_dotnet_white(character: char) -> bool {
 /// [`str::trim`] takes every Unicode `White_Space` character. The number
 /// grammar trims with this; the symbol words [`parse_symbol_word`] retry on
 /// `value.Trim()`, which is [`str::trim`]'s own set.
-fn dotnet_trim(text: &str) -> &str {
+pub(crate) fn dotnet_trim(text: &str) -> &str {
     text.trim_matches(is_dotnet_white)
 }
 
@@ -1096,7 +1170,7 @@ fn parse_symbol_word(text: &str) -> Option<f64> {
 /// integer part and only after a digit, so
 /// `1,00` is 100 and `,100`, `1.000,5` and `1,000.5,` do not parse. At
 /// least one digit is required.
-fn parse_double_en_us(text: &str) -> Option<f64> {
+pub(crate) fn parse_double_en_us(text: &str) -> Option<f64> {
     // The symbol retry runs first: the two stages are disjoint, so the
     // order is unobservable, and the fixture pins both sides of it.
     if let Some(symbol) = parse_symbol_word(text) {
@@ -1318,6 +1392,26 @@ pub fn terrain_height_writes(heights: &[TerrainHeightsMessage]) -> Vec<TerrainWr
         })
         .collect()
 }
+
+/// The mutex the two tests that move the `region.info-writes` refusal counter
+/// share. `ferroan-diag`'s counter is keyed by limit and action alone, so the
+/// route label that tells the cap path (`region-info`) from the estate console
+/// (`console`) is in the log line and not readable back from `metrics()`; both
+/// refuse under `("region.info-writes", "refuse")`. The two full-queue tests —
+/// `a_full_queue_is_refused_with_the_readout` here and
+/// `a_full_queue_is_refused_and_the_console_prints_nothing` in `estate_console`
+/// — are the only ones in this crate's lib-test binary that move it, and libtest
+/// runs their bodies in parallel against one process-global counter, so a
+/// refusal from one landing between the other's `before` snapshot and its
+/// re-read would satisfy an exact delta even when that read never reported. Each
+/// holds this guard for its whole body, as the terrain and covenant bound
+/// tests' guards do, which makes the console test's `before + 1` a claim about
+/// its own refusal and not about whichever test happened to report last. It is
+/// `tokio`'s mutex and not `std`'s because the cap test holds it across an
+/// `.await`, where a `std` guard would trip `clippy::await_holding_lock`.
+#[cfg(test)]
+pub(crate) static INFO_WRITES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 #[cfg(test)]
 mod tests {
@@ -2872,6 +2966,278 @@ mod tests {
         drop(dir);
     }
 
+    /// Three estate console commands end to end through the worker (Q727): each
+    /// one moves the frame's live model, `Save()` (122, 160, 183, 238) puts it on
+    /// the stored row, and `sendRegionHandshakeToAll()` (124, 162, 185, 240)
+    /// offers every open viewer a `RegionHandshake` carrying the post-write
+    /// terrain. Two viewers, because that tail is a walk over
+    /// `Scene.ForEachClient` (`EstateManagementModule.cs` 205-208) and one viewer
+    /// would not tell a walk from a single send.
+    ///
+    /// One handshake per **command** and not per corner: the second job is corner
+    /// −1, which assigns all four corners (210-219) and still runs the tail once.
+    /// That is the console's own difference from the two (260) terrain methods,
+    /// whose `foreach` fires one event per block and so one handshake per block —
+    /// and the reason a corner count cannot be read off the fan-out here.
+    ///
+    /// The third job is the water command, and it is the row's water claim read
+    /// off the store: 181 assigns `WaterHeight` and nothing clamps it to the
+    /// viewer panel's 100 m, so 250 is stored as 250 and the property's own 0 to
+    /// 8000 is the only bound (`RegionSettings.cs` 225-254's water setter). The
+    /// packet it resends carries the terrain it did not move, which is the
+    /// comment on [`write_console_job`]'s fan-out.
+    ///
+    /// The fourth job is a terrain setter on purpose, and it is the one that
+    /// makes the row read at the end a claim about more than 181. Its save is
+    /// the read-modify-write [`save_settings_row`] runs over the row it opened,
+    /// and it runs **after** the water command's, so the stored water height has
+    /// to still be 250 when the test reads it: the pin's `Save()` (122, 160,
+    /// 183, 238) persists the whole `RegionSettings` object, and a terrain
+    /// command that wrote a row of its own would take the water column with it.
+    /// With the three jobs this test carried before, no assertion could see that
+    /// — the water command ran last and wrote 250 over whatever the two terrain
+    /// saves left.
+    ///
+    /// What this test does not do is prove the save runs before the fan-out. Both
+    /// steps happening is; their order is the code's and is cited to 122 and 124,
+    /// and swapping the two leaves this test green — measured, with the fan-out
+    /// moved above the save `cargo test -p ferroan-region --locked` still answered
+    /// 974 passed and 0 failed.
+    /// [`a_console_write_whose_save_fails_fans_out_nothing`] is the test that
+    /// proves it, by failing the save and asserting the fan-out never ran; the
+    /// reverse order the (260) water path takes (753 then 754) is what
+    /// [`a_water_packet_moves_the_row_and_fans_out_without_a_handshake`] proves by
+    /// reading the row as the barrier for the fan-out.
+    #[tokio::test]
+    async fn a_console_command_moves_the_row_and_resends_the_handshake() {
+        let (dir, connection) = scratch_store("console-row");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed_one = open_viewer(&frame, Uuid::from_u128(7271)).await;
+        let feed_two = open_viewer(&frame, Uuid::from_u128(7272)).await;
+
+        // The row as the region loaded it, installed as the live terrain and as
+        // the live water model, which is what the region's startup does.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the fixture store carries a row");
+        };
+        let before = *row;
+        frame
+            .set_terrain_settings(TerrainSettings::from_stored(&before))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut model = ferroan_scene::RegionInfoModel::default();
+        model.settings.water_height = before.water_height;
+        model.settings.terrain_raise_limit = before.terrain_raise_limit;
+        model.settings.terrain_lower_limit = before.terrain_lower_limit;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // A stand-in for the region's builder, so an empty feed is the walk
+        // having run and sent nothing and not the no-builder case.
+        frame
+            .set_handshake_builder(Arc::new(|_agent: Uuid, settings: &TerrainSettings| {
+                let mut packet = ferroan_protocol::msgs::RegionHandshake::default();
+                packet.region_info.terrain_detail0 = settings.pbr[0];
+                packet.region_info.terrain_start_height00 = settings.start_heights[0] as f32;
+                packet
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        let corner_zero = Uuid::from_u128(0x7270);
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Texture {
+                corner: 0,
+                texture: corner_zero,
+                pbr: true,
+            },
+        ))
+        .unwrap();
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Water { height: 250.0 },
+        ))
+        .unwrap();
+        // The fourth command: the same terrain setter as the second, queued
+        // after the water command so that its save — the read-modify-write over
+        // the stored row — runs with the water column already at 250.
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
+
+        let mut seen_one = Vec::new();
+        let mut seen_two = Vec::new();
+        wait_for(|| {
+            seen_one.extend(handshakes(&feed_one));
+            seen_two.extend(handshakes(&feed_two));
+            (seen_one.len() == 4 && seen_two.len() == 4).then_some(())
+        })
+        .await;
+
+        // One per command per viewer, in the queue's order, each carrying the
+        // terrain that command left behind.
+        for seen in [&seen_one, &seen_two] {
+            assert_eq!(seen.len(), 4, "one handshake per command, not per corner");
+            assert_eq!(
+                seen[0].region_info.terrain_detail0, corner_zero,
+                "the texture command's own resend carries it"
+            );
+            assert_eq!(
+                seen[1].region_info.terrain_start_height00, 2.0,
+                "corner -1 wrote every corner and the resend carries the first"
+            );
+            assert_eq!(
+                seen[2].region_info.terrain_detail0, corner_zero,
+                "the water command resends the terrain it did not move"
+            );
+            assert_eq!(seen[2].region_info.terrain_start_height00, 2.0);
+            assert_eq!(
+                seen[3].region_info.terrain_detail0, corner_zero,
+                "the fourth command resends the terrain it did not move"
+            );
+            assert_eq!(
+                seen[3].region_info.terrain_start_height00, 2.0,
+                "the fourth command's own resend carries corner -1's first height"
+            );
+        }
+
+        // `Save()` put the four commands' assignments on the row, and the water
+        // command's 250 is stored as 250 and not clamped to the viewer panel's
+        // 100 m — and it is still 250 after the fourth command's terrain save
+        // ran over the row, which is the column that claim is about.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the store still carries a row");
+        };
+        assert_eq!(row.terrain_pbr[0], corner_zero);
+        assert_eq!(
+            row.terrain_textures, before.terrain_textures,
+            "a PBR command leaves the classic set alone"
+        );
+        for index in 0..4 {
+            assert_eq!(
+                row.terrain_start_heights[index], 2.0,
+                "corner -1 at {index}"
+            );
+            assert_eq!(
+                row.terrain_height_ranges[index], 30.0,
+                "corner -1 at {index}"
+            );
+        }
+        assert_eq!(
+            row.water_height, 250.0,
+            "181 assigns the number, and the terrain command after it left it"
+        );
+        assert_eq!(row.terrain_raise_limit, before.terrain_raise_limit);
+        assert_eq!(row.terrain_lower_limit, before.terrain_lower_limit);
+        drop(dir);
+    }
+
+    /// A console write whose save fails fans out nothing, which is the pin's
+    /// 122 before 124 made observable rather than cited.
+    ///
+    /// [`a_console_command_moves_the_row_and_resends_the_handshake`] counts the
+    /// fan-out and reads the final row, so a worker that fanned out first would
+    /// answer both the same. That is measured, not assumed: moving
+    /// [`write_console_job`]'s `send_region_handshake_to_all` above its save
+    /// leaves `cargo test -p ferroan-region --locked` at 974 passed, 0 failed
+    /// over 19 result sections. This test tells the two orders apart, because a
+    /// `Save()` that throws escapes the handler before 124 runs and the pin's
+    /// viewer is then offered nothing.
+    ///
+    /// The store is a file that exists and is not a database, so
+    /// `open_region_settings` takes neither the missing-file leg — which
+    /// answers `Row(None)` and skips the save with a warning — nor a readable
+    /// row: SQLite refuses it, which is the `Err` [`save_settings_row`] returns
+    /// at its read and which [`run_job`] logs and drops, as the other four
+    /// paths do. The worker is **awaited** rather than polled, so an empty feed
+    /// is the walk having run and sent nothing and not a fan-out that had not
+    /// happened yet; dropping the sender is the worker's stop, and the join is
+    /// the point at which no handshake can still be on its way.
+    ///
+    /// Witness: the fan-out moved above the save reddens this test with one
+    /// handshake on the feed.
+    #[tokio::test]
+    async fn a_console_write_whose_save_fails_fans_out_nothing() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-info-write-console-save-failed");
+        let path = dir.path().join("RegionStore.db");
+        std::fs::write(&path, b"this file is not a SQLite database").unwrap();
+        let store = ObjectStore {
+            connection: format!("URI=file:{};UseUTF16Encoding=True", path.display()),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed = open_viewer(&frame, Uuid::from_u128(7279)).await;
+        // A stand-in for the region's builder, so an empty feed is the walk
+        // having run and sent nothing and not the no-builder case.
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &ferroan_scene::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
+        drop(jobs);
+        worker.await.unwrap();
+
+        // One take: `handshakes` is destructive, and a second call would read
+        // the empty queue the first left behind.
+        let served = handshakes(&feed);
+        assert!(
+            served.is_empty(),
+            "the save failed, so 124 must not have run: {} handshake(s) on the feed",
+            served.len()
+        );
+        drop(dir);
+    }
+
     /// One take of a feed, split into the `RegionInfo` packets and the
     /// `RegionHandshake` packets it holds, each in queue order (Q622).
     ///
@@ -3594,6 +3960,11 @@ mod tests {
     /// and has no such bound; this is Ferroan's (docs/LIMITS.md).
     #[tokio::test]
     async fn a_full_queue_is_refused_with_the_readout() {
+        // Holds the `region.info-writes` refusal mutex for the whole body: the
+        // console's full-queue test reads this counter exactly under the same
+        // guard, and a refusal from either landing in the other's window would
+        // satisfy that delta. See `INFO_WRITES_SERIAL`.
+        let _serial = INFO_WRITES_SERIAL.lock().await;
         let agent = Uuid::from_u128(AGENT);
         let frame = present_frame(agent).await;
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);

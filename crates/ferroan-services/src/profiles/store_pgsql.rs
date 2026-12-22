@@ -260,11 +260,12 @@ pub(super) async fn get_classified_records(
 
 /// `GetAvatarPicks` (305-345): `pickuuid` and `name`. The row's fifth named
 /// behaviour: `pickuuid` is a `uuid` column, so 330 parses it through
-/// `DBGuid.FromDB` and adds `OSD.FromUUID`, and the text listed here is the
-/// canonical spelling the Guid renders — where the MySQL plugin's `varchar(36)`
-/// column lists the stored text raw (336). The outer `catch` at 339-342 answers
-/// the rows already read, and both columns are `NOT NULL`, so on a
-/// schema-shaped row the branch is fidelity to the pin's.
+/// `DBGuid.FromDB` and adds `OSD.FromUUID` — the record carries the canonical
+/// spelling the Guid renders, and `None` where that writer drops the zero UUID
+/// — where the MySQL plugin's `varchar(36)` column lists the stored text raw
+/// (336). The outer `catch` at 339-342 answers the rows already read, and both
+/// columns are `NOT NULL`, so on a schema-shaped row the branch is fidelity to
+/// the pin's.
 pub(super) async fn get_avatar_picks(
     pool: &PgPool,
     avatar_id: Uuid,
@@ -282,8 +283,15 @@ pub(super) async fn get_avatar_picks(
             Err(error) if ends_the_fill(&error) => break,
             Err(error) => return Err(error),
         };
-        let bytes = pick_uuid.len() + name.len();
-        guard.keep(bytes, PickRecord { pick_uuid, name })?;
+        let text = pick_uuid.to_string();
+        let bytes = text.len() + name.len();
+        guard.keep(
+            bytes,
+            PickRecord {
+                pick_uuid: (!pick_uuid.is_nil()).then_some(text),
+                name,
+            },
+        )?;
     }
     Ok(guard.into_items())
 }
@@ -538,6 +546,9 @@ pub(super) async fn get_user_preferences(
 pub(super) async fn update_classified_record(
     pool: &PgPool,
     ad: &mut UserClassifiedAdd,
+    // The wall clock the store's pin (or the local clock) gives, read once per
+    // write as the pin's `DateTime.Now` at 164 is read once.
+    now: chrono::NaiveDateTime,
 ) -> Result<bool, StoreError> {
     if ad.parcel_name.is_empty() {
         ad.parcel_name = "Unknown".to_string();
@@ -553,7 +564,6 @@ pub(super) async fn update_classified_record(
         // total rather than panicking on a broken calendar.
         return Err(StoreError::Backend);
     };
-    let now = chrono::Local::now().naive_local();
     // 164-175: seven days when the flags are exactly 2, otherwise 365.
     let days = if ad.flags == 2 { 7 } else { 365 };
     let expiration = now + chrono::Duration::days(i64::from(days));
@@ -963,11 +973,12 @@ fn fill_classified(row: &PgRow, ad: &mut UserClassifiedAdd) -> Result<(), StoreE
 }
 
 /// `GetAvatarPicks` 330-331, in the pin's order: `pickuuid` through
-/// `DBGuid.FromDB` and `OSD.FromUUID`, then `name` through the hard `(string)`
-/// cast. The listed text is the canonical spelling of the Guid, not the stored
-/// text, which is the row's fifth named behaviour.
-fn pick_strings(row: &PgRow) -> Result<(String, String), StoreError> {
-    let pick_uuid = uuid_column(row, "pickuuid")?.to_string();
+/// `DBGuid.FromDB`, then `name` through the hard `(string)` cast. The listed
+/// text is the canonical spelling of the Guid, not the stored text, which is
+/// the row's fifth named behaviour; the caller renders the `OSD.FromUUID` half
+/// of 330, dropping the zero UUID the wire writer would drop.
+fn pick_strings(row: &PgRow) -> Result<(Uuid, String), StoreError> {
+    let pick_uuid = uuid_column(row, "pickuuid")?;
     let name = cast_text(row, "name")?;
     Ok((pick_uuid, name))
 }

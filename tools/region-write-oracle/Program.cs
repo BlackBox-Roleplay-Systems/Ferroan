@@ -71,7 +71,11 @@ using OpenSim.Tests.Common;
 using RegionInfo = OpenSim.Framework.RegionInfo;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 
-public static class Program
+// Q716 (P5.13f) puts the estate flag write's two groups in EstateChange.cs,
+// which is the same class as a second part: the recording's helpers and the
+// fixture scene live here, and the write's own rows live beside the pin's
+// handlers they measure.
+public static partial class Program
 {
     static readonly UUID RegionId = UUID.Parse("00000000-0000-0000-0000-000000000074");
     static readonly UUID OwnerId = UUID.Parse("00000000-0000-0000-0000-00000000002a");
@@ -290,16 +294,32 @@ public static class Program
         var stringtobytes = new CaseGroup("stringtobytes");
         StringToBytesCases(stringtobytes.Rows);
 
-        // Last, so the group is a pure addition to the recording: every row
-        // the groups above it write keeps its place in the concatenation.
+        // Last but one, so the group is a pure addition to the recording: every
+        // row the groups above it write keeps its place in the concatenation.
         var water260 = new CaseGroup("water260");
         WaterCases(water260.Rows, world);
+
+        // Q727 (P5.18c) appends the estate console's five commands after every
+        // group above, so this is a pure addition to the recording too.
+        var console = new CaseGroup("console");
+        ConsoleCases(console.Rows, world);
+
+        // Q716 (P5.13f) appends the estate flag write's two handlers after every
+        // group above, on the same fixture scene and in this order: the UDP
+        // handler installs the recording stand-ins the cap handler reuses, and
+        // the cap handler registers the cap module on the scene the UDP handler
+        // already ran on. Both are pure additions to the recording.
+        var estatechange = new CaseGroup("estatechange");
+        EstateChangeCases(estatechange.Rows, world);
+        var estatechangecap = new CaseGroup("estatechangecap");
+        EstateChangeCapCases(estatechangecap.Rows);
 
         CaseGroup[] groups =
         {
             coerce, unicode, convert260, param260, cap, handler, gate,
             covenant260, covenantreply, flags, terrain260, debug, sniff,
-            request, floater, estateflags, stringtobytes, water260,
+            request, floater, estateflags, stringtobytes, water260, console,
+            estatechange, estatechangecap,
         };
         foreach (CaseGroup group in groups)
         {
@@ -3373,6 +3393,652 @@ public static class Program
 
         public override Dictionary<uint, float> GetTopColliders() => new();
     }
+
+    // ---------------------------------------------------------------------------------
+    // Q727 (P5.18c): the estate console.
+    // ---------------------------------------------------------------------------------
+
+    /// Q727 (P5.18c): the five commands `EstateManagementCommands.Initialise`
+    /// (51-84) registers, run as the pin's own handlers through reflection on
+    /// the real module and the real scene, the way Q724 runs
+    /// `HandleChangeEstateCovenantRequest`.
+    ///
+    /// Every row records what the handler left and what its tail did. The tail
+    /// is the row's close — "the four setters that run to the end: save,
+    /// region-info change, handshake" (122-124, 160-162, 183-185, 238-240) — so
+    /// three things are counted per row: the settings' `OnSave`, the module's
+    /// `OnRegionInfoChange`, and the clients `sendRegionHandshakeToAll` (205-208)
+    /// reached. The last needs a client in the scene's client manager, because
+    /// `Scene.ForEachClient` over an empty manager is the no-op the other
+    /// terrain rows record and a setter that never reached 124 would look the
+    /// same as one that did.
+    ///
+    /// The argument conversions are recorded on their own rows too, because the
+    /// console's four differ from the (260) path's: `int.Parse` where the packet
+    /// runs `Convert.ToInt16`, `float.Parse` under `Culture.NumberFormatInfo`
+    /// where it runs `Convert.ToSingle`, and `double.Parse` for the water height.
+    /// The two differences that decide a row are the group comma, which
+    /// `double.Parse` takes and `float.Parse` under a provider does not, and the
+    /// `i32` range, which `int.Parse` answers where `Convert.ToInt16` throws.
+    static void ConsoleCases(List<string> cases, World world)
+    {
+        var commands = new EstateManagementCommands(world.Estate);
+        MethodInfo texture = ConsoleHandler("consoleSetTerrainTexture");
+        MethodInfo pbr = ConsoleHandler("consoleSetTerrainPBR");
+        MethodInfo heights = ConsoleHandler("consoleSetTerrainHeights");
+        MethodInfo water = ConsoleHandler("consoleSetWaterHeight");
+        MethodInfo show = ConsoleHandler("ShowEstatesCommand");
+
+        // The scene's own coordinates, recorded rather than assumed: the filter
+        // at 96-99 compares them, and a row that guessed them would be green on
+        // a scene that moved.
+        cases.Add($"console location -> x={world.Scene.RegionInfo.RegionLocX} " +
+            $"y={world.Scene.RegionInfo.RegionLocY}");
+        uint locX = world.Scene.RegionInfo.RegionLocX;
+        uint locY = world.Scene.RegionInfo.RegionLocY;
+        string MatchX = locX.ToString(CultureInfo.InvariantCulture);
+        string MatchY = locY.ToString(CultureInfo.InvariantCulture);
+        string OtherX = (locX + 1).ToString(CultureInfo.InvariantCulture);
+        string OtherY = (locY + 1).ToString(CultureInfo.InvariantCulture);
+
+        UUID Texture(int n) => UUID.Parse($"00000000-0000-0000-0000-0000000000{n:D2}");
+        string Id(int n) => Texture(n).ToString();
+
+        // Each local function takes the arguments the command line carried and
+        // nothing else, so a row that omits the `<uuid>` or the `<min>` is the
+        // short command TB219 records and not a compile error here.
+        void SetTexture(string name, params string[] arguments)
+        {
+            Run(cases, "texture", name, world, commands, texture,
+                WithWords(["set", "terrain", "texture"], arguments), ConsoleSnapshot);
+        }
+
+        void SetPbr(string name, params string[] arguments)
+        {
+            Run(cases, "pbr", name, world, commands, pbr,
+                WithWords(["set", "terrain", "pbr"], arguments), ConsoleSnapshot);
+        }
+
+        void SetHeights(string name, params string[] arguments)
+        {
+            Run(cases, "heights", name, world, commands, heights,
+                WithWords(["set", "terrain", "heights"], arguments), ConsoleSnapshot);
+        }
+
+        void SetWater(string name, params string[] arguments)
+        {
+            Run(cases, "water", name, world, commands, water,
+                WithWords(["set", "water", "height"], arguments), ConsoleSnapshot);
+        }
+
+        // 106-120: the four corners of the classic set, and the switch's missing
+        // `default:` — 4, -1 and the maximum all assign nothing and still run
+        // 122-124, which is the one thing that separates this handler from
+        // `SetEstateTerrainBaseTexture`'s `default: return;` (656-657).
+        SetTexture("corner0", "0", Id(1));
+        SetTexture("corner1", "1", Id(2));
+        SetTexture("corner2", "2", Id(3));
+        SetTexture("corner3", "3", Id(4));
+        SetTexture("corner4", "4", Id(1));
+        SetTexture("corner_negative", "-1", Id(1));
+        SetTexture("corner_max", int.MaxValue.ToString(CultureInfo.InvariantCulture), Id(1));
+        // 227-254: the classic property replaces a zero id with the region's
+        // default. Both viewer paths return on a zero UUID first (637-638), so
+        // this is the console's alone.
+        SetTexture("zero_uuid", "0", UUID.Zero.ToString());
+        SetTexture("zero_uuid_hyphenless", "3", new string('0', 32));
+        // 257-282: the PBR property has no substitution, so the same nil stays
+        // nil where the classic set would have taken the default.
+        SetPbr("corner0", "0", Id(1));
+        SetPbr("corner3", "3", Id(4));
+        SetPbr("corner4", "4", Id(1));
+        SetPbr("zero_uuid", "0", UUID.Zero.ToString());
+        // 93-94 parse the two coordinates before the filter at 96-99, so a bad
+        // one throws whatever the other says and whatever the region is.
+        SetTexture("bad_x", "0", Id(1), "abc");
+        SetTexture("bad_y", "0", Id(1), MatchX, "abc");
+        SetTexture("x_overflow", "0", Id(1), "2147483648");
+        // 96-99: a coordinate that does not name this region does nothing at
+        // all, and -1 wildcards.
+        SetTexture("x_mismatch", "0", Id(1), OtherX);
+        SetTexture("y_mismatch", "0", Id(1), MatchX, OtherY);
+        SetTexture("x_match", "0", Id(1), MatchX, MatchY);
+        SetTexture("x_wildcard", "-1", Id(1), "-1", MatchY);
+        SetTexture("both_wildcard", "2", Id(3), "-1", "-1");
+        // 100-101: the corner and the id are parsed inside the filter, so on a
+        // region these coordinates do not name a bad corner is not an error.
+        SetTexture("bad_corner_off_region", "abc", Id(1), OtherX);
+        SetTexture("bad_uuid_off_region", "0", "not-a-uuid", OtherX);
+        SetTexture("bad_corner", "abc", Id(1));
+        SetTexture("corner_overflow", "2147483648", Id(1));
+        SetTexture("corner_space", " 2 ", Id(3));
+        // 101: `UUID.Parse` reads its head and ignores the tail, takes a flat
+        // spelling and leading spaces, and throws on a short or malformed head.
+        SetTexture("uuid_with_tail", "0", Id(1) + "tail");
+        SetTexture("uuid_flat", "1", "3c59f7fe9dc847f98aafa9dd1fbc3bef");
+        SetTexture("uuid_upper", "2", "3C59F7FE-9DC8-47F9-8AAF-A9DD1FBC3BEF");
+        SetTexture("uuid_leading_spaces", "3", "   " + Id(4));
+        SetTexture("bad_uuid", "0", "not-a-uuid");
+        SetTexture("short_uuid", "0", "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3b");
+        SetTexture("brace_uuid", "0", "{" + Id(1) + "}");
+        // TB219: 91-92 read `args[3]` and `args[4]` before anything looks at
+        // `args.Length`, so a short command throws. Question 19 of the plan is
+        // what Ferroan prints instead.
+        SetTexture("short_one_argument", "0");
+        SetTexture("short_none");
+        // Extra words are the console's own remainder and the handler never
+        // reads past `args[6]`.
+        SetTexture("extra_words", "1", Id(2), "-1", "-1", "extra", "words");
+
+        // 128-165: the same handler over the PBR property, so the same rows that
+        // decide the classic set decide this one and the two differences above
+        // are the only ones worth a row.
+        SetPbr("bad_corner", "abc", Id(1));
+        SetPbr("bad_uuid", "0", "not-a-uuid");
+        SetPbr("x_mismatch", "0", Id(1), OtherX);
+        SetPbr("x_match", "3", Id(4), MatchX, MatchY);
+        SetPbr("short_none");
+
+        // 208-236: -1 is all four corners (210-219), 0 to 3 one corner, and any
+        // other value the switch has no case for, which still runs 238-240.
+        SetHeights("all_corners", "-1", "5.5", "66.25");
+        SetHeights("corner0", "0", "11.5", "61.25");
+        SetHeights("corner1", "1", "-20", "80");
+        SetHeights("corner2", "2", "0", "0");
+        SetHeights("corner3", "3", "12", "-3.5");
+        SetHeights("corner4", "4", "1", "2");
+        SetHeights("corner_negative_two", "-2", "1", "2");
+        SetHeights("corner_max", int.MaxValue.ToString(CultureInfo.InvariantCulture), "1", "2");
+        // The property's clamp, not the command's: -100 m and 4000 m
+        // (`Constants.cs` 60-61).
+        SetHeights("low_below", "0", "-5000", "10");
+        SetHeights("low_above", "0", "5000", "10");
+        SetHeights("high_above", "1", "10", "9e8");
+        SetHeights("order_not_checked", "3", "90", "10");
+        SetHeights("low_nan", "0", "NaN", "10");
+        SetHeights("high_infinite", "1", "10", "1e400");
+        // The group comma splits this command's own three conversions. 201 is
+        // `int.Parse` under `NumberStyles.Integer`, which carries no
+        // `AllowThousands` and so throws on `1,000` in the corner; 202-203's
+        // `float.Parse(text, Culture.NumberFormatInfo)` and 177's
+        // `double.Parse(text)` both take it, which the two rows below and the
+        // water rows below measure. `console parse int|single|double [1,000]`
+        // records the three answers.
+        SetHeights("min_group_comma", "0", "1,000", "10");
+        SetHeights("max_group_comma", "0", "10", "1,000");
+        SetHeights("bad_min", "0", "abc", "10");
+        SetHeights("bad_max", "0", "10", "abc");
+        SetHeights("empty_min", "0", "", "10");
+        // 192-193 read the two heights as strings and 202-203 parse them inside
+        // the filter, so a bad height on a region these coordinates do not name
+        // is not an error and nothing happens.
+        SetHeights("bad_min_off_region", "0", "abc", "10", OtherX);
+        SetHeights("x_mismatch", "0", "1", "2", OtherX);
+        SetHeights("x_match", "2", "1", "2", MatchX, MatchY);
+        SetHeights("short_two_arguments", "0", "1");
+        SetHeights("short_none");
+
+        // 166-188: the command saves the number it was given. 181 assigns and
+        // the property clamps to `Constants.MinWaterHeight` and
+        // `MaxWaterHeight` — 0 m and 8000 m (`Constants.cs` 62-63) — so the
+        // viewer panel's 100 m (`EstateManagementModule.cs` 67, applied at 730)
+        // is not here, and 747-748's `SetWaterLevel` is not called: the water
+        // rows carry no physics level, which is what Q622's `water260` group
+        // records for the viewer path.
+        SetWater("twenty", "20");
+        SetWater("hundred", "100");
+        SetWater("above_the_panel_maximum", "250");
+        SetWater("far_above_the_panel_maximum", "7999");
+        SetWater("below_zero", "-5");
+        SetWater("above_the_property_maximum", "9000");
+        SetWater("at_the_property_maximum", "8000");
+        SetWater("zero", "0");
+        SetWater("group_comma", "1,000");
+        SetWater("double_group_comma", "1,234.5");
+        SetWater("leading_comma", ",100");
+        SetWater("exponent", "1e2");
+        SetWater("nan", "NaN");
+        SetWater("infinite", "1e400");
+        SetWater("negative_zero", "-0");
+        SetWater("bad_height", "abc");
+        SetWater("empty_height", "");
+        SetWater("bad_x", "20", "abc");
+        SetWater("x_mismatch", "20", OtherX);
+        SetWater("y_mismatch", "20", MatchX, OtherY);
+        SetWater("x_match", "33", MatchX, MatchY);
+        SetWater("short_none");
+
+        ConsoleShowCases(cases, show);
+        ConsoleParseCases(cases);
+    }
+
+    /// The five handlers are `protected` (`EstateManagementCommands.cs` 89, 128,
+    /// 166, 189, 245), so reflection is the only way to run them and the way
+    /// Q724's covenant rows already reach a private one.
+    static MethodInfo ConsoleHandler(string name)
+    {
+        MethodInfo? method = typeof(EstateManagementCommands).GetMethod(
+            name, BindingFlags.NonPublic | BindingFlags.Instance);
+        if (method is null)
+            throw new InvalidOperationException($"{name} was not found on EstateManagementCommands");
+        return method;
+    }
+
+    /// The word array the console's `Parser.Parse` would have produced for a
+    /// command line, registered words first, because `CommandConsole.Resolve`
+    /// hands the delegate the whole array and the handlers index it from
+    /// `args[3]` (91-94). A `null` word is an argument the line did not carry,
+    /// which is what `args.Length > 5` tests.
+    static string[] Words(params string?[] words)
+    {
+        List<string> kept = new();
+        foreach (string? word in words)
+        {
+            if (word is not null)
+                kept.Add(word);
+        }
+        return kept.ToArray();
+    }
+
+    /// A command's registered words followed by the arguments the line carried,
+    /// which is the array `CommandConsole.Resolve` hands the delegate
+    /// (`CommandConsole.cs` 476-491): the handlers index it from `args[3]`
+    /// (91-94) and `estate show` ignores it entirely (245-263).
+    static string[] WithWords(string[] head, string[] arguments) => head.Concat(arguments).ToArray();
+
+    /// One handler call on a fresh seeded settings object, with the three tail
+    /// steps counted. `command` is the word array and `snapshot` reads the
+    /// settings the call left.
+    static void Run(
+        List<string> cases,
+        string group,
+        string name,
+        World world,
+        EstateManagementCommands commands,
+        MethodInfo handler,
+        string[] command,
+        Func<RegionSettings, string> snapshot)
+    {
+        var settings = TerrainSeed();
+        // The water height the console's water command assigns, seeded away from
+        // the property's 20 so a row that assigned nothing is tellable from one
+        // that wrote the seed back.
+        settings.WaterHeight = 33;
+        world.Scene.RegionInfo.RegionSettings = settings;
+
+        // The tail in order and not only counted. The row's close names three
+        // steps and their sequence — "save, region-info change, handshake"
+        // (122-124, 160-162, 183-185, 238-240) — and three counts would leave a
+        // handler that fanned out before it saved matching every row, which is
+        // the one thing that tells this path apart from the (260) water one's
+        // 753-before-754.
+        var tail = new List<string>();
+        int saves = 0;
+        RegionSettings.SaveDelegate onSave = _ =>
+        {
+            saves++;
+            tail.Add("save");
+        };
+        settings.OnSave += onSave;
+        int changes = 0;
+        ChangeDelegate onChange = _ =>
+        {
+            changes++;
+            tail.Add("trigger");
+        };
+        world.Estate.OnRegionInfoChange += onChange;
+
+        // One client in the scene's manager, so `sendRegionHandshakeToAll`'s
+        // walk over `Scene.ForEachClient` has something to reach. It is put in
+        // and taken out per row: the manager is the scene's and a later group
+        // would otherwise see a viewer that is not there.
+        int handshakes = 0;
+        UUID clientId = UUID.Parse("00000000-0000-0000-0000-0000000000e1");
+        IPEndPoint clientEndPoint = new(IPAddress.Loopback, 50001);
+        IClientAPI client = InputProxy.For<IClientAPI>((member, arguments) =>
+        {
+            switch (member)
+            {
+                case "get_AgentId":
+                    return clientId;
+                case "get_RemoteEndPoint":
+                    return clientEndPoint;
+                case "SendRegionHandshake":
+                    handshakes++;
+                    tail.Add("handshake");
+                    return null;
+                default:
+                    // `ClientManager.Add` and `Remove` read the two properties
+                    // above and nothing else, and the walk calls the one method;
+                    // any other member means the row reached further than this
+                    // recording claims, which is a failure and not a no-op.
+                    throw new NotSupportedException(member);
+            }
+        });
+        ClientManager clients = SceneClients(world.Scene);
+        if (!clients.Add(client))
+            throw new InvalidOperationException("the recording client was not added to the scene");
+
+        string outcome;
+        try
+        {
+            handler.Invoke(commands, new object?[] { "Regions", command });
+            outcome = "ok";
+        }
+        catch (Exception error)
+        {
+            Exception inner = error is TargetInvocationException tied ? tied.InnerException! : error;
+            outcome = $"EX:{inner.GetType().Name}";
+        }
+        finally
+        {
+            clients.Remove(clientId);
+            settings.OnSave -= onSave;
+            world.Estate.OnRegionInfoChange -= onChange;
+        }
+
+        // The words the handler was given, past the registered prefix, so a
+        // replay hands the decision the arguments the pin's own handler read and
+        // not a transcription of them. Last in the row, because it is the one
+        // field whose value could carry a separator.
+        string args = string.Join("|", command.Skip(3).Select(Arg));
+        cases.Add($"console {group} {name} -> {outcome} {snapshot(settings)} " +
+            $"saves={saves} changes={changes} handshakes={handshakes} " +
+            $"tail={string.Join(",", tail)} " +
+            $"args={args}");
+    }
+
+    /// The scene's client manager. `SceneBase` declares it `protected readonly`
+    /// (`SceneBase.cs` 107) and `Scene` exposes no accessor for it, while
+    /// `ForEachClient` (5957-5960) walks it, so reflection is the way in.
+    static ClientManager SceneClients(Scene scene)
+    {
+        FieldInfo? field = typeof(Scene).GetField(
+            "m_clientManager", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (field is null)
+            throw new InvalidOperationException("Scene has no m_clientManager field");
+        if (field.GetValue(scene) is not ClientManager manager)
+            throw new InvalidOperationException("Scene m_clientManager is not a ClientManager");
+        return manager;
+    }
+
+    /// The sixteen terrain fields the four setters move, the water height the
+    /// console's water command assigns and no other setter touches, in the pin's
+    /// declaration order, with the invariant culture for the doubles.
+    static string ConsoleSnapshot(RegionSettings settings)
+    {
+        return TerrainSnapshot(settings) +
+            $" water={settings.WaterHeight.ToString("R", CultureInfo.InvariantCulture)}";
+    }
+
+    /// 245-263 on a scene that carries the pin's own user-management module.
+    ///
+    /// `EstateManagementModule.AddRegion` reads `IUserManagement` at 120 and
+    /// stores it in `UserManager`, so a module registered after the estate
+    /// module leaves it null and 260 throws; `SceneBase` keeps no removal for a
+    /// registered interface, so this needs a scene of its own the way Q741's
+    /// `DebugScene` does. `MainConsole.Instance` is a static the oracle process
+    /// has not set, and 262 writes the report to it, so a recording
+    /// `ICommandConsole` stands in and keeps the text — the untrimmed text, which
+    /// is what `RemoteConsole.Output` stores in the scrollback entry
+    /// (`RemoteConsole.cs` 222-252) and trims only on the copy it fires.
+    ///
+    /// The owner name is recorded on both legs of `GetUserName`
+    /// (`UserManagementModule.cs` 399-404): the cache miss, which is
+    /// `UnknownUMM2 <uuid>`, and a hit, which is `FirstName LastName`.
+    static void ConsoleShowCases(List<string> cases, MethodInfo show)
+    {
+        var scene = new ShowWorld();
+        var commands = new EstateManagementCommands(scene.Estate);
+        UUID owner = scene.Scene.RegionInfo.EstateSettings.EstateOwner;
+
+        // The estate name, id and region name the report prints, set so the row
+        // records values and not only a shape.
+        scene.Scene.RegionInfo.EstateSettings.EstateName = "Console Fixture Estate";
+        scene.Scene.RegionInfo.EstateSettings.EstateID = 4321;
+        scene.Scene.RegionInfo.RegionName = "ShowFixture";
+
+        // 403: an id the module holds no user for, which is what a region that
+        // has not loaded the owner answers.
+        ShowCapture unknown = new();
+        cases.Add(Show(commands, show, "unknown_owner", unknown));
+        // The other leg of `GetUserName` (402): `FirstName + " " + LastName` for
+        // an id the cache holds.
+        scene.Users.AddUser(owner, "Estate", "Owner", "http://localhost/");
+        ShowCapture known = new();
+        cases.Add(Show(commands, show, "known_owner", known));
+
+        cases.Add($"console show owner -> {owner} name={scene.Users.GetUserName(owner)}");
+        cases.Add($"console show estate -> region={scene.Scene.RegionInfo.RegionName} " +
+            $"id={scene.Scene.RegionInfo.EstateSettings.EstateID} " +
+            $"name={scene.Scene.RegionInfo.EstateSettings.EstateName} " +
+            $"location={scene.Scene.RegionInfo.RegionLocX},{scene.Scene.RegionInfo.RegionLocY}");
+    }
+
+    /// One `estate show` run against a recording console, with
+    /// `MainConsole.Instance` put back whatever happens.
+    static string Show(
+        EstateManagementCommands commands,
+        MethodInfo show,
+        string label,
+        ShowCapture capture)
+    {
+        ICommandConsole? previous = MainConsole.Instance;
+        MainConsole.Instance = capture.Recorder();
+        try
+        {
+            show.Invoke(commands, new object?[] { "Estates", Words("estate", "show") });
+        }
+        finally
+        {
+            MainConsole.Instance = previous;
+        }
+        return $"console show {label} -> {Escape(capture.Text)} calls={capture.Calls}";
+    }
+
+    /// A recording `ICommandConsole`: `ShowEstatesCommand` ends with
+    /// `MainConsole.Instance.Output(report.ToString())` (262) and that one call
+    /// is the whole observable. Any other member of the interface is a failure,
+    /// not a no-op, so a row cannot pass on a call the recording did not see.
+    sealed class ShowCapture
+    {
+        public string Text = "<unset>";
+        public int Calls;
+
+        public ICommandConsole Recorder()
+        {
+            ShowCapture capture = this;
+            return InputProxy.For<ICommandConsole>((member, arguments) =>
+            {
+                if (member == "Output" && arguments is { Length: 1 } && arguments[0] is string text)
+                {
+                    capture.Calls++;
+                    capture.Text = text;
+                    return null;
+                }
+                throw new NotSupportedException(member);
+            });
+        }
+    }
+
+    /// One scene with the real estate module and the real user-management
+    /// module, in the order `EstateManagementModule.AddRegion` needs them: it
+    /// reads `IUserManagement` at 120 and stores it, so a module registered
+    /// after it leaves `UserManager` null and 260 throws. `SceneBase` keeps no
+    /// removal for a registered interface, so this is a scene of its own the way
+    /// Q741's `DebugScene` is.
+    sealed class ShowWorld
+    {
+        /// The pin's own user-management module, whose namespace the file does
+        /// not import; `IUserManagement` itself is in `OpenSim.Framework`.
+        public OpenSim.Region.CoreModules.Framework.UserManagement.UserManagementModule Users { get; }
+
+        public Scene Scene { get; }
+        public EstateManagementModule Estate { get; }
+
+        /// The estate owner the report prints. It is not one of the two ids
+        /// `Init` adds as a system user (`UserManagementModule.cs` 1346-1347),
+        /// so the miss leg of `GetUserName` (403) is a miss and not the hit
+        /// `AddSystemUser(UUID.Zero, "Unknown", "User")` would answer for a
+        /// scene left on the default zero owner.
+        public static readonly UUID Owner = UUID.Parse("00000000-0000-0000-0000-0000000000e2");
+
+        public ShowWorld()
+        {
+            var helpers = new SceneHelpers();
+            Scene = helpers.SetupScene("ShowFixture", ShowRegionId, 1000, 1000);
+            Scene.RegionInfo.EstateSettings.EstateOwner = Owner;
+
+            var users = new NoConsoleUsers();
+            // 97 reads `config.Configs["Modules"]`, which an empty source has no
+            // section for and so answers null, and 98 enables the module only
+            // when that section names it. `BasicUserManagementModule` is the
+            // module's own `Name` (113), which is also the default the lookup
+            // would take had the section but no key.
+            var config = new IniConfigSource(new StringReader(
+                "[Modules]\nUserManagementModule = BasicUserManagementModule\n"));
+            users.Initialise(config);
+            // `RegionLoaded` (152-163) takes the scene's account service and a
+            // test scene has none, while `GetUser` dereferences it at 1024 on
+            // every leg — a cache miss and a resident whose names came with
+            // their arrival alike. The stand-in answers the one lookup
+            // `GetUserName` reaches with no account, which is what makes 1082
+            // answer false for the miss and 1036-1037 answer true for the
+            // resident; every other member is refused, so a row cannot pass on
+            // a call the recording did not see.
+            users.InstallAccountService(InputProxy.For<
+                OpenSim.Services.Interfaces.IUserAccountService>((member, arguments) =>
+                {
+                    if (member == "GetUserAccount"
+                        && arguments is { Length: 2 }
+                        && arguments[0] is UUID
+                        && arguments[1] is UUID)
+                        return null;
+                    throw new NotSupportedException(member);
+                }));
+            users.AddRegion(Scene);
+            users.RegionLoaded(Scene);
+            if (Scene.RequestModuleInterface<IUserManagement>() is not NoConsoleUsers)
+                throw new InvalidOperationException("UserManagementModule did not register");
+            Users = users;
+
+            var estate = new EstateManagementModule();
+            estate.Initialise(new IniConfigSource());
+            estate.AddRegion(Scene);
+            // `RegionLoaded` is what stores the `IUserManagement` 260 reads
+            // (118-124); `AddRegion` does not, and the scene calls it only for
+            // a module it loaded itself.
+            estate.RegionLoaded(Scene);
+            if (Scene.RequestModuleInterface<IEstateModule>() is not EstateManagementModule)
+                throw new InvalidOperationException("EstateManagementModule did not register");
+            if (!ReferenceEquals(estate.UserManager, users))
+                throw new InvalidOperationException("the estate module did not take the user module");
+            Estate = estate;
+        }
+    }
+
+    /// The pin's user-management module with its console registration lifted
+    /// out. `Initialise` (95-104) enables the module and calls `Init` (1344),
+    /// which adds the two system users and then registers ten `Users` commands
+    /// on `MainConsole.Instance` (1356 onward) — a static the oracle process has
+    /// not set, so the registration throws a null reference before
+    /// `GetUserName` is ever reached. Overriding that one method keeps
+    /// `Initialise`, `Init`, `AddSystemUser`, `AddRegion` and `GetUserName`
+    /// (399-404) the pin's own, which is the whole of what the two `show` rows
+    /// read.
+    sealed class NoConsoleUsers
+        : OpenSim.Region.CoreModules.Framework.UserManagement.UserManagementModule
+    {
+        protected override void RegisterConsoleCmds() { }
+
+        /// The account service the field is `protected` and `RegionLoaded` only
+        /// fills from a scene that has one (156-157), so the subclass is the way
+        /// in. See [`ShowWorld`] for what the stand-in answers.
+        public void InstallAccountService(OpenSim.Services.Interfaces.IUserAccountService service)
+        {
+            m_userAccountService = service;
+        }
+    }
+
+    static readonly UUID ShowRegionId = UUID.Parse("00000000-0000-0000-0000-000000000078");
+
+    /// The four conversions the handlers run, on one text each, so the grammar is
+    /// the pin's and not a reading of it. `int.Parse` (100, 139, 194-195, 201),
+    /// `float.Parse` under `Culture.NumberFormatInfo` (202-203), `double.Parse`
+    /// (177) and `UUID.Parse` (101, 140).
+    static void ConsoleParseCases(List<string> cases)
+    {
+        string[] texts =
+        {
+            "0", "-1", "1", " 2 ", "+3", "007", "2147483647", "2147483648", "-2147483648",
+            "-2147483649", "1.0", "1e3", "1,000", "1.000,5", "", " ", "abc", "5-", "--1",
+            "1.5", "-1.5", "0.0", "-0.0", "9e8", "1e400", "-1e400", "NaN", "nan",
+            "Infinity", "-Infinity", "inf", "∞", "-∞", " 5", "　5", "0000000000000000000010",
+            "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef",
+            "3C59F7FE-9DC8-47F9-8AAF-A9DD1FBC3BEF",
+            "3c59f7fe9dc847f98aafa9dd1fbc3bef",
+            "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be",
+            "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3betail",
+            "   3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef",
+            "{3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef}",
+            "00000000-0000-0000-0000-000000000000",
+            "",
+        };
+        foreach (string text in texts)
+        {
+            cases.Add($"console parse int [{Escape(text)}] -> {ParseAnswer(() => int.Parse(text))}");
+            cases.Add($"console parse single [{Escape(text)}] -> " +
+                $"{ParseAnswer(() => float.Parse(text, Culture.NumberFormatInfo))}");
+            cases.Add($"console parse double [{Escape(text)}] -> {ParseAnswer(() => double.Parse(text))}");
+            cases.Add($"console parse uuid [{Escape(text)}] -> {ConvertUuid(() => UUID.Parse(text))}");
+        }
+    }
+
+    /// One conversion's answer, or the exception the pin threw. A `float` and a
+    /// `double` are spelled with the invariant culture and `"R"`, the same rank
+    /// `TerrainSnapshot` uses, so a row is comparable across runs.
+    ///
+    /// The name is not `Convert`: this class already calls `System.Convert`
+    /// hundreds of times for the (260) and coercion rows above, and a member
+    /// named `Convert` in the same class is the name those lookups would resolve
+    /// against.
+    static string ParseAnswer(Func<object> action)
+    {
+        try
+        {
+            object value = action();
+            return value switch
+            {
+                int integer => integer.ToString(CultureInfo.InvariantCulture),
+                float single => single.ToString("R", CultureInfo.InvariantCulture),
+                double number => number.ToString("R", CultureInfo.InvariantCulture),
+                _ => value.ToString() ?? "null",
+            };
+        }
+        catch (Exception error)
+        {
+            return $"EX:{error.GetType().Name}";
+        }
+    }
+
+    static string ConvertUuid(Func<UUID> action)
+    {
+        try
+        {
+            return action().ToString();
+        }
+        catch (Exception error)
+        {
+            return $"EX:{error.GetType().Name}";
+        }
+    }
+
+    /// One argument word as the `console` write rows record it, so a replay can
+    /// hand the decision the words the pin's handler was given and not a
+    /// transcription of them. `|` is the separator and cannot appear inside a
+    /// word the rows carry; both it and a backslash are escaped here, and the
+    /// Rust side re-joins and re-escapes what it parsed to prove the round trip.
+    static string Arg(string text) => text.Replace("\\", "\\\\").Replace("|", "\\|");
 }
 
 /// The `IClientAPI` stand-in the covenant handler row runs against (Q724):

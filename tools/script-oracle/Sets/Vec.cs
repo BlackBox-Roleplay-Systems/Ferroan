@@ -37,9 +37,9 @@ internal static partial class Program
     // vector, an infinite one answering NaN in its own lane, an overflowing
     // dot product answering zeros, float overflow and underflow of the
     // squares, and a negative zero kept through the division. NaN and the
-    // infinities are made at run time (TB253), and so is the negative zero:
-    // -1.0 * llSqrt(0.0), because the pin's constant pool gives every 0.0
-    // literal one sign.
+    // infinities are made at run time (TB309, TB310), and so is the negative
+    // zero: -1.0 * llSqrt(0.0), because the pin's constant pool gives every
+    // 0.0 literal one sign.
     private const string Nan = "llSqrt(-1.0)";
     private const string Inf = "llPow(0.0,-1.0)";
     private const string NegZero = "(-1.0 * llSqrt(0.0))";

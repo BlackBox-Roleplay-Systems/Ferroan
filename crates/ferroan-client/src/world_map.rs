@@ -28,11 +28,16 @@
 //     (RequestMapBlocks 911-984, MapBlocksProcess 986-1054,
 //      GetAndSendBlocksInternal 1056-1108, MapBlockFromGridRegion 1110-1140,
 //      ClientLoggedOut 330-340)
+//   Source/OpenSim.Region.CoreModules/World/WorldMap/MapSearchModule.cs
+//     (OnMapNameRequestHandler 96-163, MapBlockFromGridRegion 165-192,
+//      AddFinalBlock 194-209)
 //   Source/OpenSim.Framework/MapBlockData.cs (33-48)
 //   Source/OpenSim.Framework/Util.cs (osUTF8Getbytes 2958-3070)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendMapBlock 2119-2240: the reply's field order, the name field and the
-//      Size block)
+//      Size block; HandleMapNameRequest 10700-10707: the name field's decode;
+//      SendAlertMessage 3186-3192 and SendAgentAlertMessage 3232-3244: the
+//      two alerts the search sends, built by the entity feed's helpers)
 //   Source/OpenSim.Services.Interfaces/IGridService.cs (GridRegion 134-500,
 //     its dictionary constructor 326-409 and ToKeyValuePairs 411-439)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -42,10 +47,14 @@
 // stands in for .NET's dictionary enumeration, and the closed-circuit prune are
 // new Rust: C# bounds the queue at 150 with no diagnostic and relies on
 // `ClientLoggedOut` to drop an agent's queue.
+// The name search's queue and its bound, `udp.map-name-queue`, are new Rust
+// too: the pin's handler runs on the client's own thread and blocks it on the
+// grid call, so no region structure holds a search and none bounds one.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! World-map blocks for `MapBlockRequest` (Low 407).
+//! World-map blocks for `MapBlockRequest` (Low 407) and the map name search
+//! of `MapNameRequest` (Low 408).
 //!
 //! A viewer asking for the map around a point gets one `MapBlockReply` (Low
 //! 409) per ten grid regions on the Land category, exactly as `SendMapBlock`
@@ -58,9 +67,16 @@
 //! is what `MapBlocksProcess` does on its own thread (D6): the grid query never
 //! runs on a circuit task or on the frame thread.
 //!
+//! A viewer searching the map by name gets the same reply shape from
+//! `MapSearchModule.OnMapNameRequestHandler` (MapSearchModule.cs 96-163): the
+//! grid's matches, at most 20, a closing block, and one of the two alerts. The
+//! pin runs that handler on the client's own thread and its grid call blocks
+//! it; Ferroan's second worker answers the search off the circuit task, through
+//! the same per-circuit channel, so the grid query never runs there either.
+//!
 //! The recording is [fixtures/world-map](../../../fixtures/world-map), written
-//! by `cargo xtask world-map generate` from the pinned `WorldMapModule` and
-//! `LLClientView`.
+//! by `cargo xtask world-map generate` from the pinned `WorldMapModule`,
+//! `MapSearchModule` and `LLClientView`.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -69,7 +85,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Action, Hit, Kind, REGION_MAP_BLOCK_REPLIES, UDP_MAP_BLOCK_QUEUE, UDP_MAP_BLOCK_SPAM, hit,
+    Action, Hit, Kind, REGION_MAP_BLOCK_REPLIES, UDP_MAP_BLOCK_QUEUE, UDP_MAP_BLOCK_SPAM,
+    UDP_MAP_NAME_QUEUE, hit,
 };
 use ferroan_protocol::msgs::{MapBlockReply, map_block_reply};
 use tokio::sync::{mpsc, watch};
@@ -83,6 +100,18 @@ pub const REGION_SIZE: i32 = 256;
 pub const SPAM_BLOCK_TIME: Duration = Duration::from_millis(30_000);
 /// `agentq.Count < 150` (975): at most 150 queued requests per agent.
 pub const MAX_MAP_BLOCK_QUEUE: usize = 150;
+/// `GetRegionsByName(m_stupidScope, mapName, 20)` (MapSearchModule.cs 122):
+/// the name search asks the grid for at most 20 regions.
+pub const MAX_NAME_SEARCH: usize = 20;
+/// Queued name searches the region holds at once. The pin has no queue:
+/// `OnMapNameRequestHandler` runs on the client's own thread and its grid
+/// call blocks that thread (MapSearchModule.cs 96-163), so one client's
+/// searches serialize behind it and no region structure bounds them.
+/// Ferroan's grid call must not run on the circuit task, so the search
+/// waits on the region's one name worker instead, and this bound is what
+/// keeps a slow grid from growing the queue without end; a past-cap search
+/// is refused and reports `udp.map-name-queue`.
+pub const MAX_MAP_NAME_QUEUE: usize = 64;
 /// `mapBlocks.Count >= 10` (1095): ten blocks in one `MapBlockReply`.
 pub const BLOCKS_PER_REPLY: usize = 10;
 /// `Thread.Sleep(50)` between batches (1099) and between passes (1049).
@@ -158,6 +187,22 @@ pub trait MapBlockSource: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Vec<MapBlockRow>> + Send + '_>>;
 }
 
+/// The grid service's name search, behind the same shape as
+/// [`MapBlockSource`]: `MapSearchModule.OnMapNameRequestHandler` asks
+/// `m_gridservice.GetRegionsByName(scope, mapName, 20)` (MapSearchModule.cs
+/// 122), and `GridServicesConnector.GetRegionsByName` answers an empty list
+/// when the call fails or one row cannot be read (GridServicesConnector.cs
+/// 384, 412-417), so a failed search is an empty answer here too and the
+/// module turns that into its closing block alone.
+pub trait MapNameSource: Send + Sync + 'static {
+    fn names(
+        &self,
+        scope: Uuid,
+        name: &str,
+        max: usize,
+    ) -> Pin<Box<dyn Future<Output = Vec<MapBlockRow>> + Send + '_>>;
+}
+
 /// One queued request: `MapBlockRequestData` (959-967) with the client replaced
 /// by the agent id its replies go back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,10 +224,52 @@ pub enum MapBlockRequested {
     Blocked,
 }
 
-/// The replies one request made, for one circuit.
+/// One queued name search: the name `HandleMapNameRequest` decoded
+/// (LLClientView.cs 10700-10707) and the agent flags the reply and the two
+/// alerts carry (MapSearchModule.cs 96).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapNameRequestData {
+    pub name: String,
+    pub flags: u32,
+}
+
+/// What one `MapNameRequest` became.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapNameRequested {
+    /// Queued for the name worker.
+    Queued,
+    /// The region's name queue is full. Nothing is sent for it, and the
+    /// refusal reports `udp.map-name-queue`.
+    QueueFull,
+}
+
+/// The alert one name search made beside its blocks, which the circuit turns
+/// into the packet `MapSearchModule` sent: `SendAlertMessage` writes an
+/// `AlertMessage` and `SendAgentAlertMessage` an `AgentAlertMessage`, both on
+/// the Task category (LLClientView.cs 3186-3192 and 3232-3243).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapSearchAlert {
+    /// `SendAlertMessage("Use a search string with at least 3 characters")`
+    /// (MapSearchModule.cs 112), the short name's closing alert.
+    ShortName,
+    /// `SendAgentAlertMessage("No regions found with that name.", true)`
+    /// (159), the modal alert a `flags == 2` search with no match sends.
+    NoMatches,
+}
+
+/// `SendAlertMessage`'s text for the short name (MapSearchModule.cs 112).
+pub const SHORT_NAME_ALERT: &str = "Use a search string with at least 3 characters";
+/// `SendAgentAlertMessage`'s text for an empty search (159).
+pub const NO_MATCHES_ALERT: &str = "No regions found with that name.";
+
+/// The replies one request made, for one circuit: the `MapBlockReply`
+/// datagrams `SendMapBlock` wrote on the Land category, and — for a name
+/// search only — the alert(s) `SendAlertMessage` or `SendAgentAlertMessage`
+/// wrote on the Task category after them.
 pub struct Replies {
     pub agent: Uuid,
     pub messages: Vec<MapBlockReply>,
+    pub alerts: Vec<MapSearchAlert>,
 }
 
 /// `MapBlockFromGridRegion` (1110-1140). A null row answers `NonExistent` and
@@ -390,6 +477,120 @@ pub async fn replies_for(
     replies
 }
 
+/// `AddFinalBlock` (MapSearchModule.cs 194-209): the block that closes a
+/// search result. `NonExistent` access, the zero image id, the searched name
+/// itself, and the zero cell. `SizeX` and `SizeY` are never written, so they
+/// stay at zero as `MapBlockData`'s fields do and the reply carries no Size
+/// block for it.
+fn final_block(name: &str) -> map_block_reply::Data {
+    map_block_reply::Data {
+        x: 0,
+        y: 0,
+        name: name_field(name, NAME_FIELD),
+        access: SIM_ACCESS_NON_EXISTENT,
+        region_flags: 0,
+        water_height: 0,
+        agents: 0,
+        map_image_id: Uuid::nil(),
+    }
+}
+
+/// `OnMapNameRequestHandler` (MapSearchModule.cs 96-163): the replies one
+/// name search makes. A name shorter than three characters, or shorter than
+/// four when it ends in `#`, answers the closing block and the alert alone
+/// (104-113) and never asks the grid. Any other name asks for at most
+/// [`MAX_NAME_SEARCH`] regions (122) and answers one block per match plus
+/// the closing block (129-151); the block's name is the searched name itself
+/// when the name carries one of `. ! + | : %` (118-119), the flags are exactly
+/// 2 and the search returned a single match (140-141). A `flags == 2` search
+/// with no match answers the modal alert beside the closing block (156-160).
+///
+/// The flags go to `SendMapBlock` unmasked, unlike the block path's
+/// `flags &= 0xffff` (WorldMapModule.cs 1084): `MapSearchModule` never masks
+/// them (111 and 151).
+///
+/// The C# handler runs on the client's own thread, so its grid call blocks
+/// that thread and its `!remoteClient.IsActive` test (124-125) re-reads the
+/// client after the call. The worker here answers through the circuit's
+/// channel, and a closed channel is the stand-in: the search is answered to
+/// nobody and nothing is reported, which is what the pin's early return does.
+///
+/// The pin's `try`/`catch { }` (101 and 162) swallows anything the handler
+/// throws. With the region's real connector nothing reaches it: the connector
+/// answers an empty list instead (GridServicesConnector.cs 403-417), which is
+/// the zero-match answer above, and [`MapNameSource`] is that answer's shape.
+pub async fn name_replies_for(
+    source: &(dyn MapNameSource + Send + Sync),
+    scope: Uuid,
+    agent: Uuid,
+    request: &MapNameRequestData,
+) -> Replies {
+    // `mapName.Length < 3 || (mapName.EndsWith("#") && mapName.Length < 4)`
+    // (104). `Length` counts UTF-16 code units, so an astral character is
+    // two of them: "🦊" is short and "🦊🦊" is not, while a byte count would
+    // call the first long. The pin's `EndsWith` is the culture-sensitive
+    // overload and this is the ordinal one; the recording ran under en-US,
+    // the culture the oracle's runner sets, where the two agree for `#`.
+    let units = request.name.encode_utf16().count();
+    if units < 3 || (request.name.ends_with('#') && units < 4) {
+        // final block, closing the search result (106-107), and the alert
+        // (112). The flags are agent flags sent from the viewer; they have
+        // different values depending on different viewers (109-110).
+        return Replies {
+            agent,
+            messages: reply(
+                agent,
+                request.flags,
+                vec![(final_block(&request.name), map_block_reply::Size::default())],
+            ),
+            alerts: vec![MapSearchAlert::ShortName],
+        };
+    }
+
+    let map_name_orig = &request.name; // 117
+    // `mapName.IndexOfAny(new char[] {'.', '!','+','|',':','%'})` (118).
+    let need_original_name = request
+        .name
+        .chars()
+        .any(|character| matches!(character, '.' | '!' | '+' | '|' | ':' | '%'));
+
+    // try to fetch from GridServer (121)
+    let rows = source.names(scope, map_name_orig, MAX_NAME_SEARCH).await;
+
+    let mut blocks = Vec::new();
+    // `regionInfos != null && regionInfos.Count > 0` (130). A Rust `Vec`
+    // cannot be the null the pin's connector never answers either: both the
+    // null and the empty list reach the closing block and the alert below.
+    for info in &rows {
+        // The pin builds a second `MapBlockData` here and discards it
+        // (134-136, `data.Agents = 0; data.Access = info.Access;`), so
+        // nothing observable hangs on it.
+        let mut block = map_block_from_grid_region(Some(info), request.flags);
+        if need_original_name && request.flags == 2 && rows.len() == 1 {
+            block.name = name_field(map_name_orig, NAME_FIELD);
+        }
+        blocks.push((block, map_block_size(Some(info))));
+    }
+
+    // final block, closing the search result (146-147)
+    blocks.push((final_block(map_name_orig), map_block_reply::Size::default()));
+
+    let messages = reply(agent, request.flags, blocks);
+
+    // send extra user messages for V3, because the UI is very confusing
+    // while we don't fix the hard-coded urls (153-155)
+    let alerts = if request.flags == 2 && rows.is_empty() {
+        vec![MapSearchAlert::NoMatches]
+    } else {
+        Vec::new()
+    };
+    Replies {
+        agent,
+        messages,
+        alerts,
+    }
+}
+
 /// One `MapBlockReply` per datagram `SendMapBlock` writes for this batch.
 ///
 /// `needSizes` is decided over the whole batch before any of it is written
@@ -499,6 +700,15 @@ struct Agent {
     replies: Option<mpsc::Sender<Replies>>,
 }
 
+/// One queued name search. The sender rides the job rather than an agent
+/// entry, because the block pass retires entries whose queue has drained and
+/// a name search never enrolls one.
+struct NameJob {
+    agent: Uuid,
+    sender: mpsc::Sender<Replies>,
+    request: MapNameRequestData,
+}
+
 struct State {
     /// Agents with a queue, in insertion order.
     order: VecDeque<Uuid>,
@@ -507,17 +717,26 @@ struct State {
     blocked_order: VecDeque<Uuid>,
     agents: HashMap<Uuid, Agent>,
     blocked: HashMap<Uuid, Instant>,
+    /// Queued name searches, region-wide, in arrival order. Bounded by
+    /// [`MAX_MAP_NAME_QUEUE`] at the door; the pin has no counterpart, its
+    /// handler running on each client's own thread.
+    names: VecDeque<NameJob>,
 }
 
 struct Inner {
     state: Mutex<State>,
     wake: mpsc::Sender<()>,
+    name_wake: mpsc::Sender<()>,
     /// `true` once the worker is to end. The worker holds its own reference to
     /// this state, so a map that is dropped without ever being installed would
     /// otherwise leave its worker running for the life of the process.
     stop: watch::Sender<bool>,
     source: Arc<dyn MapBlockSource>,
+    names: Arc<dyn MapNameSource>,
     scope: Uuid,
+    /// `Scene.RegionInfo.RegionName`, the name `HandleMapNameRequest`
+    /// (LLClientView.cs 10700-10707) puts in place of an empty search field.
+    region_name: String,
 }
 
 /// The region's world map: one queue per agent, the 30 second spam block, and
@@ -535,8 +754,14 @@ impl WorldMap {
     /// does for the name lookups. The worker runs until [`Self::stop`] ends
     /// it: dropping the map does not, because the worker holds its own
     /// reference to the shared state.
-    pub fn start(source: Arc<dyn MapBlockSource>, scope: Uuid) -> Self {
+    pub fn start(
+        source: Arc<dyn MapBlockSource>,
+        names: Arc<dyn MapNameSource>,
+        scope: Uuid,
+        region_name: String,
+    ) -> Self {
         let (wake, rx) = mpsc::channel(WAKE_PERMITS);
+        let (name_wake, name_rx) = mpsc::channel(WAKE_PERMITS);
         let (stop, stop_rx) = watch::channel(false);
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
@@ -544,13 +769,24 @@ impl WorldMap {
                 blocked_order: VecDeque::new(),
                 agents: HashMap::new(),
                 blocked: HashMap::new(),
+                names: VecDeque::new(),
             }),
             wake,
+            name_wake,
             stop,
             source,
+            names,
             scope,
+            region_name,
         });
-        tokio::spawn(serve(Arc::clone(&inner), rx, stop_rx));
+        // Two workers, because the pin has two execution contexts for the two
+        // surfaces: the block worker is `MapBlocksProcess`'s own thread
+        // (WorldMapModule.cs 986-1050), and a name search runs on the client's
+        // own thread inside `OnMapNameRequestHandler` (MapSearchModule.cs
+        // 96-163). Neither stalls the other's queue here, as neither stalls
+        // the other's there.
+        tokio::spawn(serve(Arc::clone(&inner), rx, stop_rx.clone()));
+        tokio::spawn(serve_names(Arc::clone(&inner), name_rx, stop_rx));
         Self { inner }
     }
 
@@ -615,6 +851,48 @@ impl WorldMap {
         self.announced(agent, admitted, now)
     }
 
+    /// `HandleMapNameRequest` (LLClientView.cs 10700-10707) into
+    /// `OnMapNameRequestHandler` (MapSearchModule.cs 96-163): the viewer's
+    /// name field bytes and the flags, queued for the region's name worker.
+    /// The pin runs the handler on the client's own thread; the grid call
+    /// must not run on the circuit task here, so the search waits on the
+    /// queue and the worker answers. The agent's entry is not enrolled — the
+    /// job carries the circuit's channel itself, because the block pass
+    /// retires entries whose queue has drained.
+    pub fn request_name(
+        &self,
+        agent: Uuid,
+        replies: mpsc::Sender<Replies>,
+        field: &[u8],
+        flags: u32,
+    ) -> MapNameRequested {
+        let name = search_name(&self.inner.region_name, field);
+        {
+            let mut state = lock(&self.inner.state);
+            if state.names.len() >= MAX_MAP_NAME_QUEUE {
+                report(
+                    UDP_MAP_NAME_QUEUE,
+                    MAX_MAP_NAME_QUEUE as u64,
+                    (MAX_MAP_NAME_QUEUE + 1) as u64,
+                    agent,
+                    "MapNameRequest",
+                );
+                return MapNameRequested::QueueFull;
+            }
+            state.names.push_back(NameJob {
+                agent,
+                sender: replies,
+                request: MapNameRequestData { name, flags },
+            });
+        }
+        // The block worker's event `Set()` (982) has no counterpart here —
+        // the pin's handler is called, not queued — but the same lost-wake
+        // reasoning holds: a permit held stands for an arrival the idle wait
+        // has not consumed, and every pass re-reads the queue after it.
+        let _ = self.inner.name_wake.try_send(());
+        MapNameRequested::Queued
+    }
+
     /// The wake and the two readouts one `admit` decision carries: the event
     /// `Set()` (982), and the two refusals that report their own id (979, and
     /// the block a past-cap request starts).
@@ -631,6 +909,7 @@ impl WorldMap {
                     SPAM_BLOCK_TIME.as_millis() as u64,
                     until.saturating_duration_since(now).as_millis() as u64,
                     agent,
+                    "MapBlockRequest",
                 );
                 MapBlockRequested::Blocked
             }
@@ -640,6 +919,7 @@ impl WorldMap {
                     MAX_MAP_BLOCK_QUEUE as u64,
                     (MAX_MAP_BLOCK_QUEUE + 1) as u64,
                     agent,
+                    "MapBlockRequest",
                 );
                 MapBlockRequested::Blocked
             }
@@ -808,9 +1088,11 @@ async fn serve(inner: Arc<Inner>, mut wake: mpsc::Receiver<()>, mut stop: watch:
                 // on the next pass only once the circuit's receiver is gone; a
                 // circuit that is merely slow keeps its entry, and keeps being
                 // reported against, until it reads again.
-                if let Err(mpsc::error::TrySendError::Full(_)) =
-                    sender.try_send(Replies { agent, messages })
-                {
+                if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(Replies {
+                    agent,
+                    messages,
+                    alerts: Vec::new(),
+                }) {
                     drop_report(
                         REGION_MAP_BLOCK_REPLIES,
                         REPLY_DEPTH as u64,
@@ -824,7 +1106,7 @@ async fn serve(inner: Arc<Inner>, mut wake: mpsc::Receiver<()>, mut stop: watch:
     }
 }
 
-fn report(id: &'static str, configured: u64, observed: u64, agent: Uuid) {
+fn report(id: &'static str, configured: u64, observed: u64, agent: Uuid, route: &'static str) {
     let agent = agent.to_string();
     hit(&Hit {
         id,
@@ -832,9 +1114,77 @@ fn report(id: &'static str, configured: u64, observed: u64, agent: Uuid) {
         configured,
         observed,
         action: Action::Refuse,
-        route: "MapBlockRequest",
+        route,
         agent_id: Some(&agent),
     });
+}
+
+/// The region's name worker: `OnMapNameRequestHandler`'s half that waits on
+/// no thread in the pin. The pin calls the handler from the client's own
+/// packet loop, so a search runs as it arrives and a slow grid blocks that
+/// one client; Ferroan's circuit task must not run the grid call, so the
+/// search waits on this queue and the worker answers one at a time. A closed
+/// channel is the `!remoteClient.IsActive` early return (124-125) with one
+/// difference the pin does not have: the check comes before the grid call,
+/// so the worker does not pay for a call whose answer reaches nobody, where
+/// the pin's re-read follows its call. The search is answered to nobody and
+/// nothing is reported, as the pin's return reports nothing.
+async fn serve_names(
+    inner: Arc<Inner>,
+    mut wake: mpsc::Receiver<()>,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        if *stop.borrow_and_update() {
+            return;
+        }
+        let jobs: Vec<NameJob> = lock(&inner.state).names.drain(..).collect();
+        if jobs.is_empty() {
+            tokio::select! {
+                _ = tokio::time::sleep(PASS_WAIT) => {}
+                _ = wake.recv() => {}
+                changed = stop.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
+            continue;
+        }
+        for job in jobs {
+            if job.sender.is_closed() {
+                continue;
+            }
+            let replies =
+                name_replies_for(inner.names.as_ref(), inner.scope, job.agent, &job.request).await;
+            // The reply set shares the block path's channel and its bound:
+            // one finished search is one `MapBlockReply` set the circuit
+            // holds, reported against `region.map-block-replies` when the
+            // circuit has stopped reading.
+            if let Err(mpsc::error::TrySendError::Full(_)) = job.sender.try_send(replies) {
+                drop_report(
+                    REGION_MAP_BLOCK_REPLIES,
+                    REPLY_DEPTH as u64,
+                    (REPLY_DEPTH + 1) as u64,
+                    job.agent,
+                );
+            }
+        }
+    }
+}
+
+/// `HandleMapNameRequest` (LLClientView.cs 10700-10707): an empty name field
+/// is the region's own name, and any other field loses its last byte — the
+/// viewer's terminator, whether it is a NUL or not — before
+/// `Util.UTF8.GetString` decodes it, replacing invalid bytes. A packet's
+/// field is at most 255 bytes (`Variable 1`), so a search never exceeds 254;
+/// the clamp holds callers that did not come from a packet to the same shape.
+fn search_name(region_name: &str, field: &[u8]) -> String {
+    if field.is_empty() {
+        return region_name.to_owned();
+    }
+    let end = field.len().min(255) - 1;
+    String::from_utf8_lossy(&field[..end]).into_owned()
 }
 
 /// A finished reply the circuit's channel refused. Nothing is answered for it,
@@ -896,6 +1246,15 @@ impl CircuitWorldMap {
     pub fn request(&self, request: MapBlockRequestData) -> MapBlockRequested {
         self.world
             .request_with_sender(self.agent, self.sender.clone(), request)
+    }
+
+    /// `HandleMapNameRequest` for one decoded packet: the name field's raw
+    /// bytes and the flags. The region name substitution and the queue bound
+    /// live in [`WorldMap::request_name`], which the name worker answers on
+    /// its own pass through this circuit's channel.
+    pub fn request_name(&self, field: &[u8], flags: u32) -> MapNameRequested {
+        self.world
+            .request_name(self.agent, self.sender.clone(), field, flags)
     }
 
     /// The replies the worker has finished, oldest first.
