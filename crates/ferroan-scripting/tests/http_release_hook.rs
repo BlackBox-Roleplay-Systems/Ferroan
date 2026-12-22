@@ -258,7 +258,9 @@ impl Session {
             recorder.lock().unwrap().push((local, item));
         });
         runtime.set_http_release_hook(Some(hook));
-        thread.set_scene_bridge(Arc::new(KillTimeBridge::new())).unwrap();
+        thread
+            .set_scene_bridge(Arc::new(KillTimeBridge::new()))
+            .unwrap();
         thread.set_region_clock(Some(T0)).unwrap();
         let item = Uuid::from_u128(tag);
         let asset = Uuid::from_u128(tag.wrapping_add(0x0090_0000));
