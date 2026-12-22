@@ -42,10 +42,20 @@ const CHILD: u128 = 0x7199_0002;
 const AGENT: u128 = 0x7199;
 
 /// The 90° pitch `tools/physics-sit-oracle` puts on a child's `RotationOffset`,
-/// which the recording's child rows carry back as their `m_bodyRot`: √2⁄2 as the
-/// f32 `Quaternion.CreateFromAxisAngle` produces for it. The two sides must name
-/// the same bits, or the composition below rounds differently from the pin's.
-const CHILD_PITCH: [f32; 4] = [0.7071068, 0.0, 0.0, 0.7071068];
+/// which the recording's child rows carry back as their `m_bodyRot`. It is
+/// written as its bits rather than as the `0.7071068` the recording spells, and
+/// not as `f32::consts::FRAC_1_SQRT_2` either: the pitch the pin's
+/// `Quaternion.CreateFromAxisAngle` produced is `0x3f3504f4`, one ulp **above**
+/// the f32 nearest √2⁄2 (`0x3f3504f3`), which is the constant clippy would
+/// substitute. A host that composed with the other bits turns the seat offset to
+/// different ones and the comparison below would be against a figure the pin
+/// never produced.
+const CHILD_PITCH: [f32; 4] = [
+    f32::from_bits(0x3f35_04f4),
+    0.0,
+    0.0,
+    f32::from_bits(0x3f35_04f4),
+];
 
 /// A seat part with the given shape type and flags, no sit target and no range
 /// limit, so the viewer's route takes the engine branch (3508–3517).
@@ -764,7 +774,7 @@ fn figures<const N: usize>(columns: &[String], first: usize, row: &str) -> [f32;
 /// period or the whole sentence fails here.
 fn recorded_alert(field: &str) -> Vec<u8> {
     assert!(
-        field.len() % 2 == 0,
+        field.len().is_multiple_of(2),
         "the recorded alert field {field:?} is hex"
     );
     let bytes: Vec<u8> = (0..field.len())
