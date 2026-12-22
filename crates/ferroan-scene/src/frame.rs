@@ -270,6 +270,7 @@ mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
 mod scene_link_object_message;
 mod scene_notecard_remote_script;
+mod scene_parcel_media_music;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
 // handlers were never in this file — and it holds one `impl Scene` block. What
@@ -18749,6 +18750,15 @@ impl Scene {
             SCENE_REGION_SAY => self.scene_region_say(call),
             SCENE_REGION_SAY_TO => self.scene_region_say_to(call),
             SCENE_OWNER_SAY => self.scene_owner_say(call),
+            // Q491's four parcel media and music calls, one arm over the row's
+            // own module: the walk, the gate and the two stored writes live in
+            // `scene_parcel_media_music`. Q795c's split has landed, so this file
+            // carries the row's import union, its module line beside
+            // `mod scene_state;`, this arm and the test module line, and no body.
+            SCENE_SET_PARCEL_MUSIC_URL
+            | SCENE_GET_PARCEL_MUSIC_URL
+            | SCENE_PARCEL_MEDIA_COMMAND_LIST
+            | SCENE_PARCEL_MEDIA_QUERY => self.scene_parcel_media_music(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
@@ -32413,6 +32423,7 @@ mod tests {
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
     mod parcel_join;
+    mod parcel_media_music_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
