@@ -67,7 +67,7 @@ pub use estate_owner_message::{
     RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
     TerrainTextureMessage,
 };
-pub use event_queue::EventQueueError;
+pub use event_queue::{EventQueueError, windlight_refresh_event};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
