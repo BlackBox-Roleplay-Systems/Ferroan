@@ -300,6 +300,15 @@ pub enum AvatarPacket {
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `SendXferPacket` (Q735): one chunk of an Xfer download the frame's
+    /// [`crate::xfer::XferModule`] produced — the request, the ack that
+    /// advances the walk or the resend tick each yield the packets the pin
+    /// would put on the wire (`XferModule.cs` 424). C# hand-builds the
+    /// datagram with the reliable flag clear — "Xfer control must provide
+    /// reliabialty" (`LLClientView.cs` 2991–2996) — and writes it on the
+    /// task category (3037); the circuit carries it with the other avatar
+    /// packets, plain and not reliable, as it does `SimStats`.
+    Xfer(crate::xfer::XferChunk),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// parcel access and ban lists, built by the frame for the requesting
     /// viewer (`LandObject.SendAccessList` 1075-1113,

@@ -1372,6 +1372,36 @@ pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
+/// Registered Xfer files one region may hold (`XferModule.NewFiles`,
+/// `XferModule.cs` 42). The pin's dictionary grows with whatever producers
+/// register and has no cap.
+pub const XFER_FILES: &str = "xfer.files";
+
+/// Bytes one registered Xfer file may hold (`XferModule.FileData.Data`,
+/// `XferModule.cs` 61).
+pub const XFER_FILE_BYTES: &str = "xfer.file-bytes";
+
+/// Bytes every registered Xfer file may hold together.
+pub const XFER_FILES_BYTES: &str = "xfer.files-bytes";
+
+/// Concurrent Xfer transfers one region may hold (`XferModule.Transfers`,
+/// `XferModule.cs` 43). `RequestXfer` (258) starts one per id the table does
+/// not already hold, and the pin caps neither the count nor the bytes.
+pub const XFER_TRANSFERS: &str = "xfer.transfers";
+
+/// Bytes the live Xfer transfers may hold together
+/// (`xfer.transfers-bytes`, Q735). A request spends its registered file at
+/// refs 1 — `RemoveOrDecrementFile` (`XferModule.cs` 213-224, called at
+/// 281) — so the buffer a transfer holds leaves the total
+/// `xfer.files-bytes` measures while the transfer still owns it, and the
+/// count bound alone leaves `xfer.transfers` times `xfer.file-bytes` held.
+pub const XFER_TRANSFERS_BYTES: &str = "xfer.transfers-bytes";
+
+/// Bytes one Xfer file name may carry. The wire's `Filename` field is
+/// `Variable 1`, so a requested name is already at most 255 bytes; this is on
+/// the names producers register, which the pin does not check.
+pub const XFER_NAME_BYTES: &str = "xfer.name-bytes";
+
 /// The LSL script seeds one agent-inventory rez may start
 /// (`region.rez-script-seeds`, Q450b). The pin's door starts every LSL item
 /// the rezzed object's task inventory carries (`CreateScriptInstances`,

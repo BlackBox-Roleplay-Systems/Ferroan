@@ -181,6 +181,15 @@ pub(super) struct Scene {
     /// `sendRegionHandshakeToAll` (205-208) always has the estate module
     /// beside it, so a region that fans out without one has a wiring bug.
     pub(super) handshake_builder: Option<crate::terrain_handshake::HandshakeBuilder>,
+    /// The region's Xfer download machine (`XferModule.cs` 39, Q735): the
+    /// files producers registered for viewer download and the transfers their
+    /// requests started. One instance per region, as `INonSharedRegionModule`
+    /// makes it, on the frame thread: the viewer's `RequestXfer`,
+    /// `ConfirmXferPacket` and `AbortXfer` arrive as inbound posts, and the
+    /// frame tick drives the resend and expiry sweep where the pin subscribes
+    /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
+    /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
+    pub(super) xfer: crate::xfer::XferModule,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for

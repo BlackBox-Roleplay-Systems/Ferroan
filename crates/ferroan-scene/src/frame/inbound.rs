@@ -487,6 +487,55 @@ pub(super) enum Inbound {
     RequestRegionInfo {
         agent: Uuid,
     },
+    /// `IXfer.Initialise` (Q735): the region opens the download machine's
+    /// two clocks, as the pin's module load does (`XferModule.cs` 68-72).
+    /// The handler reads the scene's own clock, so no reading rides the post.
+    XferInitialise,
+    /// `IXfer.AddNewFile` (`XferModule.cs` 155, Q735): a producer registered
+    /// a file for viewer download. The pin's callers are the terrain download
+    /// (P5.18e), the mute list and the task inventory; this is the producer
+    /// seam those rows call. A Ferroan bound refusal answers through the
+    /// diagnostics, as the module's doc records.
+    XferAddFile {
+        file_name: String,
+        data: Vec<u8>,
+    },
+    /// `RequestXfer` (`XferModule.cs` 258, Q735): the viewer asked for a
+    /// registered file by name. `task_throttle` and `ping_ms` are the
+    /// circuit's readings at arrival — `GetAgentThrottleSilent(Task)` and
+    /// `PingTimeMS` (269-270), which the frame thread cannot read — and the
+    /// chunks the request started ride the agent's viewer feed.
+    XferRequest {
+        agent: Uuid,
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    },
+    /// `ConfirmXferPacket` (`XferModule.cs` 290, Q735): the viewer acked a
+    /// packet. `packet` still carries the high bit when the ack was for the
+    /// last one, as `AckPacket` (441) masks it. The chunks the ack sent ride
+    /// the feed of the transfer's own agent, not the acker's: the pin's
+    /// handler ignores which client acked ([docs/found/Q735.md](../../../../docs/found/Q735.md)
+    /// records it).
+    XferConfirm {
+        xfer_id: u64,
+        packet: u32,
+    },
+    /// `AbortXfer` (`XferModule.cs` 302, Q735): the viewer ended a transfer.
+    XferAbort {
+        xfer_id: u64,
+    },
+    /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
+    /// the module forward, so a short test reaches the frame loop's own resend
+    /// instead of waiting out the pin's wall-clock waits — the 30.75 s first
+    /// tick (70), the 750 ms gate (119) and the resend's two seconds
+    /// (403, 457-486). The gate math is the module's; this only moves its
+    /// reading.
+    #[cfg(test)]
+    XferClockShift {
+        ms: i64,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1059,6 +1108,53 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             offset,
         } => scene.sit_request(agent, target, offset),
         Inbound::AgentSit { agent } => scene.agent_sit(agent),
+        // Q735's Xfer machine: the posts below are the pin's event handlers
+        // (`NewClient` 199-204 wires the three viewer events, and the frame
+        // tick stands in for `OnRegionHeartbeatEnd` 79). Every chunk the
+        // module answers with rides the feed of the transfer's own agent.
+        Inbound::XferInitialise => scene.xfer.initialise(scene_now_ms()),
+        Inbound::XferAddFile { file_name, data } => {
+            // 159: the pin reads its own clock inside `AddNewFile`.
+            let now = scene_now_ms();
+            scene.xfer.add_new_file(&file_name, data, now);
+        }
+        Inbound::XferRequest {
+            agent,
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        } => {
+            let now = scene_now_ms();
+            if let crate::xfer::RequestOutcome::Started { chunks } =
+                scene
+                    .xfer
+                    .request_xfer(agent, xfer_id, &file_name, task_throttle, ping_ms, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferConfirm { xfer_id, packet } => {
+            let now = scene_now_ms();
+            if let crate::xfer::AckOutcome::Sent { chunks } =
+                scene.xfer.ack_packet(xfer_id, packet, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferAbort { xfer_id } => {
+            scene.xfer.abort_xfer(xfer_id);
+        }
+        #[cfg(test)]
+        Inbound::XferClockShift { ms } => {
+            // The first tick waits 30 s past the open (70), the gate is
+            // 750 ms (119), and a stalled transfer's resend waits out its own
+            // deadline against the stamp `SendBurst` left in real time (403,
+            // 457-486): shifting the tick's reading forward opens all three on
+            // the next frame. The expiry sweep's gate stays shut for a shift
+            // under its 330 s (71 plus the 120 s gate, 184).
+            scene.xfer.shift_tick_clock(ms);
+        }
     }
 }
 

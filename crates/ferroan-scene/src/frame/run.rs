@@ -510,6 +510,11 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     note_parcel_crossings(scene);
     update_presences(scene);
     heartbeat_end(scene);
+    // `OnRegionHeartbeatEnd` (XferModule.cs 79, Q735): the Xfer machine's
+    // resend and expiry sweep, gated at 750 ms inside the module (119). The
+    // pin hands the work to the .NET thread pool (128-138); the frame thread
+    // runs it, as the module's note records.
+    xfer_tick(scene);
     scene.send_animation_packs();
     // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
