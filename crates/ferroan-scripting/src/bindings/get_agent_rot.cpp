@@ -14,7 +14,7 @@
 // slua-patch/ll-builtins.txt under D167's mechanism; the answer crosses back
 // as the engine's quaternion userdata, whose four components are floats.
 // The frame thread answers this call (D39): the handler in
-// crates/ferroan-scene/src/frame.rs reads the granter's pose.
+// crates/ferroan-scene/src/frame/scene_agent_rot.rs reads the granter's pose.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

@@ -63,6 +63,14 @@
 //! whose region keeps the local connector refuses the request rather than
 //! start a service nothing points at.
 //!
+//! `--rust profiles` gives that same process a copy of the UserProfiles
+//! fixture as its `[UserProfilesService]` store, and each region's
+//! `RegionServer.ini` carries `[UserProfiles] ProfileServiceURL` pointing at
+//! it — the key `UserProfileModule.cs` 290 reads to enable the module (Q34f).
+//! C# Robust serves no profiles connector of its own in this harness, so
+//! nothing is dropped there; a Ferroan home region reads no such section and
+//! simply ignores it.
+//!
 //! The ini text follows GridServer.ini.example, Grid.ini and
 //! GridCommon.ini.example at Tranquillity `40432e0`. Nothing here edits
 //! those files.
@@ -94,6 +102,10 @@ mod child_teleport_capture;
 mod edit_linkset;
 #[path = "edit_transform.rs"]
 mod edit_transform;
+/// The harness's second grid (Q37a1a): `--hg` runs bring an HG Robust, its
+/// account and one region of its own up beside the first grid.
+#[path = "grid_hg.rs"]
+mod grid_hg;
 #[path = "grid_capture.rs"]
 mod login_capture;
 #[path = "grid_probe.rs"]
@@ -244,6 +256,10 @@ struct RegionIni<'a> {
     viewer_cache: bool,
     name: &'a str,
     uuid: &'a str,
+    /// `[Estates] DefaultEstateOwnerUUID`: the account this region's estate
+    /// belongs to on the grid it serves. The first grid's regions name
+    /// [`live::ESTATE_OWNER`]; the second grid's names its own (Q37a1a).
+    estate_owner: &'a str,
     x: u32,
     y: u32,
     http_bind: Ipv4Addr,
@@ -319,7 +335,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         dir = region.regions_dir,
         http_port = region.http_port,
         http_bind = region.http_bind,
-        owner = live::ESTATE_OWNER,
+        owner = region.estate_owner,
         password = region.password,
         console_line = console_line,
     );
@@ -920,6 +936,11 @@ struct Grid {
     rust_assets: Option<crate::assets::Owned>,
     proxies: Option<crate::live_proxy::Proxies>,
     passwords: Vec<String>,
+    /// The second grid's HG Robust and region (Q37a1a), when `--hg` asked
+    /// for them. Neither carries a proxy or a capture; the region stops
+    /// before its Robust, as the first grid's regions stop before theirs.
+    hg_robust: Option<Proc>,
+    hg_region: Option<Proc>,
     _state: crate::grid_state::Run,
 }
 
@@ -930,6 +951,8 @@ impl Grid {
             [&mut self.home, &mut self.neighbour, &mut self.robust],
             self.proxies.as_ref(),
         );
+        drop(self.hg_region.take());
+        drop(self.hg_robust.take());
         drop(self.rust_assets.take());
         self.proxies
             .take()
@@ -994,9 +1017,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let rust_presence = spec.rust_presence();
     let rust_grid = spec.rust_grid();
     let rust_groups = spec.rust_groups();
+    let rust_profiles = spec.rust_profiles();
     if rust_presence && spec.db != crate::live_args::Database::Sqlite {
         return Err(
             "the grid harness starts on sqlite; live compare presence --db mysql or pgsql shares the table"
+                .to_string(),
+        );
+    }
+    if spec.hg && docker {
+        return Err(
+            "the Docker smoke run starts one grid; --hg needs a host run: cargo xtask live run <scenario> grid --hg"
                 .to_string(),
         );
     }
@@ -1008,6 +1038,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     };
     if ferroan && matches!(row.ferroan, ferroan_bot::register::Ferroan::Deny) {
         return Err(ferroan_bot::register::ferroan_denied());
+    }
+    if spec.hg && row.runner == ferroan_bot::register::Runner::Handoff {
+        return Err(format!(
+            "--hg does not run with the {scenario} scenario: it stops the grid before a second grid starts"
+        ));
     }
     if let Some(message) = row.ferroan.require_message()
         && !ferroan
@@ -1039,7 +1074,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         || rust_agentprefs
         || rust_avatar
         || rust_grid
-        || rust_groups;
+        || rust_groups
+        || rust_profiles;
     let port_count = 6
         + usize::from(rust_services)
         + usize::from(needs_region_metrics)
@@ -1055,6 +1091,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let region_metrics = needs_region_metrics.then(|| ports[6 + usize::from(rust_services)]);
     let robust_metrics = rust_services
         .then(|| ports[6 + usize::from(rust_services) + usize::from(needs_region_metrics)]);
+    // The second grid's slots (Q37a1a), allocated only when `--hg` asked
+    // for them: a run without `--hg` allocates exactly the ports it always
+    // did, and the slots carry no fixture port to rewrite. Taking them moves
+    // the dynamic floor past them; a run that does not take them keeps the
+    // whole tail for dynamic allocation.
+    let hg_ports = if spec.hg {
+        Some(crate::ports::alloc_second_grid()?)
+    } else {
+        None
+    };
     let root = grid_root();
     if root.exists() {
         fs::remove_dir_all(&root)
@@ -1091,6 +1137,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         rust_assets: None,
         proxies: None,
         passwords: vec![estate.clone(), chat.clone()],
+        hg_robust: None,
+        hg_region: None,
         _state: state,
     };
     let captures = ProxyPaths {
@@ -1136,144 +1184,165 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else {
         None
     };
-    let (asset_uri, account_uri, auth_uri, grid_uri, griduser_uri, agentprefs_uri, avatar_uri) =
-        if let Some(port) = rust_port {
-            let uri = format!("http://127.0.0.1:{port}");
-            let asset_database = if rust_assets {
-                let seed = seeded.as_ref().ok_or("the asset seed was not prepared")?;
-                let database = root.join("assets.db");
-                fs::copy(seed, &database)
-                    .map_err(|error| format!("could not copy the asset database: {error}"))?;
-                Some(database)
-            } else {
-                None
-            };
-            let account_database = if rust_accounts {
-                let fixture = crate::repo_root().join("fixtures/db/sqlite/UserAccount.db");
-                if !fixture.is_file() {
-                    return Err(format!("missing {}", fixture.display()));
-                }
-                let database = root.join("accounts.db");
-                fs::copy(&fixture, &database)
-                    .map_err(|error| format!("could not copy the account database: {error}"))?;
-                Some(database)
-            } else {
-                None
-            };
-            let auth_database = if rust_auth {
-                let fixture = crate::repo_root().join("fixtures/db/sqlite/AuthStore.db");
-                if !fixture.is_file() {
-                    return Err(format!("missing {}", fixture.display()));
-                }
-                let database = root.join("auth.db");
-                fs::copy(&fixture, &database)
-                    .map_err(|error| format!("could not copy the auth database: {error}"))?;
-                Some(database)
-            } else {
-                None
-            };
-            // One griduser file serves both consumers: the `[GridUserService]`
-            // section C# login may point at, and the members the groups
-            // service reads.
-            let griduser_database = if rust_griduser || rust_groups {
-                let database = root.join("griduser.db");
-                copy_sqlite_fixture("GridUserStore.db", &database)?;
-                Some(database)
-            } else {
-                None
-            };
-            let agentprefs_database = if rust_agentprefs {
-                let database = root.join("agentprefs.db");
-                copy_sqlite_fixture("AgentPrefs.db", &database)?;
-                Some(database)
-            } else {
-                None
-            };
-            let avatar_database = if rust_avatar {
-                let database = root.join("avatar.db");
-                copy_sqlite_fixture("Avatar.db", &database)?;
-                Some(database)
-            } else {
-                None
-            };
-            let groups_database = if rust_groups {
-                Some(
-                    groups_seeded
-                        .clone()
-                        .ok_or("the groups database was not seeded")?,
-                )
-            } else {
-                None
-            };
-            let (log_name, ini_name) = if rust_accounts
-                || rust_auth
-                || rust_griduser
-                || rust_agentprefs
-                || rust_avatar
-                || rust_grid
-                || rust_groups
-            {
-                ("rust-services.log", "rust-services.ini")
-            } else {
-                ("assets-ferroan.log", "assets-ferroan.ini")
-            };
-            grid.rust_assets = Some(crate::assets::start_grid_services(
-                crate::assets::GridServiceDatabases {
-                    asset: asset_database.as_deref(),
-                    account: account_database.as_deref(),
-                    auth: auth_database.as_deref(),
-                    // The grid service runs the Null region store: the SQLite
-                    // harness has no region store to share, and the regions'
-                    // registrations live in the Rust process either way
-                    // (Q29f). No database, so no copy.
-                    grid: rust_grid,
-                    griduser: griduser_database.as_deref(),
-                    agentprefs: agentprefs_database.as_deref(),
-                    avatar: avatar_database.as_deref(),
-                    groups: groups_database.as_deref(),
-                },
-                port,
-                robust_metrics,
-                &root.join(log_name),
-                &root.join(ini_name),
-                docker,
-            )?);
-            if rust_assets {
-                println!("live: rust assets on {uri}");
+    let (
+        asset_uri,
+        account_uri,
+        auth_uri,
+        grid_uri,
+        griduser_uri,
+        agentprefs_uri,
+        profiles_uri,
+        avatar_uri,
+    ) = if let Some(port) = rust_port {
+        let uri = format!("http://127.0.0.1:{port}");
+        let asset_database = if rust_assets {
+            let seed = seeded.as_ref().ok_or("the asset seed was not prepared")?;
+            let database = root.join("assets.db");
+            fs::copy(seed, &database)
+                .map_err(|error| format!("could not copy the asset database: {error}"))?;
+            Some(database)
+        } else {
+            None
+        };
+        let account_database = if rust_accounts {
+            let fixture = crate::repo_root().join("fixtures/db/sqlite/UserAccount.db");
+            if !fixture.is_file() {
+                return Err(format!("missing {}", fixture.display()));
             }
-            if rust_accounts {
-                println!("live: rust accounts on {uri}");
+            let database = root.join("accounts.db");
+            fs::copy(&fixture, &database)
+                .map_err(|error| format!("could not copy the account database: {error}"))?;
+            Some(database)
+        } else {
+            None
+        };
+        let auth_database = if rust_auth {
+            let fixture = crate::repo_root().join("fixtures/db/sqlite/AuthStore.db");
+            if !fixture.is_file() {
+                return Err(format!("missing {}", fixture.display()));
             }
-            if rust_auth {
-                println!("live: rust auth on {uri}");
-            }
-            if rust_griduser {
-                println!("live: rust griduser on {uri}");
-            }
-            if rust_grid {
-                println!("live: rust grid on {uri}");
-            }
-            if rust_agentprefs {
-                println!("live: rust agentprefs on {uri}");
-            }
-            if rust_avatar {
-                println!("live: rust avatar on {uri}");
-            }
-            if rust_groups {
-                println!("live: rust groups on {uri}");
-            }
-            (
-                rust_assets.then(|| uri.clone()),
-                rust_accounts.then(|| uri.clone()),
-                rust_auth.then(|| uri.clone()),
-                rust_grid.then(|| uri.clone()),
-                rust_griduser.then(|| uri.clone()),
-                rust_agentprefs.then(|| uri.clone()),
-                rust_avatar.then_some(uri),
+            let database = root.join("auth.db");
+            fs::copy(&fixture, &database)
+                .map_err(|error| format!("could not copy the auth database: {error}"))?;
+            Some(database)
+        } else {
+            None
+        };
+        // One griduser file serves both consumers: the `[GridUserService]`
+        // section C# login may point at, and the members the groups
+        // service reads.
+        let griduser_database = if rust_griduser || rust_groups {
+            let database = root.join("griduser.db");
+            copy_sqlite_fixture("GridUserStore.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let agentprefs_database = if rust_agentprefs {
+            let database = root.join("agentprefs.db");
+            copy_sqlite_fixture("AgentPrefs.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let avatar_database = if rust_avatar {
+            let database = root.join("avatar.db");
+            copy_sqlite_fixture("Avatar.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let profiles_database = if rust_profiles {
+            let database = root.join("profiles.db");
+            copy_sqlite_fixture("UserProfiles.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
+        let groups_database = if rust_groups {
+            Some(
+                groups_seeded
+                    .clone()
+                    .ok_or("the groups database was not seeded")?,
             )
         } else {
-            (None, None, None, None, None, None, None)
+            None
         };
+        let (log_name, ini_name) = if rust_accounts
+            || rust_auth
+            || rust_griduser
+            || rust_agentprefs
+            || rust_avatar
+            || rust_grid
+            || rust_groups
+            || rust_profiles
+        {
+            ("rust-services.log", "rust-services.ini")
+        } else {
+            ("assets-ferroan.log", "assets-ferroan.ini")
+        };
+        grid.rust_assets = Some(crate::assets::start_grid_services(
+            crate::assets::GridServiceDatabases {
+                asset: asset_database.as_deref(),
+                account: account_database.as_deref(),
+                auth: auth_database.as_deref(),
+                // The grid service runs the Null region store: the SQLite
+                // harness has no region store to share, and the regions'
+                // registrations live in the Rust process either way
+                // (Q29f). No database, so no copy.
+                grid: rust_grid,
+                griduser: griduser_database.as_deref(),
+                agentprefs: agentprefs_database.as_deref(),
+                avatar: avatar_database.as_deref(),
+                groups: groups_database.as_deref(),
+                profiles: profiles_database.as_deref(),
+            },
+            port,
+            robust_metrics,
+            &root.join(log_name),
+            &root.join(ini_name),
+            docker,
+        )?);
+        if rust_assets {
+            println!("live: rust assets on {uri}");
+        }
+        if rust_accounts {
+            println!("live: rust accounts on {uri}");
+        }
+        if rust_auth {
+            println!("live: rust auth on {uri}");
+        }
+        if rust_griduser {
+            println!("live: rust griduser on {uri}");
+        }
+        if rust_grid {
+            println!("live: rust grid on {uri}");
+        }
+        if rust_agentprefs {
+            println!("live: rust agentprefs on {uri}");
+        }
+        if rust_avatar {
+            println!("live: rust avatar on {uri}");
+        }
+        if rust_groups {
+            println!("live: rust groups on {uri}");
+        }
+        if rust_profiles {
+            println!("live: rust profiles on {uri}");
+        }
+        (
+            rust_assets.then(|| uri.clone()),
+            rust_accounts.then(|| uri.clone()),
+            rust_auth.then(|| uri.clone()),
+            rust_grid.then(|| uri.clone()),
+            rust_griduser.then(|| uri.clone()),
+            rust_agentprefs.then(|| uri.clone()),
+            rust_profiles.then(|| uri.clone()),
+            rust_avatar.then_some(uri),
+        )
+    } else {
+        (None, None, None, None, None, None, None, None)
+    };
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
     }
@@ -1389,6 +1458,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         login_only: ferroan || row.login_only,
         name: HOME_NAME,
         uuid: live::REGION_UUID,
+        estate_owner: live::ESTATE_OWNER,
         x: HOME_X,
         y: HOME_Y,
         http_bind: HOME_BIND,
@@ -1416,6 +1486,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         grid_uri: grid_uri.clone(),
         griduser_uri: griduser_uri.clone(),
         agentprefs_uri: agentprefs_uri.clone(),
+        profiles_uri: profiles_uri.clone(),
         presence_uri: None,
         avatar_uri: avatar_uri.clone(),
         metrics_port: region_metrics,
@@ -1472,6 +1543,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             login_only: row.login_only,
             name: NEIGHBOUR_NAME,
             uuid: NEIGHBOUR_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: NEIGHBOUR_X + u32::from(ParcelSeed::scenario(scenario) == Some(ParcelSeed::Legacy)),
             y: NEIGHBOUR_Y,
             http_bind: NEIGHBOUR_BIND,
@@ -1489,6 +1561,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             grid_uri: grid_uri.clone(),
             griduser_uri: griduser_uri.clone(),
             agentprefs_uri: agentprefs_uri.clone(),
+            profiles_uri: profiles_uri.clone(),
             presence_uri: None,
             avatar_uri: avatar_uri.clone(),
             metrics_port: None,
@@ -1514,6 +1587,27 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         &grid.passwords,
         docker,
     )?);
+    // The second grid (Q37a1a), when `--hg` asked for it: its HG Robust,
+    // its account and its region, after the first grid is fully up. Its
+    // estate password joins the redaction list before anything can print
+    // it; the witness lines join the report at the end of the run.
+    let hg_witness = if let Some(hg_allocated) = hg_ports.as_deref() {
+        let hg_estate = live::generate_password()?;
+        grid.passwords.push(hg_estate.clone());
+        let second = grid_hg::start_second_grid(
+            &root,
+            &publish,
+            &source,
+            hg_allocated,
+            &hg_estate,
+            &grid.passwords,
+        )?;
+        grid.hg_robust = Some(second.robust);
+        grid.hg_region = Some(second.region);
+        second.witness
+    } else {
+        String::new()
+    };
     let home_log = require_started(&grid.home, "home region")?.log.clone();
     let meter = watch_grid(&grid, ferroan, docker)?;
     let stored_appearance = if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
@@ -1781,6 +1875,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             if let Some(line) = grid_note {
                 report.lines.push('\n');
                 report.lines.push_str(&line);
+            }
+            if !hg_witness.is_empty() {
+                report.lines.push('\n');
+                report.lines.push_str(&hg_witness);
             }
             report
         }
@@ -3497,6 +3595,10 @@ struct RegionStart {
     login_only: bool,
     name: &'static str,
     uuid: &'static str,
+    /// `[Estates] DefaultEstateOwnerUUID` for this region's ini: the
+    /// account the region's estate belongs to on the grid it serves
+    /// (Q37a1a). The first grid's regions name [`live::ESTATE_OWNER`].
+    estate_owner: &'static str,
     x: u32,
     y: u32,
     http_bind: Ipv4Addr,
@@ -3514,6 +3616,11 @@ struct RegionStart {
     grid_uri: Option<String>,
     griduser_uri: Option<String>,
     agentprefs_uri: Option<String>,
+    /// `[UserProfiles] ProfileServiceURL` for this region's `RegionServer.ini`
+    /// (Q34f). Absent leaves the key out, and the region's
+    /// `UserProfileModule` stays disabled without it (`UserProfileModule.cs`
+    /// 288-294).
+    profiles_uri: Option<String>,
     presence_uri: Option<String>,
     avatar_uri: Option<String>,
     metrics_port: Option<u16>,
@@ -3587,6 +3694,23 @@ fn start_region(
         docker,
         &RegionExtras::default(),
     )
+}
+
+/// The region's `[UserProfiles]` section for `RegionServer.ini`, which the
+/// shipped file carries commented out: `UserProfileModule` reads
+/// `ProfileServiceURL` at `Initialise` (`UserProfileModule.cs` 290) and stays
+/// disabled without it (288-294), so this line is what turns the module on
+/// and points its profile, pick, classified and note handlers at the service
+/// (Q34f). The GridCommon.ini rewrite does not carry it: the published
+/// example has no such key, and the section belongs to the region's own file.
+/// `None` renders as the empty string — the absent section is the module's
+/// disabled shape.
+#[cfg(any(target_os = "linux", test))]
+fn profiles_ini_section(uri: Option<&str>) -> String {
+    match uri {
+        Some(uri) => format!("\n[UserProfiles]\n    ProfileServiceURL = \"{uri}\"\n"),
+        None => String::new(),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -3733,6 +3857,7 @@ fn start_region_with(
         viewer_cache: spec.viewer_cache,
         name: spec.name,
         uuid: spec.uuid,
+        estate_owner: spec.estate_owner,
         x: spec.x,
         y: spec.y,
         http_bind: spec.http_bind,
@@ -3802,6 +3927,7 @@ fn start_region_with(
             ini.push_str("\n[Groups]\n    Enabled = true\n    Module = \"Groups Module V2\"\n    ServicesConnectorModule = \"Groups Local Service Connector\"\n");
         }
     }
+    ini.push_str(&profiles_ini_section(spec.profiles_uri.as_deref()));
     live::write_secret(&config.join("RegionServer.ini"), &ini)?;
     let mut definition = regions_ini(&region);
     if spec.parcel_seed == Some(ParcelSeed::Legacy) {
@@ -4437,6 +4563,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_handoff_runner_carries_exactly_the_documented_pair() {
+        // The run_linux guard refuses --hg by runner class, and the docs
+        // name the scenarios that class carries. This pins the two together:
+        // a later row taking the Handoff runner reddens here instead of
+        // drifting from the docs unnoticed.
+        let handoff: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .filter(|scenario| scenario.runner == ferroan_bot::register::Runner::Handoff)
+            .map(|scenario| scenario.name)
+            .collect();
+        assert_eq!(
+            handoff,
+            ["store-handoff", "prim-load"],
+            "the Handoff runner's scenarios drifted from the documented pair"
+        );
+    }
+
+    #[test]
     fn hop_griduser_comparison_rejects_a_moved_position() {
         let user = "4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55";
         let row = format!(
@@ -4701,6 +4845,7 @@ mod tests {
             viewer_cache: false,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
@@ -4724,6 +4869,21 @@ mod tests {
         let ini = region_server_ini(&region).unwrap();
         assert_eq!(ini.matches("[ClientStack.LindenUDP]").count(), 1);
         assert!(ini.contains("[ClientStack.LindenUDP]\n    CaptureFile = \"capture-udp.cap\"\n    SupportViewerObjectsCache = false"));
+    }
+
+    #[test]
+    fn the_profiles_ini_section_carries_the_key_the_pin_reads() {
+        // The wiring `--rust profiles` turns on with: the section name and
+        // the key `UserProfileModule` reads at `Initialise`
+        // (`UserProfileModule.cs` 290), byte for byte — a wrong key name
+        // leaves the module silently disabled and nothing else in the suite
+        // would notice.
+        assert_eq!(
+            profiles_ini_section(Some("http://127.0.0.1:37197")),
+            "\n[UserProfiles]\n    ProfileServiceURL = \"http://127.0.0.1:37197\"\n"
+        );
+        // The absent section is the module's disabled shape: nothing pushed.
+        assert_eq!(profiles_ini_section(None), "");
     }
 
     #[test]
@@ -5314,6 +5474,7 @@ mod tests {
             login_only: false,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
@@ -5329,6 +5490,7 @@ mod tests {
             grid_uri: None,
             griduser_uri: None,
             agentprefs_uri: None,
+            profiles_uri: None,
             presence_uri: None,
             avatar_uri: None,
             metrics_port: None,

@@ -80,6 +80,50 @@
 // The licence text ships at licenses/slua-MIT.txt; NOTICE.md records
 // the port. The ported sections keep their upstream notice at the
 // section header below.
+//
+// The F1.4 rotation family (Q338) follows three sources and keeps their
+// notices. It ports Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1389-1478
+// (`llRot2Euler` through `llAxisAngle2Rot`) at OpenSim-NGC/OpenSim-Tranquillity
+// @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a — the same Halcyon
+// BSD-3-Clause source noticed above, whose full terms are also in
+// licenses/Halcyon.txt — and the `Vector3` and `Quaternion` arithmetic of
+// OpenMetaverse.Types/Vector3.cs (operator* with a Quaternion, Length,
+// LengthSquared, Normalize, Cross and Dot) and OpenMetaverse.Types/
+// Quaternion.cs (LengthSquared, Normalize and CreateFromAxisAngle) at
+// OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b,
+// the OpenMetaverse build the pin ships (NuGet UtopiaSkye.OpenMetaverse
+// 1.2.9), whose header reads:
+//
+// Copyright (c) 2006-2016, openmetaverse.co
+// All rights reserved.
+//
+// - Redistribution and use in source and binary forms, with or without
+//   modification, are permitted provided that the following conditions are met:
+//
+// - Redistributions of source code must retain the above copyright notice, this
+//   list of conditions and the following disclaimer.
+// - Neither the name of the openmetaverse.co nor the names
+//   of its contributors may be used to endorse or promote products derived from
+//   this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+//
+// The full OpenMetaverse terms are also in
+// licenses/OpenMetaverse-BSD-3-Clause.txt.
+//
+// Ferroan changes: the translation is new C++ code, not a copy of the C# —
+// each body is the same formula with the same float32 and double steps and
+// the same narrowing casts, and docs/found/Q338.md records the comparison.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE
@@ -108,6 +152,13 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/ParseResult.h"
 #include "Luau/Script.h"
+
+#if defined(_M_IX86) || defined(_M_X64)
+// MSVC's CPUID for the rotation arithmetic probe below. MSVC defines
+// _M_IX86 on the x86 target only; the x64 target defines _M_X64 (and
+// _M_AMD64), and ARM64 defines neither, where the probe answers false.
+#include <intrin.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -191,17 +242,54 @@ using Luau::Executor::kDefaultMemoryLimit;
 // contract, and no binding adds one.
 // ---------------------------------------------------------------------------
 
+/// One element of a scene list, mirroring `FerroanSceneElement` in
+/// executor.rs. `kind` is the engine's own `LSLIType` number; a list
+/// element's children are the `child_span` slots that follow it in preorder,
+/// `child_count` of them. The text pointers are the VM's for the duration of
+/// the call, as the pure path's string slots are.
+///
+/// The definition lives up here rather than with the scene section that
+/// mostly uses it (Q432d): the pure block's list slots point at the same
+/// elements — the pure path's list arguments ride the scene walk — and the
+/// pure block sits outside the anonymous namespace the scene section is in,
+/// so a type both blocks share cannot be declared inside it.
+struct FerroanSceneElement {
+    int32_t kind;
+    int32_t int_value;
+    float float_value;
+    float components[4];
+    const uint8_t *text;
+    size_t text_len;
+    size_t child_count;
+    size_t child_span;
+};
+
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
-/// four string arguments and up to two integer arguments, in call order
-/// within each kind; the function id says which slots the call uses. Q344
-/// raised the string count from three to four for `llVerifyRSA`, which takes
-/// `(data, signature, publicKeyPem, algorithm)`.
+/// four string arguments, four integer arguments, two floats, one vector
+/// and two lists, in call order within each kind; the function id says
+/// which slots the call uses. Q344 raised the string count from three to
+/// four for `llVerifyRSA`, which takes `(data, signature, publicKeyPem,
+/// algorithm)`. A list argument is the flat preorder the scene walk
+/// builds, charged against the scene budgets, and its elements point
+/// into the trampoline's own arena for the duration of the call
+/// (Q432d's widened grammar: Q522's draw calls and Q523's pen, font and
+/// transform calls take the three kinds).
 struct FerroanPureArgs {
     const uint8_t *str[4];
     size_t str_len[4];
     int32_t str_count;
-    int32_t ints[2];
+    int32_t ints[4];
     int32_t int_count;
+    float floats[2];
+    int32_t float_count;
+    float vectors[1][3];
+    int32_t vector_count;
+    const FerroanSceneElement *lists[2];
+    /// The flat slots each list argument's array holds.
+    size_t list_slots[2];
+    /// The top-level child count each list argument carries.
+    size_t list_tops[2];
+    int32_t list_count;
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -233,6 +321,23 @@ void ferroan_pure_free_string(uint8_t *ptr, size_t len, size_t cap);
 /// Both strings are NUL terminated and live for the duration of the call.
 void ferroan_limit_refuse(const char *id, unsigned long long configured,
                           unsigned long long observed, const char *route);
+/// Q349's codec sleep channel. `ferroan_codec_sleep_take` answers the
+/// milliseconds the last `iwStringCodec` call wrote, or -1 for none, and clears
+/// the channel; `ferroan_codec_sleep_clear` only clears it, so a call the
+/// generated arm refuses on its argument count cannot leave the previous call's
+/// number behind. Both run on the script thread inside a run and neither keeps
+/// anything. See `bindings/string_codec.cpp`.
+int32_t ferroan_codec_sleep_take(void);
+void ferroan_codec_sleep_clear(void);
+/// Q350's codec shout channel. `ferroan_codec_shout_take` writes the shout text
+/// a killed `iwStringCodec` call parked NUL terminated into `buf`, cut at a
+/// character boundary, and answers the bytes written or 0 for none;
+/// `ferroan_codec_shout_clear` only clears it. The kill path below speaks a
+/// parked shout on DEBUG_CHANNEL before the stop, as the pin's chat carries the
+/// hash arm's shout before the null-push stop it follows. Both run on the script
+/// thread inside a run and neither keeps anything. See `bindings/string_codec.cpp`.
+size_t ferroan_codec_shout_take(char *buf, size_t cap);
+void ferroan_codec_shout_clear(void);
 }
 
 // ---------------------------------------------------------------------------
@@ -377,6 +482,17 @@ void write_cstr(char *err, size_t cap, const char *msg) {
 // the default-script run all install it, so `ll.GetMemoryLimit` is the default
 // on a base state and on a running script.
 void populate_memory(IEnvironment &, lua_State *);
+
+// Defined with the region start's permission grant (P4.13d, Q250): the three
+// calls the start environment answers from the session's grant, installed
+// with the rest of the start bindings.
+void register_start_perms(lua_State *L, const char *table);
+
+// Defined below the Q250 grant's trampolines: the two reconciled region-start
+// slots Q475's merge registers after `register_scene` — the frame's binding
+// answers a session with the host, the session's own record one without
+// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+void register_start_reconciled_controls(lua_State *L);
 
 // Defined with the F1.9 hash family. The same three run sites the say and
 // integer-conversion bindings install at (Q336): the default-script run, the
@@ -575,7 +691,32 @@ struct HostRecord {
     ChatSink chat_sink = ChatSink::None;
     HostRecordKind kind = HostRecordKind::Say;
     int32_t sleep_ms = 0;
+    // Q630a: set by every host glue that writes an engine sleep — llSleep's
+    // binding, the scene answer's pause, the format call's sleep write, and
+    // the module trampolines' ScriptSleep writes. The region drive reads it
+    // beside getSleep() to tell the script's own park from the engine's
+    // slowness punishment: a sleep the host did not write is the engine's,
+    // and the drive never reports or serves it as the script's.
+    // Session-cumulative — the region session clears it where the sleep is
+    // served or dropped, and begin_drive does not reset it.
+    bool host_sleep = false;
 };
+
+// Q630a: the record mark of a sleep the host glue wrote for the script.
+// Every glue that writes an engine sleep marks through this, beside its
+// setSleep, so the drive's getSleep() reads tell the script's own park from
+// the engine's slowness punishment — an unmarked sleep is the engine's, and
+// the drive drops it, never reporting or serving it as the script's. The
+// binding fragments under src/bindings/ are included into this translation
+// unit, so they call this too.
+void mark_host_sleep(Script *script) {
+    if (script == nullptr) {
+        return;
+    }
+    if (auto *record = static_cast<HostRecord *>(script->getHostContext())) {
+        record->host_sleep = true;
+    }
+}
 
 struct SayRecord : HostRecord {
     bool have = false;
@@ -1904,6 +2045,17 @@ int pure_push_entry(lua_State *L) {
 // 658-662) and the pin's kill shout lands.
 constexpr int32_t kDebugChannel = 2147483647;
 
+// SlConst.PERMISSION_TAKE_CONTROLS, the bit the pin's llTakeControls mask
+// check names (SlConst.cs 218; the check is LSLSystemAPI.cs 3420-3429).
+constexpr int32_t kTakeControlsBit = 4;
+
+// The zero key's canonical text, `UUID.Zero.ToString()` (UUID.cs 1191): what
+// the pin's item holds as `PermsGranter` before any grant (XMRInstCtor.cs
+// 814-815) and what a document whose gates reject the grant keeps. The
+// engine's key push renders it back to the same 36 characters, which is the
+// text the restored scripts say (P4.13d's recording).
+constexpr const char kZeroKeyText[] = "00000000-0000-0000-0000-000000000000";
+
 // Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`,
 // the way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command
 // not implemented" shout does: the say lands where a script's say lands, and
@@ -1935,6 +2087,23 @@ void say_on_debug_channel(lua_State *L, const char *text) {
 // here because `pure_invoke` sets it, ahead of `handler_killed`'s definition.
 thread_local std::string t_host_kill;
 
+// The arena registry's drain, defined with the scene section below (D181's
+// guard, settled by Q505): a pure call that carries a list argument (Q432d)
+// holds its walk's arena registered while this runs, and every raise below
+// longjmps across it, so each raise the shim controls drains the registry
+// first. On the pure path that is now every entry check — the list reader's
+// two, this row's earlier fix, and the float and vector readers' two, which
+// the branch's first-pass review found bare. On the scene path the list
+// reader's two drain and the other four readers' entry checks (float,
+// vector, rotation, key) still raise bare; that gap is main's, recorded in
+// docs/found/Q432d.md for a main-side row rather than widened here. An
+// engine reader's own raise — `luaL_checkvector`, `luaSL_checkquaternion`,
+// the walk's element checks — cannot be drained before it at all, because
+// the drain would run on a call that usually succeeds and free the arenas an
+// earlier argument built while this block's list slot still points into
+// them; `scene_list_refuse`'s note names that exception.
+void scene_arena_drain();
+
 // Calls one Rust entry and pushes the result. A throw, an internal error, a
 // shout or a kill each leave their own way: a throw or an internal error
 // raises a Lua error, which stops the script the way the pin's kill stops
@@ -1943,8 +2112,18 @@ thread_local std::string t_host_kill;
 // string block is freed after the push copied its bytes - on the push's
 // success and on the VM's refusal of it both - so the Lua string owns its
 // own copy and nothing Rust-owned outlives the call; a block is never even
-// allocated before the protected call is in place.
+// allocated before the protected call is in place. Every raise below also
+// drains the arena registry when the call carries a list argument: the
+// trampoline's arena is registered until this returns, and the raise's
+// longjmp crosses it (the registry's notes in the scene section).
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+    // A call that carries a list argument holds its trampoline's arenas in
+    // the registry; every raise below drains them before the longjmp.
+    const auto drain_arenas = [&args]() {
+        if (args.list_count > 0) {
+            scene_arena_drain();
+        }
+    };
     int32_t int_result = 0;
     uint8_t *out = nullptr;
     size_t out_len = 0;
@@ -2002,6 +2181,7 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         }
         lua_settop(L, top);
         ferroan_pure_free_string(out, out_len, out_cap);
+        drain_arenas();
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
         return 0;
     }
@@ -2030,9 +2210,38 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
             script->setFault(Luau::Executor::FaultKind::Unknown, err);
         }
         t_host_kill.assign(err);
+        drain_arenas();
+        // Q350's parked shout: the codec's hash arm with a bad output codec
+        // shouts through `LSLError` and then answers the null the VM refuses to
+        // push (`HalcyonStringCodec.cs` 219-224,
+        // `Interpreter.Actions.cs` 28-31), and the pin's chat carries that
+        // shout line before the stop's. The Rust entry parks the shout text
+        // when it answers the kill; only that answer parks one, so every other
+        // kill reads an empty channel and is unchanged. The registry has
+        // drained above, so a say that refuses at the script's memory ceiling
+        // cannot cross a live arena here either.
+        //
+        // The buffer carries the pin's own cap on this text, not the 512 bytes
+        // every other shim message uses: `ShoutError` speaks its text through
+        // `CapChatBytes`, which cuts at `MaxChatBytes` — 1,024 UTF-8 bytes, back
+        // to the start of the split character (`LSLSystemAPI.cs` 662, 1563,
+        // 1570-1582) — and the parked text already carries the two prefixes that
+        // cap applies to. 1,025 bytes hold that cap plus the NUL
+        // `say_on_debug_channel` reads, and `ferroan_codec_shout_take`'s cut
+        // walks back to the same boundary, so the shout Ferroan speaks is the
+        // pin's at every length. A text past the cap is cut the way the pin cuts
+        // it and reports under `script.codec-parked-shout-bytes`, which the
+        // pin's silent cut has no readout for.
+        constexpr size_t kParkedShoutBytes = 1025;
+        char parked_shout[kParkedShoutBytes];
+        if (ferroan_codec_shout_take(parked_shout, sizeof(parked_shout)) > 0) {
+            lua_settop(L, top);
+            say_on_debug_channel(L, parked_shout);
+        }
         luaL_error(L, "%s", err);
         return 0;
     }
+    drain_arenas();
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
     return 0;
 }
@@ -2051,24 +2260,16 @@ void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
 // executor.rs field for field, the statuses match the `SCENE_*` constants
 // there, and the charging, the codec and the bounds are `crate::scene`'s.
 // The status codes and the element kinds stay hand-written: they are the
-// call contract, and no binding adds one.
+// call contract, and no binding adds one. The contract's one exception is
+// `ferroan_scene_has_host` below — the host-presence export Q475's
+// reconciliation reads — which
+// docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md
+// records as the addition the maintainer approved on 19 December 2026.
 // ---------------------------------------------------------------------------
 
-/// One element of a scene list, mirroring `FerroanSceneElement` in
-/// executor.rs. `kind` is the engine's own `LSLIType` number; a list
-/// element's children are the `child_span` slots that follow it in preorder,
-/// `child_count` of them. The text pointers are the VM's for the duration of
-/// the call, as the pure path's string slots are.
-struct FerroanSceneElement {
-    int32_t kind;
-    int32_t int_value;
-    float float_value;
-    float components[4];
-    const uint8_t *text;
-    size_t text_len;
-    size_t child_count;
-    size_t child_span;
-};
+// `FerroanSceneElement` itself is defined above the pure section: the pure
+// block's list slots point at the same elements (Q432d), and the pure block
+// sits outside this anonymous namespace.
 
 /// The list block a scene answer carries, mirroring `FerroanSceneList` in
 /// executor.rs. The shim reads the elements, pushes them and frees the whole
@@ -2091,9 +2292,9 @@ struct FerroanSceneArgs {
     const uint8_t *text[4];
     size_t text_len[4];
     int32_t text_count;
-    int32_t ints[4];
+    int32_t ints[5];
     int32_t int_count;
-    float floats[3];
+    float floats[4];
     int32_t float_count;
     float vectors[2][3];
     int32_t vector_count;
@@ -2196,6 +2397,13 @@ int32_t ferroan_scene_charge(uint64_t entries, uint64_t text, uint64_t depth);
 /// Reports a key past `FERROAN_SCENE_KEY_BYTES` (docs/LIMITS.md,
 /// `script.scene-key-bytes`) before the reader raises.
 void ferroan_scene_key_refuse(uint64_t observed);
+/// Whether the calling thread's session has the host: 1 when the region
+/// frame installed its scene context on this thread, 0 when it did not — the
+/// presence `ferroan_scene_call` refuses without. The region start's two
+/// reconciled slots read it before answering, the frame for a session with
+/// the host and the session's own record for one without
+/// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+int32_t ferroan_scene_has_host();
 }
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
@@ -2351,13 +2559,42 @@ const uint8_t *scene_key(lua_State *L, int idx, size_t *len, char *buf, size_t c
     return reinterpret_cast<const uint8_t *>(text);
 }
 
+// The engine's double narrowed to the float the argument block holds. The
+// pin narrows the same value through `Convert.ToSingle`, the fall-through arm
+// of both of its `ConvToFloat`s — `InWorldz.Phlox/Glue/SyscallShim.cs` 66-73
+// and `InWorldz.Phlox/VM/Interpreter.Actions.cs` 51-58, the two a builtin's
+// declared `float` parameter reaches — and that conversion answers an
+// infinity for a value outside the float range instead of refusing it:
+// measured on .NET 10.0.15, `Convert.ToSingle(1e300)` is `Infinity` while
+// `Convert.ToInt32(1e300)` throws `OverflowException`, which is the
+// asymmetry that makes `check_int`'s finite refusal below pin-faithful and a
+// refusal here not. The C++ cast of the same double is undefined
+// (`[conv.float]`), and undefined lets an optimiser assume the value is
+// inside the range — an `std::isinf` on the result could fold away — so the
+// two edges are taken here by hand and the cast only ever sees a value the
+// destination holds. Every other double narrows through the cast unchanged,
+// subnormals and rounding included, so the answer is the one the cast gives
+// on every target the CI builds (x86-64 `cvtsd2ss`, ARM64 `fcvt`, MSVC x64)
+// and the one the pin crosses. Both of the bridge's number readers use it:
+// `scene_float` and its pure twin `pure_float`.
+float narrow_to_float(double value) {
+    constexpr double kFloatMax = static_cast<double>(std::numeric_limits<float>::max());
+    if (value > kFloatMax) {
+        return std::numeric_limits<float>::infinity();
+    }
+    if (value < -kFloatMax) {
+        return -std::numeric_limits<float>::infinity();
+    }
+    return static_cast<float>(value);
+}
+
 float scene_float(lua_State *L, int idx) {
     int is_number = 0;
     double value = lua_tonumberx(L, idx, &is_number);
     if (is_number == 0) {
         luaL_error(L, "scene function: argument %d is not a number", idx);
     }
-    return static_cast<float>(value);
+    return narrow_to_float(value);
 }
 
 // The vector and rotation readers take the engine's own type checks
@@ -2454,11 +2691,18 @@ void scene_int(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // Every arena is heap-owned and registered here, which is what makes the
 // guard safe on both sides:
 //
-// - the raises this file controls — `scene_list_refuse`, `scene_invoke`'s
-//   push-refusal re-raise and its throw/internal raise — drain the registry
-//   before raising, freeing every registered arena's buffer. A later
-//   argument's refusal therefore frees an earlier argument's built arena
-//   too (D181's first surface).
+// - the raises this file controls — `scene_list_refuse`, the two list
+//   readers' own entry checks (`scene_list`'s and `pure_list`'s slot and
+//   type refusals, whose drains the second review round added: a reader
+//   raise after an earlier argument's walk stranded that arena for the next
+//   list call's entry, and the readers' checks are raises the shim
+//   controls), `scene_invoke`'s push-refusal re-raise and its throw/internal
+//   raise, and `pure_invoke`'s three raises for a call that carries a list
+//   argument (Q432d widened the pure grammar to the list kind, and the
+//   guard covers the pure path's half) — drain the registry before raising,
+//   freeing every registered arena's buffer. A later argument's refusal
+//   therefore frees an earlier argument's built arena too (D181's first
+//   surface).
 // - the raises the shim cannot intercept — an engine reader's raise
 //   mid-walk, the VM's refusal of the closure push — leave the arena
 //   registered and alive. A heap arena outlives its dead frame, so the next
@@ -2547,6 +2791,16 @@ void scene_list_refuse(lua_State *L, const char *msg) {
     luaL_error(L, "%s", msg);
 }
 
+// The walk's refusal, with the path's own name in it: the walk is shared by
+// the scene and the pure list readers (Q432d), and a refusal names the path
+// the call came from — "scene" or "pure". `detail` is one of the walk's own
+// fixed strings, every one of them far under the buffer.
+void scene_list_refuse_what(lua_State *L, const char *what, const char *detail) {
+    char msg[192];
+    std::snprintf(msg, sizeof(msg), "%s function: %s", what, detail);
+    scene_list_refuse(L, msg);
+}
+
 // The key reader (Q496, the arena shape; Q443's remote-data trampolines take
 // the reader above with a buffer of their own). It fills the block's text slot
 // the way `scene_vector` fills a vector slot,
@@ -2603,15 +2857,15 @@ void scene_key(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
     args.text_count = slot + 1;
 }
 
-size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
+size_t walk_scene_list(lua_State *L, int idx, const char *what, SceneArena &arena,
                        uint64_t *entries, uint64_t *text, int depth) {
     std::vector<FerroanSceneElement> &out = arena.elements;
     int len = lua_objlen(L, idx);
     if (len < 0) {
-        scene_list_refuse(L, "scene function: the list argument is past the index cap");
+        scene_list_refuse_what(L, what, "the list argument is past the index cap");
     }
     if (lua_checkstack(L, 4) == 0) {
-        scene_list_refuse(L, "scene function: the list argument is past the stack");
+        scene_list_refuse_what(L, what, "the list argument is past the stack");
     }
     size_t span = 0;
     for (int i = 0; i < len; i++) {
@@ -2620,7 +2874,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
         *entries += 1;
         if (!ferroan_scene_charge(*entries, *text, depth)) {
             lua_pop(L, 1);
-            scene_list_refuse(L, "scene function: the list argument is past its budget");
+            scene_list_refuse_what(L, what, "the list argument is past its budget");
         }
         size_t at = out.size();
         out.push_back(FerroanSceneElement{});
@@ -2644,7 +2898,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             *text += str_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             out[at].kind = FERROAN_SCENE_KIND_STRING;
             out[at].text = reinterpret_cast<const uint8_t *>(str);
@@ -2681,7 +2935,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             *text += crossed_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             if (compressed) {
                 arena.texts.emplace_back(rendered, crossed_len);
@@ -2713,15 +2967,16 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             // bounded even for an empty nested list.
             if (!ferroan_scene_charge(*entries, *text, depth + 1)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             int child_count = lua_objlen(L, -1);
             if (child_count < 0) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past the index cap");
+                scene_list_refuse_what(L, what, "the list argument is past the index cap");
             }
             int top = lua_gettop(L);
-            child_span = static_cast<int>(walk_scene_list(L, top, arena, entries, text, depth + 1));
+            child_span =
+                static_cast<int>(walk_scene_list(L, top, what, arena, entries, text, depth + 1));
             out[at].kind = FERROAN_SCENE_KIND_LIST;
             out[at].child_count = static_cast<size_t>(child_count);
             out[at].child_span = static_cast<size_t>(child_span);
@@ -2732,7 +2987,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             break;
         default:
             lua_pop(L, 1);
-            scene_list_refuse(L, "scene function: the list argument carries a value with no LSL type");
+            scene_list_refuse_what(L, what, "the list argument carries a value with no LSL type");
         }
         lua_pop(L, 1);
         span += 1 + (type == static_cast<uint8_t>(LSLIType::LST_LIST) ? child_span : 0);
@@ -2742,19 +2997,119 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
 
 void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneArena &arena) {
     if (slot < 0 || slot >= 2) {
+        // A raise the shim controls drains first: an earlier argument's
+        // walk may have registered its arena, and the longjmp would strand
+        // it for the next list call's entry drain — the discipline the
+        // registry's note names, on the reader's own checks.
+        scene_arena_drain();
         luaL_error(L, "scene function: list slot %d is past the block", slot);
     }
     if (lua_type(L, idx) != LUA_TTABLE) {
+        scene_arena_drain();
         luaL_error(L, "scene function: argument %d is not a list", idx);
     }
     uint64_t entries = 0;
     uint64_t text = 0;
     size_t tops = static_cast<size_t>(lua_objlen(L, idx));
-    size_t slots = walk_scene_list(L, idx, arena, &entries, &text, 0);
+    size_t slots = walk_scene_list(L, idx, "scene", arena, &entries, &text, 0);
     if (slots != arena.elements.size()) {
         // The walk consumed every slot it appended: a mismatch is the
         // shape its charging cannot produce.
         scene_list_refuse(L, "scene function: the list argument is malformed");
+    }
+    args.lists[slot] = arena.elements.data();
+    args.list_slots[slot] = slots;
+    args.list_tops[slot] = tops;
+    args.list_count = slot + 1;
+}
+
+// ── The pure argument readers of Q432d's widened grammar ──────────────────
+//
+// The pure block grew the three kinds the scene block already carries —
+// float, vector and list — for the calls with no scene owner: Q522's draw
+// calls (the five-argument `osDrawLine` and the list-taking polygon calls)
+// and Q523's pen, font and transform calls (the pen colour's vector and
+// alpha, the transforms' two floats). The readers below are the scene
+// readers' twins with the pure path's own refusal texts; the list reader
+// shares the scene walk whole — its charging, its arena, its limits
+// (`script.scene-list-bytes`, `script.scene-list-depth`) — so a list
+// argument costs the same budget on either path, and the walk names the
+// path in its refusals. The charging is per list argument on both paths,
+// the scene path's own two-list shape (`llSetKeyframedMotion`'s frames and
+// options) included: a marker carrying two lists — the polygon rows' x and
+// y — charges each against its own budget, and the block's two list slots
+// bound one call's aggregate at twice the budget, as the
+// `script.scene-list-bytes` row in docs/LIMITS.md states.
+//
+// The list reader's arena discipline is the scene reader's, down to the
+// registry: the trampoline drains at its entry, owns the arena and frees it
+// after the invoke, and `pure_invoke` drains before its raises (the guard
+// above `pure_invoke`). The float and vector readers take the engine's own
+// type checks (`lua_tonumberx`'s flag, `luaL_checkvector`), as the scene
+// readers' do; the slots are the trampolines' own, the markers cap the
+// kinds at the block's arrays, and the guards below are the shape's
+// defense. The float reader narrows through `narrow_to_float`, so the
+// double an SLua script supplies past the float range answers the infinity
+// the pin's `Convert.ToSingle` answers instead of casting a value the
+// destination cannot hold; the two raises the shim controls — the number
+// test's and the vector slot guard's — drain the arena registry first, as
+// the list reader's do, and the engine's own vector check cannot be drained
+// before it (the registry's note names why).
+
+float pure_float(lua_State *L, int idx) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, idx, &is_number);
+    if (is_number == 0) {
+        // A raise the shim controls drains first, as the list reader's two
+        // do: an earlier argument's walk may have registered its arena, and
+        // the longjmp would strand it for the next list call's entry drain.
+        scene_arena_drain();
+        luaL_error(L, "pure function: argument %d is not a number", idx);
+    }
+    return narrow_to_float(value);
+}
+
+void pure_vector(lua_State *L, int idx, FerroanPureArgs &args, int slot) {
+    if (slot < 0 || slot >= 1) {
+        // The list reader's twin, drains and all: the slot guard is a raise
+        // the shim controls, and an earlier argument's walk may have
+        // registered its arena (the registry's note). The engine's own
+        // `luaL_checkvector` below cannot be drained before it — a drain on
+        // a call that usually succeeds would free the arenas an earlier
+        // argument built and leave this block's list slot pointing into
+        // freed memory for the invoke that follows — so its raise stays the
+        // exception the note names, and no shipped marker puts a list
+        // argument before a vector for one to cross.
+        scene_arena_drain();
+        luaL_error(L, "pure function: vector slot %d is past the block", slot);
+    }
+    const float *vector = luaL_checkvector(L, idx);
+    args.vectors[slot][0] = vector[0];
+    args.vectors[slot][1] = vector[1];
+    args.vectors[slot][2] = vector[2];
+    args.vector_count = slot + 1;
+}
+
+void pure_list(lua_State *L, int idx, FerroanPureArgs &args, int slot, SceneArena &arena) {
+    if (slot < 0 || slot >= 2) {
+        // The scene reader's twin, drains and all: the entry checks are
+        // raises the shim controls, and an earlier argument's walk may have
+        // registered its arena (the registry's note).
+        scene_arena_drain();
+        luaL_error(L, "pure function: list slot %d is past the block", slot);
+    }
+    if (lua_type(L, idx) != LUA_TTABLE) {
+        scene_arena_drain();
+        luaL_error(L, "pure function: argument %d is not a list", idx);
+    }
+    uint64_t entries = 0;
+    uint64_t text = 0;
+    size_t tops = static_cast<size_t>(lua_objlen(L, idx));
+    size_t slots = walk_scene_list(L, idx, "pure", arena, &entries, &text, 0);
+    if (slots != arena.elements.size()) {
+        // The walk consumed every slot it appended: a mismatch is the
+        // shape its charging cannot produce.
+        scene_list_refuse(L, "pure function: the list argument is malformed");
     }
     args.lists[slot] = arena.elements.data();
     args.list_slots[slot] = slots;
@@ -2951,6 +3306,8 @@ void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
         Script *script = Script::fromLuaState(L);
         if (script != nullptr) {
             script->setSleep(static_cast<float>(result->sleep_ms) / 1000.0f);
+            // The pause is a sleep the host glue wrote for the script (Q630a).
+            mark_host_sleep(script);
         }
     }
 }
@@ -3146,12 +3503,194 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     }
 }
 
-// The generated host bindings of Q432b and Q432c: the function ids, the
-// trampolines from src/bindings/ and register_pure and register_scene, from
-// the one marker scan build.rs runs. A binding row adds a file under
-// src/bindings/ and edits nothing here; the file is regenerated under
+// The generated host bindings of Q432b, Q432c and Q370's lane kind: the
+// function ids, the trampolines from src/bindings/, register_pure and
+// register_scene, and the lane entry list `register_lane_bindings` below
+// expands, from the one marker scan build.rs runs. A binding row adds a file
+// under src/bindings/ and edits nothing here; the file is regenerated under
 // OUT_DIR whenever the scan's inputs change.
 #include "ferroan_bindings.inc"
+
+// The F1.1 math family (Q335). Phlox at Pin10 declares every call in
+// LSLSystemAPI.cs 1365-1383 as (float)Math.X of float arguments: the
+// argument narrows to float first, the math call runs on the widened double,
+// and the result narrows back to float. The engine's own builtins
+// (VM/src/lll.cpp) differ from that in five places: Sin, Cos and Tan pass
+// the raw double through without the float narrowing; Log and Log10 return 0
+// for a non-positive argument instead of -Infinity and NaN; Atan2 maps every
+// infinity pair to NaN and a -0 result to +0; Pow maps a base of -1 with an
+// infinite exponent to NaN and a -0 result to +0; and Fabs keeps the sign of
+// -0 where Math.Abs(float) returns +0. These replacements follow Phlox, and
+// each is the plain platform call, which is what .NET's Math.X runs. .NET 10
+// and the platform libm agree bit for bit on every case the recordings in
+// fixtures/script-oracle name, except the sign of llLog(-1)'s NaN, which is
+// the .NET build's (ll_log below; docs/found/Q335.md).
+// luaSL_pushfloat narrows the double result to float before the push
+// (llsl.h 111), which is the (float) cast of the C# line. The argument is
+// narrowed with (float)luaL_checknumber, the same narrowing the engine's own
+// Atan2, Sqrt, Pow, Log, Log10, Acos, Asin and Fabs builtins apply.
+
+int ll_sin(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::sin((double)f));
+    return 1;
+}
+
+int ll_cos(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::cos((double)f));
+    return 1;
+}
+
+int ll_tan(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::tan((double)f));
+    return 1;
+}
+
+int ll_atan2(lua_State *L) {
+    // Phlox: (float)Math.Atan2(y, x). A NaN argument is NaN, an infinity
+    // pair keeps the libm quadrant (atan2(+inf, +inf) is +pi/4), and
+    // atan2(-0, -0) stays -pi; .NET 10 and the platform libm agree on all
+    // three, so no special case is written here.
+    float y = (float)luaL_checknumber(L, 1);
+    float x = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::atan2((double)y, (double)x));
+    return 1;
+}
+
+int ll_sqrt(lua_State *L) {
+    // Phlox: (float)Math.Sqrt(f). A negative argument is NaN and NaN stays
+    // NaN. The call is not substituted with a quiet NaN: .NET's Math.Sqrt
+    // runs the hardware sqrt with no domain check, and the platform call
+    // runs the same hardware, so the two return the same NaN bits on every
+    // platform — the sign-set one on Linux x86-64 (float32 0xffc00000, the
+    // bits the pinned llSqrt(-1) returns, measured against the built pin's
+    // LSLSystemAPI on .NET 10.0.114; docs/found/Q335.md) and the positive
+    // default NaN on ARM64. A substituted positive NaN would differ from
+    // the pin on x86-64.
+    //
+    // The direct call has one side effect the pin's managed call does not
+    // expose: glibc's sqrt raises the masked FE_INVALID flag and leaves
+    // errno = EDOM on a negative argument (measured on this platform). The
+    // flag is masked by default, changes no computation, and the pin's own
+    // hardware sqrt on the same platform raises the same flag — the equal
+    // bits are the proof. errno is thread-local to this one script thread,
+    // and nothing on it — neither the pinned engine nor Ferroan's Rust host
+    // — reads errno except after a failing libc call, so the residue cannot
+    // change an observable result. A per-architecture NaN constant table
+    // that avoided the flag would restate the hardware's behaviour and be
+    // wrong wherever the two parts disagree; the call is the port.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::sqrt((double)f));
+    return 1;
+}
+
+int ll_pow(lua_State *L) {
+    // Phlox: (float)Math.Pow(b, e). pow(0, 0) is 1, pow(0, -1) is
+    // +Infinity, a negative base with a fractional exponent is NaN, and
+    // pow(-1, +-inf) is 1; .NET 10 follows the C99 rules the platform libm
+    // follows, so the plain call is the port.
+    float b = (float)luaL_checknumber(L, 1);
+    float e = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::pow((double)b, (double)e));
+    return 1;
+}
+
+int ll_acos(lua_State *L) {
+    // Phlox: (float)Math.Acos(f). Outside [-1, 1] the result is NaN and a
+    // NaN argument stays NaN. Math.Acos calls the platform acos, so the
+    // plain call is the port, NaN bits included (docs/found/Q335.md).
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::acos((double)f));
+    return 1;
+}
+
+int ll_asin(lua_State *L) {
+    // Phlox: (float)Math.Asin(f). The same domain rules as Acos, and the
+    // plain call for the same reason.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::asin((double)f));
+    return 1;
+}
+
+int ll_log(lua_State *L) {
+    // Phlox: (float)Math.Log(f). log(0) is -Infinity, a negative argument
+    // is NaN, and a NaN argument keeps its sign. Math.Log calls the
+    // platform log, so the plain call is the port. The sign of the NaN for
+    // a negative argument is not the pin's to give: on Linux it is the
+    // .NET build's. Microsoft's builds bind log@GLIBC_2.2.5, the compat
+    // wrapper, which answers the positive NaN (float32 0x7fc00000); a
+    // runtime built against a current glibc binds log@GLIBC_2.29, which
+    // answers the sign-set NaN (0xffc00000), as this call does. Both were
+    // measured with the same glibc, CPU and pin (docs/found/Q335.md). A
+    // substituted constant would follow one build and also lose a NaN
+    // argument's sign, which both builds keep.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::log((double)f));
+    return 1;
+}
+
+int ll_log10(lua_State *L) {
+    // Phlox: (float)Math.Log10(f). The same domain rules as Log. glibc has
+    // one log10 symbol, so .NET and this call bind the same function.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::log10((double)f));
+    return 1;
+}
+
+int ll_fabs(lua_State *L) {
+    // Phlox: Math.Abs(f) on the float. Math.Abs(-0.0f) is +0.0f on .NET 10,
+    // which is what fabs gives; fabs(NaN) is NaN.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::fabs((double)f));
+    return 1;
+}
+
+int ll_abs(lua_State *L) {
+    // Phlox: i == int.MinValue ? i : Math.Abs(i) (LSLSystemAPI.cs 1371).
+    // The engine's own Abs builtin already does this; the replacement keeps
+    // the one contract in one place. luaL_checkinteger returns an int, the
+    // LSL integer width, as the engine's builtin reads it.
+    int val = luaL_checkinteger(L, 1);
+    if (val == std::numeric_limits<int>::min()) {
+        luaSL_pushnativeinteger(L, val);
+        return 1;
+    }
+    luaSL_pushnativeinteger(L, val < 0 ? -val : val);
+    return 1;
+}
+
+void register_math(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_sin, "Sin");
+        lua_rawsetfield(L, -2, "Sin");
+        lua_pushcfunction(L, ll_cos, "Cos");
+        lua_rawsetfield(L, -2, "Cos");
+        lua_pushcfunction(L, ll_tan, "Tan");
+        lua_rawsetfield(L, -2, "Tan");
+        lua_pushcfunction(L, ll_atan2, "Atan2");
+        lua_rawsetfield(L, -2, "Atan2");
+        lua_pushcfunction(L, ll_sqrt, "Sqrt");
+        lua_rawsetfield(L, -2, "Sqrt");
+        lua_pushcfunction(L, ll_pow, "Pow");
+        lua_rawsetfield(L, -2, "Pow");
+        lua_pushcfunction(L, ll_acos, "Acos");
+        lua_rawsetfield(L, -2, "Acos");
+        lua_pushcfunction(L, ll_asin, "Asin");
+        lua_rawsetfield(L, -2, "Asin");
+        lua_pushcfunction(L, ll_log, "Log");
+        lua_rawsetfield(L, -2, "Log");
+        lua_pushcfunction(L, ll_log10, "Log10");
+        lua_rawsetfield(L, -2, "Log10");
+        lua_pushcfunction(L, ll_fabs, "Fabs");
+        lua_rawsetfield(L, -2, "Fabs");
+        lua_pushcfunction(L, ll_abs, "Abs");
+        lua_rawsetfield(L, -2, "Abs");
+    }
+    lua_pop(L, 1);
+}
 
 // The F1.2 integer conversion and modular power family (Q336). Phlox at
 // Pin10 7dbaf74dd6 declares the four at LSLSystemAPI.cs 1377-1379 and
@@ -3404,17 +3943,25 @@ void register_intconv(lua_State *L, const char *table) {
 
 // The `iw` table of D124. The engine does not create it; this makes it, with
 // the four `iw` functions of P4.F1.7, the three local-time functions of
-// P4.G27.11 and the one of P4.F1.11 whose marker carries the `IW_` prefix,
-// each under two keys: the cut name SLua scripts call (`iw.ReverseString`,
+// P4.G27.11, the one of P4.F1.11, the two of P4.F1.12 (Q346) and the one of
+// P4.F1.14 (Q349) whose markers carry the `IW_` prefix, each under two keys:
+// the cut name SLua scripts call (`iw.ReverseString`,
 // `iw.FormatTime`), and the full name the patched LSL compiler imports
 // (`iw.iwReverseString`, `iw.iwFormatTime`, D167), so an LSL call reaches the
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
 // arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
 // `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
-// `register_numeric` carries their two keys. Q375's four notecard readers
-// carry their full names in the generated `register_scene(L, "iw")` — which
-// runs after this function, the table it fills being the one made here — and
-// bind their cut names in the block below.
+// `register_numeric` carries their two keys. Q432d's need 4 adds the two
+// scene reads of P4.G27.1 and P4.G27.2 — `iwGetLinkInventoryKey` (Q557) and
+// `iwGetLinkInventoryCreator` (Q558) (D181: scene calls the frame answers) —
+// each under the same two-key pair, through `scene_set` lines beside the pure
+// entries; the `ll` table carries the generated registration's copies of the
+// two names as well.
+// Q375's four notecard readers
+// and Q558's five P4.G27.2 calls — the two item searches, the two link searches
+// and the link inventory remove — carry their full names in the generated
+// `register_scene(L, "iw")`, which runs after this function, the table it fills
+// being the one made here, and bind their cut names in the block below.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -3439,6 +3986,25 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwFormatTime", ll_format_time);
     pure_set(L, "VerifyType", iw_verify_type);
     pure_set(L, "iwVerifyType", iw_verify_type);
+    // The two `iw` helpers of P4.F1.12 (Q346), the same two keys as the four
+    // above: their markers carry the cut names on `ll`, the way P4.F1.7's do,
+    // and register_ossl's placeholder loop keeps these, so an LSL
+    // `iwReplaceString` reaches the body and not the placeholder.
+    pure_set(L, "ReplaceString", ll_iw_replace_string);
+    pure_set(L, "ValidateURL", ll_iw_validate_url);
+    pure_set(L, "iwReplaceString", ll_iw_replace_string);
+    pure_set(L, "iwValidateURL", ll_iw_validate_url);
+    // Q349's codec: the pure entry the generated `register_pure` also puts on
+    // `ll`, under both of this table's keys.
+    pure_set(L, "StringCodec", iw_string_codec);
+    pure_set(L, "iwStringCodec", iw_string_codec);
+    // Q432d's need 4: the two `iwGetLinkInventory*` reads are scene calls,
+    // so their keys go in through `scene_set` — the same cut and full name
+    // pairs, the frame answering.
+    scene_set(L, "GetLinkInventoryKey", iw_get_link_inventory_key);
+    scene_set(L, "GetLinkInventoryCreator", iw_get_link_inventory_creator);
+    scene_set(L, "iwGetLinkInventoryKey", iw_get_link_inventory_key);
+    scene_set(L, "iwGetLinkInventoryCreator", iw_get_link_inventory_creator);
     // Q375's notecard readers' cut names, the scene counterparts of the pure
     // entries above: the frame's scene handlers answer them (D39), and the
     // generated `register_scene(L, "iw")` — which the populate sites call
@@ -3449,6 +4015,39 @@ void register_iw(lua_State *L) {
     scene_set(L, "GetLinkNumberOfNotecardLines", iw_get_link_number_of_notecard_lines);
     scene_set(L, "GetLinkNotecardLine", iw_get_link_notecard_line);
     scene_set(L, "GetLinkNotecardSegment", iw_get_link_notecard_segment);
+    // Q557's seven of P4.G27.1's nine getters — the count, the type, the
+    // permission mask, the name, the prim's last owner, the description and
+    // the item's last owner — on the same convention as Q375's four: the
+    // markers name the `iw` table and carry the full names, so the generated
+    // `register_scene(L, "iw")` installs those and the cut names go in here.
+    // The frame's scene handlers answer all seven (D39).
+    scene_set(L, "GetLinkInventoryNumber", iw_get_link_inventory_number);
+    scene_set(L, "GetLinkInventoryType", iw_get_link_inventory_type);
+    scene_set(L, "GetLinkInventoryPermMask", iw_get_link_inventory_perm_mask);
+    scene_set(L, "GetLinkInventoryName", iw_get_link_inventory_name);
+    scene_set(L, "GetLastOwner", iw_get_last_owner);
+    scene_set(L, "GetLinkInventoryDesc", iw_get_link_inventory_desc);
+    scene_set(L, "GetLinkInventoryLastOwner", iw_get_link_inventory_last_owner);
+    // Q558's five P4.G27.2 calls — the two item searches, the two link searches
+    // and the link inventory remove — on Q375's convention: each marker names
+    // the `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched LSL
+    // compiler imports and this function carries the cut name an SLua script
+    // calls. The trampolines are in the generated include above.
+    scene_set(L, "RemoveLinkInventory", iw_remove_link_inventory);
+    scene_set(L, "SearchInventory", iw_search_inventory);
+    scene_set(L, "SearchLinkInventory", iw_search_link_inventory);
+    scene_set(L, "SearchLinksByName", iw_search_links_by_name);
+    scene_set(L, "SearchLinksByDesc", iw_search_links_by_desc);
+    // Q561's two P4.G27.5 calls — the notecard maker and the pinned remote
+    // script load — on Q375's and Q558's convention: each marker names the
+    // `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched
+    // LSL compiler imports and this function carries the cut name an SLua
+    // script calls. The frame's scene handlers answer both (D39); the
+    // trampolines are in the generated include above.
+    scene_set(L, "MakeNotecard", iw_make_notecard);
+    scene_set(L, "RemoteLoadScriptPin", iw_remote_load_script_pin);
     lua_setglobal(L, "iw");
 }
 
@@ -4531,6 +5130,12 @@ int format_invoke(lua_State *L, int32_t func) {
         Script *script = Script::fromLuaState(L);
         if (script != nullptr) {
             script->setSleep(static_cast<float>(out.sleep_ms) / 1000.0f);
+            // The call's sleep is one the host glue wrote for the script
+            // (Q630a). A zero-millisecond answer writes no sleep and marks
+            // nothing.
+            if (out.sleep_ms > 0) {
+                mark_host_sleep(script);
+            }
         }
     }
     // The result push runs inside a protected call, the way `pure_invoke`
@@ -4589,6 +5194,15 @@ void register_formatstrings(lua_State *L) {
     lua_pop(L, 1);
 }
 
+// The F1.1 math family installs into both builtin tables from this one
+// setup (Q335), at the same three sites the F1.2 family does: the
+// default-script run, the region start and the quanta sessions, so a
+// scheduled script and a default script resolve the twelve the same way.
+void populate_math(IEnvironment &, lua_State *L) {
+    register_math(L, "ll");
+    register_math(L, "llcompat");
+}
+
 // The F1.2 family installs into both builtin tables from this one setup
 // (Q336), at the same three sites the say and memory bindings install: the
 // default-script run, the region start and the quanta sessions, so a
@@ -4596,6 +5210,525 @@ void register_formatstrings(lua_State *L) {
 void populate_intconv(IEnvironment &, lua_State *L) {
     register_intconv(L, "ll");
     register_intconv(L, "llcompat");
+}
+
+// ── The list accessors (P4.F2.1, Q354) ─────────────────────────────────────
+
+// Phlox at Pin10 7dbaf74dd6 states the eight in LSLSystemAPI.cs:
+// `llGetListLength` (16050), the six getters `llList2Integer`, `llList2Float`,
+// `llList2String`, `llList2Key`, `llList2Vector` and `llList2Rot`
+// (16056-16095), and `llGetListEntryType` (16119-16135), reading their
+// elements through LSLList.cs's typed getters (345-463). The engine declares
+// all eight in its builtins data and implements all eight with behaviour of
+// its own (VM/src/lll.cpp 159-318, the table at 849-878): its `List2Vector`
+// and `List2Rot` do not read a string element at all ("This accessor does
+// NOT auto-cast!", lll.cpp 271 and 294), its `GetListEntryType` pushes the
+// stored type code rather than the value's LSL type (lll.cpp 302-318), its
+// string casts run through `strtoul` and `atof` (llsl.cpp) where the pin's
+// `Encoding.CastToInt`/`CastToFloat` grammars differ, and its `List2Key`
+// rejects an uncompressed UUID in SLua mode (lll.cpp 230-254). As the Q336
+// integer family does, the replacements below state the pin's rule itself,
+// and the value conversions the pin runs go through the D123 shim's eight
+// named list-access entries — declared below, mirroring executor.rs's own
+// exports — to the Rust ports in functions/net.rs: `Encoding.cs` 45-118 for
+// the two casts, 128-164 for the `Fixed` texts, 172-227 for the two tuple
+// parses, and the UUID test `llGetListEntryType` reads — so one
+// implementation answers every caller. The entries are named symbols and not
+// ids in `ferroan_pure_call`'s generated dispatch because the pure grammar
+// has no slot for what they answer — a float's bits, a parsed tuple's
+// components — and a missing symbol is a link error, so the two mirrors
+// cannot drift.
+//
+// A list is a table whose elements are the LSL world's typed values (llsl.h,
+// LSLIType); the raw API reads an element exactly, the way the engine's own
+// builtins copy one with `setobj`. A negative index has the length added
+// once (the pin's rule at every getter), and the sum of a negative index and
+// a non-negative length cannot overflow. The length comes from the table the
+// script already holds, and the engine's memory limit (128 KiB, Executor.h
+// 24) bounds what a script can build, so every read below is in bounds.
+//
+// A key element needs one note. Phlox has no UUID type: the compiler gives
+// every destination but int, float, vector, rotation and list the string cast
+// (GenVisitor.cs 695-700 — `(key)x` emits `SCast`), so the pin's lists hold a
+// key as the string the script wrote, and `llList2Key` returns a string
+// element as it is (LSLSystemAPI.cs 16074-16082). The engine's `(key)` cast
+// runs `lsl.cast` (LSLCompiler.cpp 989), which compresses a valid UUID string
+// to its sixteen bytes (llsl.cpp 1231-1252). The handlers read a key element
+// the way the pin reads its string: the stored text, or the engine's own
+// dashed expansion of a compressed key — the "%02x" groups and dashes
+// `uuid_bytes_to_str` writes (llsl.cpp 51-74), the same expansion the
+// engine's string casts use, and the one Q356's element text applies. The
+// compressed form holds bytes, not the text: a key the script wrote in a
+// form the engine compresses and re-expands differently — 32 hex digits
+// without dashes, or upper-case — reads back dashed (lower-cased) here and
+// undashed (upper-cased) at the pin; no recording reaches those shapes, and
+// docs/found/Q354.md records the class.
+//
+// The entry-type codes the pin answers (SlConst.cs 409-415: TYPE_INVALID 0,
+// TYPE_INTEGER 1, TYPE_FLOAT 2, TYPE_STRING 3, TYPE_KEY 4, TYPE_VECTOR 5,
+// TYPE_ROTATION 6) are the engine's own LSLIType codes for the first seven
+// (llsl.h 7-14), which is why the stored-code native reads as it does for
+// the typed values and differs only where the pin reads a value's content:
+// a string that parses as a UUID, and the types a script cannot build.
+
+// The eight named list-access entries of P4.F2.1, mirroring the
+// `ferroan_list_*` exports in executor.rs. Each is the D123 boundary for one
+// conversion the pin runs on a list element; the statuses are the pure call's
+// own, and a string answer is a block `ferroan_pure_free_string` frees. A
+// missing symbol is a link error, so the two mirrors cannot drift the way an
+// id table can.
+extern "C" {
+/// `Encoding.CastToInt` over one element's text: `FERROAN_PURE_OK_INT` with
+/// the integer in `int_result`, or `FERROAN_PURE_THROW` with the pin's
+/// uncaught `FormatException` text in `err`.
+int32_t ferroan_list_cast_to_int(const uint8_t *text, size_t text_len, int32_t *int_result,
+                                 char *err, size_t err_cap);
+/// `Encoding.CastToFloat` over one element's text: always
+/// `FERROAN_PURE_OK_INT`, the answer in the float's IEEE-754 bits in
+/// `int_result`.
+int32_t ferroan_list_cast_to_float(const uint8_t *text, size_t text_len, int32_t *int_result,
+                                   char *err, size_t err_cap);
+/// The pin's `UUID.TryParse` test over one element's text: always
+/// `FERROAN_PURE_OK_INT`, 1 in `int_result` when the text parses.
+int32_t ferroan_list_is_uuid_text(const uint8_t *text, size_t text_len, int32_t *int_result,
+                                  char *err, size_t err_cap);
+/// `Encoding.Fixed`'s float form: `FERROAN_PURE_OK_STR` with the six-digit
+/// text as a block to free with `ferroan_pure_free_string`.
+int32_t ferroan_list_fixed_six(float value, uint8_t **out, size_t *out_len, size_t *out_cap,
+                               char *err, size_t err_cap);
+/// The vector's `<x, y, z>` six-digit text: as `ferroan_list_fixed_six`.
+int32_t ferroan_list_vector_text(float x, float y, float z, uint8_t **out, size_t *out_len,
+                                 size_t *out_cap, char *err, size_t err_cap);
+/// The rotation's `<x, y, z, w>` six-digit text: as `ferroan_list_fixed_six`.
+int32_t ferroan_list_quaternion_text(float x, float y, float z, float w, uint8_t **out,
+                                     size_t *out_len, size_t *out_cap, char *err,
+                                     size_t err_cap);
+/// `Encoding.TryParseLslVector`: always `FERROAN_PURE_OK_INT`, 1 in `parsed`
+/// when the text parses and the three components in `components`; 0 and
+/// zeroes when it does not.
+int32_t ferroan_list_parse_vector(const uint8_t *text, size_t text_len, int32_t *parsed,
+                                  float *components, char *err, size_t err_cap);
+/// `Encoding.TryParseLslRotation`: as `ferroan_list_parse_vector`, with four
+/// components.
+int32_t ferroan_list_parse_rotation(const uint8_t *text, size_t text_len, int32_t *parsed,
+                                    float *components, char *err, size_t err_cap);
+}
+
+// The float half of the bit reading: the IEEE-754 bits the float cast's
+// entry answers come back to a float. `memcpy` is the C++17 spelling of
+// `std::bit_cast`, and it reads the platform's own order, which is what the
+// Rust side wrote with `to_bits`.
+float float_from_bits(int32_t bits) {
+    uint32_t value = static_cast<uint32_t>(bits);
+    float f = 0.0f;
+    std::memcpy(&f, &value, sizeof(f));
+    return f;
+}
+
+// Calls one of the three text entries — the two casts and the UUID test —
+// and answers the integer it wrote. A throw or an internal error raises the
+// entry's text, which stops the script the way the pin's exception stops it;
+// an integer answer owns no block, so nothing Rust-owned exists across the
+// raise. The entry is a named export above: a wrong argument shape is a
+// compile error here and a missing symbol a link error.
+int32_t list_text_int(lua_State *L,
+                      int32_t (*entry)(const uint8_t *, size_t, int32_t *, char *, size_t),
+                      const uint8_t *text, size_t text_len, const char *failure) {
+    int32_t value = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = entry(text, text_len, &value, err, sizeof(err));
+    if (status == FERROAN_PURE_OK_INT) {
+        return value;
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : failure);
+    return 0;
+}
+
+// Calls one of the two tuple-parse entries and answers whether the text
+// parsed, the components in `out` as the platform's own floats. The entry
+// zeroes the slots it does not fill, so a refused parse leaves the caller's
+// typed zero behind and the raise contract is `list_text_int`'s.
+bool list_parse(lua_State *L,
+                int32_t (*entry)(const uint8_t *, size_t, int32_t *, float *, char *, size_t),
+                const uint8_t *text, size_t text_len, float *out) {
+    int32_t parsed = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = entry(text, text_len, &parsed, out, err, sizeof(err));
+    if (status == FERROAN_PURE_OK_INT) {
+        return parsed != 0;
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "list access failed");
+    return false;
+}
+
+// Calls one of the three text entries and pushes its answer, mirroring
+// `pure_invoke`'s string branch: the push closure goes on before the Rust
+// call (its allocation is the VM's, and a refused closure push must leave no
+// block behind), the push itself runs inside a protected call, and a refusal
+// frees the block and re-raises the VM's own error so the script dies as the
+// engine's memory error kills it. The entries answer a string or raise a
+// text; no other status can reach a list handler, and any non-string status
+// raises the entry's text. No arena is held across the call — these entries
+// take no list argument — so there is nothing to drain. Returns 1 or raises;
+// the element the handler read stays below everything this pushes, so the
+// borrowed element text cannot be collected across the call.
+template <typename Entry>
+int list_text_push(lua_State *L, Entry entry) {
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
+    int32_t status = entry(&out, &out_len, &out_cap, err, sizeof(err));
+    if (status != FERROAN_PURE_OK_STR) {
+        // The stack goes back where it was found, and the entry's text stops
+        // the script.
+        lua_settop(L, top);
+        luaL_error(L, "%s", err[0] != '\0' ? err : "list access failed");
+        return 0;
+    }
+    // The push runs inside a protected call: a result larger than the
+    // script's whole memory limit is refused before it is copied, and the
+    // refusal is the VM's longjmp, which would otherwise skip the release
+    // below.
+    PurePushBlock block{out, out_len, out_cap};
+    lua_pushlightuserdata(L, &block);
+    int pushed = lua_pcall(L, 1, 1, 0);
+    if (pushed == 0) {
+        // The Lua string owns its own copy; the block is free.
+        ferroan_pure_free_string(out, out_len, out_cap);
+        return 1;
+    }
+    // The refusal left the VM's error object on the stack. Read its text,
+    // drop it, free the block, and re-raise the VM's own error, so the
+    // script dies as the engine's memory error kills it and not as a new
+    // failure of the shim's.
+    char msg[512];
+    msg[0] = '\0';
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t msg_len = 0;
+        const char *text = lua_tolstring(L, -1, &msg_len);
+        if (text != nullptr) {
+            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+            std::memcpy(msg, text, n);
+            msg[n] = '\0';
+        }
+    }
+    lua_settop(L, top);
+    ferroan_pure_free_string(out, out_len, out_cap);
+    luaL_error(L, "%s", msg[0] != '\0' ? msg : "list result push failed");
+    return 0;
+}
+
+// The element text as borrowed storage: a pointer and a length the caller
+// keeps on its own frame or borrows from the VM — never a heap buffer this
+// code owns. A raise is a longjmp past the C++ frames and never runs the
+// destructors of the locals it passes, so a `std::string` copy of the
+// element would leak its buffer on the FormatException stop, once per
+// killed script; the Q341 handlers pass `pure_string`'s pointer the same
+// way, and the key's text form borrows for the same reason. A compressed
+// key lands in the caller's 37-byte dashed buffer, and an uncompressed one
+// borrows the VM's stored text.
+struct lsl_text {
+    const uint8_t *data;
+    size_t len;
+};
+
+// A key element as the text the pin's string would carry: the engine's
+// dashed expansion of a compressed key, or the stored text of an
+// uncompressed one. `luaSL_checkuuid` returns the stored bytes and says
+// which form the value holds (llsl.cpp 1284-1300). The sixteen-byte read of
+// a compressed key is bounded by the engine's own construction rather than
+// by a length this code can check: every call that passes `compressed` as
+// true passes `UUID_BYTES` (16) as the length (llsl.cpp 148, 164, 173,
+// 1228, 1237, 1245), and the one call that passes an arbitrary length
+// passes false (1252) — the same bound Q356's element text documents. The
+// uncompressed text stops at its first NUL: the public API returns it
+// without a length, and the VM's own string bound is what that text was
+// stored under.
+bool lsl_key_text(lua_State *L, int idx, char *dashed, lsl_text *out) {
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, idx, &compressed);
+    if (text == nullptr) {
+        return false;
+    }
+    if (compressed) {
+        // The engine's own buffer is 37 bytes for the 36 characters plus
+        // the terminator it does not push (`UUID_STR_LENGTH` - 1).
+        std::snprintf(dashed, 37,
+            "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+            static_cast<uint8_t>(text[0]), static_cast<uint8_t>(text[1]),
+            static_cast<uint8_t>(text[2]), static_cast<uint8_t>(text[3]),
+            static_cast<uint8_t>(text[4]), static_cast<uint8_t>(text[5]),
+            static_cast<uint8_t>(text[6]), static_cast<uint8_t>(text[7]),
+            static_cast<uint8_t>(text[8]), static_cast<uint8_t>(text[9]),
+            static_cast<uint8_t>(text[10]), static_cast<uint8_t>(text[11]),
+            static_cast<uint8_t>(text[12]), static_cast<uint8_t>(text[13]),
+            static_cast<uint8_t>(text[14]), static_cast<uint8_t>(text[15]));
+        out->data = reinterpret_cast<const uint8_t *>(dashed);
+        out->len = 36;
+    } else {
+        out->data = reinterpret_cast<const uint8_t *>(text);
+        out->len = std::strlen(text);
+    }
+    return true;
+}
+
+// The text a string-shaped element reads through the shim: a string element
+// as it is — the VM's own text, bounded the way every pure-string argument
+// is, `pure_string`'s type check and chunk cap, which the memory limit puts
+// out of reach of a script's own strings — or a key element through its
+// text form (above). False when the element is neither; the caller then
+// answers the pin's typed default. The element stays on the stack across
+// the call, so the borrowed text cannot be collected while the Rust side
+// reads it.
+bool lsl_element_stored_text(lua_State *L, int idx, char *dashed, lsl_text *out) {
+    uint8_t type = luaSL_lsl_type(L, idx);
+    if (type == (uint8_t)LSLIType::LST_STRING) {
+        size_t text_len = 0;
+        out->data = pure_string(L, idx, &text_len);
+        out->len = text_len;
+        return true;
+    }
+    if (type == (uint8_t)LSLIType::LST_KEY) {
+        return lsl_key_text(L, idx, dashed, out);
+    }
+    return false;
+}
+
+// The index a getter reads: the pin wraps a negative index once — each
+// getter's `if (index < 0) index = src.Length + index;` (LSLSystemAPI.cs
+// 16056-16095) — and the body still compares the result against the length.
+// `luaL_checkinteger` is the engine's own argument check for these natives
+// (laux.cpp 227-234).
+int lsl_getter_index(lua_State *L, int len) {
+    int index = luaL_checkinteger(L, 2);
+    if (index < 0) {
+        index += len;
+    }
+    return index;
+}
+
+int ll_getlistlength(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16050): the length, and 0 for a null source.
+    // An LSL script cannot hold a null list, and the engine's own native
+    // refuses a non-table the same way (lll.cpp 159-165), so the table is
+    // the list.
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaSL_pushnativeinteger(L, lua_objlen(L, 1));
+    return 1;
+}
+
+int ll_list2integer(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16056-16061, LSLList.cs 414-434): the element
+    // as int; a float goes through `LslConvert.FloatToInteger` (NaN and out
+    // of range give int.MinValue, LslConvert.cs 22-27), a string through
+    // `Encoding.CastToInt` — so "0x1F" is 31 and an overflow -1 (Encoding.cs
+    // 45-83) — and anything else is 0. Out of range is 0. The engine stores
+    // an LSL float as its own width (the list construction truncates doubles,
+    // LSLCompiler.cpp 1013-1017), so the narrowing cast is the pin's.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    int32_t answer = 0;
+    if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        answer = static_cast<int32_t>(lua_tointeger(L, -1));
+    } else if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        float f = static_cast<float>(lua_tonumber(L, -1));
+        answer = float_to_integer(static_cast<double>(f));
+    } else {
+        // The text is borrowed, not owned: the raise below longjmps past
+        // this frame, and a heap copy would leak on the FormatException
+        // stop (the struct's comment above carries the reason).
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_stored_text(L, -1, dashed, &text)) {
+            // A key element reads the way the pin reads its string: the
+            // cast of the key's text.
+            answer = list_text_int(L, ferroan_list_cast_to_int, text.data, text.len,
+                                   "list access failed");
+        }
+    }
+    lua_pop(L, 1);
+    luaSL_pushnativeinteger(L, answer);
+    return 1;
+}
+
+int ll_list2float(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16062-16067, LSLList.cs 391-411): the element
+    // as float; an int widens, a string goes through `Encoding.CastToFloat`
+    // (Encoding.cs 85-118: the mantissa grammar, so "1e39" is the infinity
+    // and a word like "abc" is 0.0, where the engine's `atof` takes both),
+    // and anything else is 0.0. Out of range is 0.0.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushfloat(L, 0.0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    float answer = 0.0f;
+    if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        answer = static_cast<float>(lua_tonumber(L, -1));
+    } else if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        answer = static_cast<float>(lua_tointeger(L, -1));
+    } else {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_stored_text(L, -1, dashed, &text)) {
+            // The answer is the float's bits; the handler reads them as the
+            // value its LSL function answers.
+            answer = float_from_bits(
+                list_text_int(L, ferroan_list_cast_to_float, text.data, text.len,
+                              "list access failed"));
+        }
+    }
+    lua_pop(L, 1);
+    luaSL_pushfloat(L, static_cast<double>(answer));
+    return 1;
+}
+
+int ll_list2string(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16068-16073, LSLList.cs 437-463): the element
+    // as text; a string is itself, a float, a vector and a rotation take
+    // their six-digit `Fixed` forms (Encoding.cs 128-164), an int its
+    // decimal, and anything else `ToString()` — which the script cannot
+    // reach with a value of its own making: a nested list is not
+    // constructible in LSL, and a null element would throw at the pin. The
+    // key's text form reads as the pin reads its string, as it is. Out of
+    // range is the empty text.
+    luaL_checkstack(L, 4, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    if (type == (uint8_t)LSLIType::LST_STRING || type == (uint8_t)LSLIType::LST_KEY) {
+        char dashed[37];
+        lsl_text text{};
+        bool is_text = lsl_element_stored_text(L, -1, dashed, &text);
+        lua_pop(L, 1);
+        if (is_text) {
+            lua_pushlstring(L, reinterpret_cast<const char *>(text.data), text.len);
+        } else {
+            // A STRING or KEY the text reader refuses: the VM's own value
+            // and its type reader disagree; nothing here can answer it.
+            lua_pushstring(L, "");
+        }
+        return 1;
+    }
+    if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        // The int's decimal, on the frame: an int32 is at most eleven
+        // characters and the terminator.
+        char int_text[16];
+        int written = std::snprintf(int_text, sizeof(int_text), "%d",
+                                    static_cast<int>(lua_tointeger(L, -1)));
+        lua_pop(L, 1);
+        lua_pushlstring(L, int_text, written > 0 ? static_cast<size_t>(written) : 0);
+        return 1;
+    }
+    // The element's value goes into a local before the entry is called: the
+    // closure `list_text_push` puts on the stack can grow the stack and move
+    // the element's storage, and a vector's or quaternion's pointer into it
+    // dangles with the move.
+    if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        const float value = static_cast<float>(lua_tonumber(L, -1));
+        // The text lands above the element; the element goes, and the text
+        // is the answer.
+        int pushed = list_text_push(L, [&](uint8_t **out, size_t *out_len, size_t *out_cap,
+                                           char *err, size_t err_cap) -> int32_t {
+            return ferroan_list_fixed_six(value, out, out_len, out_cap, err, err_cap);
+        });
+        lua_remove(L, -2);
+        return pushed;
+    }
+    if (type == (uint8_t)LSLIType::LST_VECTOR) {
+        const LUA_VECTOR_TYPE *vector = lua_tovector(L, -1);
+        if (vector == nullptr) {
+            lua_pop(L, 1);
+            lua_pushstring(L, "");
+            return 1;
+        }
+        const float x = static_cast<float>(vector[0]);
+        const float y = static_cast<float>(vector[1]);
+        const float z = static_cast<float>(vector[2]);
+        int pushed = list_text_push(L, [&](uint8_t **out, size_t *out_len, size_t *out_cap,
+                                           char *err, size_t err_cap) -> int32_t {
+            return ferroan_list_vector_text(x, y, z, out, out_len, out_cap, err, err_cap);
+        });
+        lua_remove(L, -2);
+        return pushed;
+    }
+    if (type == (uint8_t)LSLIType::LST_QUATERNION) {
+        const float *quaternion = luaSL_checkquaternion(L, -1);
+        const float x = quaternion[0];
+        const float y = quaternion[1];
+        const float z = quaternion[2];
+        const float w = quaternion[3];
+        int pushed = list_text_push(L, [&](uint8_t **out, size_t *out_len, size_t *out_cap,
+                                           char *err, size_t err_cap) -> int32_t {
+            return ferroan_list_quaternion_text(x, y, z, w, out, out_len, out_cap, err, err_cap);
+        });
+        lua_remove(L, -2);
+        return pushed;
+    }
+    // LST_NULL, LST_LIST and LST_ERROR: the pin's `ToString()` fall-
+    // through, unreachable from a script's own values; the empty text
+    // is what the engine's own cast fall-through answers.
+    lua_pop(L, 1);
+    lua_pushstring(L, "");
+    return 1;
+}
+
+int ll_list2key(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16074-16082): an empty list is the empty text,
+    // a negative index wraps once, an index outside is the empty text, and a
+    // string element is returned as it is — including a string that is not a
+    // UUID — while anything else is "". Keys are strings in Phlox's lists
+    // (GenVisitor.cs 695-700), so the engine's key element reads through its
+    // text form (above); a plain text is what the pin answers, not the
+    // engine's key userdata.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    char dashed[37];
+    lsl_text text{};
+    bool is_text = lsl_element_stored_text(L, -1, dashed, &text);
+    lua_pop(L, 1);
+    if (is_text) {
+        lua_pushlstring(L, reinterpret_cast<const char *>(text.data), text.len);
+    } else {
+        lua_pushstring(L, "");
+    }
+    return 1;
 }
 
 // The F1.3 vector length family (Q337). Phlox at Pin10 7dbaf74dd6 declares
@@ -4657,6 +5790,177 @@ int ll_vecnorm(lua_State *L) {
     return 1;
 }
 
+int ll_list2vector(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16085-16090, LSLList.cs 345-366): a vector
+    // element is itself, a string element is Halcyon's tuple parse
+    // (`TryParseLslVector`, Encoding.cs 172-227), and anything else — an int,
+    // a float, a text that does not parse, an index outside — is the zero
+    // vector. The engine's own native does not read a string element at all
+    // (lll.cpp 256-277), which is the divergence this replacement ends.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        lua_pushvector(L, 0.0, 0.0, 0.0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    float components[3] = {0.0f, 0.0f, 0.0f};
+    bool parsed = false;
+    if (type == (uint8_t)LSLIType::LST_VECTOR) {
+        const LUA_VECTOR_TYPE *vector = lua_tovector(L, -1);
+        if (vector != nullptr) {
+            for (int k = 0; k < 3; k++) {
+                components[k] = static_cast<float>(vector[k]);
+            }
+            parsed = true;
+        }
+    } else {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_stored_text(L, -1, dashed, &text)) {
+            parsed = list_parse(L, ferroan_list_parse_vector, text.data, text.len, components);
+        }
+    }
+    lua_pop(L, 1);
+    if (parsed) {
+        lua_pushvector(L, components[0], components[1], components[2]);
+    } else {
+        lua_pushvector(L, 0.0, 0.0, 0.0);
+    }
+    return 1;
+}
+
+int ll_list2rot(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16091-16096, LSLList.cs 368-389): a quaternion
+    // element is itself, a string element is Halcyon's tuple parse
+    // (`TryParseLslRotation`: the three-part form takes the w the unit rule
+    // leaves, the four-part form its own), and anything else — an int, a
+    // float, a text that does not parse, an index outside — is
+    // `Quaternion.Identity`. The engine's own native does not read a string
+    // element at all (lll.cpp 279-300), and pushes the identity as
+    // (0, 0, 0, 1) the same way (lll.cpp 298).
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    float components[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    bool parsed = false;
+    if (type == (uint8_t)LSLIType::LST_QUATERNION) {
+        // The type test is the guard `luaSL_checkquaternion` needs; it
+        // raises on anything else.
+        const float *quaternion = luaSL_checkquaternion(L, -1);
+        if (quaternion != nullptr) {
+            for (int k = 0; k < 4; k++) {
+                components[k] = quaternion[k];
+            }
+            parsed = true;
+        }
+    } else {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_stored_text(L, -1, dashed, &text)) {
+            parsed = list_parse(L, ferroan_list_parse_rotation, text.data, text.len, components);
+        }
+    }
+    lua_pop(L, 1);
+    if (parsed) {
+        luaSL_pushquaternion(L, components[0], components[1], components[2], components[3]);
+    } else {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+    }
+    return 1;
+}
+
+int ll_getlistentrytype(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16119-16135, SlConst.cs 409-415): an empty
+    // list or an index outside is 0; an int is TYPE_INTEGER (1), a float or
+    // a double TYPE_FLOAT (2), a string `UUID.TryParse` accepts is
+    // TYPE_KEY (4) and any other string TYPE_STRING (3), a UUID is
+    // TYPE_KEY, a Vector3 is TYPE_VECTOR (5), a Quaternion is
+    // TYPE_ROTATION (6), a nested list is TYPE_INVALID (0) — which an LSL
+    // script cannot build — and anything else falls through to 3. The
+    // engine's own native pushes the stored type code (lll.cpp 302-318),
+    // which reads a key-looking string as TYPE_STRING where the pin reads
+    // TYPE_KEY; the value's own content answers here. A key element takes
+    // the string test on its text form (above): a compressed key is a valid
+    // UUID by construction and reads 4, and the stored text of an
+    // uncompressed one is tested like any string.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    }
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    int answer = 3;
+    if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        answer = 1;
+    } else if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        answer = 2;
+    } else if (type == (uint8_t)LSLIType::LST_VECTOR) {
+        answer = 5;
+    } else if (type == (uint8_t)LSLIType::LST_QUATERNION) {
+        answer = 6;
+    } else if (type == (uint8_t)LSLIType::LST_LIST) {
+        answer = 0;
+    } else if (type == (uint8_t)LSLIType::LST_STRING ||
+               type == (uint8_t)LSLIType::LST_KEY) {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_stored_text(L, -1, dashed, &text)) {
+            answer = list_text_int(L, ferroan_list_is_uuid_text, text.data, text.len,
+                                   "list access failed") != 0
+                         ? 4
+                         : 3;
+        }
+    }
+    // The remaining codes — LST_NULL and LST_ERROR — take the pin's
+    // fall-through, 3. A script cannot build either; the engine's own
+    // native would push the stored code.
+    lua_pop(L, 1);
+    luaSL_pushnativeinteger(L, answer);
+    return 1;
+}
+
+void register_listaccess(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_getlistlength, "GetListLength");
+        lua_rawsetfield(L, -2, "GetListLength");
+        lua_pushcfunction(L, ll_list2integer, "List2Integer");
+        lua_rawsetfield(L, -2, "List2Integer");
+        lua_pushcfunction(L, ll_list2float, "List2Float");
+        lua_rawsetfield(L, -2, "List2Float");
+        lua_pushcfunction(L, ll_list2string, "List2String");
+        lua_rawsetfield(L, -2, "List2String");
+        lua_pushcfunction(L, ll_list2key, "List2Key");
+        lua_rawsetfield(L, -2, "List2Key");
+        lua_pushcfunction(L, ll_list2vector, "List2Vector");
+        lua_rawsetfield(L, -2, "List2Vector");
+        lua_pushcfunction(L, ll_list2rot, "List2Rot");
+        lua_rawsetfield(L, -2, "List2Rot");
+        lua_pushcfunction(L, ll_getlistentrytype, "GetListEntryType");
+        lua_rawsetfield(L, -2, "GetListEntryType");
+    }
+    lua_pop(L, 1);
+}
+
 int ll_vecdist(lua_State *L) {
     // Phlox: `Vector3.Distance(a, b)` = `(float)Math.Sqrt(DistanceSquared)`
     // (Vector3.cs 717-730). `DistanceSquared` is plain C# float code, not
@@ -4688,6 +5992,495 @@ void register_vector(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "VecNorm");
         lua_pushcfunction(L, ll_vecdist, "VecDist");
         lua_rawsetfield(L, -2, "VecDist");
+    }
+    lua_pop(L, 1);
+}
+
+// The list accessors install into both builtin tables from this one setup,
+// at the same three sites the say, memory and F1.2 bindings install: the
+// default-script run, the region start and the quanta sessions. In an LSL
+// environment the compat-eligible builtins live in `ll` itself and there is
+// no `llcompat`; in an SLua environment `ll` keeps the engine's own SLua
+// semantics and the LSL-semantics replacements belong to `llcompat`, the
+// compat table.
+void populate_listaccess(IEnvironment &environment, lua_State *L) {
+    if (environment.isLSL()) {
+        register_listaccess(L, "ll");
+    }
+    register_listaccess(L, "llcompat");
+}
+
+// The F1.4 rotation family (Q338). Phlox declares the eight calls at
+// LSLSystemAPI.cs 1389-1478 of Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a, and the Vector3 and Quaternion
+// they use are the OpenMetaverse types of the build the pin ships
+// (libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b, NuGet
+// UtopiaSkye.OpenMetaverse 1.2.9): Vector3.cs 1557-1582 (operator* with a
+// Quaternion), 195-222 (Length, LengthSquared), 816-845 (Normalize),
+// 708-714 (Cross) and 746-749 (Dot); Quaternion.cs 1077-1103 (Normalize),
+// 769-779 (CreateFromAxisAngle) and 1468 (Identity). The engine declares all
+// eight in builtins.txt but implements none of them, so these install into
+// the `ll` and `llcompat` tables.
+//
+// The arithmetic follows the C# line for line: float32 wherever the C# type
+// is float, double wherever the C# local is double, and the narrowing casts
+// where the C# casts. The OpenMetaverse types the bodies call branch on
+// Sse41.IsSupported, and the branch decides the normalize arithmetic, so the
+// port answers the same question the same way and runs the branch the host
+// takes. The SSE4.1 path divides each component by the square root, and
+// Quaternion's Normalize sums the four squares pairwise, as
+// Sse41.DotProduct(0xff) does, which differs from a left-to-right sum by an
+// ulp near a unit length. The scalar path multiplies by 1/sqrt and sums the
+// squares left to right (Vector3.cs 835-844 and 251-267, Quaternion.cs
+// 1092-1102 and 256-257). Vector3's length sums (x*x + y*y) + z*z on both
+// paths: its fourth lane is zero, so the SSE4.1 dot product collapses to the
+// order the scalar expression reads. Both paths answer a failed guard the
+// same way, the zero vector for a Vector3 and Identity for a Quaternion.
+// The oracle records each branch from the pin into
+// fixtures/script-oracle/rot-bits-sse41.txt and rot-bits-scalar.txt, and
+// tests/expr_rot.rs compares against the recording of the branch the port
+// runs. Every rounding point is its own statement so no compiler can
+// contract a multiply into an FMA add and change the bits.
+// docs/found/Q338.md records the fuzz compare of this port against compiled
+// pinned C#: 4000 random inputs per family, no value difference, NaN
+// payloads the only exception (both engines say "NaN" for every payload).
+
+namespace {
+
+// The pin's Sse41.IsSupported answer for this host. C# reads it from the
+// CPU once per process; the port reads it the same way and caches it.
+// x86 and x86-64 probe the CPU; every other architecture answers false, as
+// Sse41.IsSupported does there, and the pin runs its scalar path.
+bool rot_detect_sse41() {
+#if defined(__x86_64__) || defined(__i386__)
+    // GCC and Clang, the Linux, macOS and Windows Gnu builds: the CPU
+    // indicator answers; its constructor initializes it.
+    return __builtin_cpu_supports("sse4.1") != 0;
+#elif defined(_M_IX86) || defined(_M_X64)
+    // MSVC, the x86 and the x64 target: CPUID leaf 1, ECX bit 19, the bit
+    // Sse41.IsSupported reads. The x64 target defines _M_X64 and not
+    // _M_IX86, so a probe gated on _M_IX86 alone ran the x64 build scalar
+    // while the pinned C# on the same CPU took its SSE4.1 branch.
+    int info[4] = {0, 0, 0, 0};
+    __cpuid(info, 1);
+    return (info[2] & (1 << 19)) != 0;
+#else
+    return false;
+#endif
+}
+
+// -1 answers from the host, 0 forces the scalar path and 1 forces the
+// SSE4.1 path, which tests/expr_rot_scalar.rs does so one host exercises
+// both recordings. Relaxed: every read answers one of the two valid
+// selections, and the selector is a plain int.
+std::atomic<int> rot_arithmetic_force{-1};
+
+bool rot_use_sse41() {
+    int forced = rot_arithmetic_force.load(std::memory_order_relaxed);
+    if (forced >= 0) {
+        return forced != 0;
+    }
+    // The magic static initializes the host answer once, on first use,
+    // whichever thread gets there first.
+    static const bool host = rot_detect_sse41();
+    return host;
+}
+
+}  // namespace
+
+extern "C" int ferroan_executor_rotation_arithmetic(void) { return rot_use_sse41() ? 1 : 0; }
+
+extern "C" void ferroan_executor_rotation_arithmetic_force(int path) {
+    rot_arithmetic_force.store((path == 0 || path == 1) ? path : -1, std::memory_order_relaxed);
+}
+
+struct RotVec {
+    float x;
+    float y;
+    float z;
+};
+
+struct RotQuat {
+    float x;
+    float y;
+    float z;
+    float w;
+};
+
+// Vector3 operator*(Vector3, Quaternion), Vector3.cs 1557-1582: every
+// product and sum is float32, left to right, and the quaternion is used as
+// it is, without normalizing.
+RotVec rot_vec_mul_quat(RotVec v, RotQuat r) {
+    float x2 = r.x + r.x;
+    float y2 = r.y + r.y;
+    float z2 = r.z + r.z;
+    float wx2 = r.w * x2;
+    float wy2 = r.w * y2;
+    float wz2 = r.w * z2;
+    float xx2 = r.x * x2;
+    float xy2 = r.x * y2;
+    float xz2 = r.x * z2;
+    float yy2 = r.y * y2;
+    float yz2 = r.y * z2;
+    float zz2 = r.z * z2;
+
+    float a = 1.0f - yy2;
+    a = a - zz2;
+    float t1 = v.x * a;
+    float b = xy2 - wz2;
+    float t2 = v.y * b;
+    float c = xz2 + wy2;
+    float t3 = v.z * c;
+    float rx = t1 + t2;
+    rx = rx + t3;
+
+    float d = xy2 + wz2;
+    float u1 = v.x * d;
+    float e = 1.0f - xx2;
+    e = e - zz2;
+    float u2 = v.y * e;
+    float g = yz2 - wx2;
+    float u3 = v.z * g;
+    float ry = u1 + u2;
+    ry = ry + u3;
+
+    float h = xz2 - wy2;
+    float w1 = v.x * h;
+    float i = yz2 + wx2;
+    float w2 = v.y * i;
+    float j = 1.0f - xx2;
+    j = j - yy2;
+    float w3 = v.z * j;
+    float rz = w1 + w2;
+    rz = rz + w3;
+
+    return RotVec{rx, ry, rz};
+}
+
+// Vector3.LengthSquared and Length (Vector3.cs 208-222): the squares sum
+// left to right in float32 on both branches. The SSE4.1 path loads a fourth
+// zero lane, so its pairwise sum is this same order, and the scalar path
+// (Vector3.cs 221) reads in this order.
+float rot_len_sq(RotVec v) {
+    float p = v.x * v.x;
+    float q = v.y * v.y;
+    float s = v.z * v.z;
+    return (p + q) + s;
+}
+
+float rot_len(RotVec v) {
+    return std::sqrt(rot_len_sq(v));
+}
+
+// Vector3.Normalize (Vector3.cs 816-845), the static the bodies call and the
+// instance at 225-268 with the same arithmetic: both branches guard a length
+// squared above 1e-6 and answer the zero vector when it fails, which a NaN
+// length squared also takes. The SSE4.1 path (818-834) divides each
+// component by the square root; the scalar path (835-844) computes
+// 1/sqrt and multiplies it into each component, and the instance form
+// (251-267) multiplies the components in place. Which branch runs is the
+// host's Sse41 answer, as in C#.
+RotVec rot_vec_normalize(RotVec v) {
+    float ls = rot_len_sq(v);
+    if (ls > 1e-6f) {
+        float s = std::sqrt(ls);
+        if (rot_use_sse41()) {
+            return RotVec{v.x / s, v.y / s, v.z / s};
+        }
+        float f = 1.0f / s;
+        return RotVec{v.x * f, v.y * f, v.z * f};
+    }
+    return RotVec{0.0f, 0.0f, 0.0f};
+}
+
+// Quaternion.Normalize (Quaternion.cs 1077-1103): both branches guard above
+// 1e-6 and return Identity (Quaternion.cs 1468) when the guard fails. The
+// SSE4.1 path (1079-1090) sums the four squares pairwise, as
+// Sse41.DotProduct(0xff) does, and divides by the square root. The scalar
+// path (1092-1102) sums them left to right through LengthSquared
+// (Quaternion.cs 256-257) — ((x*x + y*y) + z*z) + w*w, an ulp from the
+// pairwise sum near a unit length — computes 1/sqrt and multiplies it into
+// each component.
+RotQuat rot_quat_normalize(RotQuat q) {
+    float px = q.x * q.x;
+    float py = q.y * q.y;
+    float pz = q.z * q.z;
+    float pw = q.w * q.w;
+    if (rot_use_sse41()) {
+        float ls = (px + py) + (pz + pw);
+        if (ls > 1e-6f) {
+            float s = std::sqrt(ls);
+            return RotQuat{q.x / s, q.y / s, q.z / s, q.w / s};
+        }
+        return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
+    }
+    float ls = ((px + py) + pz) + pw;
+    if (ls > 1e-6f) {
+        float f = 1.0f / std::sqrt(ls);
+        return RotQuat{q.x * f, q.y * f, q.z * f, q.w * f};
+    }
+    return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
+}
+
+// Quaternion.CreateFromAxisAngle (Quaternion.cs 769-779): the angle halves
+// in float32, the axis runs through the instance Normalize (Vector3.cs
+// 225-268: the same 1e-6 guard, the branch the host takes, and the zero
+// vector on failure), the normalized axis scales by the sine of the half
+// angle, and the cosine of the half angle is the w. .NET's MathF and the
+// platform sin and cos agree bit for bit on the fuzz set
+// (docs/found/Q338.md). The float arguments take <cmath>'s float
+// overloads: std::sin(float) and std::cos(float) are what the C++ standard
+// declares, where std::sinf and std::cosf are not, and the region image's
+// Bookworm headers reject them (docs/found/Q338.md).
+RotQuat rot_create_from_axis_angle(RotVec axis, float angle) {
+    angle = angle * 0.5f;
+    float s = std::sin(angle);
+    axis = rot_vec_normalize(axis);
+    float ax = axis.x * s;
+    float ay = axis.y * s;
+    float az = axis.z * s;
+    float c = std::cos(angle);
+    return RotQuat{ax, ay, az, c};
+}
+
+// Math.Max(-1.0, Math.Min(1.0, x)) as llRotBetween writes it: .NET's
+// Math.Min and Math.Max answer NaN when either argument is NaN (measured on
+// .NET 10.0.114), which std::min and std::max do not - std::max(-1.0, NaN)
+// is -1.0 - so the clamp is written out to carry .NET's semantics.
+double rot_clamp_unit(double x) {
+    if (std::isnan(x)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    double smaller = (x < 1.0) ? x : 1.0;
+    return (smaller > -1.0) ? smaller : -1.0;
+}
+
+int ll_rot2euler(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1389-1401): rotate <0,0,1>; the length is a
+    // float32 square root widened to double; a zero length answers
+    // Vector3.Zero. The x angle clamps to 0 when the sine of the pitch is
+    // within 1e-6 of +-1, then the pitch and yaw come from the twice
+    // counter-rotated <1,0,0>. Every Math call runs on the double and the
+    // results narrow with the C# casts.
+    RotVec v = rot_vec_mul_quat(RotVec{0.0f, 0.0f, 1.0f}, r);
+    double m = rot_len(v);
+    if (m == 0.0) {
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+        return 1;
+    }
+    float neg_y = -v.y;
+    double x = std::atan2((double)neg_y, (double)v.z);
+    double sin = (double)v.x / m;
+    if (sin < -0.999999 || sin > 0.999999) {
+        x = 0.0;
+    }
+    double y = std::asin(sin);
+    RotQuat q1{(float)std::sin(-x / 2.0), 0.0f, 0.0f, (float)std::cos(-x / 2.0)};
+    RotQuat q2{0.0f, (float)std::sin(-y / 2.0), 0.0f, (float)std::cos(-y / 2.0)};
+    RotVec t = rot_vec_mul_quat(RotVec{1.0f, 0.0f, 0.0f}, r);
+    t = rot_vec_mul_quat(t, q1);
+    t = rot_vec_mul_quat(t, q2);
+    lua_pushvector(L, (float)x, (float)y, (float)std::atan2((double)t.y, (double)t.x));
+    return 1;
+}
+
+int ll_euler2rot(lua_State *L) {
+    const float *vv = luaL_checkvector(L, 1);
+    RotVec v{vv[0], vv[1], vv[2]};
+    // Phlox (LSLSystemAPI.cs 1404-1411): each half angle is a float32
+    // division widened to double, the cos and sin run on the double, the
+    // half-angle product sums in double and narrows per component, then
+    // Quaternion.Normalize.
+    double c1 = std::cos((double)(v.x / 2.0f));
+    double c2 = std::cos((double)(v.y / 2.0f));
+    double c3 = std::cos((double)(v.z / 2.0f));
+    double s1 = std::sin((double)(v.x / 2.0f));
+    double s2 = std::sin((double)(v.y / 2.0f));
+    double s3 = std::sin((double)(v.z / 2.0f));
+    double p = s1 * c2;
+    p = p * c3;
+    double q = c1 * s2;
+    q = q * s3;
+    double t0 = p + q;
+    p = c1 * s2;
+    p = p * c3;
+    q = s1 * c2;
+    q = q * s3;
+    double t1 = p - q;
+    p = s1 * s2;
+    p = p * c3;
+    q = c1 * c2;
+    q = q * s3;
+    double t2 = p + q;
+    p = c1 * c2;
+    p = p * c3;
+    q = s1 * s2;
+    q = q * s3;
+    double t3 = p - q;
+    RotQuat rot{(float)t0, (float)t1, (float)t2, (float)t3};
+    rot = rot_quat_normalize(rot);
+    luaSL_pushquaternion(L, rot.x, rot.y, rot.z, rot.w);
+    return 1;
+}
+
+int ll_axes2rot(lua_State *L) {
+    const float *fv = luaL_checkvector(L, 1);
+    RotVec fwd{fv[0], fv[1], fv[2]};
+    const float *lv = luaL_checkvector(L, 2);
+    RotVec left{lv[0], lv[1], lv[2]};
+    const float *uv = luaL_checkvector(L, 3);
+    RotVec up{uv[0], uv[1], uv[2]};
+    // Phlox (LSLSystemAPI.cs 1414-1442): the trace is the first two float
+    // sums widened and +1.0 added in double; the tr >= 1 branch and the
+    // three branch cuts below it are as written, with the 0.5/s and 0.25/s
+    // divisions in float32 and the square roots in double.
+    float sum = (fwd.x + left.y) + up.z;
+    double tr = (double)sum + 1.0;
+    if (tr >= 1.0) {
+        float s = 0.5f / (float)std::sqrt(tr);
+        float m1 = left.z - up.y;
+        float m2 = up.x - fwd.z;
+        float m3 = fwd.y - left.x;
+        luaSL_pushquaternion(L, m1 * s, m2 * s, m3 * s, 0.25f / s);
+        return 1;
+    }
+    float maxv = (left.y > up.z) ? left.y : up.z;
+    if ((double)maxv < (double)fwd.x) {
+        float inner = fwd.x - (left.y + up.z);
+        float s = (float)std::sqrt((double)inner + 1.0);
+        float x = s * 0.5f;
+        s = 0.5f / s;
+        float m1 = fwd.y + left.x;
+        float m2 = up.x + fwd.z;
+        float m3 = left.z - up.y;
+        luaSL_pushquaternion(L, x, m1 * s, m2 * s, m3 * s);
+        return 1;
+    }
+    if ((double)maxv == (double)left.y) {
+        float inner = left.y - (up.z + fwd.x);
+        float s = (float)std::sqrt((double)inner + 1.0);
+        float y = s * 0.5f;
+        s = 0.5f / s;
+        float m1 = fwd.y + left.x;
+        float m2 = left.z + up.y;
+        float m3 = up.x - fwd.z;
+        luaSL_pushquaternion(L, m1 * s, y, m2 * s, m3 * s);
+        return 1;
+    }
+    float inner = up.z - (fwd.x + left.y);
+    float s = (float)std::sqrt((double)inner + 1.0);
+    float z = s * 0.5f;
+    s = 0.5f / s;
+    float m1 = up.x + fwd.z;
+    float m2 = left.z + up.y;
+    float m3 = fwd.y - left.x;
+    luaSL_pushquaternion(L, m1 * s, m2 * s, z, m3 * s);
+    return 1;
+}
+
+int ll_rot2fwd(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1444-1448): rotate <1,0,0> and normalize. A
+    // zero quaternion leaves the vector unrotated, so this answers <1,0,0>.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{1.0f, 0.0f, 0.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rot2left(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1450-1454): rotate <0,1,0> and normalize.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{0.0f, 1.0f, 0.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rot2up(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1456-1460): rotate <0,0,1> and normalize.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{0.0f, 0.0f, 1.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rotbetween(lua_State *L) {
+    const float *av = luaL_checkvector(L, 1);
+    RotVec a{av[0], av[1], av[2]};
+    const float *bv = luaL_checkvector(L, 2);
+    RotVec b{bv[0], bv[1], bv[2]};
+    // Phlox (LSLSystemAPI.cs 1462-1472): the dot is a float32 dot widened;
+    // the magnitude product is the product of two float32 lengths widened;
+    // a zero product and a NaN axis answer Quaternion.Identity. The NaN
+    // axis branch is reachable: a cross product that overflows to
+    // <inf, 0, 0> passes the 1e-6 guard on the infinite length squared,
+    // and the normalize answers <NaN, 0, 0> — inf/inf on the SSE4.1
+    // branch, inf * (1/inf) on the scalar one — and the branch answers
+    // Identity. The recording's rotbetween_inf_cross pins it on both
+    // branches. The angle clamps in double, the axis normalizes in float32
+    // and narrows with the C# cast.
+    float p1 = a.x * b.x;
+    float p2 = a.y * b.y;
+    float p3 = a.z * b.z;
+    double dot_product = (double)((p1 + p2) + p3);
+    float q1 = a.y * b.z;
+    float q2 = b.y * a.z;
+    float q3 = a.z * b.x;
+    float q4 = b.z * a.x;
+    float q5 = a.x * b.y;
+    float q6 = b.x * a.y;
+    RotVec cross{(q1 - q2), (q3 - q4), (q5 - q6)};
+    double mag_product = (double)(rot_len(a) * rot_len(b));
+    if (mag_product == 0.0) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    double angle = std::acos(rot_clamp_unit(dot_product / mag_product));
+    RotVec axis = rot_vec_normalize(cross);
+    if (std::isnan(axis.x)) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    RotQuat r = rot_create_from_axis_angle(axis, (float)angle);
+    luaSL_pushquaternion(L, r.x, r.y, r.z, r.w);
+    return 1;
+}
+
+int ll_axisangle2rot(lua_State *L) {
+    const float *av = luaL_checkvector(L, 1);
+    RotVec axis{av[0], av[1], av[2]};
+    float angle = (float)luaL_checknumber(L, 2);
+    // Phlox (LSLSystemAPI.cs 1474-1478): the axis normalizes (the guard's
+    // failure, and a NaN axis, is the zero vector) and CreateFromAxisAngle
+    // runs on it. The angle narrows to float32 as the C# parameter does.
+    RotQuat r = rot_create_from_axis_angle(rot_vec_normalize(axis), angle);
+    luaSL_pushquaternion(L, r.x, r.y, r.z, r.w);
+    return 1;
+}
+
+void register_rotations(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_rot2euler, "Rot2Euler");
+        lua_rawsetfield(L, -2, "Rot2Euler");
+        lua_pushcfunction(L, ll_euler2rot, "Euler2Rot");
+        lua_rawsetfield(L, -2, "Euler2Rot");
+        lua_pushcfunction(L, ll_axes2rot, "Axes2Rot");
+        lua_rawsetfield(L, -2, "Axes2Rot");
+        lua_pushcfunction(L, ll_rot2fwd, "Rot2Fwd");
+        lua_rawsetfield(L, -2, "Rot2Fwd");
+        lua_pushcfunction(L, ll_rot2left, "Rot2Left");
+        lua_rawsetfield(L, -2, "Rot2Left");
+        lua_pushcfunction(L, ll_rot2up, "Rot2Up");
+        lua_rawsetfield(L, -2, "Rot2Up");
+        lua_pushcfunction(L, ll_rotbetween, "RotBetween");
+        lua_rawsetfield(L, -2, "RotBetween");
+        lua_pushcfunction(L, ll_axisangle2rot, "AxisAngle2Rot");
+        lua_rawsetfield(L, -2, "AxisAngle2Rot");
     }
     lua_pop(L, 1);
 }
@@ -4789,12 +6582,14 @@ void register_rotation(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The F1.3 family (Q337) and the F1.5 rotation family (Q339) install where
-// the F1.2 family does: both builtin tables, at the default-script run, the
-// region start and the quanta sessions.
+// The F1.3 family (Q337), the F1.4 rotation family (Q338) and the F1.5
+// rotation family (Q339) install where the F1.2 family does: both builtin
+// tables, at the default-script run, the region start and the quanta sessions.
 void populate_vector(IEnvironment &, lua_State *L) {
     register_vector(L, "ll");
     register_vector(L, "llcompat");
+    register_rotations(L, "ll");
+    register_rotations(L, "llcompat");
     register_rotation(L, "ll");
     register_rotation(L, "llcompat");
 }
@@ -8671,11 +10466,11 @@ void register_list_text(lua_State *L, const char *table) {
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and
+// P4.F1.7, the F1.1, F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and
 // search families, the five JSON functions of P4.F2.6 and P4.F2.7 (Q360,
 // Q361), the list statistics and randomize of P4.F2.4b (Q358), the three
-// list sorts of P4.F2.4 (Q357), the list text of P4.F2.5 (Q359) and the
-// hashes, so LSL `llGetMemoryLimit` and SLua
+// list sorts of P4.F2.4 (Q357), the list text of P4.F2.5 (Q359), the list
+// accessors of P4.F2.1 (Q354) and the hashes, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function, every list sort and the
 // hashes work beside them all. `DumpList2String` replaces the engine's own,
@@ -8693,11 +10488,13 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_scene(L, "ll");
     register_iw(L);
     register_scene(L, "iw");
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_listaccess(environment, L);
     populate_listedit(environment, L);
     populate_listsearch(environment, L);
     populate_hashes(environment, L);
@@ -8716,12 +10513,13 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
@@ -9099,6 +10897,25 @@ int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char
     return 0;
 }
 
+// The runtime fault's message, for the entries that report one: a runtime
+// fault keeps the engine's short string at the generic "runtime error"
+// (Script.cpp 515-519); the Lua error message is the first line of the
+// extended one (Script.cpp 521-527). The message is what the pin's kill
+// shout carries (PhloxExecutionScheduler.cs 3475-3476), so it is what the
+// run entries report. An out-of-memory or timeout fault already keeps its
+// message in the short string, and a marked fault (the ModPow kill, Q336)
+// keeps its message there too; those leave false and the caller reads the
+// short string.
+bool runtime_fault_message(Script *script, std::string *message) {
+    if (script->getFaultKind() != Luau::Executor::FaultKind::Runtime) {
+        return false;
+    }
+    const std::string &extended = script->getExtendedFaultString();
+    const std::string::size_type newline = extended.find('\n');
+    *message = newline == std::string::npos ? extended : extended.substr(0, newline);
+    return !message->empty();
+}
+
 // Runs one compiled asset through the steps both run entries take: the
 // environment, the image, the script, and the staged main plus `state_entry`
 // loop. `record` carries the owner and the sim FPS, and the list fields when
@@ -9196,22 +11013,14 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
     }
 
     if (result.status == HandlerRunStatus::Fault) {
-        // A runtime fault keeps the engine's short string at the generic
-        // "runtime error" (Script.cpp 515-519); the Lua error message is the
-        // first line of the extended one (Script.cpp 521-527). The message is
-        // what the pin's kill shout carries (PhloxExecutionScheduler.cs
-        // 3475-3476), so it is what this reports. An out-of-memory or timeout
-        // fault already keeps its message in the short string.
+        // The runtime fault's message is what this reports (the helper above
+        // carries the pin's reason); the short string answers the faults
+        // that keep their message there.
         const std::string &short_text = script->getFaultString();
         const std::string *text = &short_text;
         std::string message;
-        if (script->getFaultKind() == Luau::Executor::FaultKind::Runtime) {
-            const std::string &extended = script->getExtendedFaultString();
-            const std::string::size_type newline = extended.find('\n');
-            message = newline == std::string::npos ? extended : extended.substr(0, newline);
-            if (!message.empty()) {
-                text = &message;
-            }
+        if (runtime_fault_message(script.get(), &message)) {
+            text = &message;
         }
         const char *cstr = text->c_str();
         if (cstr == nullptr || cstr[0] == '\0') {
@@ -9421,6 +11230,18 @@ struct StartRecord : HostRecord {
     int32_t state_exit_dropped = 0;
     int32_t active_listens = 0;
 
+    // The item's permission grant (P4.13d, Q250): `PermsMask` and
+    // `PermsGranter` as the pin's reader leaves them on the document read
+    // (XMRInstCtor.cs 814-815, 1058-1080, 1107-1110). A fresh start keeps
+    // the zero key and 0 the pin's item holds before any grant; a document
+    // start takes the grant the plan holds. `llGetPermissions` and
+    // `llGetPermissionsKey` read these (LSLSystemAPI.cs 3406-3419, YEngine
+    // LSL_Api.cs 4880-4895), and `llTakeControls`'s mask check reads the
+    // mask (LSLSystemAPI.cs 3420-3429). Per-session: the grant outlives one
+    // drive, as the pin's item fields do.
+    std::string perms_granter = kZeroKeyText;
+    int32_t perms_mask = 0;
+
     // The service-call lane (P4.21). A lane host function records its request
     // here and parks the script at its own yield point; the scheduler takes
     // the request, runs the call on the lane and stores the answer, and the
@@ -9517,6 +11338,7 @@ int ran_code(int event) {
     case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
     case Luau::LSLEvent::RemoteData: return FERROAN_RAN_REMOTE_DATA;
     case Luau::LSLEvent::TouchStart: return FERROAN_RAN_TOUCH_START;
+    case Luau::LSLEvent::Control: return FERROAN_RAN_CONTROL;
     case Luau::LSLEvent::Touch: return FERROAN_RAN_TOUCH;
     case Luau::LSLEvent::TouchEnd: return FERROAN_RAN_TOUCH_END;
     case Luau::LSLEvent::CollisionStart: return FERROAN_RAN_COLLISION_START;
@@ -9534,6 +11356,13 @@ int ran_code(int event) {
     // state_entry and the arrival changed.
     case Luau::LSLEvent::OnRez: return FERROAN_RAN_ON_REZ;
     case Luau::LSLEvent::LinkMessage: return FERROAN_RAN_LINK_MESSAGE;
+    // Q372: the completed request the module's pump posted to the prim's
+    // scripts reports its own code, the shape the dataserver code took.
+    case Luau::LSLEvent::HttpResponse: return FERROAN_RAN_HTTP_RESPONSE;
+    // Q450c: the object_rez post the region delivers to the scripts of the
+    // prim a rez named (`LSLSystemAPI.cs` 6418-6423 at Pin10), through the
+    // same posted-event path as every other kind.
+    case Luau::LSLEvent::ObjectRez: return FERROAN_RAN_OBJECT_REZ;
     default: return 0;
     }
 }
@@ -9834,6 +11663,17 @@ void register_lane(lua_State *L, const char *table, const char *lsl_name, const 
     lua_pop(L, 1);
 }
 
+// Q370's lane entries, expanded from the list the marker scan generated above
+// this include site. It is a call and not a generated function because
+// `register_lane` is defined here, below the include, and at a scope the
+// generated one could not see; the list is a macro precisely so that this —
+// the one place that names `register_lane` for a bound file — is where the
+// expansion happens. A tree with no lane marker gets the empty form and this
+// function registers nothing.
+void register_lane_bindings(lua_State *L) {
+    FERROAN_LANE_ENTRIES(L)
+}
+
 int ll_start_say(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
@@ -9936,6 +11776,8 @@ int ll_start_sleep(lua_State *L) {
     double duration = lua_tonumberx(L, 1, nullptr);
     if (duration > 0.0) {
         script->setSleep(script->getSleep() + static_cast<float>(duration));
+        // The sleep is the script's own (Q630a).
+        mark_host_sleep(script);
     }
     return 0;
 }
@@ -10363,9 +12205,10 @@ void register_start_reset(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the minimum
 // event delay binding, the memory functions, the region clock pair, the
-// P4.F1.7 string bindings, the F1.2,
+// P4.F1.7 string bindings, the F1.1, F1.2,
 // F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five JSON functions of P4.F2.6 and
-// P4.F2.7, the scene-call bindings of Q432c and the four URL calls (P4.F3.9,
+// P4.F2.7, the list accessors of P4.F2.1 (Q354), the scene-call
+// bindings of Q432c and the four URL calls (P4.F3.9,
 // Q373) — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds and the service-call lane's
@@ -10415,21 +12258,33 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    // The permission grant the session holds (P4.13d, Q250): the two getters
+    // and the take-controls check the restored and fresh scripts run.
+    register_start_perms(L, "ll");
+    register_start_perms(L, "llcompat");
     register_url(L, "ll");
     register_url(L, "llcompat");
     register_pure(L, "ll");
     register_scene(L, "ll");
+    // The Q475 reconciliation: the two region-start slots Q250's grant above
+    // and the production binding just registered both answer, and the wrapper
+    // registered after `register_scene` holds them — the frame answers a
+    // session with the host, the session's own record one without
+    // (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+    register_start_reconciled_controls(L);
     register_iw(L);
     register_scene(L, "iw");
     register_start_timer(L, "ll");
     register_start_timer(L, "llcompat");
     register_start_reset(L, "ll");
     register_start_reset(L, "llcompat");
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_listaccess(environment, L);
     populate_listedit(environment, L);
     populate_listsearch(environment, L);
     populate_hashes(environment, L);
@@ -10448,12 +12303,13 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
@@ -10464,10 +12320,20 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
     register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
+    // Q370's three calls, from their own binding files under src/bindings/
+    // rather than from the hand-written list above: `llEmail` on the async lane
+    // as `Shim_llEmail` routes it (SyscallShim.cs 2331-2343), and both
+    // `llTargetedEmail` forms on the service lane as their two `Defer` shims do
+    // (6350-6356 and 7148-7155). The generated list carries one registration
+    // per LSL name, so the two overloads of `llTargetedEmail` share the
+    // engine's one name and the body reads the arity off the wire.
+    register_lane_bindings(L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
-// functions use (llsl.cpp 1374-1385).
+// functions use (llsl.cpp 1374-1385). The context is the mask's address —
+// `session.change` for the start's own post, `head.change` for a changed
+// head (Q507); both are `int32_t`, and the drive picks the source.
 void push_start_change(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, *static_cast<const int32_t *>(ctx));
 }
@@ -10606,6 +12472,20 @@ struct HeadEvent {
     const uint8_t *ds_key = nullptr; // 16 bytes
     const uint8_t *ds_data = nullptr;
     size_t ds_data_len = 0;
+    // The `changed` event's mask (Q507): the part's `Changed` flag word the
+    // frame posted, the one integer the handler reads. The start-posted
+    // changed rides `session.change`; this one rides the head, and the
+    // delivery arm pushes whichever the event came from.
+    int32_t change = 0;
+    // The `control` event's values (Q475): the agent's 16 key bytes and the
+    // two flag words the pin's `SendControlsToScripts` posts per registered
+    // script (`ScenePresence.cs` 6679-6740 at Pin10) — the held word and the
+    // edge word, which the handler reads as `level` and `edge`
+    // (`builtins.txt` 1629). The entry refuses a head without the full 16
+    // bytes, so the pusher reads them whole.
+    const uint8_t *ctrl_agent = nullptr; // 16 bytes
+    int32_t ctrl_held = 0;
+    int32_t ctrl_change = 0;
     // The `email` event's packed mail (Q273a): four [u32 little-endian
     // length][bytes] runs in the event's own order — time, sender, subject,
     // message — then one i32 little-endian `numLeft`. The Rust side packs it
@@ -10628,7 +12508,41 @@ struct HeadEvent {
     int32_t lm_num = 0;
     const uint8_t *lm_text = nullptr;
     size_t lm_text_len = 0;
-    const uint8_t *lm_key = nullptr; // 16 bytes
+    // The key crosses as its text (Q371's fix): the pin builds the event from
+    // `id ?? UUID.Zero.ToString()` (LSLSystemAPI.cs 3082), only a null
+    // becoming the zero key, so the post carries the id's own text — a
+    // compressed key's canonical spelling, an LSL-mode key's raw text — and
+    // the push below is the engine's string-to-key cast, which compresses the
+    // canonical spelling and keeps every other text. The length is bounded
+    // where the post was taken (POST_KEY_BYTES, script.scene-key-bytes) and
+    // checked again at the boundary, as the str's is.
+    const uint8_t *lm_key = nullptr;
+    size_t lm_key_len = 0;
+    // The `http_response` event's values (Q372): the request id's text, the
+    // status and the body, as the module's pump posts every completed
+    // request to the prim it belongs to (HttpRequest.cs 94-100 at Pin10).
+    // The post's fourth argument is the metadata list, and the pin's own
+    // comment says HTTP_BODY_TRUNCATED is not implemented, so the list is
+    // always empty (HttpRequest.cs 98) — the push writes the empty table and
+    // the head carries no slot for it.
+    const uint8_t *hr_key = nullptr;
+    size_t hr_key_len = 0;
+    int32_t hr_status = 0;
+    const uint8_t *hr_body = nullptr;
+    size_t hr_body_len = 0;
+    // The `object_rez` event's one argument (Q450c): the rezzed object's root
+    // key. The pin's `PostObjectRez` posts it as the text of the root's uuid
+    // (`LSLSystemAPI.cs` 6420 at Pin10, `new object[] { rootKey }`), the engine
+    // interns that text as a key and the handler's own declaration is
+    // `object_rez( key id )` (builtins.txt 1643 at SLua a02d459a,
+    // SupportedEventList.cs 237-242's `{VarType.Key}`), so the Rust side sends
+    // the same 16 bytes the pin's text parses to — `Uuid::as_bytes()`, the
+    // order `parse_uuid_str` assembles — and the pusher below pushes them the
+    // way the listen head's speaker key and the control head's agent ride. The
+    // event's detect array is the empty one the call builds
+    // (`new DetectParams[0]`, 6420), so the head carries no array. The entry
+    // refuses a head without the full 16 bytes, so the pusher reads them whole.
+    const uint8_t *oz_key = nullptr; // 16 bytes
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -10725,6 +12639,48 @@ void push_dataserver_args(lua_State *handler, void *ctx) {
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->ds_data), head->ds_data_len);
 }
 
+// The `control()` handler's three arguments (key agent, integer held,
+// integer changed), pushed from the head the drive was handed (Q475): the
+// pin's `SendControlsToScripts` posts the agent's key and the two flag words
+// per registered script (`ScenePresence.cs` 6679-6740 at Pin10), and both
+// the engine's event table (`builtins.txt` 1629, `control(key id, integer
+// level, integer edge)`) and the pin's (`SupportedEventList.cs` 124-131)
+// declare the handler in this order. The key rides the same interned push
+// the listen event's does (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247) — the
+// 16 bytes are the engine's compact form, and the entry refuses a head whose
+// agent is not the full 16, so the push reads them whole.
+void push_control_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->ctrl_agent);
+    luaSL_pushnativeinteger(handler, head->ctrl_held);
+    luaSL_pushnativeinteger(handler, head->ctrl_change);
+}
+
+// The `http_response()` handler's four arguments (key request id, integer
+// status, list metadata, string body — LSLBuiltins.h 89 and builtins.txt
+// 1645 at the pinned slua: `event http_response( key request_id, integer
+// status, list metadata, string body )`), pushed from the head the drive was
+// handed (Q372). The pin's post builds the same four
+// (`HttpRequest.cs` 94-100 at Pin10: the request id's text, the status,
+// `new object[0]` and the body), and the comment at 98 says
+// HTTP_BODY_TRUNCATED is not implemented — the metadata list is always empty,
+// so the empty table the push writes is the pin's own list on every path.
+// The request id crosses as the pin passes it, the id's text, and the
+// engine's string-to-key cast interns it (`luaSL_pushuuidlstring`, the push
+// the remote_data heads ride); the status is the engine's integer push; the
+// empty list is a table with no entries (`lua_createtable`, the shape
+// `ll_json_2_list` builds lists with, executor.cpp above); the body is the
+// module's `read_body` text. The bounds are the caps
+// ferroan_executor_region_continue refuses a longer event at.
+void push_http_response_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->hr_key),
+                          head->hr_key_len);
+    luaSL_pushnativeinteger(handler, head->hr_status);
+    lua_createtable(handler, 0, 0);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->hr_body), head->hr_body_len);
+}
+
 // The `email` event's packed mail (Q273a): four [u32 little-endian
 // length][bytes] runs in the event's own order, then one i32 little-endian
 // `numLeft`. The four texts together are bounded at
@@ -10800,20 +12756,97 @@ void push_email_args(lua_State *handler, void *ctx) {
 // `{Integer, Integer, String, Key}`), and the engine's own declaration is the
 // same (`builtins.txt` 1640 at SLua a02d459a). The sender is the sender prim's
 // link number, not the link number the call targeted, and Phlox sends it as it
-// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817), a
-// divergence from the Phlox reference this row does not reproduce (D124). The
-// key is the caller's 16 bytes, pushed the way the listen handler's key is
-// (`luaSL_pushuuidbytes`), so the handler's own `(string)id` and `==` behave as
-// the pin's: the text formats back to the hyphenated UUID and the comparison
-// compares the interned userdata. The bounds are the caps
-// ferroan_executor_region_continue refuses a longer event at.
+// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817, and
+// only when `PrimCount == 1`), a divergence from the Phlox reference this row
+// does not reproduce (D124). The key is the caller's id text (Q371's fix):
+// the pin's body coalesces only a null (3082) and delivers the text, and the
+// engine converts the posted parameter to its declared Key through the
+// string-to-key cast `luaSL_pushuuidlstring` (llsl.cpp 1231-1253) — the same
+// push the remote_data head's keys ride — which strict-parses the text and
+// interns the canonical dashed spelling as the engine's compact key (NULL_KEY
+// among them, its zero text compressing back to the zero key) and keeps every
+// other text as the LSL-mode raw-text key, so the handler's own
+// `(string)id` gives the script's own text back, `id == NULL_KEY` compares the
+// interned userdata and a text the engine does not compress arrives as the
+// text the pin delivers. Substituting the zero key for a refused spelling
+// would lose the id. The bounds are the caps ferroan_executor_region_continue
+// refuses a longer event at.
 void push_link_message_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     luaSL_pushnativeinteger(handler, head->lm_sender);
     luaSL_pushnativeinteger(handler, head->lm_num);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->lm_text), head->lm_text_len);
-    luaSL_pushuuidbytes(handler, head->lm_key);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->lm_key),
+                          head->lm_key_len);
 }
+
+// The `object_rez()` handler's one argument — the rezzed root's key
+// (LSLSystemAPI.cs 6418-6423 at Pin10 7dbaf74dd6, the post at 6420), pushed
+// from the head the drive was handed (Q450c). The key crosses as the engine
+// holds a key: its 16 bytes pushed compactly, the same push the listen head's
+// speaker key, the dataserver head's query key and the control head's agent
+// ride (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247), and the same
+// representation the pin's own post lands — it passes the root uuid's text and
+// the engine's string-to-key cast interns it to these same 16 bytes. The
+// script's `(string)id` therefore prints what the post carried, which is what
+// the recording reads back. The entry refuses a head whose key is null, so the
+// push reads the full 16.
+void push_object_rez_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->oz_key);
+}
+
+// The work clock of a drive (Q630a). The engine reads its quanta clock at
+// the window's start (Script.cpp beginRunWindow) and at every safepoint
+// interrupt (Script.cpp interruptHandler — the VM's interrupt points are the
+// calls, back-edges, concatenations and the table and closure allocations),
+// so a clock that advances by `step` on every read bounds a run window by
+// interpreter work instead of by charged wall time: the pin's own bound is
+// a count of interpreter ticks a pass (PhloxExecutionScheduler.cs 66-69 at
+// Pin10, INSTRUCTION_FREQUENCY = 48 ticks per DoWork pass and
+// SCRIPT_TIMESLICE = 8 per script), not charged time. The region drive
+// installs one per slice with ClockUse; the quanta runner installs its own
+// per resume.
+//
+// The last clock installed on a thread wins for that thread's run: the
+// engine reads the quanta clock on the thread executing the VM — the region
+// sessions and the quanta runner both take the Resident policy, whose
+// handler stays resident and checks the clock itself, and the deadline
+// installers' own scheduling reads the wall clock, not this one — so a
+// region drive on the script thread and a quanta call on its caller never
+// step one another's clock: the thread-local `current` is what separates
+// them, and the quanta mutex beside the runner keeps two quanta calls from
+// interleaving inside one environment. This is not a watchdog thread.
+struct StepClock {
+    double clock = 0.0;
+    double step = 0.0;
+    static thread_local StepClock *current;
+
+    static double read() {
+        if (current == nullptr) {
+            return 0.0;
+        }
+        current->clock += current->step;
+        return current->clock;
+    }
+};
+
+thread_local StepClock *StepClock::current = nullptr;
+
+struct ClockUse {
+    StepClock *previous = nullptr;
+    StepClock clock;
+
+    explicit ClockUse(double step) : previous(StepClock::current) {
+        clock.step = step;
+        StepClock::current = &clock;
+    }
+
+    ~ClockUse() { StepClock::current = previous; }
+
+    ClockUse(const ClockUse &) = delete;
+    ClockUse &operator=(const ClockUse &) = delete;
+};
 
 // Why a drive stopped.
 struct DriveOutcome {
@@ -10841,15 +12874,33 @@ struct DriveOutcome {
 // delay (docs/LIMITS.md).
 constexpr int kRegionStartSlices = FERROAN_EXECUTOR_REGION_START_SLICES;
 
-// One slice's window, in the engine's quanta clock seconds. The pin's
-// scheduler gives each script SCRIPT_TIMESLICE (8) interpreter ticks a pass
-// (PhloxExecutionScheduler.cs 66-68, DoTimeslices); the SLua engine's
-// windows are timed instead, so one drive is at most about 20 ms of script
-// time and a long start goes back to the run queue rather than holding the
-// script thread. The engine adds a punishment sleep to a window that
-// overruns three times its quanta (Script.cpp tryYield); 2.5 ms keeps a
-// short host stall from reading as an overrun.
-constexpr double kRegionStartQuanta = 0.0025;
+// One slice's window, in the work clock's units (Q630a). The region clock
+// advances one unit on every read (StepClock above), and the engine reads
+// it at the window's start and at every safepoint interrupt, so a window of
+// this many units ends after about this many safepoints of interpreter work
+// however slow the host is: the bound is interpreter work, as the pin's is
+// (PhloxExecutionScheduler.cs 66-69 at Pin10: INSTRUCTION_FREQUENCY = 48
+// ticks a DoWork pass, SCRIPT_TIMESLICE = 8 ticks per script), not charged
+// time. One drive is at most kRegionStartSlices windows of it, and a long
+// start goes back to the run queue rather than holding the script thread.
+// The engine bills allocations as time beside the reads (getAllocationCharge,
+// 50 ns each); the allocation opcodes are safepoints themselves, so
+// garbage-producing code still spends the window. The engine adds a
+// punishment sleep to a window that overruns three times its quanta
+// (Script.cpp tryYield); a deschedule no longer overruns a work window, and
+// a punishment the drive meets is dropped, never served as the script's
+// park (the slice-top check below).
+// The value is sized from the recorded runs, not from the pin's tick count:
+// the heaviest start a first-drive readout needs whole measures 1,092 reads
+// per drive — the colour replay's sections, the animation replay's 780 — and
+// 8 windows of 8,192 units leave that start about 60 times of headroom, so
+// a start this heavy still answers one drive on any host. The cap's work
+// stays the cap's: the 2,000,000-iteration URL handler loop of
+// `url_bounds.rs` measures 2,000,003 reads in a window and so outruns the
+// drive's 65,536-unit budget, and the delay the limit reports keeps firing
+// for the runs it exists for.
+constexpr double kRegionStartWorkStep = 1.0;
+constexpr double kRegionStartWorkQuanta = 8192.0;
 
 // Drives the start sequence as far as it goes, following the engine's own
 // harness (CLI/src/Harness.cpp run_to_completion) and the pin's scheduler:
@@ -10876,16 +12927,32 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
+    // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
+    // then pushes the head's mask, where a start-posted changed pushes
+    // `session.change`. Set once at the delivery and read once by the arm —
+    // a resumed handler does not re-run the arm, and a start-posted changed
+    // always runs before any head, so the flag cannot misattribute.
+    bool head_changed = false;
     // A kill marker from an earlier drive does not carry over: this drive's
     // `handler_killed` reads only a kill this drive raised (Q353).
     t_host_kill.clear();
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
-        // the host's bug, not the script's.
+        // the host's bug, not the script's. The park is the script's own
+        // only when the host glue wrote the sleep (Q630a): the engine's
+        // slowness punishment lands in the same getSleep(), and a drive
+        // never reports or serves it as the script's — it drops it, and
+        // the next slice resumes the handler that safepoint broke under a
+        // fresh window. The pin has no punishment at all: its slices are
+        // counted interpreter work (PhloxExecutionScheduler.cs DoTimeslices),
+        // and a slow pass costs the script nothing but the wall time it took.
         if (script->getSleep() > 0.0f) {
-            out.sleep = script->getSleep();
-            return 0;
+            if (session.record.host_sleep) {
+                out.sleep = script->getSleep();
+                return 0;
+            }
+            script->setSleep(0.0f);
         }
         // A lane call parks the script (P4.21): the drive neither resumes the
         // parked handler nor runs the session's remaining events. The lane
@@ -10967,9 +13034,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // own channel — or a touch or collision OBJECT_EVENT
                 // (Q272), whose event index names one of the nine — or the
                 // fetch answer's DATASERVER (Q375), the query key and the
-                // answer's text the region's notecard fan-out posted — or the
-                // prim's EMAIL (Q273a), the mail one script took off the
-                // queue every script of the prim shares — or the region's
+                // answer's text the region's notecard fan-out posted — or
+                // the part's CHANGED (Q507), the viewer's CONTROL (Q475), the
+                // prim's EMAIL (Q273a), the mail one script took off the queue
+                // every script of the prim shares, or the region's
                 // LINK_MESSAGE (Q243), which every script of the targeted prim
                 // is posted. A timer request recorded during this drive
                 // already removed a TIMER — SetTimer's RemovePendingTimerEvent
@@ -10986,52 +13054,116 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     out.finished = session.record.lane_events.empty();
                     return 0;
                 }
+                // The kind's bit and event in one switch: a kind outside the
+                // eight carries no bit, and the check below drops it there as
+                // a state without the handler does — the entry's whitelist
+                // refuses such a head before the drive, so this is the second
+                // line, not the first.
                 uint64_t bit = 0;
+                int kind_event = Luau::LSLEvent::None;
                 switch (head.kind) {
                 case FERROAN_HEAD_TIMER:
                     bit = Luau::LSLEventBit::Timer;
-                    event = Luau::LSLEvent::Timer;
+                    kind_event = Luau::LSLEvent::Timer;
                     break;
                 case FERROAN_HEAD_LISTEN:
                     bit = Luau::LSLEventBit::Listen;
-                    event = Luau::LSLEvent::Listen;
+                    kind_event = Luau::LSLEvent::Listen;
                     break;
                 case FERROAN_HEAD_REMOTE_DATA:
                     bit = Luau::LSLEventBit::RemoteData;
-                    event = Luau::LSLEvent::RemoteData;
+                    kind_event = Luau::LSLEvent::RemoteData;
                     break;
                 case FERROAN_HEAD_OBJECT_EVENT:
                     // The entry validated the index (touch_start through
                     // land_collision_end) at the boundary; the mask bit is
                     // the engine's own (LSLBuiltins.h lslEventBit).
                     bit = Luau::lslEventBit(head.event);
-                    event = head.event;
+                    kind_event = head.event;
                     break;
                 case FERROAN_HEAD_DATASERVER:
                     // The fetch answer the region's notecard fan-out posted
                     // (Q375): the query key and the answer's text ride the
                     // head, as the dispatch below reads them.
                     bit = Luau::LSLEventBit::Dataserver;
-                    event = Luau::LSLEvent::Dataserver;
+                    kind_event = Luau::LSLEvent::Dataserver;
+                    break;
+                case FERROAN_HEAD_CHANGED:
+                    bit = Luau::LSLEventBit::Changed;
+                    kind_event = Luau::LSLEvent::Changed;
+                    break;
+                case FERROAN_HEAD_CONTROL:
+                    bit = Luau::LSLEventBit::Control;
+                    kind_event = Luau::LSLEvent::Control;
+                    break;
+                case FERROAN_HEAD_EMAIL:
+                    // The prim's mail (Q273a): the packed runs the boundary
+                    // validated above ride the head, as `push_email_args`
+                    // below reads them. The entry's whitelist refused every
+                    // other kind before the drive, so this is the last head
+                    // the switch can take.
+                    bit = Luau::LSLEventBit::Email;
+                    kind_event = Luau::LSLEvent::Email;
                     break;
                 case FERROAN_HEAD_LINK_MESSAGE:
                     // The link message's mask bit is the engine's own too
                     // (Q243), and the entry validated the kind at the
-                    // boundary, as the object case's index is.
+                    // boundary, as the object case's index is. Main's case
+                    // assigns `event` itself, main's switch carrying one
+                    // assignment per case; this row's switch carries the kind
+                    // in `kind_event` and assigns `event` once, after the
+                    // handler-mask check below. Main's line is therefore
+                    // re-applied here as `kind_event`, which keeps its
+                    // delivery; writing `event` in this case would be
+                    // overwritten by that one assignment with the `None` the
+                    // variable was initialised to, and the drive would hand
+                    // the engine no event at all.
                     bit = Luau::LSLEventBit::LinkMessage;
-                    event = Luau::LSLEvent::LinkMessage;
+                    kind_event = Luau::LSLEvent::LinkMessage;
+                    break;
+                case FERROAN_HEAD_HTTP_RESPONSE:
+                    // The completed request the module's pump posted to the
+                    // prim's scripts (Q372): the request id, the status and
+                    // the body ride the head, as the dispatch below reads
+                    // them. The kind rides `kind_event` for the reason the
+                    // link message's case above records: main's switch
+                    // assigns `event` once after the handler-mask check, so
+                    // writing it here would be overwritten with the `None`
+                    // the variable was initialised to and the drive would
+                    // hand the engine no event at all.
+                    bit = Luau::LSLEventBit::HttpResponse;
+                    kind_event = Luau::LSLEvent::HttpResponse;
+                    break;
+                case FERROAN_HEAD_OBJECT_REZ:
+                    // The rezzed object's key (Q450c): the mask bit is the
+                    // engine's own — `LSLEventBit::ObjectRez`, the bit of
+                    // `LSLEvent::ObjectRez` 31 in `LSLBuiltins.h`'s
+                    // `LUAU_LSL_EVENTS`, which `lslEventBit` holds for any
+                    // index 1 to 64 — and the entry validated the kind and the
+                    // key's presence at the boundary, as the control case's
+                    // agent is. A state with no `object_rez` handler takes the
+                    // drop below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::ObjectRez;
+                    kind_event = Luau::LSLEvent::ObjectRez;
                     break;
                 default:
-                    // FERROAN_HEAD_EMAIL: the boundary above refused every
-                    // other kind, so this is the email head.
-                    bit = Luau::LSLEventBit::Email;
-                    event = Luau::LSLEvent::Email;
                     break;
                 }
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
                     return 0;
+                }
+                event = kind_event;
+                if (head.kind == FERROAN_HEAD_CHANGED) {
+                    // The delivery arm pushes the mask this head carries,
+                    // not the start-posted one (Q507). A start-posted changed
+                    // runs before any head — the chain above prefers it — and
+                    // once it has run `changed_owed` is false for the rest of
+                    // the drive, so the flag cannot misattribute a later arm;
+                    // a resumed handler does not re-run the arm at all.
+                    head_changed = true;
                 }
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
                 // This slice delivers the head's dataserver, not a lane
@@ -11087,7 +13219,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.starts.push_back(
                 {ran_code(event), session.record.min_delay_ms});
         }
-        RunWindow window(*script, kRegionStartQuanta);
+        // The slice runs under the work clock (Q630a): this slice's own
+        // clock, installed before the window so the window's reads step it
+        // and endRunWindow still runs under it.
+        ClockUse clock(kRegionStartWorkStep);
+        RunWindow window(*script, kRegionStartWorkQuanta);
         RunResult result;
         if (posted_pick) {
             // A posted event of the region (P4.10) takes its one integer
@@ -11095,7 +13231,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // PostTouchEvent's `new object[] { 1 }`) or the changed mask.
             result = script->callEventHandler(event, push_start_change, &session.posted_arg);
         } else if (event == Luau::LSLEvent::Changed) {
-            result = script->callEventHandler(event, push_start_change, &session.change);
+            // The mask comes from whichever source posted this changed (Q507):
+            // the head the drive was handed, or the start's own post.
+            result = script->callEventHandler(event, push_start_change,
+                                              head_changed ? static_cast<void *>(&head.change)
+                                                           : static_cast<void *>(&session.change));
         } else if (event == Luau::LSLEvent::OnRez) {
             // The rez's on_rez (Q450b): the handler reads the one integer
             // the pin posts with it — the request's `StartParam`
@@ -11142,6 +13282,17 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_object_pos_args, &head);
         } else if (event == Luau::LSLEvent::LinkMessage) {
             result = script->callEventHandler(event, push_link_message_args, &head);
+        } else if (event == Luau::LSLEvent::Control) {
+            // The viewer's control event: the agent's key and the two flag
+            // words the head carries (Q475), in the order the handler
+            // declares them.
+            result = script->callEventHandler(event, push_control_args, &head);
+        } else if (event == Luau::LSLEvent::ObjectRez) {
+            // The rezzed object's key (Q450c): the one argument the head
+            // carries, posted by the region to every script of the prim the
+            // rez named, as the pin's `PostObjectRez` posts it to the calling
+            // prim's lane (`LSLSystemAPI.cs` 6418-6423 at Pin10).
+            result = script->callEventHandler(event, push_object_rez_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -11161,6 +13312,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 result = script->callEventHandler(event, push_lane_event, &session.record);
                 session.record.lane_event_pop_front();
             }
+        } else if (event == Luau::LSLEvent::HttpResponse) {
+            // The completed request the module's pump posted (Q372): the
+            // head the drive was handed, its four arguments — the request
+            // id, the status, the always-empty metadata list and the body —
+            // read from the posted queue's payload, which stays for the
+            // call's duration as the listen and remote_data payloads do.
+            result = script->callEventHandler(event, push_http_response_args, &head);
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -11202,13 +13360,30 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.active_listens = 0;
             session.record.listen_handles = 0;
             session.record.reset = true;
+            // The reset reloaded the default state, which zeroes the sleep
+            // (Script.cpp loadDefaultState): no host sleep stands, and the
+            // marker that stood for it does not either (Q630a).
+            session.record.host_sleep = false;
             out.sleep = 0.0f;
             out.finished = false;
             out.more = true;
             return 0;
         }
         if (result.status == HandlerRunStatus::Fault) {
-            const char *fault = script->getFaultString().c_str();
+            // The region start reports the fault the way the default
+            // script's run does: a runtime fault's Lua message — the pin's
+            // `e.Message`, the kill shout's payload (PhloxExecutionScheduler.cs
+            // 3475-3476) — is the first line of the engine's extended fault
+            // string, while the short string stays the generic "runtime
+            // error" for those (Script.cpp 515-527). A marked fault (the
+            // ModPow kill, Q336) keeps its message in the short string.
+            const std::string &short_text = script->getFaultString();
+            const std::string *text = &short_text;
+            std::string message;
+            if (runtime_fault_message(script, &message)) {
+                text = &message;
+            }
+            const char *fault = text->c_str();
             write_cstr(err, err_cap, (fault == nullptr || fault[0] == '\0') ? "script faulted" : fault);
             // A kill leaves as 3, the code the region pair reads as the
             // pin's TerminateWithError stop (Q336). The fault text stays
@@ -11331,7 +13506,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     }
     // The cap stopped the drive. Say whether work is left, and report a
     // sleep the last slice set: the sleep check at the top of each slice
-    // would have parked it, but the cap ended the loop first.
+    // would have parked it, but the cap ended the loop first. A sleep the
+    // host glue did not write is the engine's punishment, not the script's
+    // park (Q630a): the drive drops it, as the slice-top check does, and
+    // answers no sleep.
+    if (script->getSleep() > 0.0f && !session.record.host_sleep) {
+        script->setSleep(0.0f);
+    }
     out.sleep = script->getSleep();
     out.more = script->isHandlerActive() || script->isStateChangePending() ||
                (script->getCurrentEvents() &
@@ -12327,6 +14508,166 @@ void host_yengine_error(lua_State *L, const std::string &text) {
     speak_debug_channel(record, cap_yengine_error(text));
 }
 
+// ── The region start's permission grant (P4.13d, Q250) ────────────────────
+//
+// The three calls a region session answers from the grant the pin's reader
+// leaves on the item, from Source/Phlox.ScriptEngine/LSLSystemAPI.cs and
+// Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs at Pin10
+// 7dbaf74dd6: llGetPermissionsKey reads `PermsGranter` as a key (LSLSystemAPI.cs
+// 3406-3411; LSL_Api.cs 4880-4884), llGetPermissions reads `PermsMask`
+// (3413-3419; LSL_Api.cs 4886-4895 — the pin's AutomaticLinkPermission term
+// is the region's linked-prim state, and the session reads the mask the
+// grant carries, as the P4.12 session does), and llTakeControls checks the
+// mask first (3420-3442). The P4.12 permission session further down carries
+// the grant flow P4.19h's recording runs; this is the read half the restored
+// scripts run, and the empty-mask denial P4.13d names — the call P4.12
+// defined, refused with the pin's text on DEBUG_CHANNEL (ShoutError
+// 658-662) exactly as P4.19l's recording carries it.
+
+// The region record's guard, as the start say runs it: the script, its
+// record, a record not already bad, and the owning thread. A read is not
+// stopped by the say outbox's caps, so `truncated` is not in the guard.
+StartRecord *start_perms_record(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return nullptr;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return nullptr;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return nullptr;
+    }
+    return record;
+}
+
+// llGetPermissions (LSLSystemAPI.cs 3413-3419; LSL_Api.cs 4886-4895): the
+// item's PermsMask, the integer the memory functions push.
+int ll_start_get_permissions(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushnativeinteger(L, record->perms_mask);
+    return 1;
+}
+
+// llGetPermissionsKey (LSLSystemAPI.cs 3406-3411; LSL_Api.cs 4880-4884):
+// the item's PermsGranter as the engine's key. builtins.txt 182 declares
+// `key llGetPermissionsKey()`, and the push parses the canonical text into
+// the compact key form the engine interns, so a `(string)` cast renders the
+// canonical text the recording carries and a key comparison compares the
+// interned key (llsl.cpp `push_uuid_common` 1142-1188, the reading Q247's
+// key gate rides). The zero key renders back to its own 36 characters, the
+// text the empty and zerogranter sections say.
+int ll_start_get_permissions_key(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushuuidlstring(L, record->perms_granter.data(), record->perms_granter.size());
+    return 1;
+}
+
+// llTakeControls (LSLSystemAPI.cs 3420-3442): the mask check first. With
+// the take-controls bit missing the pin refuses and shouts its text on
+// DEBUG_CHANNEL, and writes nothing. With the bit set the pin proceeds into
+// the scene's half — the granter's presence and child-agent check (3430-
+// 3431), the controls registration and the parcel check (3434-3441) — which
+// is the region wiring's: the session holds no presence and registers no
+// controls, and the pin's own answer when the granter is not in the scene
+// is the same silence. The arguments are validated as the P4.12 session
+// validates them, a call whose argument is not an integer marking the
+// record bad.
+int ll_start_take_controls(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int ok_one = 0;
+    int ok_two = 0;
+    int ok_three = 0;
+    lua_tointegerx(L, 1, &ok_one);
+    lua_tointegerx(L, 2, &ok_two);
+    lua_tointegerx(L, 3, &ok_three);
+    if (ok_one == 0 || ok_two == 0 || ok_three == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if ((record->perms_mask & kTakeControlsBit) == 0) {
+        host_shout(L, "llTakeControls: PERMISSION_TAKE_CONTROLS not granted.");
+    }
+    return 0;
+}
+
+// The three on both tables, as the start say and the P4.12 session's
+// registration do.
+void register_start_perms(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_start_get_permissions, "GetPermissions");
+        lua_rawsetfield(L, -2, "GetPermissions");
+        lua_pushcfunction(L, ll_start_get_permissions_key, "GetPermissionsKey");
+        lua_rawsetfield(L, -2, "GetPermissionsKey");
+        lua_pushcfunction(L, ll_start_take_controls, "TakeControls");
+        lua_rawsetfield(L, -2, "TakeControls");
+    }
+    lua_pop(L, 1);
+}
+
+// The two reconciled region-start slots (Q475's merge round, the decision
+// docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md
+// records): `ll.TakeControls` and `ll.GetPermissionsKey` are the two names
+// Q250's grant above and this row's production binding both answer, and the
+// region start installs both into the one `ll` slot. The wrapper registered
+// after `register_scene` holds the slot and splits on the host's presence:
+// a session the region frame drives answers from the frame — the binding's
+// scene call, the grant check, the pin's refusal shout and the registration
+// the frame holds — and a session without one, a restored script until
+// P4.27c wires its routing, answers from the session's own record through
+// the trampolines above. The pin's own order is the one this keeps: the
+// item's grant, then the scene half (`LSLSystemAPI.cs` 3420-3442 reads the
+// mask first and proceeds into the registration after it, 3406-3411 reads
+// the granter). The split reads the host's presence and not the
+// environment, and the wrappers are registered in `populate_start` and
+// nowhere else: the record cast above is sound only there, where the region
+// start installs the `StartRecord` the trampolines read, while a say or
+// print session's host context is the `SayRecord` or `PrintRecord` a cast
+// would reinterpret.
+
+int ll_start_take_controls_reconciled(lua_State *L) {
+    if (ferroan_scene_has_host() != 0) {
+        return ll_take_controls(L);
+    }
+    return ll_start_take_controls(L);
+}
+
+int ll_start_get_permissions_key_reconciled(lua_State *L) {
+    if (ferroan_scene_has_host() != 0) {
+        return ll_get_permissions_key(L);
+    }
+    return ll_start_get_permissions_key(L);
+}
+
+// The reconciled slots' registration, in the shape `register_start_perms`
+// runs: the `ll` table, the two names, the last registration holding the
+// slot. `populate_start` calls it after `register_scene(L, "ll")`, and the
+// order is the reconciliation: the wrappers take the production bindings'
+// slots, and the bindings stay reachable through them.
+void register_start_reconciled_controls(lua_State *L) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_start_take_controls_reconciled, "TakeControls");
+        lua_rawsetfield(L, -2, "TakeControls");
+        lua_pushcfunction(L, ll_start_get_permissions_key_reconciled, "GetPermissionsKey");
+        lua_rawsetfield(L, -2, "GetPermissionsKey");
+    }
+    lua_pop(L, 1);
+}
+
 // Whether the algorithm argument `text` (len bytes) is `name` under the
 // pin's matching, `(algorithm ?? "").ToLowerInvariant()` against the six
 // names (LSLSystemAPI.cs 15949 and 16000), folded to ASCII lowercase on
@@ -12862,6 +15203,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         }
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region drive's work clock (Q630a): the slice windows bound
+        // interpreter work, not charged wall time, and the drive installs
+        // this clock's step per slice (StepClock above).
+        callbacks.quantaClockProvider = StepClock::read;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(true, 0);
@@ -12989,10 +15334,13 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
 // name table resolved and the document's Running flag beside it. The entry
 // compiles, builds and instantiates as ferroan_executor_region_open does,
 // then between loadDefaultState and the drive: parses the blob, places its
-// globals with write_globals, and moves the script into the imported state
-// with importState (slua-patch/state-import.patch). The import posts no
-// state_entry — importState clears the event register — and changed posts
-// only when the Running flag is set and the imported state handles it.
+// globals with write_globals, moves the script into the imported state with
+// importState (slua-patch/state-import.patch), and takes the grant the
+// document's `<Permissions>` case left holding (P4.13d, Q250) onto the
+// session's record, where the start environment's permission calls read it.
+// The import posts no state_entry — importState clears the event register —
+// and changed posts only when the Running flag is set and the imported state
+// handles it.
 // *current_state is the engine's state register after the drive, *imported
 // is 0 when the engine refused the import (the host-bug net: the index
 // comes from the same name table the plan resolved it against), and
@@ -13006,7 +15354,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
 extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size_t len,
                                                                 const uint8_t *blob,
                                                                 size_t blob_len, int state,
-                                                                int running, int32_t change,
+                                                                int running,
+                                                                const char *granter,
+                                                                size_t granter_len,
+                                                                int32_t perms_mask,
+                                                                int32_t change,
                                                                 int run, float sim_fps,
                                                                 float time_dilation,
                                                                 uint8_t *says, size_t says_cap,
@@ -13104,6 +15456,16 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         write_cstr(err, err_cap, "unknown running flag");
         return nullptr;
     }
+    if (granter == nullptr || granter_len == 0 || granter_len > FERROAN_PERMS_KEY_BYTES) {
+        // The grant key crosses as the canonical 36-character text the plan
+        // rendered (P4.13d). The session key bound is the cap applied here
+        // as contract hygiene — the document the key was read from is
+        // bounded by script.document-bytes, and a granter missing or past
+        // this is a caller bug, not outside input, so it carries no limit
+        // id of its own.
+        write_cstr(err, err_cap, "granter text is missing or past the key bound");
+        return nullptr;
+    }
     if (bridge != nullptr &&
         (bridge->user == nullptr || bridge->request == nullptr || bridge->free_urls == nullptr ||
          bridge->release == nullptr)) {
@@ -13135,6 +15497,14 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         // A region session routes every say, shouts included, into the
         // drive's outbox in order, as ferroan_executor_region_open does.
         session->record.chat_sink = ChatSink::Outbox;
+        // The grant the document's reader left holding (P4.13d, Q250): what
+        // the pin assigns to the item at the end of the read
+        // (XMRInstCtor.cs 1107-1110), taken onto the session's record before
+        // the drive, so the restored script's first read is the grant. The
+        // text is the plan's canonical rendering; the engine's key push
+        // parses it into the interned key form.
+        session->record.perms_granter.assign(granter, granter_len);
+        session->record.perms_mask = perms_mask;
         session->change = change;
         if (bridge != nullptr) {
             // The struct is copied; `user` and the entries belong to the
@@ -13144,6 +15514,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         }
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region drive's work clock (Q630a): the slice windows bound
+        // interpreter work, not charged wall time, and the drive installs
+        // this clock's step per slice (StepClock above).
+        callbacks.quantaClockProvider = StepClock::read;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(true, 0);
@@ -13327,11 +15701,22 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_ds_key,
                                                 const uint8_t *head_ds_data,
                                                 size_t head_ds_data_len,
+                                                int32_t head_change,
+                                                const uint8_t *head_ctrl_agent,
+                                                int32_t head_ctrl_held,
+                                                int32_t head_ctrl_change,
                                                 const uint8_t *head_email, size_t head_email_len,
                                                 int32_t head_lm_sender, int32_t head_lm_num,
                                                 const uint8_t *head_lm_text,
                                                 size_t head_lm_text_len,
                                                 const uint8_t *head_lm_key,
+                                                size_t head_lm_key_len,
+                                                const uint8_t *head_hr_key,
+                                                size_t head_hr_key_len,
+                                                int32_t head_hr_status,
+                                                const uint8_t *head_hr_body,
+                                                size_t head_hr_body_len,
+                                                const uint8_t *head_oz_key,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -13388,9 +15773,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under
     // script.chat-name / script.chat-bytes, a longer remote_data text under
-    // script.remote-data-post-bytes (Q443) and a longer link_message text
-    // under script.link-message-bytes (Q243); these are the same caps at the
-    // C boundary.
+    // script.remote-data-post-bytes (Q443), a longer link_message text under
+    // script.link-message-bytes (Q243) and a longer link_message key text
+    // under script.scene-key-bytes (Q371's fix); these are the same caps at
+    // the C boundary.
     HeadEvent head;
     head.kind = head_kind;
     head.channel = head_channel;
@@ -13415,6 +15801,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.ds_key = head_ds_key;
     head.ds_data = head_ds_data;
     head.ds_data_len = head_ds_data_len;
+    head.change = head_change;
+    head.ctrl_agent = head_ctrl_agent;
+    head.ctrl_held = head_ctrl_held;
+    head.ctrl_change = head_ctrl_change;
     head.email = head_email;
     head.email_len = head_email_len;
     head.lm_sender = head_lm_sender;
@@ -13422,10 +15812,20 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.lm_text = head_lm_text;
     head.lm_text_len = head_lm_text_len;
     head.lm_key = head_lm_key;
+    head.lm_key_len = head_lm_key_len;
+    head.hr_key = head_hr_key;
+    head.hr_key_len = head_hr_key_len;
+    head.hr_status = head_hr_status;
+    head.hr_body = head_hr_body;
+    head.hr_body_len = head_hr_body_len;
+    head.oz_key = head_oz_key;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
-        head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE) {
+        head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
+        head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
+        head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
+        head_kind != FERROAN_HEAD_OBJECT_REZ) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -13458,14 +15858,40 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         write_cstr(err, err_cap, "posted dataserver event is not valid");
         return 1;
     }
+    // A control head's agent is the fixed 16 bytes the pusher reads whole
+    // (Q475): a null pointer is the only invalid shape — the length is the
+    // type, not a parameter — and a changed head carries nothing but the
+    // mask integer, which needs no check.
+    if (head_kind == FERROAN_HEAD_CONTROL && head_ctrl_agent == nullptr) {
+        write_cstr(err, err_cap, "posted control event is not valid");
+        return 1;
+    }
     if (head_kind == FERROAN_HEAD_EMAIL && !email_wire_fits(head_email, head_email_len)) {
         write_cstr(err, err_cap, "posted email event is not valid");
         return 1;
     }
     if (head_kind == FERROAN_HEAD_LINK_MESSAGE &&
         (head_lm_text == nullptr || head_lm_key == nullptr ||
-         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES)) {
+         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES ||
+         head_lm_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES)) {
         write_cstr(err, err_cap, "posted link_message event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_HTTP_RESPONSE &&
+        (head_hr_key == nullptr || head_hr_body == nullptr ||
+         head_hr_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
+         head_hr_body_len > FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES)) {
+        write_cstr(err, err_cap, "posted http_response event is not valid");
+        return 1;
+    }
+    // An object_rez head's key is the fixed 16 bytes the pusher reads whole
+    // (Q450c), as a control head's agent is: a null pointer is the only
+    // invalid shape, the length being the type and not a parameter. The Rust
+    // side borrows the bytes out of the session's posted queue
+    // (`SessionPost::ObjectRez`), so the null is a caller fault and is refused
+    // here before anything runs.
+    if (head_kind == FERROAN_HEAD_OBJECT_REZ && head_oz_key == nullptr) {
+        write_cstr(err, err_cap, "posted object_rez event is not valid");
         return 1;
     }
     *lane_parked = 0;
@@ -13473,9 +15899,15 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     try {
         // The scheduler served the sleep: clear it before the window, the
         // same shape as the pin's resume (Script.h getSleep: the host
-        // zeroes it once the sleep is served). A finished script's drive is
-        // a no-op that reports finished.
+        // zeroes it once the sleep is served). The window is the drive's:
+        // region_continue opens none of its own — both arms call
+        // drive_region_start, whose every slice runs under that slice's
+        // ClockUse (Q630a) — so a woken handler is cut by the same work
+        // bound as a fresh one. A finished script's drive is a no-op that
+        // reports finished. The marker goes with it (Q630a): the sleep it
+        // stood for has been served.
         session->script->setSleep(0.0f);
+        session->record.host_sleep = false;
         session->record.sim_fps = sim_fps;
         session->record.time_dilation = time_dilation;
         session->record.begin_drive();
@@ -13782,6 +16214,48 @@ extern "C" int ferroan_executor_region_handler_active(const FerroanRegion *handl
     return session->script->isHandlerActive() ? 1 : 0;
 }
 
+// The test-only injection seam (Q630a): the drive's discrimination between
+// the script's own park and the engine's sleep had no committed test that
+// could feed it, because under the work clock nothing natural writes an
+// unmarked sleep (docs/found/Q630a.md). This entry writes one — a sleep
+// the host glue did not write, in the shape the engine's slowness
+// punishment has at getSleep() — so a committed test can set it between
+// drives and watch the next drive that does not clear the sleep first (the
+// posted-event entry) drop it at the top of its first slice. Production
+// never calls it. The script thread is the caller, as it is of every
+// region entry, and the thread's command loop runs only between execute
+// calls; the executing guard below is the second line, the same shape the
+// save entry takes. setSleep is a plain field write between drives
+// (Script.cpp 319-324: it installs an interrupt only with a run window
+// open, and no window stands between drives).
+extern "C" int ferroan_executor_region_inject_unmarked_sleep(FerroanRegion *handle, float seconds,
+                                                             char *err, size_t err_cap) {
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing region start");
+        return 1;
+    }
+    if (!std::isfinite(seconds) || seconds <= 0.0f) {
+        write_cstr(err, err_cap, "the injected sleep is not a positive duration");
+        return 1;
+    }
+    auto *session = reinterpret_cast<RegionSession *>(handle);
+    if (!session->script) {
+        write_cstr(err, err_cap, "the session holds no script");
+        return 1;
+    }
+    if (session->executing) {
+        write_cstr(err, err_cap, "the session is inside an execute call");
+        return 1;
+    }
+    // The write itself, and the only one: the sleep stands unmarked, the
+    // mark (HostRecord.host_sleep) being what tells the drive's
+    // getSleep() reads the script's own park from the engine's. A marked
+    // write here would be served as the park — the behavior under test,
+    // not the injection — so this entry never calls mark_host_sleep.
+    session->script->setSleep(seconds);
+    return 0;
+}
+
 extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
                                             size_t *out_len, size_t *big_len, char *err,
                                             size_t err_cap) {
@@ -13918,6 +16392,10 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
         session->record.time_dilation = time_dilation;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region drive's work clock (Q630a): the slice windows bound
+        // interpreter work, not charged wall time, and the drive installs
+        // this clock's step per slice (StepClock above).
+        callbacks.quantaClockProvider = StepClock::read;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(header.isLSL, header.apiVersion);
@@ -13977,6 +16455,15 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
             write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
             delete session;
             return nullptr;
+        }
+        // A restored session's sleep came from its save payload, and a
+        // payload's sleep is one the host glue wrote before the save: a
+        // drive never leaves the engine's punishment standing (Q630a drops
+        // it where it reads the sleep). Mark it the script's own, so the
+        // first drive serves it as its park, as this entry's sleep readout
+        // already reports it.
+        if (session->script->getSleep() > 0.0f) {
+            session->record.host_sleep = true;
         }
         // A restored session posts nothing: the pending work is what the
         // payload's registers carry, and the changed post of a fresh start
@@ -14923,38 +17410,9 @@ extern "C" int ferroan_executor_memory_fault(const uint8_t *source, size_t len, 
 
 namespace {
 
-// Last installed clock wins for the duration of one call. The mutex keeps a
-// second call from stepping the same clock. This is not a watchdog thread.
-struct StepClock {
-    double clock = 0.0;
-    double step = 0.0;
-    static StepClock *current;
-
-    static double read() {
-        if (current == nullptr) {
-            return 0.0;
-        }
-        current->clock += current->step;
-        return current->clock;
-    }
-};
-
-StepClock *StepClock::current = nullptr;
-
-struct ClockUse {
-    StepClock *previous = nullptr;
-    StepClock clock;
-
-    explicit ClockUse(double step) : previous(StepClock::current) {
-        clock.step = step;
-        StepClock::current = &clock;
-    }
-
-    ~ClockUse() { StepClock::current = previous; }
-
-    ClockUse(const ClockUse &) = delete;
-    ClockUse &operator=(const ClockUse &) = delete;
-};
+// StepClock and ClockUse live above the region drive (Q630a): the region
+// sessions and the quanta runner install their work clocks through this
+// one pair, and each ClockUse carries its own StepClock.
 
 struct PrintRecord : HostRecord {
     std::string text;
@@ -14994,7 +17452,7 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
+// A quanta script sees the memory functions, the F1.1, F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
 // structural list and search families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8, the three list sorts of P4.F2.4 (Q357) and the five JSON functions of
 // P4.F2.6 and P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
@@ -15015,8 +17473,10 @@ int capture_print(lua_State *L) {
 // `llcompat`, the compat table.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_listaccess(environment, L);
     populate_numeric(environment, L);
     populate_listedit(environment, L);
     populate_listsearch(environment, L);
@@ -15044,12 +17504,13 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
-    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
-    // getters (P4.G19.1). They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181). The frame
-    // thread answers them (D39), like the `ll` scene calls registered above.
+    // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
+    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // They replace the placeholders `register_ossl` wrote the way the pure
+    // ones do, and a script the region did not start on a part is refused by
+    // the Rust entry with its own text, so the registration is the same here
+    // as it is on `ll` (D181). The frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
@@ -17856,14 +20317,17 @@ int ll_request_permissions(lua_State *L) {
 const char kTakeControlsDenial[] =
     "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
 
-// llTakeControls (LSLSystemAPI.cs 3420-3443): the mask check first. With the
+// llTakeControls (LSLSystemAPI.cs 3420-3442): the mask check first. With the
 // take-controls bit missing the pin refuses and shouts its text on
 // DEBUG_CHANNEL (ShoutError 658-663, cut as chat is cut), and writes nothing.
 // With the bit set the call proceeds and writes the Control record
 // {controls, accept, pass_on} the recording reads (3439-3440). The pin's
 // granter-presence, child-agent, controls-registration and parcel checks are
-// the region's.
-int ll_take_controls(lua_State *L) {
+// the region's. The session's trampoline carries the `_perm` suffix the
+// session's say carries (`ll_say_perm`): Q475's production binding takes the
+// unsuffixed name in this file's generated include, and the two would be one
+// redefinition without it.
+int ll_take_controls_perm(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
         return 0;
@@ -17904,7 +20368,7 @@ void register_perms(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetPermissions");
         lua_pushcfunction(L, ll_request_permissions, "RequestPermissions");
         lua_rawsetfield(L, -2, "RequestPermissions");
-        lua_pushcfunction(L, ll_take_controls, "TakeControls");
+        lua_pushcfunction(L, ll_take_controls_perm, "TakeControls");
         lua_rawsetfield(L, -2, "TakeControls");
     }
     lua_pop(L, 1);

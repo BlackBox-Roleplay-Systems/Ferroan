@@ -60,12 +60,14 @@ use super::model::{
     UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
     UserProfileProperties,
 };
+use super::service::ProfilesService;
 use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, MAX_ROW_TEXT_BYTES, ProfilesStore, StoreError};
 use super::store_pgsql::{
     APP_DATA_UUID_PARAMETER_FAILURE, PREFERENCE_MISS_FAILURE, avatar_notes_sql,
     avatar_properties_sql, classified_info_sql, pick_info_sql,
 };
 use super::tests::{bounds, refuse_count, uuid};
+use super::wire::{Osd, serialize_json_string};
 
 /// The zero UUID, which is what a model's uuid fields initialise to and what a
 /// read over no row leaves there.
@@ -185,6 +187,9 @@ const B_PICK: &str = "534c0000-0000-4000-8000-0000000000b6";
 const B_PICK_OK: &str = "534c0000-0000-4000-8000-0000000000b7";
 const B_PROFILE: &str = "534c0000-0000-4000-8000-0000000000b8";
 const B_PROFILE_OK: &str = "534c0000-0000-4000-8000-0000000000b9";
+/// The control row beside the zero-`pickuuid` one: the read reaches both, so the
+/// member's absence is the zero UUID's and not the read's.
+const B_PICK_ZERO: &str = "534c0000-0000-4000-8000-0000000000ba";
 
 /// The list-bounds phase's eight creators: one per bound per table, so no case
 /// meets a row another seeded and the cleanup takes all eight with the family.
@@ -3250,6 +3255,140 @@ async fn profiles_pgsql_list_bounds_refuse() {
     }
 
     store.close().await;
+    cleanup(&raw).await;
+    assert_eq!(
+        counts(&raw).await,
+        before,
+        "the shared server is left as found"
+    );
+}
+
+/// The zero `pickuuid` this backend's list drops (TB397), at the store and at
+/// the writer.
+///
+/// The pin's three plugins read the two columns two ways. SQLite and MySQL read
+/// the stored text through the hard `(string)` cast and add `OSD.FromString`
+/// (`SQLiteUserProfilesData.cs` 311-312, `MySQLUserProfilesData.cs` 336-337), so
+/// the zero UUID stays its text and the writer keeps it: that is the shape
+/// `fixtures/profiles/service.json`'s and `service-mysql.json`'s
+/// "avatarpicksrequest after delete" steps record, and the committed 61-step
+/// SQLite replay answers it byte for byte. PostgreSQL reads its `uuid` column
+/// through `DBGuid.FromDB` and adds `OSD.FromUUID`
+/// (`PGSQLUserProfilesData.cs` 330), whose writer drops the zero one, and
+/// `service-postgres.json`'s same-named step records `{"name":"x"}` with no
+/// member at all.
+///
+/// Both halves are asserted because each catches a wrong implementation the
+/// other misses: a store that hands the zero UUID back as text fails the first,
+/// and a writer that always inserts the member fails the second while the first
+/// still passes. The capture reaches the same row through a `picks_update` whose
+/// `PickId` is not a UUID — `OSD.DeserializeMembers`' `UUID.TryParse` absorbs the
+/// text into the zero UUID, as `docs/found/Q34e.md` records — and seeding the
+/// row directly is that row without the write path.
+///
+/// The URL-only shape is the two bounds tests' above: no URL, a printed reason
+/// and a pass, because only `cargo xtask profiles cross postgres` points at a
+/// server; the gate set without a URL is a mis-set variable and fails. The
+/// `checks-linux` job sets `FERROAN_POSTGRES_URL` and loads
+/// `fixtures/db/postgres/schema.sql`, so this runs there as they do.
+#[tokio::test]
+async fn profiles_pgsql_zero_pickuuid_is_dropped() {
+    let url = std::env::var("FERROAN_POSTGRES_URL").unwrap_or_default();
+    let gated = std::env::var("FERROAN_PROFILES_POSTGRES_CROSS")
+        .ok()
+        .as_deref()
+        == Some("1");
+    if url.is_empty() {
+        assert!(
+            !gated,
+            "FERROAN_PROFILES_POSTGRES_CROSS=1 but FERROAN_POSTGRES_URL is unset or empty"
+        );
+        eprintln!(
+            "FERROAN_POSTGRES_URL is unset; the PostgreSQL profiles zero-pickuuid test \
+             was not run. `cargo xtask profiles cross postgres` is what sets it."
+        );
+        return;
+    }
+
+    let _server = SERVER.lock().await;
+    let _guard = bounds().await;
+    let raw = raw_pool().await;
+    cleanup(&raw).await;
+    let before = counts(&raw).await;
+
+    // The row the postgres capture's step answers, beside one owned row as the
+    // control: the read reaches both, so the member's absence is the zero UUID's
+    // and not the read's. Both are scoped by the owner like every seed here.
+    seed_pick(&raw, ZERO_UUID, B_CREATOR, "zero pick", "ordinary", None).await;
+    seed_pick(
+        &raw,
+        B_PICK_ZERO,
+        B_CREATOR,
+        "control pick",
+        "ordinary",
+        None,
+    )
+    .await;
+
+    let store = open_store().await;
+    let records = store
+        .get_avatar_picks(uuid(B_CREATOR))
+        .await
+        .expect("the list reads");
+    let mut seen: Vec<(Option<String>, String)> = records
+        .iter()
+        .map(|record| (record.pick_uuid.clone(), record.name.clone()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            (None, "zero pick".to_string()),
+            (Some(B_PICK_ZERO.to_string()), "control pick".to_string()),
+        ],
+        "the zero-uuid row answers None and the owned row keeps its text"
+    );
+
+    // The writer over the same two rows: the memberless row the postgres capture
+    // records, and the member the other two plugins' captures keep.
+    let closer = store.closer();
+    let service = ProfilesService::new(store, None);
+    let reply = service
+        .avatar_picks_request(uuid(B_CREATOR))
+        .await
+        .expect("the list answers");
+    let Osd::Array(rows) = &reply else {
+        panic!("the reply is the list array, got {reply:?}");
+    };
+    assert_eq!(rows.len(), 2, "both rows the read answered are written");
+    let mut zero: Option<&Osd> = None;
+    let mut control: Option<&Osd> = None;
+    for row in rows {
+        match row.get("name") {
+            Osd::String(text) if text == "zero pick" => zero = Some(row),
+            Osd::String(text) if text == "control pick" => control = Some(row),
+            other => panic!("an unexpected row name {other:?}"),
+        }
+    }
+    let zero = zero.expect("the zero-uuid row is written");
+    let control = control.expect("the owned row is written");
+    assert!(
+        !zero.contains_key("pickuuid"),
+        "the memberless row the postgres capture records: {}",
+        serialize_json_string(zero)
+    );
+    assert_eq!(
+        serialize_json_string(zero),
+        r#"{"name":"zero pick"}"#,
+        "the row is the pin's recorded shape, member and all"
+    );
+    assert_eq!(
+        serialize_json_string(control),
+        format!(r#"{{"pickuuid":"{B_PICK_ZERO}","name":"control pick"}}"#),
+        "the owned row keeps its identifier, in the order the writer inserts them"
+    );
+    closer.close().await;
+
     cleanup(&raw).await;
     assert_eq!(
         counts(&raw).await,

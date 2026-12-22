@@ -375,6 +375,24 @@ impl crate::MapBlockSource for ServeCells {
     }
 }
 
+/// The name source the serve-path test's installed map carries: this test
+/// sends no `MapNameRequest`, so the worker it spawns is never asked, and an
+/// answer of nothing is the shape a failed grid call takes anyway
+/// (GridServicesConnector.cs 412-417).
+struct ServeNames;
+
+impl crate::MapNameSource for ServeNames {
+    fn names(
+        &self,
+        _scope: Uuid,
+        _name: &str,
+        _max: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::MapBlockRow>> + Send + '_>>
+    {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+}
+
 /// The serve path hands the circuit the region's world map and the map answers
 /// a `MapBlockRequest` off the wire. This drives `serve_socket_reporting` with
 /// the `ServeExtra.world_map` slot filled — production's one construction site
@@ -396,7 +414,9 @@ async fn a_served_circuit_answers_a_map_block_request_on_land() {
     let source = Arc::new(ServeCells);
     let world = WorldMap::start(
         Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(ServeNames) as Arc<dyn crate::MapNameSource>,
         identity().region_id,
+        "Region".to_owned(),
     );
     let serving_io = Arc::clone(&io);
     let serving = tokio::spawn(async move {

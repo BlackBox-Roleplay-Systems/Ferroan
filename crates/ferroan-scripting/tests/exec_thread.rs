@@ -799,9 +799,26 @@ fn a_lowered_memory_limit_still_restores() {
         registers, recorded,
         "the open reads the registers the payload records"
     );
-    let run = saved
+    // The engine's saved-thread run window is a wall-clock slice
+    // (`kSavedQuanta`) that also bills the heap walks an allocation near the
+    // limit forces, so under a lowered limit — and on a loaded host — the
+    // window can expire before `moving_start` finishes and the dispatch
+    // answers Preempted without the script being at fault. Resume to
+    // completion the way the region drive does, rather than assuming one
+    // window finishes it; the resumed script still runs under the lowered
+    // limit, which is what this test is about.
+    let mut run = saved
         .dispatch(EVENT_MOVING_START)
         .expect("the dispatch ran");
+    let mut resumes = 0;
+    while run.status == RUN_PREEMPTED {
+        resumes += 1;
+        assert!(
+            resumes <= RESUME_CAP,
+            "the script did not finish in {RESUME_CAP} resumes"
+        );
+        run = saved.resume().expect("the resume ran");
+    }
     assert_eq!(
         run.status,
         RUN_OK,

@@ -452,6 +452,24 @@ pub(crate) fn sub_string_index_iw(
     Ok(found(&s, &p, off as usize, is_case_sensitive == 0))
 }
 
+/// `String.IndexOf(pattern, comparison)` from the start of `units`, as the
+/// pin's synchronous notecard read runs it (`LSLSystemAPI.cs` 5871-5876 at
+/// Pin10 7dbaf74dd6, the integer `llFindNotecardTextSync`): the first UTF-16
+/// unit offset of `pattern`, or -1 when it is not there. `fold` is the pin's
+/// inverted `caseSensitive` — false is `StringComparison.Ordinal`, true is
+/// `StringComparison.OrdinalIgnoreCase`, the comparison `found` runs and
+/// `sub_string_index_iw` takes at 15632-15633.
+///
+/// Unlike that reader this one never throws: `IndexOf` answers -1 for a
+/// pattern longer than the source, and an empty pattern is found at 0. The
+/// scene's notecard readers reach it across the crate boundary for the one
+/// search their bodies run, so the fold stays the probed one rather than a
+/// second copy of it (Q376).
+#[must_use]
+pub fn ordinal_index_of(units: &[u16], pattern: &[u16], fold: bool) -> i32 {
+    found(units, pattern, 0, fold)
+}
+
 /// The `iwSubStringIndex` binding entry the generated dispatch calls
 /// (Q432b): [`sub_string_index_iw`] mapped onto the outcome, with the pin's
 /// past-the-end throw, which moved here from the dispatch arm.
@@ -1206,14 +1224,14 @@ fn normalise(length: i32, start: &mut i32, end: &mut i32) {
 
 /// The ordinal (or case-folded) index of `pattern` in `units` at or after
 /// `from`, or -1. An empty pattern is found at `from`.
-fn found(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> i32 {
+pub(crate) fn found(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> i32 {
     match find_from(units, pattern, from, fold) {
         Some(at) => at as i32,
         None => -1,
     }
 }
 
-fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<usize> {
+pub(crate) fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<usize> {
     if pattern.len() > units.len().saturating_sub(from) {
         return None;
     }
@@ -1254,7 +1272,7 @@ fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<
 /// everywhere else the units compare as [`same_unit`] does, so a lone
 /// surrogate matches the units it is — the lone halves of a pair match at
 /// the unit each is, as .NET's search found them.
-fn fold_hit(units: &[u16], pattern: &[u16], at: usize) -> bool {
+pub(crate) fn fold_hit(units: &[u16], pattern: &[u16], at: usize) -> bool {
     let mut s = at;
     let mut p = 0usize;
     while p < pattern.len() {
@@ -1357,15 +1375,15 @@ fn fold_unmapped(value: i32) -> bool {
     (0x16EA0..=0x16EB8).contains(&v) || (0x16EBB..=0x16ED3).contains(&v)
 }
 
-fn is_high(unit: u16) -> bool {
+pub(crate) fn is_high(unit: u16) -> bool {
     (0xD800..0xDC00).contains(&unit)
 }
 
-fn is_low(unit: u16) -> bool {
+pub(crate) fn is_low(unit: u16) -> bool {
     (0xDC00..0xE000).contains(&unit)
 }
 
-fn pair_value(high: u16, low: u16) -> i32 {
+pub(crate) fn pair_value(high: u16, low: u16) -> i32 {
     0x10000 + (((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00)) as i32
 }
 

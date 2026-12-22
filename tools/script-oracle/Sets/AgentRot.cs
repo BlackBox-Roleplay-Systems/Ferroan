@@ -55,9 +55,12 @@
 // the grant the rig wrote, the seated viewer and (where the section seats
 // one) the granter, every channel-0 say as a `said` line and every
 // DEBUG_CHANNEL shout as an `error` line in emission order — the ChatModule
-// records both, and each section's two counts are asserted here, because
-// Ferroan has no frame-side shout channel: the replay compares the says byte
-// for byte and holds the pin's error counts as its expectation. Then the
+// records both, and each section's two counts are asserted here. The replay
+// compares Ferroan's whole run against both streams byte for byte in emission
+// order, channel and text together — `llSetAgentRot`'s mask refusal rides
+// `SceneAnswer::ValueDelayed`'s shout, the DEBUG_CHANNEL channel the pin's
+// `ShoutError` speaks — so a handler that refused silently, or shouted the
+// wrong text or at the wrong point in the run, fails the compare. Then the
 // entity updates per client as `terse <client> <entity> <flags>` lines —
 // the granter's client first, then the watcher's, each in emission order —
 // the baseline the rig wrote and the rotation the granter's presence held

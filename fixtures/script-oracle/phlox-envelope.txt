@@ -1,0 +1,18 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+script 1d01a573f819403ac63c8a594f54010e5453ccda8eca5c76ef3bf41cc634d0dd
+section envelope
+item	00000000-0000-0000-0000-00000000c251
+asset	00000000-0000-0000-0000-00000000c252
+engine	InWorldz.Phlox
+envelope-uuid	00000000-0000-0000-0000-00000000c251
+envelope-asset	00000000-0000-0000-0000-00000000c252
+version	1
+child	ScriptState
+blob-decodes	true
+runstate	Waiting
+enabled	true
+globals	2
+start-parameter	0
+timer-interval	0
+envelope	<State Engine="InWorldz.Phlox" UUID="00000000-0000-0000-0000-00000000c251" Asset="00000000-0000-0000-0000-00000000c252" Version="1"><ScriptState>CAAQABoCCCoaByoFaGVsbG86AghdSAFQAVoICMrWuZUNEANiCAjK1rmVDRADaggIyta5lQ0QA60BAACAPtoBQEEzNjU5NDk4MUIwN0Q0NzBFRDE1OEE5OTRCNjI3M0Q1NDg2RkU5OTUyRjkyQzhDN0ZGMkJDNTQwNDI0RUUwNEU=</ScriptState></State>
+document	e3be8b61e63c1b852557feb4582e1caf52d27f3f605fe182c413592a1abe2dad

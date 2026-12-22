@@ -21,13 +21,13 @@
 // (builtins.txt 408, `void llSetAgentRot( rotation rot, integer flags )`),
 // matching ISystemAPI.cs 1065 and the pin's compiler table Defaults.cs
 // 4503-4509 (TableIndex 637). The frame thread answers this call (D39): the
-// handler in crates/ferroan-scene/src/frame.rs runs that rule against the
-// stored part and the presence. The pin's ShoutError does have a counterpart
-// the bridge can carry - `SceneAnswer::ValueDelayed`'s shout field, which the
-// notecard and inventory handlers fill - but the pin tests the mask before
-// the granter while Ferroan's grant resolution collapses the null item and
-// the zero granter ahead of the mask test, so the handler answers that
-// refusal silently rather than half-way (docs/found/Q482.md records it).
+// handler in crates/ferroan-scene/src/frame/scene_agent_rot.rs runs that rule
+// against the stored part and the presence. The pin's ShoutError rides the
+// bridge's `SceneAnswer::ValueDelayed` shout field, and the handler tests the
+// mask before the granter exactly as the pin does - reading the grant off the
+// script's own item without collapsing the zero granter, so a fresh item's
+// empty mask still reaches the mask test and still shouts the pin's text on
+// DEBUG_CHANNEL (docs/found/Q482.md records the gate order).
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

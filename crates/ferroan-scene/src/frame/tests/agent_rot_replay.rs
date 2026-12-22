@@ -75,10 +75,13 @@
 //! content-gated with no time term (`terse.rs` 206-228), the immediate send
 //! stores the moved avatar's state as sent, and the feeds are drained to
 //! quiescence before the run. The DEBUG_CHANNEL shouts the pin makes where
-//! this handler answers silently are recorded as `error` lines and held here
-//! as each section's expected count, as the animation replay's are; the
-//! missing shout is `docs/found/Q482.md`'s, which records the gate order
-//! behind it and the replay work closing it would need.
+//! the mask lacks the trigger bit are recorded as `error` lines in emission
+//! order beside the `said` lines, and this replay compares Ferroan's own
+//! shouts against them byte for byte — channel, text and order together —
+//! through the same region-start path, so a handler that refused silently,
+//! shouted the wrong text, shouted on the wrong channel, or moved a shout off
+//! the write that earned it fails the compare. The pin's gate order behind
+//! the shout is `docs/found/Q482.md`'s.
 //!
 //! The rules the recording cannot carry are tested beside the replay: the
 //! child granter's silence and the root's answer once the flag drops, the
@@ -130,11 +133,12 @@ const AGENT_ROT_SAYS: usize = 13;
 /// writes' mask refusals, each "llSetAgentRot: script does not have
 /// PERMISSION_TRIGGER_ANIMATION" through the pin's `ShoutError`
 /// (`LSLSystemAPI.cs` 21150-21153), in the two sections whose mask lacks the
-/// bit. The handler answers that refusal silently, through the pin's gate
-/// order rather than for want of a channel (`SceneAnswer::ValueDelayed`
-/// carries one and other handlers fill it), so these are the recording's
-/// counts held as the expectation, never a Ferroan output compared against;
-/// `docs/found/Q482.md` records the text, the reason and the work.
+/// bit. The handler answers that refusal through `SceneAnswer::ValueDelayed`'s
+/// shout — the pin's gate order tests the mask before the granter, so the
+/// fresh section's zero granter under the empty mask still shouts — and
+/// `assert_agent_rot_lines` holds Ferroan's shouted text against the
+/// recording's `error` lines byte for byte, in emission order. These counts
+/// are the recording's, asserted as the shape each run must hold.
 const AGENT_ROT_ERRORS: [usize; 5] = [11, 0, 11, 0, 0];
 
 /// The entity updates each seated client receives: one per write that
@@ -176,6 +180,13 @@ struct AgentRotSection {
     rotw: [u32; 4],
     says: Vec<Vec<u8>>,
     errors: Vec<Vec<u8>>,
+    /// The channel-0 says and the DEBUG_CHANNEL shouts together, in the
+    /// recording's own emission order, as `(channel, bytes)`. `says` and
+    /// `errors` carry the two streams apart for the count assertions; this
+    /// one carries the interleaving, so `assert_agent_rot_lines` can hold
+    /// Ferroan's whole run against the pin's line by line — channel, text and
+    /// order together — rather than each stream on its own.
+    lines: Vec<(i32, Vec<u8>)>,
     fires: Vec<(Uuid, Uuid, u32)>,
     queue: Option<usize>,
 }
@@ -241,6 +252,7 @@ fn agent_rot_recording() -> AgentRotRecording {
                     rotw: [0; 4],
                     says: Vec::new(),
                     errors: Vec::new(),
+                    lines: Vec::new(),
                     fires: Vec::new(),
                     queue: None,
                 });
@@ -316,12 +328,16 @@ fn agent_rot_recording() -> AgentRotRecording {
                 let bytes = agent_rot_hex_decode(words.next().expect("a said line has no hex"));
                 assert!(words.next().is_none(), "a said line has extra words");
                 assert_eq!(channel, 0, "the recording holds a say on channel {channel}");
-                current_agent_rot_section(&mut sections).says.push(bytes);
+                let section = current_agent_rot_section(&mut sections);
+                section.lines.push((channel, bytes.clone()));
+                section.says.push(bytes);
             }
             Some("error") => {
                 let bytes = agent_rot_hex_decode(words.next().expect("an error line has no hex"));
                 assert!(words.next().is_none(), "an error line has extra words");
-                current_agent_rot_section(&mut sections).errors.push(bytes);
+                let section = current_agent_rot_section(&mut sections);
+                section.lines.push((DEBUG_CHANNEL, bytes.clone()));
+                section.errors.push(bytes);
             }
             Some("terse") => {
                 let section = current_agent_rot_section(&mut sections);
@@ -593,22 +609,27 @@ fn start_agent_rot_script(
     (answer, run)
 }
 
-/// Every said line against the recording, byte for byte, by position: the
-/// answer, the channel and the order are all the pin's. The recording's
-/// lines are self-describing (the script's own r-tags), so the index names
-/// a failure well enough to read.
-fn assert_agent_rot_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
+/// Ferroan's whole run against the recording's emission order, line by line:
+/// the channel, the text and the order are all the pin's. A channel-0 say is
+/// the pin's `said` line and a DEBUG_CHANNEL shout is its `error` line, so a
+/// handler that refused the mask silently, shouted the wrong text, shouted on
+/// the wrong channel, or moved a shout off the write that earned it fails
+/// here by position. The recording's lines are self-describing (the script's
+/// own r-tags and the pin's `Script error: ` prefix), so the index names a
+/// failure well enough to read.
+fn assert_agent_rot_lines(what: &str, got: &[HostSay], recorded: &[(i32, Vec<u8>)]) {
     assert_eq!(
         got.len(),
         recorded.len(),
-        "the {what} section said {} lines, the pin recorded {}",
+        "the {what} section said and shouted {} lines, the pin recorded {}",
         got.len(),
         recorded.len()
     );
-    for (index, (say, want)) in got.iter().zip(recorded).enumerate() {
+    for (index, (say, (want_channel, want))) in got.iter().zip(recorded).enumerate() {
         assert_eq!(
-            say.channel, 0,
-            "line {index} of the {what} section did not say on channel 0"
+            say.channel, *want_channel,
+            "line {index} of the {what} section: Ferroan said on channel {}, the pin recorded channel {}",
+            say.channel, want_channel
         );
         assert_eq!(
             &say.message,
@@ -822,7 +843,7 @@ fn run_agent_rot_section(recording: &AgentRotRecording, name: &str) {
         answer.len(),
         run.len()
     );
-    assert_agent_rot_says(name, &run, &section.says);
+    assert_agent_rot_lines(name, &run, &section.lines);
 
     if section.seated {
         assert_eq!(
