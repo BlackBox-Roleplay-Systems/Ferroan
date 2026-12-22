@@ -42,7 +42,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/LinksetData.cs
 //     (`LINKSETDATA_MAX` 15, the constructor 30–35, `AddOrUpdateLinksetDataKey`
-//      127–158, `Clear` 42–50, `DeleteLinksetDataKey` 170–195,
+//      127–158, `Clear` 42–50, `Count` 52–58, `DeleteLinksetDataKey` 170–195,
 //      `FindLinksetDataKeys` 205–221, `GetLinksetDataSubList` 229–243,
 //      `LinksetDataCountMatches` 250–268, `LinksetDataMultiDelete` 270–305,
 //      `LinksetDataOverLimit` 307–313, `ReadLinksetData` 364–378,
@@ -80,7 +80,11 @@
 // fourth is the link-merge path at
 // `Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs` 4335, in the
 // same block that calls `MergeLinksetData` 321–355, and that one is P5.50
-// (Q667) with the merge. No row owns `Count` alone.
+// (Q667) with the merge. No row owns `Count` alone, so P4.G4.1 (Q440), the
+// row both Phlox call sites belong to, ports it as [`LinksetStore::count`];
+// the fixture replay answers the pin's recorded `store.Data.Count`
+// (`tools/linkset-data-oracle/Program.cs` 1266, 1324, 1357 and 1475) through
+// it.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -115,11 +119,15 @@
 //! [`ferroan_diag::LINKSET_PATTERN_MATCH_TIMEOUT`], one deadline per call rather
 //! than per key, and the recording keeps the pin's unbounded match.
 //!
-//! Nothing in this crate holds a store on a part yet. The rows that wire it
-//! are the LLS functions, which call [`LinksetStore::add_or_update_key`] and
-//! [`LinksetStore::read_key`] and post `linkset_data` on a 0 (P4.G4.1, Q440,
-//! and P4.G4.2, Q441), and the four pattern calls that return an LSL list
-//! (P4.G4.3, Q442). The merge and the two column figures are P5.50 (Q667),
+//! P4.G4.1 (Q440) is the row that wires the store to a part: the stored
+//! scene's runtime overlay holds one [`LinksetStore`] per root prim whose
+//! script wrote to it, and the LLS functions call
+//! [`LinksetStore::add_or_update_key`], [`LinksetStore::read_key`],
+//! [`LinksetStore::delete_key`], [`LinksetStore::count`] and
+//! [`LinksetStore::bytes_free`], posting `linkset_data` on a 0. The rows
+//! still to come are P4.G4.2 (Q441), the protected variants that call the
+//! same methods with a pass, and P4.G4.3 (Q442), the four pattern calls that
+//! return an LSL list. The merge and the two column figures are P5.50 (Q667),
 //! already ported: [`LinksetStore::merge`], [`LinksetStore::to_column`] and
 //! [`LinksetStore::from_column`]. A merge posts no `linkset_data` event: the
 //! pin's `MergeLinksetData` 321–355 posts nothing, and the only post in the
@@ -444,6 +452,21 @@ impl LinksetStore {
             Some(entry) if LinksetStoreEntry::check_password(&entry.password, pass) => &entry.value,
             _ => "",
         }
+    }
+
+    /// `Count` (52–58): the number of entries the store holds, blank keys a
+    /// column loaded among them, because the pin's `Data.Count` counts
+    /// dictionary entries and its deserialiser keeps a blank key. The
+    /// widening follows [`key_count`]; a store cannot hold more keys than
+    /// [`LINKSETDATA_MAX`] bytes, so the clamp is unreachable from a store
+    /// this crate's writers built.
+    ///
+    /// The Phlox shim's two call sites are the row's: `llLinksetDataCountKeys`
+    /// answers it (`LSLSystemAPI.cs` 17123) and `llLinksetDataReset` tests it
+    /// above 0 for its changed flag (17248). The fixture replay answers the
+    /// pin's recorded `store.Data.Count` through it.
+    pub fn count(&self) -> i32 {
+        key_count(self.entries.len())
     }
 
     /// `Clear` (42–50): every key goes, and the account is put back to a fresh

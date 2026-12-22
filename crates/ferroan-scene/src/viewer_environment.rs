@@ -163,7 +163,7 @@ pub struct DayCycle {
 }
 
 impl DayCycle {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             water_track: Vec::new(),
             sky_track0: Vec::new(),
@@ -325,7 +325,7 @@ impl DayCycle {
         Ok(())
     }
 
-    fn to_osd(&self) -> Llsd {
+    pub(crate) fn to_osd(&self) -> Llsd {
         let mut frames = Map::new();
         for (key, water) in &self.water_frames {
             frames.insert(key.clone(), water.to_osd());
