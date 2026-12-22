@@ -94,10 +94,12 @@ use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BREAK_ALL_LINKS,
     SCENE_BREAK_LINK, SCENE_CAST_RAY, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA,
-    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
-    SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
-    SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_FIND_NOTECARD_TEXT_COUNT,
+    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_DAMAGE, SCENE_DETECTED_GRAB,
+    SCENE_DETECTED_GROUP, SCENE_DETECTED_KEY, SCENE_DETECTED_LINK_NUMBER, SCENE_DETECTED_NAME,
+    SCENE_DETECTED_OWNER, SCENE_DETECTED_POS, SCENE_DETECTED_REZZER, SCENE_DETECTED_ROT,
+    SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL,
+    SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV,
+    SCENE_DETECTED_TYPE, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_FIND_NOTECARD_TEXT_COUNT,
     SCENE_FIND_NOTECARD_TEXT_SYNC, SCENE_FIND_NOTECARD_TEXT_SYNC_LIST, SCENE_GET_ALPHA,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
     SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
@@ -18691,6 +18693,20 @@ impl Scene {
             SCENE_DETECTED_TOUCH_NORMAL => self.scene_detected_touch_normal(call),
             SCENE_DETECTED_TOUCH_BINORMAL => self.scene_detected_touch_binormal(call),
             SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
+            // Q493's eight detected identity reads: five answer the running
+            // event's detect array as the ten above do, `llDetectedGroup` and
+            // `llDetectedRezzer` read the scene beside it because the pin's
+            // own bodies do, and `llDetectedDamage` answers the pin's gate on
+            // the running event's kind, which Ferroan never sets to a damage
+            // event. The eight handlers' own notes below carry each reading.
+            SCENE_DETECTED_NAME => self.scene_detected_name(call),
+            SCENE_DETECTED_KEY => self.scene_detected_key(call),
+            SCENE_DETECTED_OWNER => self.scene_detected_owner(call),
+            SCENE_DETECTED_TYPE => self.scene_detected_type(call),
+            SCENE_DETECTED_GROUP => self.scene_detected_group(call),
+            SCENE_DETECTED_LINK_NUMBER => self.scene_detected_link_number(call),
+            SCENE_DETECTED_REZZER => self.scene_detected_rezzer(call),
+            SCENE_DETECTED_DAMAGE => self.scene_detected_damage(call),
             SCENE_OS_GET_INVENTORY_LAST_OWNER => self.scene_inventory_last_owner(call),
             SCENE_OS_GET_INVENTORY_ITEM_KEY => self.scene_inventory_item_key(call),
             SCENE_OS_GET_INVENTORY_NAME => self.scene_inventory_name(call),
@@ -26543,6 +26559,203 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Int(unix_seconds(self.wall_now())))
     }
 
+    // ── Q493's eight detected identity reads ───────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 5214-5217, 5222-5246, 5247,
+    // 5265-5275 and 21714-21725 at Pin10 7dbaf74dd6, over the same
+    // `GetDetect` (5196-5199) and `InvalidDetect()` (5207-5214) Q494's ten
+    // read, and the record's fields are the same [`DetectVars`]'s. Five of the
+    // eight answer the record alone and ride [`Self::running_detect`] as those
+    // ten do; `llDetectedGroup` and `llDetectedRezzer` reach past it into the
+    // scene, because the pin's own bodies do, and `llDetectedDamage` answers
+    // the pin's gate and not the record.
+
+    /// `llDetectedName` (Q493): `GetDetect(n).Name ?? string.Empty` (5214),
+    /// the detected agent's or object's name — a touch's the grabbing avatar's
+    /// first and last name with one space between them (`Helpers.cs` 200), a
+    /// collision's the collider's part name (`Helpers.cs` 290). The empty
+    /// string out of range: `InvalidDetect` names no name and the body's `??`
+    /// reads `DetectVariables.Name`'s null (`DetectVariables.cs` 56) as empty.
+    fn scene_detected_name(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Text(detect.name(n).as_bytes().to_vec()))
+    }
+
+    /// `llDetectedKey` (Q493): `GetDetect(n).Key ?? UUID.Zero.ToString()`
+    /// (5215), the detected agent's or object's key — a touch's the touching
+    /// client's agent id (`PhloxEngine.cs` 1171) and a collision's the
+    /// collider's (`PhloxEngine.cs` 1266). The nil key out of range, the same
+    /// `??` and the same null field (`DetectVariables.cs` 50).
+    fn scene_detected_key(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Key(detect.key(n).as_bytes().to_vec()))
+    }
+
+    /// `llDetectedOwner` (Q493): `GetDetect(n).Owner ?? UUID.Zero.ToString()`
+    /// (5216), the owner of the detected object or, for a touch on a presence,
+    /// the toucher's own key — `Populate`'s avatar branch assigns
+    /// `Owner = Key` (`Helpers.cs` 202) — and the collider's for a collision
+    /// (`Helpers.cs` 292). The nil key out of range (`DetectVariables.cs` 59).
+    fn scene_detected_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Key(detect.owner(n).as_bytes().to_vec()))
+    }
+
+    /// `llDetectedType` (Q493): `GetDetect(n).Type` (5217), the record's type
+    /// flags — the sum of `Helpers.cs` 97-101, a touch's `AGENT` or
+    /// `AGENT | ACTIVE` from `BuildTouchDetectParams`'s own line
+    /// (`PhloxEngine.cs` 1181) and a collision's the collider's own
+    /// (`Helpers.cs` 278 and 298-301). 0 out of range, `DetectVariables.Type`'s
+    /// own default (`DetectVariables.cs` 104) and not one of the flags.
+    fn scene_detected_type(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(detect.kind(n)))
+    }
+
+    /// `llDetectedLinkNumber` (Q493): `GetDetect(n).LinkNumber` (5247), the
+    /// detected part's link number within its linkset — a touch's the touched
+    /// part's (`PhloxEngine.cs` 1182, assigned after `Populate` has run) and a
+    /// collision's the collider's (`Helpers.cs` 277 and 297). 0 out of range.
+    fn scene_detected_link_number(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(detect.link_number(n)))
+    }
+
+    /// `llDetectedGroup` (Q493): the pin's body (5222-5246), which answers 1
+    /// when the group the event captured is the host prim's group and 0 when
+    /// it is not — and 0 when the record's key is empty or does not parse
+    /// (5226-5227), before the host's group is read at all.
+    ///
+    /// The record's half is the canonical UUID text `ConvertDetectParams`
+    /// stores from `DetectParams.Group` (`PhloxEngine.cs` 2487), read off the
+    /// one [`DetectVars::get`] result the pin's body reads both fields of; the
+    /// host's is `m_host.GroupID` (5228), the frame's own, from the part the
+    /// calling session belongs to. Both parses are the pin's `UUID.TryParse`
+    /// (`crate::omv_uuid_parsed`), and the empty-key test at 5226 is answered
+    /// by that parse as well: a key that is empty does not parse, and both
+    /// answer 0. The empty group an invalid record holds is answered by the
+    /// same `get` test above it, as the pin's 5226 answers its null key.
+    ///
+    /// The body's last three branches — the host's own zero group (5235), the
+    /// detected part's `GroupID` (5237-5239) and the detected presence's
+    /// `ActiveGroupId` (5241-5243) — are unreachable for every record the
+    /// pin's post path builds, and this handler answers 0 for them rather
+    /// than carrying a part and a presence lookup no record can reach:
+    /// `ConvertDetectParams` always stores `parms[i].Group.ToString()`
+    /// (`PhloxEngine.cs` 2487), a canonical 36-character UUID, so
+    /// `string.IsNullOrEmpty(detect.Group)` at 5232 is false and `UUID.TryParse`
+    /// on it succeeds and the body returns at 5233. The one state that reaches
+    /// the fallbacks is an invalid record, whose `Group` is null and whose
+    /// `Key` is null with it, and that state answers 0 at 5226. A session with
+    /// no host part answers 0 too, where the pin's `m_host.GroupID` on a null
+    /// host is a `NullReferenceException` inside the syscall; no event Ferroan
+    /// posts runs without a part, and docs/found/Q493.md carries both. The
+    /// dropped fallbacks and the no-host answer are recorded as
+    /// D-Q493-detected-group-drops-the-unreachable-fallbacks in
+    /// docs/decisions/.
+    fn scene_detected_group(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(self.detected_group(&detect, n, call)))
+    }
+
+    /// [`Self::scene_detected_group`]'s rule, split out so the record's two
+    /// reads and the scene's one sit in the pin's own order.
+    fn detected_group(&self, detect: &DetectVars, n: i32, call: &SceneCall) -> i32 {
+        // 5225-5227: `GetDetect` answered the invalid record for an index
+        // outside the array, whose key is null, and a key that is empty or
+        // unparseable answers 0 before the group is read. The pin parses the
+        // key here and uses the id only in the three unreachable branches, so
+        // the parse's own answer is what decides and the id has no reader.
+        let Some(record) = detect.get(n) else {
+            return 0;
+        };
+        if crate::omv_uuid_parsed(&record.key).is_none() {
+            return 0;
+        }
+        // 5228: the host prim's own group, the frame's `m_host`.
+        let Some(host) = self.scene_owner_part(call) else {
+            return 0;
+        };
+        let host_group = host.group_id;
+        // 5232-5233: the group the event captured, as Halcyon and YEngine
+        // compare it — it still answers after the toucher or the collider has
+        // left, and no group on either side does not count as the same group,
+        // as SL's `llSameGroup` counts it. The pin's own `IsNullOrEmpty` test
+        // at 5232 is not carried as a second branch: the empty text the invalid
+        // record holds does not parse, so the parse below answers it 0 and the
+        // two tests can never disagree.
+        if let Some(captured) = crate::omv_uuid_parsed(&record.group) {
+            return i32::from(captured == host_group);
+        }
+        // 5235-5243: unreachable for a record `ConvertDetectParams` built, and
+        // answered 0 here with the measurement in the doc above.
+        0
+    }
+
+    /// `llDetectedRezzer` (Q493): the pin's body (5265-5275), the row's one
+    /// getter that reads the scene and not the record alone. It answers the
+    /// nil key for an invalid record whose key is null (5269), for a key that
+    /// does not parse or that is the zero key (5270), and for a key the scene
+    /// holds no part under (5271-5274); otherwise it answers the rezzer of the
+    /// part's group, which is the root part's (`SceneObjectGroup.cs`
+    /// 2055-2059, `get { return m_rootPart.RezzerID; }`).
+    ///
+    /// The two cases the row names differ through the scene and not through
+    /// the record: a touch's key is the toucher's agent id, no part carries an
+    /// agent's key, and the answer is the nil key; a collision's is the
+    /// collider's own part key, and the answer is the rezzer of the linkset
+    /// that part belongs to.
+    fn scene_detected_rezzer(&self, call: &SceneCall) -> SceneAnswer {
+        let absent = || SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        let (detect, n) = self.running_detect(call);
+        // 5269: an invalid record's key is null.
+        let Some(record) = detect.get(n) else {
+            return absent();
+        };
+        // 5270: an unparseable key, and the zero key, answer the nil key.
+        let Some(detected) = crate::omv_uuid_parsed(&record.key) else {
+            return absent();
+        };
+        if detected.is_nil() {
+            return absent();
+        }
+        // 5271-5273: the part the scene holds under that key — the
+        // runtime-aware walk the pin's `GetSceneObjectPart` answers any part
+        // in the graph with — and its linkset's root part's rezzer.
+        let Some(local) = self.objects.local_of_uuid(detected) else {
+            return absent();
+        };
+        let Some((_part, root)) = self.objects.parts_of(local) else {
+            return absent();
+        };
+        SceneAnswer::Value(SceneValue::Key(pin_uuid_text(root.rezzer_id).into_bytes()))
+    }
+
+    /// `llDetectedDamage` (Q493): the pin's body (21714-21725) answers
+    /// `[Damage, DamageType, OriginalDamage]` for an in-range index of an
+    /// `on_damage` or `final_damage` event, and the empty list for every other
+    /// event, for a null running event and for an index outside the array
+    /// (21717-21722).
+    ///
+    /// Ferroan posts neither damage event, so the gate at 21718-21720 reads
+    /// false for every event it can post and the answer here is the empty
+    /// list — which is the pin's own answer inside a touch, inside a collision
+    /// and at an index past the count, the three cases the row's recording
+    /// names, and the reason the record carries no damage field: the three
+    /// values come from `DamageDetectParams` (`PhloxEngine.cs` 1914-1936,
+    /// the three fields at 1929-1931), which only the damage post builds. docs/found/Q493.md carries the gap
+    /// and what closing it needs. The gap is recorded as
+    /// D-Q493-detected-damage-awaits-the-damage-events in docs/decisions/.
+    ///
+    /// The running event's kind is not in the publication Q494's
+    /// [`Self::running_detect`] answers, and the index is therefore not read
+    /// here either: an out-of-range index answers the empty list too (21722),
+    /// so the two cases agree and the gate is the only thing that could tell
+    /// them apart.
+    fn scene_detected_damage(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::List(Vec::new()))
+    }
+
     // ── The Q496 object-details, permission-mask and bounds bindings ────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 2150-2154
@@ -30954,6 +31167,7 @@ mod tests {
     mod controls_state;
 
     mod creation_replay;
+    mod detected_identity_replay;
     mod detected_pose_replay;
     mod dialog_replay;
     mod dynamic_texture_blend_replay;
