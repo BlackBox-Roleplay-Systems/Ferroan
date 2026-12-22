@@ -57,6 +57,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::fs;
+use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
@@ -96,6 +97,11 @@ const HG_ACCOUNT_FIRST: &str = "Test";
 const HG_ACCOUNT_LAST: &str = "User";
 #[cfg(target_os = "linux")]
 const HG_ACCOUNT_EMAIL: &str = "test@example.invalid";
+/// The cap the verification's whole-log read stops at — the same 32 MiB
+/// `live.rs`'s `read_capped` and `log_contains` apply to the harness's log
+/// reads — which the read refuses past, under its own limit id.
+#[cfg(target_os = "linux")]
+const HG_LOG_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The connectors the second grid's `[ServiceList]` adds for hypergrid, in
 /// the example's order (154-160), with how many times each logs
@@ -561,20 +567,40 @@ fn verify_hg_connectors(log: &Path, passwords: &[String]) -> Result<(), String> 
     Ok(())
 }
 
-/// The whole log, bounded the way [`live::log_contains`] bounds its reads.
-/// The connector lines are Information-level and reach the console sink,
-/// whose threshold is Information without a `[Logging]` section
-/// (`OpenSimConsoleLoggerProvider.cs` 44 and 78-85).
+/// The whole log, bounded before the read allocates: the capped reader in
+/// [`hg_log_bytes`] takes at most `HG_LOG_BYTES + 1` bytes and refuses past
+/// the bound under its own id, the way `avatar_live.rs` bounds the avatar
+/// service's log reads. The connector lines are Information-level and reach
+/// the console sink, whose threshold is Information without a `[Logging]`
+/// section (`OpenSimConsoleLoggerProvider.cs` 44 and 78-85).
 #[cfg(target_os = "linux")]
 fn hg_log_text(log: &Path) -> Result<String, String> {
-    match fs::read(log) {
-        Ok(bytes) if bytes.len() > 32 * 1024 * 1024 => {
-            Err(format!("{} is larger than 32 MiB", log.display()))
-        }
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(format!("could not read {}: {error}", log.display())),
+    Ok(String::from_utf8_lossy(&hg_log_bytes(log, HG_LOG_BYTES)?).into_owned())
+}
+
+/// The bounded read itself, with the limit a parameter so the refusal is
+/// testable against a small file the way `avatar_live.rs`'s is. A missing
+/// log reads as empty: `start_hg_robust` waits for this log's console
+/// prompt before the verification reads it, so that arm is defensive.
+#[cfg(any(target_os = "linux", test))]
+fn hg_log_bytes(log: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let file = match fs::File::open(log) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not read {}: {error}", log.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", log.display()))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!(
+            "{} exceeds {} ({limit} bytes)",
+            log.display(),
+            ferroan_diag::LIVE_HG_LOG_BYTES
+        ));
     }
+    Ok(bytes)
 }
 
 /// The second grid's region: one C# region in its own working directory, on
@@ -940,5 +966,22 @@ mod tests {
         }
         assert_ne!(HG_REGION_UUID, live::REGION_UUID);
         assert_ne!(HG_ESTATE_OWNER, live::ESTATE_OWNER);
+    }
+
+    #[test]
+    fn the_second_grid_log_read_refuses_past_its_bound() {
+        // The bound reports under its own id, the way `avatar_live.rs`'s
+        // does: a small limit against a small file proves the refusal, and
+        // the in-cap read returns the file's own bytes.
+        let dir = ferroan_testkit::TempDir::new("ferroan-hg-log");
+        let path = dir.path().join("robust.log");
+        fs::write(&path, b"12345").unwrap();
+        let error = hg_log_bytes(&path, 4).unwrap_err();
+        assert!(
+            error.contains(ferroan_diag::LIVE_HG_LOG_BYTES),
+            "the refusal does not name the limit id: {error}"
+        );
+        let bytes = hg_log_bytes(&path, 8).unwrap();
+        assert_eq!(bytes, b"12345");
     }
 }
