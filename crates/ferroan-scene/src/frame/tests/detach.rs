@@ -590,7 +590,7 @@ fn a_pending_save_at_the_stop_is_reported_and_dropped() {
 /// `SaveAppearance` resolves no presence and reports its own line (897–899).
 /// Ferroan answers the same leg at [`Scene::queue_save`]'s presence check, and
 /// the row makes the drop a reported one. The entry is already gone by then —
-/// [`Scene::appearance_due`]'s retain (14493–14494) takes it when neither half
+/// [`Scene::appearance_due`]'s retain (14541–14542) takes it when neither half
 /// is pending — so nothing is kept for a second close to find.
 #[test]
 fn the_save_queue_firing_with_no_presence_reports_the_loss() {

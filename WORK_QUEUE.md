@@ -511,7 +511,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q239 | P4.5: Detect parameters | READY after Q234 and Q257 |
 | Q240 | P4.6: Timers | DONE (#581) |
 | Q241 | P4.7: Listens | READY after Q234, Q259 and Q233 |
-| Q242 | P4.8: Sensors | READY after Q239 and Q260 |
+| Q242 | P4.8: Sensors | READY after Q239, Q260 and Q493 |
 | Q243 | P4.9: Link messages | READY after Q234, Q239 and Q261 |
 | Q244 | P4.10: Minimum event delay | READY after Q234 and Q262 |
 | Q245 | P4.11: Reset and state change | READY after Q234, Q240, Q241 and Q263 |
@@ -709,7 +709,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q490 | P4.G10.4: Prim media | BLOCKED (waits on P5.70 (Q608) and P5.70a (Q609)); then READY after Q232, Q256 and Q432 |
 | Q491 | P4.G10.5: Parcel media and music | READY after Q232, Q256 and Q432 |
 | Q492 | P4.G10.6: Prim URL and particle bursts | READY after Q232, Q256, Q432 and Q65 |
-| Q493 | P4.G11.1: Detected identity | READY after Q232, Q256, Q432, Q239, Q242 and Q272 |
+| Q493 | P4.G11.1: Detected identity | READY after Q232, Q256, Q432, Q239 and Q272 |
 | Q494 | P4.G11.2: Detected pose and touch geometry | READY after Q232, Q256, Q432, Q239 and Q272 |
 | Q495 | P4.G12.1: Names, keys and link numbers | READY after Q232, Q256, Q432, Q53, Q208, Q74 and Q432c |
 | Q496 | P4.G12.2: Object details, permission masks and bounds (split 12 Dec 2026: codes 9, 11, 12 and 10001 to Q772; llSetObjectPermMask gated by D222) | READY after Q232, Q256, Q432, Q211 and Q432c |
@@ -1004,6 +1004,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q799 | P4.G12.12a: the script lifecycle — loaded-and-held, region hold, reset and the running flag | READY after Q232, Q256, Q432, Q245, Q235, Q238 and Q432c |
 | Q801 | Region-stop groundwork: a runtime region-stop path the remote-admin listener can call, and frame health the query method can read. Remote-admin close/delete stop the region through the real path; query reports frame health from live state | READY after Q689 |
 | Q802 | P4.27c: Region stop and restart drive the thread save and restore — the region frame calls `save_scripts` on region stop and `restore_script` on restart, reading saved payloads from P4.22's store | READY after Q286 and Q287 |
+| Q807 | One shared audit setting for the C# test tools: `tools/Directory.Build.props` puts every project under `tools/` at the pinned Tranquillity's own NuGet audit policy — `NuGetAudit` `true`, `NuGetAuditMode` `all`, `NuGetAuditLevel` `high` — so the three moderate advisories on the `log4net` 3.5.0 that `UtopiaSkye.OpenMetaverse` 1.2.9 brings into every oracle's restore graph no longer end a restore in the 21 tool projects that treat warnings as errors, while a high or critical advisory still does ([D-Q807](docs/decisions/D-Q807-tools-audit-level.md)) | IN PROGRESS (`fix/q807-tools-audit-level`) |
 | Q800 | CI: retry the pinned-reference fetch in the live setup: the blobless clone, the jolt fetch, both checkouts and the version.json blob fetches run up to four times with 15, 30 and 60-second waits and one printed line per retry, a failed clone's remnant is removed before the next attempt, and the step exports `GIT_HTTP_LOW_SPEED_LIMIT`/`GIT_HTTP_LOW_SPEED_TIME`, which bound a transfer that is open but stalled to about a minute; a connection that never completes still costs curl's 300-second connect timeout per attempt; the bound is per operation and the job's `timeout-minutes` backstops the step | IN PROGRESS (`ci/q800-reference-fetch-retry`) |
 
 Q100 to Q205 are the Phase 3 rows, with Q381. Q389 to Q394 are the Rust native-scene rows ([D150](docs/DECISIONS.md)): a row that needs bodies, steps, rays, cooks, contacts, forces or a character in Rust waits on them. It may commit its C# recording first, but closes only on the Rust comparison. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
