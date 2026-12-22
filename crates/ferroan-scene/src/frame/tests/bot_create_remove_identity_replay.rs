@@ -238,9 +238,22 @@ impl BotCriSection {
 }
 
 /// One seed the section runs, as this replay creates it: the three the tool's
-/// `RespawnBot` calls pass, which the recording's own answers pin — a seed whose
-/// name or seat differed would answer a different `name=` or `pos=` line and stop
-/// the comparison below.
+/// `RespawnBot` calls pass. The recording does not tie the whole of a seed's spec,
+/// and the difference is measured over its 373 lines rather than assumed. The
+/// first seed's name is carried by six `said` lines (`name-seed=` in
+/// `create-refused`, `name=` in `identity` and `not-owner-identity`,
+/// `before-name=` in both remove sections and `after-name=` in `remove-other`),
+/// its seat by `identity`'s one `pos=` line — the other three sections answer
+/// `<+0,+0,+0>` there because the caller is not its owner, which refuses the seat
+/// and not the name (`BotManager.cs` 1375-1382 through 276-282 over 582-588), or
+/// the bot is already gone — and its owner by `owner=` in those two sections, so a
+/// seed whose name, seat or owner differed would answer a different recorded line
+/// and stop the comparison below. The second and third keys are tied to nothing
+/// but `lists`' split — `all=` holds all three and `my=` the first two, so the
+/// third is the one the prim owner does not hold — and no recorded line reads
+/// either one's name or seat, so those four values are setup this replay chooses
+/// and no assertion can falsify them. They are carried so the section has three
+/// bots to tell apart and two owners to split them by.
 fn bot_cri_seed_spec(key: &str) -> (&'static str, &'static str, [f32; 3], Uuid) {
     match key {
         BOT_CRI_SEED_A => ("Test", "Bot", BOT_CRI_AT, uuid(BOT_CRI_OWNER)),
@@ -1194,8 +1207,10 @@ fn the_recording_ties_to_its_files_and_to_the_pin() {
                 section.name
             );
             // And the spec this replay seeds from that key is a real one: a name,
-            // a seat off the origin and an owner, which is what the recording's
-            // own `name=` and `pos=` lines pin the comparison against.
+            // a seat off the origin and an owner. Only the first key's name, seat
+            // and owner are pinned by the recording's own lines; `bot_cri_seed_spec`
+            // carries what the other two keys are tied to, which is the `lists`
+            // section's owner split and nothing of their name or seat.
             let (first, last, at, owner) = bot_cri_seed_spec(&seed.to_string());
             assert!(
                 !first.is_empty() && !last.is_empty(),
