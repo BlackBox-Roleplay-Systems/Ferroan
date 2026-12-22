@@ -492,6 +492,16 @@ impl LoginStores for ServiceStores {
     /// `IGridService.GetDefaultRegions(scopeID)` (734, 765, 825, 883).
     /// Ferroan's service builds the list and never answers null, so the
     /// seam's option is always `Some` here.
+    ///
+    /// The list carries no bound of the adapter's own, and owes none:
+    /// `RegionStore`'s provided `get_default_regions` delegates to
+    /// `get_flagged`, which every provider bounds at 1,024 answered rows
+    /// and refuses the whole lookup on the 1,025th, reporting under
+    /// `regions.results` with each row separately bounded at 16 KiB by
+    /// `regions.row-bytes`. The figure, the route on all three providers
+    /// and the witness are in `D-Q36g1-the-login-list-reads-share-one-bound`,
+    /// which also records why the reads carry no id of their own; the
+    /// fallback and online reads below ride the same bound.
     fn default_regions(
         &self,
         scope: Uuid,
@@ -507,7 +517,9 @@ impl LoginStores for ServiceStores {
         })
     }
 
-    /// `IGridService.GetFallbackRegions(scopeID, x, y)` (902).
+    /// `IGridService.GetFallbackRegions(scopeID, x, y)` (902). The list
+    /// carries the store's `regions.results` bound as `default_regions`
+    /// above records, under the pin's distance sort.
     fn fallback_regions(
         &self,
         scope: Uuid,
@@ -526,6 +538,8 @@ impl LoginStores for ServiceStores {
     }
 
     /// `IGridService.GetOnlineRegions(scopeID, x, y, maxCount)` (908).
+    /// The store's `regions.results` bound covers this list too, behind
+    /// the pin's own `maxCount` cut, as `default_regions` records.
     fn online_regions(
         &self,
         scope: Uuid,
@@ -947,10 +961,12 @@ mod tests {
     /// same schema and no rows), Null grid and presence data, and the friends
     /// service over its own store. Every test here reddens on a mutation in
     /// the method it drives: a dropped bound call, a mis-mapped field, a lost
-    /// read-back. The methods it does not drive are the region reads the
-    /// decision exempts from the bound, the inventory state and the presence
-    /// and avatar passes, all of which ride the same `map_err(|_| Failure)`
-    /// shape the driven methods prove.
+    /// read-back. The methods it does not drive are the three region
+    /// reads — bounded by the store's `regions.results` rather than by this
+    /// id, and witnessed in `tests/regions_null_bounds.rs`, which drives the
+    /// `get_flagged` path all three delegate to — the inventory state and
+    /// the presence and avatar passes, all of which ride the same
+    /// `map_err(|_| Failure)` shape the driven methods prove.
     mod methods {
         use super::*;
         use crate::account::{AccountService, AccountStore, SystemClock as AccountSystemClock};
