@@ -3826,7 +3826,11 @@ static class FlowOracle
     /// <c>sim_ip</c>/<c>sim_port</c> (407-408) and the 618-620 debug line
     /// read. The null answer — the blank host name every row recorded before
     /// Q36g1 carries — is the absent key, which the Rust side reads as
-    /// <c>None</c>, so those fixtures do not move.
+    /// <c>None</c>, so those fixtures do not move. The host name and the HTTP
+    /// port come the same way: the <c>ServerURI</c> getter (IGridService.cs
+    /// 150-177) falls back to <c>"http://" + host + port + "/"</c> when the
+    /// row carries no raw URI, which is the seed capability's source (417),
+    /// so a bare row's <c>http:///</c> has to be rebuildable from the row.
     /// </summary>
     static string RegionRow(GridRegion region)
     {
@@ -3843,6 +3847,10 @@ static class FlowOracle
         var endpoint = region.ExternalEndPoint;
         if (endpoint is not null)
             members.Add(("external_endpoint", JsonString(endpoint.ToString())));
+        if (!string.IsNullOrEmpty(region.ExternalHostName))
+            members.Add(("external_host_name", JsonString(region.ExternalHostName)));
+        if (region.HttpPort != 0)
+            members.Add(("http_port", region.HttpPort.ToString(CultureInfo.InvariantCulture)));
         return JsonObj(members.ToArray());
     }
 

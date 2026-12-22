@@ -448,7 +448,12 @@ impl GridUserInfoRow {
 /// `GridRegion`, the members the god-kill and the destination decision read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionRow {
-    /// `ServerURI` (1249, 619).
+    /// The row's raw `m_serverURI` (`RawServerURI`, IGridService.cs 186–192):
+    /// empty when the row set no URI. The pin's reads of the region's URI go
+    /// through the `ServerURI` getter (150–177) — the god-kill's sink (1249)
+    /// and the reply's seed (LLLoginResponse.cs 417) — which
+    /// [`RegionRow::resolved_server_uri`] mirrors, and the two agree on every
+    /// recorded row that carries an explicit URI.
     pub server_uri: String,
     /// `RegionID` (619's row, 731's return): the destination the decision
     /// carries.
@@ -478,6 +483,36 @@ pub struct RegionRow {
     /// the pin's DNS lookup and its 300 s cache (1840, 1857, 1880), which no
     /// Ferroan code performs (`docs/found/Q36e.md` records the divergence).
     pub external_endpoint: Option<SocketAddr>,
+    /// `m_externalHostName` (IGridService.cs 473–476's input): the host name
+    /// the [`RegionRow::resolved_server_uri`] getter falls back to when the
+    /// row carries no raw URI, and the name `Util.getEndPoint` resolves the
+    /// endpoint over. `None` is the pin's null — a row whose `serverIP` cell
+    /// is null — which the getter concatenates as the empty string and
+    /// `getEndPoint` answers null on.
+    pub external_host_name: Option<String>,
+    /// `HttpPort` (IGridService.cs 144): the port the getter's fallback
+    /// appends when non-zero. Every recorded row carries the default 0.
+    pub http_port: u32,
+}
+
+impl RegionRow {
+    /// The pin's `ServerURI` getter (IGridService.cs 150–177): the row's raw
+    /// URI when one is set, else `"http://" + the host name + ":" + the port
+    /// when non-zero + "/"` — a null host name concatenating as the empty
+    /// string, so a bare row resolves to `"http:///"`. The reply's seed
+    /// capability (LLLoginResponse.cs 417) reads the getter, not the raw
+    /// field, and so does the god-kill's sink check (1249).
+    pub fn resolved_server_uri(&self) -> String {
+        if !self.server_uri.is_empty() {
+            return self.server_uri.clone();
+        }
+        let host = self.external_host_name.as_deref().unwrap_or_default();
+        if self.http_port == 0 {
+            format!("http://{host}/")
+        } else {
+            format!("http://{host}:{port}/", port = self.http_port)
+        }
+    }
 }
 
 /// A store the admission could not read: the pin's exception, which the
@@ -1245,7 +1280,10 @@ impl LLLoginService {
             region_loc_y: dest.region_loc_y,
             region_size_x: dest.region_size_x,
             region_size_y: dest.region_size_y,
-            server_uri: dest.server_uri.clone(),
+            // 417's `destination.ServerURI` is the getter, not the raw field:
+            // a bare row resolves to "http:///", which the no-services
+            // recording's seed capability carries.
+            server_uri: dest.resolved_server_uri(),
             external_endpoint: dest.external_endpoint,
         };
         let home = admitted
@@ -2208,6 +2246,8 @@ mod tests {
             region_loc_x: 0,
             region_loc_y: 0,
             external_endpoint: None,
+            external_host_name: None,
+            http_port: 0,
         }
     }
 
@@ -3093,6 +3133,8 @@ mod tests {
                 region_loc_x: 1024,
                 region_loc_y: 2048,
                 external_endpoint: Some("192.0.2.20:9001".parse().unwrap()),
+                external_host_name: Some("192.0.2.20".to_string()),
+                http_port: 0,
             }]));
         });
         let login = service(stores.clone());
@@ -4407,6 +4449,8 @@ mod tests {
                 region_loc_x: 0,
                 region_loc_y: 0,
                 external_endpoint: None,
+                external_host_name: None,
+                http_port: 0,
             }));
         });
         let sender = sender();
