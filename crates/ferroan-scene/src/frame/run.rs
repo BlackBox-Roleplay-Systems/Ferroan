@@ -174,7 +174,17 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
 /// answer drops the whole batch's claims, as the unanswered sync itself does:
 /// the frame counts a part as having an actor only when the worker really
 /// holds its body, and an unread worker holds nothing the frame can vouch for.
-fn reconcile_placed(physics: &Physics, scene: &mut Scene, placed_roots: &[u32], locals: &[u32]) {
+///
+/// `pub(super)` as every other item of this module is, and not private: the
+/// read this function makes is the one a stopped worker cannot answer, and a
+/// test drives that arm through the real handle rather than through a
+/// stand-in, which needs the function and not only its caller.
+pub(super) fn reconcile_placed(
+    physics: &Physics,
+    scene: &mut Scene,
+    placed_roots: &[u32],
+    locals: &[u32],
+) {
     let held: std::collections::HashSet<u32> = match physics.scene_prim_states(locals) {
         Ok(states) => locals
             .iter()

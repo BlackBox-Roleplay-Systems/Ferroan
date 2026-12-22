@@ -28,6 +28,7 @@ use crate::frame::physics_sit::{
     AVATAR_SIT_OFFSET, NO_SUITABLE_SURFACE_PHYSICS, SIT_INFLIGHT, SitRequest, SitWait,
     submit_sit_rays, take_sit_answer,
 };
+use crate::frame::run::reconcile_placed;
 use crate::parcels::{LandAccess, Parcel, ParcelMap};
 use crate::prim_flags::{PHYS_NONE, PHYSICS};
 
@@ -471,6 +472,120 @@ fn a_part_the_worker_refused_seats_at_the_fallback() {
         "the refused part seats at the fallback, as main does today"
     );
     drop(physics);
+}
+
+/// The no-actor branch a dropped claim reads (3681–3692), shared by the two
+/// stopped-worker cases below: the `none` shape is refused with the modal alert
+/// and seats nothing, and every other shape answers false so the position
+/// fallback seats. Neither dispatches a query — the part has no actor, so there
+/// is nothing to ask the worker about.
+fn the_dropped_claim_reads_the_no_actor_branch(
+    scene: &mut Scene,
+    feed: &Arc<ViewerFeed>,
+    agent: Uuid,
+    alert: bool,
+) {
+    let packets = sit(scene, feed, agent);
+    assert!(
+        scene.sit_out.is_empty() && scene.sit_waiting.is_empty(),
+        "no query was dispatched: the part has no actor"
+    );
+    if alert {
+        assert_eq!(
+            packets.len(),
+            1,
+            "3683–3685 owes the alert alone: {packets:?}"
+        );
+        let AvatarPacket::Alert(text) = &packets[0] else {
+            panic!("expected the modal alert, got {:?}", packets[0]);
+        };
+        assert_eq!(
+            *text, NO_SUITABLE_SURFACE_PHYSICS,
+            "the pin's string carries the leading space"
+        );
+        assert!(
+            scene.presences[&agent].seat.is_none(),
+            "the refused sit seats nothing"
+        );
+    } else {
+        assert_eq!(
+            packets.len(),
+            2,
+            "3686–3690 answers false, and the fallback's response and block \
+             follow: {packets:?}"
+        );
+        assert!(
+            scene.presences[&agent].seat.is_some(),
+            "the position fallback seats"
+        );
+    }
+}
+
+/// The placement record's lossiest arm (Q199a), driven end to end: the worker
+/// has stopped, the sync it cannot answer leaves the frame nothing to vouch
+/// with, and every claim this call wrote goes with it. The sit route then reads
+/// those parts as the pin reads a part with no actor (3681–3692), which is the
+/// whole of the correction's point — before it, the claim the call had just
+/// written would dispatch the query into the ignore status and the viewer would
+/// stand with nothing.
+///
+/// [`Physics::stop`] is what leaves the handle answering the refusal a stopped
+/// region answers. A region's own handle is owned by the frame thread and
+/// dropped with it, so its worker reaches this state only by leaving on its
+/// own; this is the drive the arm's contract has, and without it the arm has
+/// none. The part is asserted to give the sync something to place first, so
+/// what takes the claim back is the refusal and not an empty batch.
+#[test]
+fn a_stopped_worker_leaves_no_claim_and_the_sit_reads_the_no_actor_branch() {
+    for (shape, alert) in [(PHYS_NONE, true), (0, false)] {
+        let (mut scene, feed, agent, seat) = sit_scene(seat_part(shape, PHYSICS));
+        assert!(
+            !scene.objects.physics_prims(seat).is_empty(),
+            "shape {shape}: the part gives the sync something to place"
+        );
+        let mut physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
+        physics.stop();
+        sync_prim_bodies(&physics, &mut scene, true);
+        assert!(
+            !scene.physics_placed.contains_key(&seat),
+            "shape {shape}: the sync the worker did not answer takes back the \
+             claim the call wrote, so the part reads as one with no actor"
+        );
+        the_dropped_claim_reads_the_no_actor_branch(&mut scene, &feed, agent, alert);
+    }
+}
+
+/// The reconcile's own lossiest arm (Q199a), one call later than the above: the
+/// sync answered with a shortfall, and by the time the record is corrected the
+/// worker has stopped, so [`Physics::scene_prim_states`] cannot answer and the
+/// whole batch's claims go — an unread worker holds nothing the frame can vouch
+/// for. The claims dropped here are a live worker's: the seat is really placed
+/// and really claimed first, so what the arm takes back is a claim the worker
+/// had vouched for and no longer can, and the sit reads the no-actor branch.
+#[test]
+fn a_reconcile_the_stopped_worker_cannot_answer_drops_the_claims() {
+    for (shape, alert) in [(PHYS_NONE, true), (0, false)] {
+        let (mut scene, feed, agent, seat) = sit_scene(seat_part(shape, PHYSICS));
+        let mut physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
+        sync_prim_bodies(&physics, &mut scene, true);
+        assert!(
+            scene.physics_placed.contains_key(&seat),
+            "shape {shape}: the live worker places the seat and the record \
+             claims it, which is what the arm below has to take back"
+        );
+        physics.stop();
+        let locals: Vec<u32> = scene.physics_placed[&seat]
+            .iter()
+            .map(|prim| prim.local)
+            .collect();
+        reconcile_placed(&physics, &mut scene, &[seat], &locals);
+        assert!(
+            !scene.physics_placed.contains_key(&seat),
+            "shape {shape}: a read the worker cannot answer drops every claim \
+             in the batch"
+        );
+        the_dropped_claim_reads_the_no_actor_branch(&mut scene, &feed, agent, alert);
+    }
 }
 
 /// The window between the part becoming visible and the loop's next hand-off:
