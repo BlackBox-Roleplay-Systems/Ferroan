@@ -141,6 +141,11 @@ fn the_xfer_download_replays_datagram_for_datagram_and_state_for_state() {
                         RequestOutcome::RefusedTransfers => {
                             panic!("{where_}: the bound refused a transfer the recording started")
                         }
+                        RequestOutcome::RefusedTransferBytes => {
+                            panic!(
+                                "{where_}: the byte bound refused a transfer the recording started"
+                            )
+                        }
                     }
                 }
                 "confirm" => {

@@ -1338,6 +1338,14 @@ pub const XFER_FILES_BYTES: &str = "xfer.files-bytes";
 /// not already hold, and the pin caps neither the count nor the bytes.
 pub const XFER_TRANSFERS: &str = "xfer.transfers";
 
+/// Bytes the live Xfer transfers may hold together
+/// (`xfer.transfers-bytes`, Q735). A request spends its registered file at
+/// refs 1 — `RemoveOrDecrementFile` (`XferModule.cs` 213-224, called at
+/// 281) — so the buffer a transfer holds leaves the total
+/// `xfer.files-bytes` measures while the transfer still owns it, and the
+/// count bound alone leaves `xfer.transfers` times `xfer.file-bytes` held.
+pub const XFER_TRANSFERS_BYTES: &str = "xfer.transfers-bytes";
+
 /// Bytes one Xfer file name may carry. The wire's `Filename` field is
 /// `Variable 1`, so a requested name is already at most 255 bytes; this is on
 /// the names producers register, which the pin does not check.

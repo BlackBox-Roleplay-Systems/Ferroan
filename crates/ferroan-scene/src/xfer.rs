@@ -95,10 +95,11 @@
 //!   ownership check would change which client can end a transfer. The found
 //!   entry records it: [docs/found/Q735.md](../../../docs/found/Q735.md).
 //! * The pin has no bound on the size of a registered file, on how many files
-//!   or transfers a region holds, or on a name. Ferroan refuses past the five
+//!   or transfers a region holds, or on a name. Ferroan refuses past the six
 //!   bounds in [docs/LIMITS.md](../../../docs/LIMITS.md) — `xfer.files`,
-//!   `xfer.file-bytes`, `xfer.files-bytes`, `xfer.transfers` and
-//!   `xfer.name-bytes` — and reports each refusal through `ferroan-diag`.
+//!   `xfer.file-bytes`, `xfer.files-bytes`, `xfer.transfers`,
+//!   `xfer.transfers-bytes` and `xfer.name-bytes` — and reports each refusal
+//!   through `ferroan-diag`.
 //!
 //! # What this module does not do
 //!
@@ -108,10 +109,14 @@
 //! 10354-10358 and `OnXferReceive` — is P5.18q (Q736), and the terrain caller
 //! is P5.18e (Q737).
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use ferroan_diag::{
     Kind, XFER_FILE_BYTES, XFER_FILES, XFER_FILES_BYTES, XFER_NAME_BYTES, XFER_TRANSFERS,
+    XFER_TRANSFERS_BYTES,
 };
 use uuid::Uuid;
 
@@ -146,6 +151,21 @@ pub const MAX_FILES: usize = 256;
 /// bounded by what producers registered. The bound is the backstop for a
 /// producer that registers more than this.
 pub const MAX_TRANSFERS: usize = 256;
+
+/// Ferroan bound, `xfer.transfers-bytes`: the bytes the live transfers hold
+/// together.
+///
+/// [`MAX_TRANSFERS`] counts the transfers and not their buffers. A request
+/// spends its registered file at refs 1 (`RemoveOrDecrementFile` 213-224,
+/// called at 281), so the buffer leaves the total `xfer.files-bytes`
+/// measures while the transfer still owns it, and the registered bound
+/// charges nothing for it. Without this one the transfers alone hold
+/// [`MAX_TRANSFERS`] times [`MAX_FILE_BYTES`] — 4 GiB at the two caps — with
+/// every registered bound reporting nothing. The figure is
+/// [`MAX_FILES_BYTES`]'s: the pin's own callers move a terrain save, a mute
+/// list and a task inventory, so 64 MiB is sixty-four concurrent terrain
+/// downloads and not a working cap.
+pub const MAX_TRANSFERS_BYTES: usize = 64 * 1024 * 1024;
 
 /// Ferroan bound, `xfer.name-bytes`: the bytes a file name may carry.
 ///
@@ -303,6 +323,11 @@ pub enum RequestOutcome {
     NotFound { name: String },
     /// Ferroan bound `xfer.transfers`, which the pin does not have.
     RefusedTransfers,
+    /// Ferroan bound `xfer.transfers-bytes`, which the pin does not have:
+    /// the live transfers already hold as much as the bound allows, so this
+    /// request would cross it. The file is left registered, as
+    /// [`RequestOutcome::RefusedTransfers`] leaves its own.
+    RefusedTransferBytes,
 }
 
 /// What `AckPacket` (290-300) did.
@@ -562,6 +587,22 @@ impl XferModule {
             );
             return RequestOutcome::RefusedTransfers;
         }
+        // The bytes the transfers hold are their own bound, because the
+        // registered one stops charging this file the moment 281 spends it.
+        // The check is before the transfer is built, so a refusal leaves the
+        // file registered exactly as the count bound above does.
+        let held = self.transfers_held_bytes();
+        let would_hold = held.saturating_add(file.data.len());
+        if would_hold > MAX_TRANSFERS_BYTES {
+            ferroan_diag::refuse(
+                XFER_TRANSFERS_BYTES,
+                Kind::Hard,
+                MAX_TRANSFERS_BYTES as u64,
+                would_hold as u64,
+                "xfer",
+            );
+            return RequestOutcome::RefusedTransferBytes;
+        }
         // 268-273. The shift is right by ten twice: once for the kilobytes in
         // the drip, once because the ping is milliseconds and one round trip is
         // 1000 ms. The product cannot overflow: the pin clamps the task drip to
@@ -703,6 +744,20 @@ impl XferModule {
             }
         }
         (chunks, dropped)
+    }
+
+    /// The bytes the live transfers hold, a buffer two transfers share
+    /// counted once. These are bytes no registered file is charged for:
+    /// `remove_or_decrement_file` has spent the file that registered them.
+    fn transfers_held_bytes(&self) -> usize {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut total = 0usize;
+        for transfer in self.transfers.values() {
+            if seen.insert(transfer.data.as_ptr() as usize) {
+                total = total.saturating_add(transfer.data.len());
+            }
+        }
+        total
     }
 
     /// Number of registered files, for a test and for the readout.

@@ -788,6 +788,69 @@ fn the_transfer_bound_refuses_and_leaves_the_file_alone() {
 }
 
 #[test]
+fn the_transfer_bytes_bound_refuses_and_leaves_the_file_alone() {
+    // `xfer.transfers-bytes`: a request spends its registered file at refs 1
+    // (`RemoveOrDecrementFile` 213-224, called at 281), so the buffer leaves
+    // the total `xfer.files-bytes` measures while the transfer still owns it
+    // and the registered bound charges nothing for it. `xfer.transfers` counts
+    // four of its 256 here and sees nothing wrong, which is the hole this bound
+    // closes: without it the four 16 MiB buffers stay held and a fifth request
+    // is admitted.
+    let ((out, refs, counts), delta) = bound("xfer.transfers-bytes", || {
+        let mut module = initialised_module();
+        for index in 0..4 {
+            assert!(
+                module.add_new_file(&format!("m{index}"), vec![0; MAX_FILE_BYTES], T0),
+                "file {index} is inside the registered bound"
+            );
+        }
+        for index in 0..4 {
+            let started = request(
+                &mut module,
+                500 + index as u64,
+                &format!("m{index}"),
+                DEFAULT_THROTTLE,
+                DEFAULT_PING,
+                T0,
+            );
+            assert!(
+                matches!(started, super::RequestOutcome::Started { .. }),
+                "transfer {index} is inside the bound"
+            );
+        }
+        // Every registered file was spent, so the four buffers are held by the
+        // transfers alone and the registered total is empty.
+        assert_eq!(module.file_count(), 0);
+        assert_eq!(module.transfer_count(), 4);
+        assert!(
+            module.add_new_file("m5", vec![0; MAX_FILE_BYTES], T0 + 1),
+            "the fifth registration is inside the registered bound"
+        );
+        let refused = request(
+            &mut module,
+            504,
+            "m5",
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+            T0 + 2,
+        );
+        (
+            refused,
+            module.refs_of("m5"),
+            (module.file_count(), module.transfer_count()),
+        )
+    });
+    assert_eq!(out, super::RequestOutcome::RefusedTransferBytes);
+    assert_eq!(
+        refs,
+        Some(1),
+        "the refusal comes before the file is spent, so it survives"
+    );
+    assert_eq!(counts, (1, 4), "the refused request changed nothing");
+    assert_eq!(delta, 1, "the refusal is reported once");
+}
+
+#[test]
 fn abort_xfer_ends_a_live_transfer_and_misses_an_unknown_id() {
     // 302-312: `done()` runs and the transfer leaves the table.
     let mut module = module_with("abort", 2500);
