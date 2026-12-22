@@ -1354,8 +1354,9 @@ impl Physics {
     }
 
     /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's Persist gate.
-    /// Its reader, `PushCharacterBodyContact` (3195), is P3.18c's; the flag
-    /// rides the record until then.
+    /// Its reader, `PushCharacterBodyContact` (3195), is unlanded — Q152
+    /// (P3.18c) landed its consumer half in `collision.rs` and no file of the
+    /// native layer; the flag rides the record until then.
     pub fn set_scene_character_wants_contact_events(
         &self,
         handle: u32,

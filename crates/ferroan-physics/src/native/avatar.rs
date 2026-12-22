@@ -170,16 +170,21 @@
 //!     half reads, and `drain_characters`, the caller `KeepInRegion` never had:
 //!     `JoltCharacter.ApplyCharacterState` (187) clamps the avatar 0.01 m inside
 //!     the region (221-234) and writes a clamped pose back through
-//!     `SetCharacterTransform` (3795-3806), which also sets `Placed`. D188 left
+//!     `SetCharacterTransform` (3795-3807), which also sets `Placed`. D188 left
 //!     that caller to this row and `avatar-run-mod-4.txt` is the channel that
 //!     reaches the edge.
 //!
 //! What is still left to its own row, and why it is inert here:
 //!   - `PushCharacterBodyContact` (3195-3216), `PushCharacterCharacterContact`
-//!     (3718-3739), the `_charVsChar` registration (1054, 3157-3160) and
-//!     `OnContactRemoved`'s `End` phase (the contact row, P3.18c): the scene's
+//!     (3718-3739), the `_charVsChar` registration (1054, 3157-3161) and
+//!     `OnContactRemoved`'s `End` phase — the ring's avatar side, unlanded.
+//!     This paragraph named P3.18c (Q152) as its owner. That row landed as
+//!     `fbc56a1bf7` and built the consumer half only: `ActorSets::dispatch`'s
+//!     avatar block, `Actor.avatar` and `collision_plane` in `collision.rs`,
+//!     touching no file of the native layer. The producer is what is missing,
+//!     and the contact row named above (P3.14c, Q149) owns it. The scene's
 //!     contact ring carries a `body1`/`body2` scene-handle pair and only
-//!     `Begin` and `Persist` phases (`native.rs` 2041-2046, 2062-2066), and a
+//!     `Begin` and `Persist` phases (`native.rs` 2398-2403, 2419-2434), and a
 //!     `CharacterVirtual` is not in the broad phase, so no avatar pair reaches
 //!     it; a report carrying `BodyId.Invalid` for the avatar has nowhere to
 //!     go. The listener registers only `OnContactAdded` and
@@ -304,7 +309,7 @@ const LEVEL_MIN_LENGTH: f32 = 1e-3;
 /// `physics.avatar-contacts` bound. Jolt collects at most
 /// `CharacterVirtual::mMaxNumHits` of them and its default is 256
 /// (`vendor/JoltPhysics/Jolt/Physics/Character/CharacterVirtual.h` 53), which
-/// the pin never changes (`MakeCharacterSettings` 3172-3183 sets no
+/// the pin never changes (`MakeCharacterSettings` 3172-3187 sets no
 /// `MaxNumHits`), so this is the pin's own count and not a tighter Ferroan
 /// one. A note past the cap is dropped and counted: the step-up gate's sweep
 /// and the strike path both read the list, and a dropped note leaves the
@@ -350,7 +355,7 @@ pub(crate) struct CharacterBodyContact {
 /// listener writes it from inside `JPH_CharacterVirtual_ExtendedUpdate`, on
 /// the thread that called it, while the scene is mutably borrowed by
 /// `step_character`. A separate allocation at a fixed address is the same
-/// rule [`StepHub`] follows (`native.rs` 12432): the pointer joltc holds comes
+/// rule [`StepHub`] follows (`native.rs` 14667): the pointer joltc holds comes
 /// from the allocation, never from a reborrow, so the callback's `&mut` cannot
 /// invalidate anything the scene holds.
 ///
@@ -409,23 +414,25 @@ impl CharacterSlot {
 /// The process's one character-contact-procs table (Q149, P3.14c).
 ///
 /// joltc keeps one table for the process, as it does for the body contact
-/// listener (`native.rs` 10716), so every character listener in the crate
+/// listener (`native.rs` 12656), so every character listener in the crate
 /// calls the same procs and each carries its own [`CharacterSlot`].
 ///
 /// Three of the pin's eleven slots stay empty, each because the path that
 /// fills it belongs to a later row and nothing in this one reads it:
 ///   - `OnContactRemoved` (3153) pushes an `End` report into the scene's
 ///     contact ring. The ring carries no avatar side and no `End` phase
-///     (`native.rs` 2041-2046, 2062-2066): avatar contact reporting is P3.18c (Q152),
-///     the row that owns the feet threshold, the two recipients and the wire
-///     plane. `PushCharacterBodyContact` (3195) is therefore not ported, and
+///     (`native.rs` 2398-2403, 2419-2434): avatar contact reporting is
+///     unlanded, and Q152 (P3.18c) — the row that owns the feet threshold, the
+///     two recipients and the wire plane — landed its consumer half in
+///     `collision.rs` and no file of the native layer.
+///     `PushCharacterBodyContact` (3195) is therefore not ported, and
 ///     with it `SetCharacterWantsContactEvents`'s observable half (3810) —
 ///     the flag rides the record and the gate reads it, as the pin's does.
-///   - `OnCharacterContactAdded` and `OnCharacterContactPersisted` (3165-3168)
+///   - `OnCharacterContactAdded` and `OnCharacterContactPersisted` (3162-3165)
 ///     push an avatar-vs-avatar report through `PushCharacterCharacterContact`
 ///     (3718). No recording holds two avatars, and the report is the same
 ///     unwired ring, so the avatar-pair registration
-///     (`CharacterVsCharacterCollisionSimple`, 1054 and 3157-3160) is left to
+///     (`CharacterVsCharacterCollisionSimple`, 1054 and 3157-3161) is left to
 ///     that row too. One avatar registers nothing to collide with, so nothing
 ///     this row can reach differs.
 ///   - `OnAdjustBodyVelocity`, `OnContactValidate`,
@@ -779,9 +786,10 @@ pub(crate) struct CharacterEntry {
     /// `rec.WantsContactEvents` (3069): the Persist gate
     /// `PushCharacterBodyContact` (3199) reads. `SetCharacterWantsContactEvents`
     /// (3810) writes it through `set_character_wants_contact_events`; its only
-    /// reader is that report, and the report is P3.18c's (Q152), so the flag
-    /// rides the record with no reader here and the field is gated out of a
-    /// production build until then.
+    /// reader is that report, and the report is unlanded — Q152 (P3.18c) landed
+    /// its consumer half in `collision.rs` and no file of the native layer — so
+    /// the flag rides the record with no reader here and the field is gated out
+    /// of a production build until then.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) wants_contact_events: bool,
     /// `rec.Carry` (5560): the velocity an avatar arrived with, written by
@@ -2441,8 +2449,10 @@ impl RegionScene {
     }
 
     /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's Persist gate.
-    /// The gate reads it in `PushCharacterBodyContact` (3199), which is the
-    /// contact row's (P3.18c); the flag rides the record and this is its writer.
+    /// The gate reads it in `PushCharacterBodyContact` (3199), which is
+    /// unlanded — Q152 (P3.18c) landed its consumer half in `collision.rs` and
+    /// no file of the native layer; the flag rides the record and this is its
+    /// writer.
     pub(crate) fn set_character_wants_contact_events(
         &mut self,
         handle: u32,
@@ -2510,7 +2520,7 @@ impl RegionScene {
             );
             state.position = clamp.position;
             if clamp.wrote_transform {
-                // `SetCharacterTransform` (3795-3806) sets `Placed` with the
+                // `SetCharacterTransform` (3795-3807) sets `Placed` with the
                 // pose, and `StepCharacter` (4288) reads it on the next step:
                 // an avatar just set out of the edge is held back for that one
                 // step's set-out gate, as one just re-grounded is. The state
@@ -2560,7 +2570,9 @@ impl RegionScene {
     ///
     /// `PushCharacterBodyContact` (3195) is not ported: the report it pushes
     /// carries an avatar side and a relative speed the scene's ring does not
-    /// model (`native.rs` 2041-2046, 2062-2066), and that reporting is P3.18c (Q152).
+    /// model (`native.rs` 2398-2403, 2419-2434), and that reporting is
+    /// unlanded — Q152 (P3.18c) landed its consumer half in `collision.rs` and
+    /// no file of the native layer.
     fn finish_character_contacts(&mut self, index: usize, ch: *mut JPH_CharacterVirtual, dt: f32) {
         let push_per_momentum = self.settings.avatar_object_push_per_momentum;
         let push_max_force = self.settings.avatar_object_push_max_force;
@@ -2718,10 +2730,11 @@ impl RegionScene {
                     self.characters[index].resting.push(jid);
                 }
             }
-            // `PushCharacterBodyContact` (3195) is P3.18c's: the report it
+            // `PushCharacterBodyContact` (3195) is unlanded: the report it
             // pushes carries an avatar side, a struck part and a relative speed
-            // the scene's ring does not model (`native.rs` 2041-2046, 2062-2066), so the
-            // speed this contact would have reported is not computed here.
+            // the scene's ring does not model (`native.rs` 2398-2403,
+            // 2419-2434), so the speed this contact would have reported is not
+            // computed here.
             let _ = handle;
         }
     }
@@ -3346,7 +3359,7 @@ unsafe fn fade_push(
 
 /// `DefaultCastSettings` (4746-4755): the same tolerances Jolt seeds, the cast's
 /// all-edges mode, both back-face modes and the two false switches. The sensor
-/// sweep writes the same seven fields inline (`native.rs` 3023-3032).
+/// sweep writes the same seven fields inline (`native.rs` 3478-3484).
 ///
 /// # Safety
 /// `settings` is a stack local this caller owns and Jolt fills; it outlives

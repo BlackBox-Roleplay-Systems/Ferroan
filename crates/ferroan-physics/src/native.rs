@@ -33000,7 +33000,7 @@ mod tests {
         // The marker is copied to the controller's pose every step, and the
         // drain's clamp moves the controller without it: `KeepInRegion`
         // (`JoltCharacter.cs` 230-232) writes through `SetCharacterTransform`
-        // (`JoltPhysicsBackend.cs` 3795-3806), which sets the controller's
+        // (`JoltPhysicsBackend.cs` 3795-3807), which sets the controller's
         // position and `Placed` and leaves the query marker where the step put
         // it. So the two agree on every state but the ones a clamp wrote, and
         // `placed` is the pin's own mark of those. The gate is the recording's
@@ -33785,7 +33785,7 @@ mod tests {
         // are not the same pose once a clamp has written: the drain's
         // `KeepInRegion` moves the controller and leaves the marker where the
         // step put it (`JoltCharacter.cs` 230-232 through
-        // `SetCharacterTransform`, `JoltPhysicsBackend.cs` 3795-3806), so an
+        // `SetCharacterTransform`, `JoltPhysicsBackend.cs` 3795-3807), so an
         // avatar held at the margin has its marker up to 1.9 m outside the
         // position it reports. Aiming at the marker is also the shorter path
         // to what this check is for; on every channel that never reaches an
