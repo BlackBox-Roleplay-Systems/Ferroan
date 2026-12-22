@@ -88,11 +88,13 @@
 //! agent out **inside** [`super::god_kill`]'s sender (1272–1273) and again
 //! outside at 519, and both are recorded, because the row names them.
 //!
-//! `realID` is the principal that authenticated: `PasswordAuthenticationService`
-//! sets `realID = a.PrincipalID` (139) and the other two services reach it
-//! through the same checks, so Ferroan's three-argument `authenticate` plus
-//! the account's own principal answers what the pin's fourth argument carries
-//! out.
+//! `realID` is the pin's fourth argument's answer, and the production
+//! adapter's is the nil uuid: `PasswordAuthenticationService.cs` 70 sets it
+//! and only the impersonation arm at 139 moves it — to the god whose password
+//! matched, which Ferroan's authentication process does not run — and the
+//! recording's stubs answer the value their cases configured, so the seam
+//! carries the token and the real id together and
+//! [`super::adapter::ServiceStores`] answers the nil uuid for it.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -182,9 +184,12 @@ pub trait LoginStores: Send + Sync {
     ) -> super::service::LoginFuture<'_, Result<Option<AccountRow>, Failure>>;
 
     /// `IAuthenticationService.Authenticate(principalID, passwd, 30, out realID)`
-    /// (487 and 333). The pin's fourth argument carries the principal that
-    /// authenticated (`PasswordAuthenticationService.cs` 139), so this
-    /// answers the token and the real id together.
+    /// (487 and 333). The recording's stubs answer the real id their cases
+    /// configured, so this answers the token and the real id together; the
+    /// production adapter's real id is the nil uuid, the pin's own answer on
+    /// every login (`PasswordAuthenticationService.cs` 70 — the impersonation
+    /// arm at 139 is the one that moves it, and Ferroan's authentication
+    /// process does not run it).
     fn authenticate(
         &self,
         principal: Uuid,
@@ -399,7 +404,9 @@ impl AccountRow {
 pub struct AuthToken {
     /// The token, which must parse as a UUID (489–495).
     pub token: String,
-    /// `realID` (`PasswordAuthenticationService.cs` 139).
+    /// `realID` (`PasswordAuthenticationService.cs` 70 and 139): the nil
+    /// uuid on every login the production adapter can answer, the recording's
+    /// stubs' configured value in the flow cases.
     pub real_id: Uuid,
 }
 
@@ -555,7 +562,8 @@ pub struct Admitted {
     pub session: Uuid,
     /// `secureSession`, the token that parsed (489–495).
     pub secure_session: Uuid,
-    /// `realID`, the principal that authenticated (487).
+    /// `realID` (487): the nil uuid on every production login, the
+    /// recording's stubs' configured value in the flow cases.
     pub real_id: Uuid,
     /// The account (442).
     pub account: AccountRow,

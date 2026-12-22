@@ -123,6 +123,7 @@
 //! not load, and this build refuses the startup instead, so
 //! `docs/found/Q36a.md` records the difference.
 
+pub mod adapter;
 pub mod buddy;
 pub mod failed;
 pub mod god_kill;
@@ -136,6 +137,7 @@ pub mod response;
 pub mod service;
 pub mod startup;
 
+pub use adapter::{LIST_BYTE_CAP, ServiceStores};
 pub use buddy::{BuddyInfo, BuddyList, convert_friend_list_item};
 pub use failed::FailedLoginResponse;
 pub use god_kill::{
