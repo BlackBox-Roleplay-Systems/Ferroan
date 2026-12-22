@@ -11119,45 +11119,6 @@ int ll_set_timer_event(lua_State *L) {
     return 0;
 }
 
-// The session's live listen count, fed by the answer (Q366).
-//
-// P4.6 (Q240) stood a counting `llListen` seam beside the timer binding — a
-// handle per call in call order, never a refusal — and Q366 retired it with
-// the four generated listen bindings, which answer from the region frame's own
-// `ListenManager` on the frame's thread (D39). Q245's observation of that seam
-// is this row's to re-home: `SessionState.listens`, which
-// `fixtures/script-oracle/reset.txt` records as "listens armed" and "listens
-// after" and the reset and the state change release, now counts the
-// registrations the manager actually answered rather than the calls the script
-// made. A positive handle is one the script holds; the -1 a per-script cap, a
-// text bound or a refused pattern answers counts for nothing, and the cap the
-// seam stopped at is the manager's own, reported under the same
-// `script.listen-per-script` id. The manager's state stays the truth on the
-// frame's thread and this is the session's mirror of it on the script thread's
-// side of D6; the two ends that release the count are the ones Q245 releases
-// it on, and the pin's per-script saved record and the manager's own release
-// are P4.13c (Q249) and P4.11 (Q245).
-//
-// Defined here, below the generated bindings' include site and after
-// `StartRecord`, which is why the two registration bindings declare this
-// signature above and call it here in the same translation unit.
-void ferroan_session_listen_armed(lua_State *L) {
-    Script *script = Script::fromLuaState(L);
-    if (script == nullptr) {
-        return;
-    }
-    auto *record = static_cast<StartRecord *>(script->getHostContext());
-    if (record == nullptr) {
-        return;
-    }
-    if (std::this_thread::get_id() != record->owner) {
-        return;
-    }
-    if (record->active_listens < std::numeric_limits<int32_t>::max()) {
-        record->active_listens += 1;
-    }
-}
-
 void register_start_say(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -12820,6 +12781,50 @@ void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap,
 }
 
 } // namespace
+
+// The session's live listen count, fed by the answer (Q366).
+//
+// P4.6 (Q240) stood a counting `llListen` seam beside the timer binding — a
+// handle per call in call order, never a refusal — and Q366 retired it with
+// the four generated listen bindings, which answer from the region frame's own
+// `ListenManager` on the frame's thread (D39). Q245's observation of that seam
+// is this row's to re-home: `SessionState.listens`, which
+// `fixtures/script-oracle/reset.txt` records as "listens armed" and "listens
+// after" and the reset and the state change release, now counts the
+// registrations the manager actually answered rather than the calls the script
+// made. A positive handle is one the script holds; the -1 a per-script cap, a
+// text bound or a refused pattern answers counts for nothing, and the cap the
+// seam stopped at is the manager's own, reported under the same
+// `script.listen-per-script` id. The manager's state stays the truth on the
+// frame's thread and this is the session's mirror of it on the script thread's
+// side of D6; the two ends that release the count are the ones Q245 releases
+// it on, and the pin's per-script saved record and the manager's own release
+// are P4.13c (Q249) and P4.11 (Q245).
+//
+// Placed below the inner anonymous namespace's close and not beside the
+// code it belongs to because the generated bindings' include site sits in
+// the outer one, and an unnamed namespace nested in an unnamed namespace
+// introduces a namespace of its own: a definition in the inner one leaves
+// the outer one's declaration undefined at link, and the two fragments'
+// forward declarations resolve in the outer one. This is where the session
+// helpers the generated code calls already live, and `StartRecord` is
+// visible here through that namespace's implicit using-directive.
+void ferroan_session_listen_armed(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        return;
+    }
+    if (record->active_listens < std::numeric_limits<int32_t>::max()) {
+        record->active_listens += 1;
+    }
+}
 
 // Copies a drive's ran list into the caller's array, at the array's cap.
 // *ran_count arrives as the caller's array length — the capacity crosses the
