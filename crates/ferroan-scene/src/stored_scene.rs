@@ -7642,9 +7642,10 @@ impl StoredScene {
 
     /// `SceneObjectGroup.ClearPartAttachmentData`'s every-part half (476–490)
     /// together with the three writes the ground detach makes to the group
-    /// around it (`AttachmentsModule.cs` 863, 874 and 880) — one edit pass,
-    /// because the pin's four land inside one lock and no read falls between
-    /// them.
+    /// around it (`AttachmentsModule.cs` 863, 874 and 880) — one edit pass
+    /// over those four, which land inside one lock with no read between them.
+    /// The 882 dirty mark the door raises after the pass is not one of the
+    /// four; the caller's account of the door counts it, and so counts five.
     ///
     /// `point` is the attachment point the root carried before the lift, which
     /// the pin saves into `RootPart.Shape.LastAttachPoint` (863) from
@@ -13312,10 +13313,10 @@ mod detach_tests {
         assert_eq!(scene.take_physics_dirty(), vec![root_id]);
         // 884's `Rezzed` stamp is deliberately not one of this door's writes:
         // `detach_to_ground`'s doc names `stamp_rezzed` as the caller's, and
-        // `Scene::detach_single_attachment_to_ground_at` does. That leaves the
-        // stamp with no witness a test can read — the ticks map is private
-        // here and no frame-side read reaches it — which is in
-        // docs/found/Q571d.md.
+        // `Scene::detach_single_attachment_to_ground_at` does. The witness is
+        // therefore on the frame's side, where the caller is: the fixture
+        // replay reads the stamp through `rezzed_for_test` and compares the
+        // oracle's `stamped`/`not-stamped` split on all nine group cases.
     }
 
     /// "Don't zap trees" (480–484): a tree group keeps its state byte, which

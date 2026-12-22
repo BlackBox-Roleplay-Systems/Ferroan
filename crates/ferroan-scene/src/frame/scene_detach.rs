@@ -303,15 +303,16 @@ impl Scene {
     }
 
     /// `AttachmentsModule.DetachSingleAttachmentToGround`'s positioned form
-    /// (826–903), in the pin's order: the four refusals (828, 835, 839, 845),
-    /// then under the `AttachmentsSyncLock` (852) the rez gate (854), the
-    /// appearance detach and the save queue (858–861), the last-attach-point
-    /// save (863), the lift and the field clears (865–869), the rezzed state
-    /// (873–878), the physics re-apply (882), the rezzed stamp (884), the
-    /// backup attach (885), the parcel taint (886), the undo clear (888), the
-    /// inventory delete (891) and the viewer reply (892) — then past the lock
-    /// the on-attach trigger (895), the permission and camera clears (898–899)
-    /// and the update schedules (900–903).
+    /// (826–903), in the pin's order: the four refusals before the lock (828,
+    /// 835, 839, 845), then under the `AttachmentsSyncLock` (852) the rez gate
+    /// (854) — the pin's fifth refusal — the appearance detach and the save
+    /// queue (858–861), the last-attach-point save (863), the lift and the
+    /// field clears (865–869), the rezzed state (873–878), the physics re-apply
+    /// (882), the rezzed stamp (884), the backup attach (885), the parcel taint
+    /// (886), the undo clear (888), the inventory delete (891) and the viewer
+    /// reply (892) — then past the lock the on-attach trigger (895), the
+    /// permission and camera clears (898–899) and the update schedules
+    /// (900–903).
     ///
     /// Five of the pin's calls have no Ferroan counterpart at this part and
     /// are recorded in [docs/found/Q571d.md](../../../../docs/found/Q571d.md):
@@ -328,8 +329,8 @@ impl Scene {
     /// `rootPart.SetParentLocalId(0)` (873) is a no-op on a root, whose parent
     /// is already 0, and `so.AbsolutePosition = absolutePos` (874) lands as the
     /// root's `group_position` inside the scene's `detach_to_ground` door,
-    /// which carries the 863, 869, 874, 880 and 882 writes in one edit pass
-    /// because the pin's five land in one lock with no read between them.
+    /// which makes the 863, 869, 874, 880 and 882 writes in a single pass,
+    /// because all five land inside one lock with no read between them.
     pub(super) fn detach_single_attachment_to_ground_at(
         &mut self,
         agent: Uuid,
