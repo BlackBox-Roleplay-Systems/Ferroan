@@ -210,11 +210,11 @@ pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 pub use error::Failure;
 pub use events::{
     ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, HttpResponsePost,
-    LinkMessagePost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
-    POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
-    POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES,
-    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent,
-    RestoredParam, SessionPost,
+    LinkMessagePost, LinksetDataPost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost,
+    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
+    POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
+    PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,

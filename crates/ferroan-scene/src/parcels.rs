@@ -359,6 +359,16 @@ impl ParcelMap {
         &self.parcels
     }
 
+    /// The cell grid's side and height, the two `LandBitmap.GetLength` bounds
+    /// the geometry walks read (`LandObject.cs` 1219-1223's loop and 197's
+    /// index). An empty map answers (0, 0).
+    pub fn extents(&self) -> (i32, i32) {
+        if self.width == 0 {
+            return (0, 0);
+        }
+        (self.width as i32, (self.cells.len() / self.width) as i32)
+    }
+
     /// Parcel at a four-metre cell, with (0, 0) in the southwest.
     pub fn at_cell(&self, x: usize, y: usize) -> Option<&Parcel> {
         if x >= self.width || y >= self.cells.len() / self.width {
