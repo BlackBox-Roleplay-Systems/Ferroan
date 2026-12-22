@@ -79875,6 +79875,117 @@ mod tests {
         assert!(after[0].data.is_empty(), "{:?}", after[0]);
     }
 
+    /// A buy moves the owners reply's owner, end to end through the production
+    /// path and not through a hand-built overlay: `object_buy` into
+    /// `buy_sell_object`'s original branch into `StoredScene::buy_original`,
+    /// which leaves the buyer on the posed overlay and writes no taint
+    /// (`SceneObjectGroup.SetOwner` 3918-3944 assigns `part.OwnerID` and
+    /// `part.GroupID` and nothing marks the stored part), and out again through
+    /// `posed_roots`, `owner_tally` and `object_owners` to the packet. The pin
+    /// reads `obj.OwnerID` off the group `primsOverMe` holds (`LandObject.cs`
+    /// 1811, 1822), so the reply names the buyer; a recount that read the
+    /// stored snapshot would still name the seller. `parcels::owners`' own test
+    /// builds its `PosedRoot` by hand and cannot show that the buy leaves the
+    /// owner where `owner_tally` reads it (Q656, Q655).
+    #[test]
+    fn a_buy_moves_the_owner_in_the_owners_reply() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(103);
+        let stranger = Uuid::from_u128(104);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(105);
+        part.name = "stranger's box".to_owned();
+        part.owner_id = stranger;
+        part.group_id = Uuid::nil();
+        part.group_position = [130.0, 130.0, 30.0];
+        part.shape.pcode = 9;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        part.sale_price = 0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        frame
+            .set_money_config(crate::money::MoneyModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.set_propagate_permissions(false);
+        frame.set_bypass_permissions(true);
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([130.0, 130.0, 25.0]));
+        // The rooted gate reads the arrival: without it the block answers the
+        // not-found alert and the buy never runs.
+        frame
+            .arrive(owner, pose_at([130.0, 130.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        // `test_cover` holds the one parcel of the region, local id 1.
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .map(|reply| {
+                    reply
+                        .data
+                        .iter()
+                        .map(|block| (block.owner_id, block.is_group_owned, block.count))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Before the buy the stranger owns the only prim on the parcel, and a
+        // solo deeded to nobody is not in the pin's group list (1828-1829), so
+        // the bit is false on both sides of the buy.
+        let before = ask();
+        assert_eq!(before, vec![vec![(stranger, false, 1)]], "{before:?}");
+
+        frame
+            .object_buy(
+                owner,
+                Uuid::nil(),
+                vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            frame.objects.parts_of(root).unwrap().0.owner_id,
+            owner,
+            "the transfer moved the owner to the buyer"
+        );
+
+        // `SetOwner` wrote no taint, so the buyer is only on the posed overlay
+        // — and the recount reads it. One row, the buyer's, and the seller has
+        // none left on the parcel.
+        let after = ask();
+        assert_eq!(after, vec![vec![(owner, false, 1)]], "{after:?}");
+    }
+
     /// A stranger holding transferable copy duplicates into their own object:
     /// `SetOwner` re-owns the copy and keeps the source owner as the last
     /// owner, the folded rez group stays nil, and the next-owner masks apply.
