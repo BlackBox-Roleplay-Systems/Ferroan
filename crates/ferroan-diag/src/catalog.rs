@@ -196,6 +196,15 @@ pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
 pub const CONSOLE_SESSIONS: &str = "console.sessions";
+/// One answer kept for an open question (`RemoteConsole.cs` `m_InputData`, line
+/// 116, holds whatever `/SessionCommand` posts with no bound).
+pub const CONSOLE_ANSWER_BYTES: &str = "console.answer-bytes";
+/// One question open at a time, the admission the pin's single console thread
+/// gives for free (`RegionConsoleRunnerService.cs` 74–88).
+pub const CONSOLE_PROMPT_OPEN: &str = "console.prompt-open";
+/// How long one question waits for an answer. `RemoteConsole.cs` 281 waits on
+/// `m_DataEvent` with no deadline.
+pub const CONSOLE_PROMPT_WAIT: &str = "console.prompt-wait";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
