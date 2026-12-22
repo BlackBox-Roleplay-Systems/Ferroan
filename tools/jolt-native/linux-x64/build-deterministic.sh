@@ -207,17 +207,50 @@ cache_option() {
     fi
     printf '%s\n' "${line#*=}"
 }
+# Every option the configure above passes as a typed cache entry is read back
+# here and checked against the value the script asked for, so no -D can be
+# silently ignored: a name the project does not declare ends the script through
+# cache_option's own two messages. Measured in the real cache at these two
+# commits on 22 December 2026, all twenty-four BOOL entries below are
+# :BOOL=OFF, CMAKE_BUILD_TYPE is :STRING=Release and both flag strings are
+# :STRING carrying the forced-include argument, so these checks ask for what the
+# build actually has.
+# JOLT_PHYSICS_ROOT is the one exception and is deliberately not read back
+# through cache_option: it is :UNINITIALIZED in that same cache, because joltc
+# consumes it with `if (DEFINED JOLT_PHYSICS_ROOT AND EXISTS ...)` plus
+# add_subdirectory(SOURCE_DIR ...) at its CMakeLists.txt 160-164 and never
+# declares it as an option, so a blanket UNINITIALIZED refusal would refuse
+# every run. What matters for that path is checked before the configure, where
+# the script reads the checkout's HEAD and refuses anything but the pinned
+# commit.
 arch=$(cache_option CMAKE_OSX_ARCHITECTURES)
 if [[ -n "$arch" ]]; then
     echo "CMAKE_OSX_ARCHITECTURES is '$arch'; the x86 flags were not applied" >&2
     exit 1
 fi
+build_type=$(cache_option CMAKE_BUILD_TYPE)
+if [[ "$build_type" != "Release" ]]; then
+    echo "CMAKE_BUILD_TYPE is '$build_type', expected Release" >&2
+    exit 1
+fi
 for opt in USE_SSE4_1 USE_SSE4_2 USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD \
            DEBUG_RENDERER_IN_DEBUG_AND_RELEASE DEBUG_RENDERER_IN_DISTRIBUTION \
-           PROFILER_IN_DEBUG_AND_RELEASE PROFILER_IN_DISTRIBUTION JPH_USE_DX12 JPH_USE_VK JPH_USE_MTL; do
+           PROFILER_IN_DEBUG_AND_RELEASE PROFILER_IN_DISTRIBUTION JPH_USE_DX12 JPH_USE_VK JPH_USE_MTL \
+           DOUBLE_PRECISION USE_ASSERTS FLOATING_POINT_EXCEPTIONS_ENABLED GENERATE_DEBUG_SYMBOLS \
+           INTERPROCEDURAL_OPTIMIZATION ENABLE_ALL_WARNINGS JPH_SAMPLES JPH_TESTS; do
     val=$(cache_option "$opt")
     if [[ "$val" != "OFF" ]]; then
         echo "$opt is '$val', expected OFF" >&2
+        exit 1
+    fi
+done
+# The forced-include argument is the one thing the configure hands the compiler
+# that no other check looks at, so it is read back too: this is also the witness
+# that the symver header reached the build under the path this script resolved.
+for opt in CMAKE_C_FLAGS CMAKE_CXX_FLAGS; do
+    val=$(cache_option "$opt")
+    if [[ "$val" != "$FLAGS" ]]; then
+        echo "$opt is '$val', expected the forced-include flags '$FLAGS'" >&2
         exit 1
     fi
 done
@@ -248,6 +281,23 @@ strip -o "$out" "$unstripped"
 # AVX, FMA, F16C), an ymm or zmm operand, lzcnt, or an SSE3 through SSE4.2
 # mnemonic. objdump prints GCC's rep bsf (f3 0f bc) as tzcnt. That encoding is
 # generic x86-64 and is allowed.
+#
+# What follows is a list of mnemonics, not an enumeration of the ISA, and it is
+# not complete. Measured on 22 December 2026, one synthetic objdump line per
+# candidate against these patterns: of 73 candidates above or at the floor 55
+# are matched and 18 are not, and of those 18 tzcnt is the allowed one,
+# maskmovdqu is SSE2 and so below this floor, and pmaxsq, pminsub, pcmplt and
+# pconflict do not assemble at all with this host's gcc and binutils, which
+# leaves twelve genuine gaps: movbe, movntdq, sfence, monitor, pmaxsw, pmaxub,
+# pminsw, pminub, pmuludq, pclmulqdq, pextrw and pinsrw. They are not added,
+# because this host cannot say which of them sit above the SSE2 floor: binutils
+# does not gate a mnemonic by ISA level, so `gcc -c -x assembler -march=x86-64`
+# assembles every candidate, popcnt and lzcnt among them. A deny-list entry
+# that is really an SSE2 instruction would refuse a legitimate build, which is
+# a worse defect than the message this guard would have named. The check at the
+# end is what makes the gap harmless: an instruction the list does not name
+# still differs from the recorded bytes and is refused there, with the two
+# numbers in the message rather than the mnemonic.
 #
 # The disassembly goes to a file first and grep reads the file. The pipeline
 # form this replaces - objdump -d "$out" | grep -E -q ... - under pipefail -

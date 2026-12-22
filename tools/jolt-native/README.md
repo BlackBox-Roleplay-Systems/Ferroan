@@ -42,7 +42,16 @@ given, the two checkouts; nothing under it is part of this repository. Supply
 `<joltc-src> <jolt-src>` to build against checkouts you already have at the two
 pinned commits. A wrong commit, an option the project does not consume, an
 instruction above SSE2, a symbol floor above GLIBC 2.34 or GLIBCXX 3.4.22, or
-bytes that are not the record's each stop the script with its own message.
+bytes that are not the record's each stop the script with a message. The first
+four name what they caught - every option the configure passes is read back out
+of `CMakeCache.txt` and checked against the value the script asked for, except
+`JOLT_PHYSICS_ROOT`, which joltc consumes as a plain variable and whose checkout
+the script verifies by commit before it configures - and the last is the one
+that catches everything, because an instruction or an option outside those
+checks still differs from the recorded bytes and is refused there. The
+instruction guard's list is a list of mnemonics rather than an enumeration of
+the ISA; the script's comment above it carries the measurement of what it does
+not name.
 
 ## How the C# side consumes it
 
