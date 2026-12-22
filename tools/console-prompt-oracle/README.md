@@ -7,7 +7,7 @@ cargo xtask console-prompt generate
 cargo xtask console-prompt verify
 ```
 
-Both build [`ConsolePromptOracle.csproj`](ConsolePromptOracle.csproj) against a task-owned clone of the pin under `.scratch/oracle-sources` and run it with `--revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a`, the revision [docs/REFERENCES.md](../../docs/REFERENCES.md) pins. `generate` writes [`fixtures/console-prompt/observations.json`](../../fixtures/console-prompt/README.md) and its `digest.txt`; `verify` rebuilds the same recording and fails when a byte differs. The Linux live workflow runs `verify` in the "Verify the region, land and physics oracles" step. The task does not start a region or the live harness, and `cargo xtask check` does not build it.
+Both build [`ConsolePromptOracle.csproj`](ConsolePromptOracle.csproj) against a task-owned clone of the pin under `.scratch/oracle-sources` and run it with `--revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a`, the revision [docs/REFERENCES.md](../../docs/REFERENCES.md) pins. `generate` writes [`fixtures/console-prompt/observations.json`](../../fixtures/console-prompt/README.md) and its `digest.txt`; `verify` rebuilds the same recording and fails when a byte differs. The Linux live workflow runs `verify` in the "Verify the parcel, sit and physics oracles" step of the `scenarios_parcel` job. The task does not start a region or the live harness, and `cargo xtask check` does not build it.
 
 ## What the pin does
 
