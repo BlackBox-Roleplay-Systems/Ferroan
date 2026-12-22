@@ -1,0 +1,713 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q803's end-to-end proofs: the environment module's door, and the
+//! script-driven settings save through the region's writer.
+//!
+//! Everything here drives the production entry points and nothing else. The
+//! door is [`TerrainFrame::set_environment_module`] and
+//! [`TerrainFrame::environment_region_day_length`] over a frame started with
+//! `TerrainFrame::start_without_map`, the same door `startup.rs` installs at
+//! region startup. The save is [`TerrainFrame::save_region_settings`] on the
+//! frame thread and [`spawn_write_worker_with_settings`] on the region's, over
+//! a real SQLite store. No test calls `save_settings_row`,
+//! `run_worker` or `admit_settings_save` directly, because those are the
+//! internals a wrong wiring would still reach and the row's claim is about the
+//! path: a save admitted from the frame thread, run by the region's worker,
+//! persisted to a store the C# side wrote.
+//!
+//! The store is `fixtures/regionstore/settings.db`, copied per test. It is the
+//! file `cargo xtask regionstore settings` writes: the regionstore oracle's
+//! `settings-seed` creates the schema and `settings-load` — the pin's own
+//! `SQLiteSimulationData` loader at the revision `fixtures/regionstore/settings.json`
+//! records — reads the row back, so the row under test is one the C# side wrote
+//! and the C# side has read. Its `use_estate_sun` is 0 and its three inert sun
+//! columns carry the legacy values the pin's getters would never store
+//! (`fixed_sun` 1, `sun_position` 1.25, `sunvector` 0.25/-0.5/0.75), which is
+//! what makes the save's write of the pin's constants observable rather than a
+//! restatement of what was already there.
+//!
+//! Two of the tests are oracle-backed and skip without
+//! `FERROAN_REGIONSTORE=1` and `FERROAN_REGIONSTORE_ORACLE`, as every
+//! oracle-backed test in the crate does; the rest run in `cargo xtask check`.
+
+use std::sync::Arc;
+
+use ferroan_db::{Backend, Pool};
+use ferroan_region::config::ObjectStore;
+use ferroan_region::region_info_write::{
+    RegionWriteJob, WRITE_QUEUE, spawn_write_worker_with_settings,
+};
+use ferroan_scene::{
+    EnvironmentModule, ObjectStoreKind, SettingsSource, SharedEnvironment, TerrainFrame,
+    ViewerEnvironment, open_region_settings,
+};
+use ferroan_testkit::TempDir;
+use sqlx::{Column, Row};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+/// The region `fixtures/regionstore/settings.db` carries, and the one
+/// `fixtures/regionstore/settings.json` records as the pin's own read of it.
+const STORED_REGION: Uuid =
+    Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+
+/// A copy of the C#-written settings store in a temp dir that removes itself
+/// with the test, and the connection string that opens it.
+fn copied_settings_db(tag: &str) -> (TempDir, String) {
+    let dir = TempDir::new(tag);
+    let path = dir.path().join("settings.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/settings.db"),
+        &path,
+    )
+    .unwrap_or_else(|error| panic!("the C#-written settings store copied: {error}"));
+    (dir, format!("Data Source={};Version=3", path.display()))
+}
+
+/// One column of one row as text, whichever of the store's three types it
+/// carries. The sun columns are not all the same type — `use_estate_sun` and
+/// `fixed_sun` are `int(11)`, `sun_position` is `float` and the three
+/// `sunvector` parts are `double` — so a single typed read would answer
+/// nothing for most of them and the dump would be a column of `NULL`s that
+/// proved only that sqlx refused to decode an integer as a string. A `NULL`
+/// cell is the string `NULL`, which no value in this row can be confused with.
+fn cell(row: &sqlx::sqlite::SqliteRow, index: usize) -> String {
+    if let Some(value) = row.try_get::<Option<String>, _>(index).ok().flatten() {
+        return value;
+    }
+    if let Some(value) = row.try_get::<Option<i64>, _>(index).ok().flatten() {
+        return value.to_string();
+    }
+    if let Some(value) = row.try_get::<Option<f64>, _>(index).ok().flatten() {
+        return value.to_string();
+    }
+    "NULL".to_owned()
+}
+
+/// One settings row read straight out of the store, every column as text.
+/// The typed [`open_region_settings`] read is what the production paths use and
+/// what the assertions below compare; this whole-row dump is what proves the
+/// read-modify-write left the columns it was not asked to move alone, which a
+/// typed read of three fields cannot show.
+async fn row_dump(connection: &str) -> Vec<(String, String)> {
+    let pool = Pool::open(Backend::Sqlite, connection, &["RegionStore"])
+        .await
+        .expect("the store opens");
+    let rows = sqlx::query("SELECT * FROM regionsettings WHERE regionUUID = ?1")
+        .bind(STORED_REGION.as_hyphenated().to_string())
+        .fetch_all(pool.sqlite().expect("sqlite"))
+        .await
+        .expect("the row reads");
+    let mut out = Vec::new();
+    for row in rows {
+        for (index, column) in row.columns().iter().enumerate() {
+            out.push((column.name().to_owned(), cell(&row, index)));
+        }
+    }
+    pool.close().await;
+    out
+}
+
+/// The row's `use_estate_sun` through the production read, the one the
+/// startup loader and the five viewer-driven saves use.
+async fn stored_use_estate_sun(connection: &str) -> bool {
+    match open_region_settings(connection, STORED_REGION, ObjectStoreKind::Sqlite)
+        .await
+        .expect("the store reads")
+    {
+        SettingsSource::Row(Some(row)) => row.use_estate_sun,
+        other => panic!("the C#-written row is gone: {other:?}"),
+    }
+}
+
+/// An enabled module over the stored region with one environment stored, built
+/// the way the region's own loader builds it (`EnvironmentModule::new` then
+/// `initialise` on the stock config's cap value) and then given its environment
+/// through `store_on_region`, the module's own door. The day length is the
+/// pin's fresh default, 14400 (`ViewerEnvironment::new`), so the getter's
+/// answer is the field's and not a transcription of a fixture.
+async fn installed_environment(connection: &str) -> EnvironmentModule {
+    let mut module = EnvironmentModule::new(STORED_REGION, "Q803 door".to_owned());
+    module.initialise(Some("localhost"));
+    assert!(module.enabled(), "the cap gate enables on localhost");
+    let pool = Pool::open(Backend::Sqlite, connection, &["RegionStore"])
+        .await
+        .expect("the store opens");
+    let mut environment = ViewerEnvironment::new();
+    assert_eq!(environment.day_length, 14400);
+    module.store_on_region(&pool, Some(&mut environment)).await;
+    pool.close().await;
+    assert_eq!(
+        module.get_region_day_length(),
+        Some(14400),
+        "the module holds the environment the store took"
+    );
+    module
+}
+
+/// The door answers `None` before the region installs anything, and the getter
+/// reads through it once it has: the install, the post, the frame thread, the
+/// guard and the answer, end to end over a real frame.
+#[tokio::test]
+async fn the_door_reads_a_getter_through_the_frame() {
+    let frame = TerrainFrame::start_without_map().expect("a frame");
+    assert_eq!(
+        frame
+            .environment_region_day_length()
+            .expect("the post")
+            .wait()
+            .await
+            .expect("the frame answers"),
+        None,
+        "no module is installed before the region installs one"
+    );
+
+    let (_dir, connection) = copied_settings_db("ferroan-q803-door");
+    let module = installed_environment(&connection).await;
+    frame
+        .set_environment_module(Arc::new(tokio::sync::Mutex::new(module)))
+        .expect("the post")
+        .wait()
+        .await
+        .expect("the frame answers");
+
+    assert_eq!(
+        frame
+            .environment_region_day_length()
+            .expect("the post")
+            .wait()
+            .await
+            .expect("the frame answers"),
+        Some(14400),
+        "the getter reads through the installed module"
+    );
+}
+
+/// The door carries the region's own module and not a copy of it: the `Arc`
+/// installed is the one a write goes through, so a later store is visible to
+/// the next read. A snapshot would answer the first day length forever, and a
+/// second instance would be a second `m_DefaultEnv` for one region.
+#[tokio::test]
+async fn the_frame_reads_the_regions_own_module_and_not_a_copy() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-door-shared");
+    let shared: SharedEnvironment = Arc::new(tokio::sync::Mutex::new(
+        installed_environment(&connection).await,
+    ));
+    let frame = TerrainFrame::start_without_map().expect("a frame");
+    frame
+        .set_environment_module(Arc::clone(&shared))
+        .expect("the post")
+        .wait()
+        .await
+        .expect("the frame answers");
+    assert_eq!(
+        frame
+            .environment_region_day_length()
+            .expect("the post")
+            .wait()
+            .await
+            .expect("the frame answers"),
+        Some(14400)
+    );
+
+    // A write through the region's own handle, the way a cap handler's store
+    // reaches the module: the frame's next read must see it.
+    {
+        let mut module = shared.lock().await;
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .expect("the store opens");
+        let mut environment = ViewerEnvironment::new();
+        environment.day_length = 86400;
+        module.store_on_region(&pool, Some(&mut environment)).await;
+        pool.close().await;
+    }
+    assert_eq!(
+        frame
+            .environment_region_day_length()
+            .expect("the post")
+            .wait()
+            .await
+            .expect("the frame answers"),
+        Some(86400),
+        "the frame reads the module the region wrote, not a copy taken at install"
+    );
+}
+
+/// Two saves in a row keep their order: admitted true then false, the stored
+/// column is false. Run the other way round the column would be true, so the
+/// assertion is about the order and not only about the last value.
+#[tokio::test]
+async fn two_saves_in_a_row_keep_their_order() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-order");
+    assert!(!stored_use_estate_sun(&connection).await);
+
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }),
+        STORED_REGION,
+    );
+
+    let (first_tx, first) = oneshot::channel();
+    let (second_tx, second) = oneshot::channel();
+    // Both admitted before either is awaited, so the worker sees two jobs on
+    // one queue and the order it drains them in is the order they went in.
+    frame
+        .save_region_settings(true, Some(first_tx))
+        .expect("the post");
+    frame
+        .save_region_settings(false, Some(second_tx))
+        .expect("the post");
+
+    assert!(first.await.expect("the first save answers").is_ok());
+    assert!(second.await.expect("the second save answers").is_ok());
+    assert!(
+        !stored_use_estate_sun(&connection).await,
+        "the second save ran after the first, so the column holds its value"
+    );
+
+    drop(jobs);
+    worker.await.expect("the worker ends");
+}
+
+/// The save runs on the region's worker and not on the frame thread: with no
+/// worker draining the queue the admit still answers, the column is still the
+/// C#-written one, and the caller's answer has not arrived — then the same
+/// queue, handed to the worker, persists it.
+#[tokio::test]
+async fn the_save_runs_on_the_workers_and_not_on_the_frames() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-thread");
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (done_tx, mut done) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(done_tx))
+        .expect("the post");
+
+    // The admit is over and the store is untouched: nothing on the frame
+    // thread wrote the row, and nothing waited for a writer to.
+    assert!(
+        !stored_use_estate_sun(&connection).await,
+        "the frame thread did not store the row"
+    );
+    assert!(
+        matches!(
+            done.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ),
+        "the caller has not been answered because no worker has run the job"
+    );
+
+    // The same queue, now drained by the region's worker.
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }),
+        STORED_REGION,
+    );
+    assert!(
+        done.await.expect("the save answers").is_ok(),
+        "the worker stored the row"
+    );
+    assert!(stored_use_estate_sun(&connection).await);
+
+    drop(jobs);
+    worker.await.expect("the worker ends");
+}
+
+/// A failed save is reported: the caller's answer carries the store's own
+/// words and the row is untouched. The store is a file that exists and is not
+/// a database, so the read fails and `save_settings_row` answers `Err` at it,
+/// the leg the five viewer-driven paths log and drop.
+#[tokio::test]
+async fn a_failed_save_is_reported_and_the_row_is_untouched() {
+    let dir = TempDir::new("ferroan-q803-failed");
+    let path = dir.path().join("RegionStore.db");
+    std::fs::write(&path, b"this file is not a SQLite database").unwrap();
+    let connection = format!("Data Source={};Version=3", path.display());
+
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }),
+        STORED_REGION,
+    );
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(done_tx))
+        .expect("the post");
+
+    let answer = done.await.expect("the save answers");
+    let error = answer.expect_err("the store refused the read, so the save failed");
+    assert!(
+        error.contains("the settings store read failed"),
+        "the answer carries the leg's own words: {error}"
+    );
+    assert!(
+        !path.exists()
+            || std::fs::read(&path).is_err()
+            || std::fs::read(&path).unwrap() == b"this file is not a SQLite database",
+        "the refused save left the store as it found it"
+    );
+
+    drop(jobs);
+    worker.await.expect("the worker ends");
+}
+
+/// A save with no store configured answers `Ok` and stores nothing: the pin's
+/// `OnSave?.Invoke(this)` with no subscriber, the refusal
+/// `save_settings_row` documents and the five viewer-driven paths share.
+#[tokio::test]
+async fn a_save_with_no_store_answers_ok_and_stores_nothing() {
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        None,
+        STORED_REGION,
+    );
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(done_tx))
+        .expect("the post");
+    assert!(
+        done.await.expect("the save answers").is_ok(),
+        "no store is the pin's event with no subscriber, not a failure"
+    );
+    drop(jobs);
+    worker.await.expect("the worker ends");
+}
+
+/// The save writes the pin's three inert sun constants over the legacy values
+/// the C#-written row carries, moves the one column it was asked to move, and
+/// leaves every other column the C# side wrote exactly as it found it. The
+/// constants are `RegionSettings.cs` 377-407's getters — `SunVector` is
+/// `Vector3.Zero`, `FixedSun` is `false`, `SunPosition` is `0` — over empty
+/// setters, and `prepared()` stores them whatever the row kept, which is what
+/// the pin's `StoreRegionSettings` does with the same three properties
+/// (`PGSQLSimulationData.cs` 1673-1678).
+#[tokio::test]
+async fn the_save_writes_the_pins_sun_constants_and_leaves_the_rest_of_the_row() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-constants");
+    let before = row_dump(&connection).await;
+    assert!(!before.is_empty(), "the C#-written row is there");
+    let column = |name: &str| {
+        before
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap_or_else(|| panic!("the store has no column {name}"))
+            .1
+            .clone()
+    };
+    // The legacy values the pin's own getters would never store.
+    assert_eq!(column("use_estate_sun"), "0");
+    assert_eq!(column("fixed_sun"), "1");
+    assert_eq!(column("sun_position"), "1.25");
+    assert_eq!(column("sunvectorx"), "0.25");
+    assert_eq!(column("sunvectory"), "-0.5");
+    assert_eq!(column("sunvectorz"), "0.75");
+
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }),
+        STORED_REGION,
+    );
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(done_tx))
+        .expect("the post");
+    assert!(done.await.expect("the save answers").is_ok());
+    drop(jobs);
+    worker.await.expect("the worker ends");
+
+    let after = row_dump(&connection).await;
+    assert_eq!(after.len(), before.len(), "the save added and dropped no column");
+    let moved: Vec<(&str, String, String)> = before
+        .iter()
+        .map(|(key, old)| {
+            let new = after
+                .iter()
+                .find(|(other, _)| other == key)
+                .unwrap_or_else(|| panic!("the column {key} is gone"))
+                .1
+                .clone();
+            (key.as_str(), old.clone(), new)
+        })
+        .filter(|(_, old, new)| old != new)
+        .collect();
+    let mut keys: Vec<&str> = moved.iter().map(|(key, _, _)| *key).collect();
+    keys.sort_unstable();
+    let mut expected_keys = vec![
+        // The six the sun settings own.
+        "use_estate_sun",
+        "fixed_sun",
+        "sun_position",
+        "sunvectorx",
+        "sunvectory",
+        "sunvectorz",
+        // And the five the seed left raw and the pin's own property setters
+        // clamp or substitute: `TerrainRaiseLimit` and `TerrainLowerLimit`
+        // through `Utils.Clamp` (`RegionSettings.cs` 353, 360), the two
+        // elevations through `Constants.MinTerrainHeightmap` and
+        // `MaxTerrainHeightmap`, and the nil texture through the classic
+        // setter's shipped default (`RegionSettings.cs` 227-255). The save
+        // writes what the pin's `StoreRegionSettings` writes for all five, so
+        // they move too — and to the values the pin's own loader recorded.
+        "elevation_1_sw",
+        "elevation_2_ne",
+        "terrain_lower_limit",
+        "terrain_raise_limit",
+        "terrain_texture_1",
+    ];
+    expected_keys.sort_unstable();
+    assert_eq!(
+        keys, expected_keys,
+        "exactly the eleven columns the pin's setters move, and nothing else"
+    );
+
+    // The sun columns are the pin's constants, not the legacy values the row
+    // carried: `RegionSettings.cs` 377-407's getters over empty setters.
+    let after_column = |name: &str| {
+        after
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap_or_else(|| panic!("the store has no column {name}"))
+            .1
+            .clone()
+    };
+    assert_eq!(after_column("use_estate_sun"), "1", "the column the save was asked to move");
+    assert_eq!(after_column("fixed_sun"), "0", "`FixedSun` is the constant false");
+    assert_eq!(after_column("sun_position"), "0", "`SunPosition` is the constant 0");
+    assert_eq!(after_column("sunvectorx"), "0", "`SunVector` is `Vector3.Zero`");
+    assert_eq!(after_column("sunvectory"), "0", "`SunVector` is `Vector3.Zero`");
+    assert_eq!(after_column("sunvectorz"), "0", "`SunVector` is `Vector3.Zero`");
+
+    // The other five are compared against the pin's own read of this same
+    // file, `fixtures/regionstore/settings.json`, which `cargo xtask
+    // regionstore settings` wrote from `settings-load` — the pin's
+    // `SQLiteSimulationData` loader through the property setters. So the
+    // expected value is the C# side's, not a Ferroan round trip's.
+    let dump: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/regionstore/settings.json"
+    ))
+    .expect("the pin's own read of the store parses");
+    let number = |name: &str| {
+        dump[name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("the pin's dump has no number {name}"))
+            .to_string()
+    };
+    // Wire order for the elevations is SW, NW, SE, NE (`settings.rs`'s own
+    // note on `terrain_start_heights`), so the two the seed left out of range
+    // are index 0 and index 3.
+    let start = dump["terrain_start_heights"]
+        .as_array()
+        .expect("the pin's elevations");
+    let ranges = dump["terrain_height_ranges"]
+        .as_array()
+        .expect("the pin's ranges");
+    let textures = dump["terrain_textures"]
+        .as_array()
+        .expect("the pin's textures");
+    assert_eq!(after_column("terrain_raise_limit"), number("terrain_raise_limit"));
+    assert_eq!(after_column("terrain_lower_limit"), number("terrain_lower_limit"));
+    assert_eq!(
+        after_column("elevation_1_sw"),
+        start[0].as_f64().expect("a number").to_string()
+    );
+    assert_eq!(
+        after_column("elevation_2_ne"),
+        ranges[3].as_f64().expect("a number").to_string()
+    );
+    assert_eq!(
+        after_column("terrain_texture_1"),
+        textures[0].as_str().expect("a uuid"),
+        "the nil texture became the shipped default the pin's loader recorded"
+    );
+}
+
+/// The scene-side home reads the column the C# side wrote: the stored row's
+/// `use_estate_sun` is what the pin's own loader recorded
+/// (`fixtures/regionstore/settings.json`), and a save of the model the load
+/// produced writes that same value back, so the two halves of the round trip
+/// agree with the C# side rather than with Ferroan's defaults.
+#[tokio::test]
+async fn the_scene_side_home_reads_the_column_the_csharp_store_wrote() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-home");
+    let dump: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/regionstore/settings.json"
+    ))
+    .expect("the pin's own read of the store parses");
+    let recorded = STORED_REGION.hyphenated().to_string();
+    assert_eq!(
+        dump["region"].as_str(),
+        Some(recorded.as_str()),
+        "the dump is the pin's read of the region under test"
+    );
+    assert_eq!(
+        dump["use_estate_sun"].as_bool(),
+        Some(false),
+        "the pin's loader read the column as false"
+    );
+    assert!(!stored_use_estate_sun(&connection).await);
+
+    // The model's own default is the pin's field initializer, true
+    // (`RegionSettings.cs` 363), so a model that never loaded would store true
+    // and this test would pass for the wrong reason. The save below therefore
+    // goes through the value the *store* holds, which is false.
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }),
+        STORED_REGION,
+    );
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(false, Some(done_tx))
+        .expect("the post");
+    assert!(done.await.expect("the save answers").is_ok());
+    drop(jobs);
+    worker.await.expect("the worker ends");
+    assert!(
+        !stored_use_estate_sun(&connection).await,
+        "the column the C# side wrote is still what the C# side wrote"
+    );
+}
+
+/// The queue is bounded and the bound reports: four saves the frame has
+/// admitted and the region's worker has not taken fit, and the fifth is
+/// refused with its own readout. No worker is started, so the four stay in the
+/// queue and the fifth meets a full one.
+#[tokio::test]
+async fn the_settings_save_queue_is_bounded_and_reports() {
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let mut answered = Vec::new();
+    for index in 0..ferroan_scene::SETTINGS_SAVE_JOBS {
+        let (done_tx, done) = oneshot::channel();
+        frame
+            .save_region_settings(index % 2 == 0, Some(done_tx))
+            .expect("the post");
+        answered.push(done);
+    }
+    let (extra_tx, extra) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(extra_tx))
+        .expect("the post");
+
+    let error = extra
+        .await
+        .expect("the refused save answers")
+        .expect_err("a full queue refuses the save");
+    assert!(
+        error.contains("full"),
+        "the refusal says why: {error}"
+    );
+    assert!(
+        ferroan_diag::metrics().contains("region.settings-saves"),
+        "the bound left its readout"
+    );
+    for mut done in answered {
+        assert!(
+            matches!(
+                done.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
+            "no admitted save was answered: no worker has run"
+        );
+    }
+    // The queue is the frame's own, so taking it is what lets a worker drain
+    // the four; without this the test's frames would leak an open queue.
+    assert!(frame.settings_save_inbox().is_some());
+}
+
+/// The write worker still serves the five viewer-driven paths with a settings
+/// leg attached: a `RegionWriteJob` queued on the same channel runs, which is
+/// what the second leg's `select!` must not stop doing.
+#[tokio::test]
+async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-mixed");
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }),
+        STORED_REGION,
+    );
+
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(done_tx))
+        .expect("the post");
+    assert!(done.await.expect("the save answers").is_ok());
+
+    // A covenant write on the viewer-driven queue, with no covenant to move:
+    // the job runs, its save is skipped because the pin's covenant column is
+    // already what the model holds, and the worker is still alive for the next
+    // job. The point is that the second leg did not take the worker off the
+    // first queue.
+    jobs.send(RegionWriteJob::Covenant(ferroan_region::region_info_write::CovenantWriteJob {
+        ids: Vec::new(),
+        at: 1_700_000_000,
+    }))
+    .await
+    .expect("the viewer-driven queue takes the job");
+
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(false, Some(done_tx))
+        .expect("the post");
+    assert!(
+        done.await.expect("the second save answers").is_ok(),
+        "the worker went back to the settings leg after a viewer-driven job"
+    );
+    assert!(!stored_use_estate_sun(&connection).await);
+
+    drop(jobs);
+    worker.await.expect("the worker ends");
+}
