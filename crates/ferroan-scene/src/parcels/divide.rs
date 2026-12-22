@@ -287,6 +287,11 @@ impl ParcelMap {
         created.landing_type = landing::DIRECT;
         created.location = [0.0; 3];
         created.look_at = [0.0; 3];
+        // Q648: the copy would otherwise inherit the parent's stored
+        // bitmap bytes, and the cut has no land row of its own — a store
+        // write for it takes the writer's whole-region fallback, not the
+        // parent's column.
+        created.stored_bitmap = None;
 
         // 1284: SetLandBitmap(GetSquareLandBitmap(start, end)), which fills a
         // fresh bitmap over the selection and then ForceUpdateLandInfo. A
@@ -398,17 +403,13 @@ impl ParcelMap {
         // on a region with terrain. docs/found/Q649.md records the departure
         // and P5.18k (Q624), the first writer of the running heightmap, is the
         // row that can close it.
-        // Q648's bitmap entries ride their parcel's slot: the parent
-        // keeps the bytes its load read, the created parcel has no land
-        // row and so carries no entry, and the appended slot keeps the
-        // vector index-aligned with the parcels.
-        let mut bitmaps = self.bitmaps.clone();
-        bitmaps.push(None);
+        // Q648's bitmap bytes ride the parcel itself: the parent keeps
+        // the bytes its load read, and the created parcel cleared them
+        // where `LandObject.Copy` built it, having no land row of its own.
         let mut map = Self {
             width: self.width,
             cells,
             parcels,
-            bitmaps,
             ban: Arc::clone(&self.ban),
             text_limit: self.text_limit,
         };
@@ -817,6 +818,40 @@ mod tests {
         assert_eq!(created.other_clean_time, 900);
         assert_eq!(created.access.len(), 1);
         assert_eq!(created.access[0].agent, STRANGER);
+    }
+
+    /// Q648: the bytes ride the parcel, and the created parcel is the one
+    /// site that must not carry them — `LandObject.Copy` clones the parent,
+    /// so the cut clears them where it builds, and a store write for it
+    /// takes the writer's whole-region fallback. The parent keeps the bytes
+    /// its load read, and the rebuilt map answers them for it and none for
+    /// the cut.
+    #[test]
+    fn the_created_parcel_carries_none_of_the_parents_stored_bitmap() {
+        let mut map = cover();
+        let bytes: Arc<[u8]> = Arc::from([0x82u8, 1, 2, 3].as_slice());
+        map.parcels[0].stored_bitmap = Some(Arc::clone(&bytes));
+        let outcome =
+            divide(&map, OWNER, &OPEN, (0, 0, 128, 256)).expect("the west half subdivides");
+        assert_eq!(
+            outcome.created.stored_bitmap, None,
+            "the cut has no land row of its own"
+        );
+        assert_eq!(
+            outcome.parent.stored_bitmap.as_deref(),
+            Some([0x82u8, 1, 2, 3].as_slice()),
+            "the parent keeps the bytes its load read"
+        );
+        assert_eq!(
+            outcome.map.stored_bitmap(outcome.parent.local_id),
+            Some([0x82u8, 1, 2, 3].as_slice()),
+            "and the rebuilt map answers them for the parent"
+        );
+        assert_eq!(
+            outcome.map.stored_bitmap(outcome.created.local_id),
+            None,
+            "and none for the cut"
+        );
     }
 
     /// 1264-1269: a selection that is the whole parcel is a replace, and the

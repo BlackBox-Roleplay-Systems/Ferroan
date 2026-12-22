@@ -322,14 +322,14 @@ impl ParcelMap {
         // the same split the divide records (docs/found/Q649.md), closed by
         // `refresh_box` taking the grid's X and Y and keeping the Z the load
         // stored. A removed parcel's box goes with its slot; nothing reads it.
-        // Q648's bitmap entries ride their parcel's slot: a removed
-        // parcel's slot keeps its position (its local id goes to zero),
-        // so the clone stays index-aligned with the parcels vector.
+        // Q648's bitmap bytes ride the parcel itself: a removed
+        // parcel's slot keeps its position (its local id goes to zero)
+        // and its bytes with it, and the master's clone carries the
+        // bytes its load read.
         let mut map = Self {
             width: self.width,
             cells,
             parcels,
-            bitmaps: self.bitmaps.clone(),
             ban: Arc::clone(&self.ban),
             text_limit: self.text_limit,
         };
