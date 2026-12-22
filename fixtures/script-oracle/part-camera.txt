@@ -1,0 +1,118 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section host
+engine InWorldz.Phlox
+script 7429803ad621ba60715e86d52986344620a1a5bb981aff73b92c4ffaf75fda41
+root-before eye 0 0 0
+root-before at 0 0 0
+root-before mouselook false
+child-before eye 0 0 0
+child-before at 0 0 0
+child-before mouselook false
+said 0 6579655f6f6666736574
+said 0 61745f6f6666736574
+said 0 6d6f7573656c6f6f6b
+said 0 656e7472795f646f6e65
+root-after eye 1.5 2.5 3.5
+root-after at 4.5 5.5 6.5
+root-after mouselook true
+child-after eye 0 0 0
+child-after at 0 0 0
+child-after mouselook false
+section child
+engine InWorldz.Phlox
+script 7429803ad621ba60715e86d52986344620a1a5bb981aff73b92c4ffaf75fda41
+root-before eye 0 0 0
+root-before at 0 0 0
+root-before mouselook false
+child-before eye 0 0 0
+child-before at 0 0 0
+child-before mouselook false
+said 0 6579655f6f6666736574
+said 0 61745f6f6666736574
+said 0 6d6f7573656c6f6f6b
+said 0 656e7472795f646f6e65
+root-after eye 0 0 0
+root-after at 0 0 0
+root-after mouselook false
+child-after eye 1.5 2.5 3.5
+child-after at 4.5 5.5 6.5
+child-after mouselook true
+section selectors
+engine InWorldz.Phlox
+script d2c711265743d5c8350c4978b27c11c778ad981c106bc5174028a3c805ec3871
+root-before eye 0 0 0
+root-before at 0 0 0
+root-before mouselook false
+child-before eye 0 0 0
+child-before at 0 0 0
+child-before mouselook false
+grandchild-before eye 0 0 0
+grandchild-before at 0 0 0
+grandchild-before mouselook false
+said 0 6c696e6b5f736574
+said 0 6c696e6b5f616c6c5f6368696c6472656e
+said 0 6c696e6b5f706173745f7468655f636f756e74
+said 0 6c696e6b5f756e6b6e6f776e5f6e65676174697665
+root-after eye 1 2 3
+root-after at 4 5 6
+root-after mouselook false
+child-after eye 7 8 9
+child-after at 10 11 12
+child-after mouselook false
+grandchild-after eye 7 8 9
+grandchild-after at 10 11 12
+grandchild-after mouselook false
+section selectors-child-host
+engine InWorldz.Phlox
+script 524214fe0eb33d6b67c31e76b6b08ef282c4a75ab941102df16f63b6097dc8a1
+root-before eye 0 0 0
+root-before at 0 0 0
+root-before mouselook false
+child-before eye 0 0 0
+child-before at 0 0 0
+child-before mouselook false
+grandchild-before eye 0 0 0
+grandchild-before at 0 0 0
+grandchild-before mouselook false
+said 0 6c696e6b5f74686973
+said 0 6c696e6b5f616c6c5f6f7468657273
+said 0 6c696e6b5f726f6f74
+said 0 6c696e6b5f7365636f6e645f6368696c64
+root-after eye 13 14 15
+root-after at 16 17 18
+root-after mouselook false
+child-after eye 1 2 3
+child-after at 4 5 6
+child-after mouselook false
+grandchild-after eye 19 20 21
+grandchild-after at 22 23 24
+grandchild-after mouselook false
+section non-finite
+engine InWorldz.Phlox
+script d43358cfd7390a2848a0a8246ac078dc32b1cfaa7c968079f692908fc2e965a1
+root-before eye 0 0 0
+root-before at 0 0 0
+root-before mouselook false
+child-before eye 0 0 0
+child-before at 0 0 0
+child-before mouselook false
+said 0 6579655f6e616e
+said 0 6579655f6e656761746976655f696e66696e697479
+said 0 61745f706f7369746976655f696e66696e697479
+root-after eye -Infinity 1 2
+root-after at 1 Infinity 2
+root-after mouselook false
+child-after eye 0 0 0
+child-after at 0 0 0
+child-after mouselook false
+section changed
+engine InWorldz.Phlox
+script 2f93ee417fc6244e28b3de53ac178b85a0c05a49f170ae9c8658b9888b8e91c7
+said 0 6579655f6f6666736574
+said 0 61745f6f6666736574
+said 0 6d6f7573656c6f6f6b
+said 0 6d6f7573656c6f6f6b5f6f6666
+said 0 636f6e74726f6c5f7363616c65
+said 0 656e7472795f646f6e65
+said 0 6368616e6765642031303234
+said 0 6368616e6765642038

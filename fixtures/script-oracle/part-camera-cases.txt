@@ -1,0 +1,25 @@
+host	eye_offset	llSetCameraEyeOffset(<1.5,2.5,3.5>);	eye_offset
+host	at_offset	llSetCameraAtOffset(<4.5,5.5,6.5>);	at_offset
+host	mouselook	llForceMouselook(1);	mouselook
+host	entry_done		entry_done
+child	eye_offset	llSetCameraEyeOffset(<1.5,2.5,3.5>);	eye_offset
+child	at_offset	llSetCameraAtOffset(<4.5,5.5,6.5>);	at_offset
+child	mouselook	llForceMouselook(1);	mouselook
+child	entry_done		entry_done
+selectors	link_set	llSetLinkCamera(-1, <1.0,2.0,3.0>, <4.0,5.0,6.0>);	link_set
+selectors	link_all_children	llSetLinkCamera(-3, <7.0,8.0,9.0>, <10.0,11.0,12.0>);	link_all_children
+selectors	link_past_the_count	llSetLinkCamera(9, <90.0,90.0,90.0>, <91.0,91.0,91.0>);	link_past_the_count
+selectors	link_unknown_negative	llSetLinkCamera(-9, <80.0,80.0,80.0>, <81.0,81.0,81.0>);	link_unknown_negative
+selectors-child-host	link_this	llSetLinkCamera(-4, <1.0,2.0,3.0>, <4.0,5.0,6.0>);	link_this
+selectors-child-host	link_all_others	llSetLinkCamera(-2, <7.0,8.0,9.0>, <10.0,11.0,12.0>);	link_all_others
+selectors-child-host	link_root	llSetLinkCamera(1, <13.0,14.0,15.0>, <16.0,17.0,18.0>);	link_root
+selectors-child-host	link_second_child	llSetLinkCamera(3, <19.0,20.0,21.0>, <22.0,23.0,24.0>);	link_second_child
+non-finite	eye_nan	llSetCameraEyeOffset(<llSqrt(-1.0),1.0,2.0>);	eye_nan
+non-finite	eye_negative_infinity	llSetCameraEyeOffset(<llPow(0.0,-1.0) * -1.0,1.0,2.0>);	eye_negative_infinity
+non-finite	at_positive_infinity	llSetCameraAtOffset(<1.0,llPow(0.0,-1.0),2.0>);	at_positive_infinity
+changed	eye_offset	llSetCameraEyeOffset(<1.5,2.5,3.5>);	eye_offset
+changed	at_offset	llSetCameraAtOffset(<4.5,5.5,6.5>);	at_offset
+changed	mouselook	llForceMouselook(1);	mouselook
+changed	mouselook_off	llForceMouselook(0);	mouselook_off
+changed	control_scale	llSetScale(<2.0,2.0,2.0>);	control_scale
+changed	entry_done		entry_done
