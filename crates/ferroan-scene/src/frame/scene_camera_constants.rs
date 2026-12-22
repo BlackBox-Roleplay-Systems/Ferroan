@@ -9,8 +9,8 @@
 //! into one child module per banner group and this row adds none of them, so
 //! its two handlers live here from the start and `frame.rs` carries the one
 //! `mod` line and the two dispatch arms of [`Scene::scene_call`], the shape
-//! Q528's [`super::scene_npc_movement`] and Q456's `scene_return_objects`
-//! set. The measurement and the map are in
+//! Q528's `scene_npc_movement` and Q456's `scene_return_objects` set. The
+//! measurement and the map are in
 //! [docs/found/Q795.md](../../../../docs/found/Q795.md).
 //!
 //! The pin's two bodies are `return 1.7778f;` (`LSLSystemAPI.cs` 2187-2192
@@ -30,11 +30,11 @@
 //!
 //! No handler resolves the call's owner: the pin's bodies check no host, so
 //! the constants answer for a gone part alike, which the replay's probe
-//! ([`super::tests::camera_replay`]) holds. The recording is
-//! `fixtures/script-oracle/camera.txt`, written by `tools/script-oracle` on
-//! the real Phlox engine at the pin; the two deprecated siblings of the row
-//! (`llTakeCamera`, `llReleaseCamera`, ids 48000-48001) are pure bindings
-//! with no frame side at all.
+//! (`crates/ferroan-scene/src/frame/tests/camera_replay.rs`) holds. The
+//! recording is `fixtures/script-oracle/camera.txt`, written by
+//! `tools/script-oracle` on the real Phlox engine at the pin; the two
+//! deprecated siblings of the row (`llTakeCamera`, `llReleaseCamera`, ids
+//! 48000-48001) are pure bindings with no frame side at all.
 
 use super::*;
 
