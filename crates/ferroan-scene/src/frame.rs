@@ -301,6 +301,7 @@ mod scene_npc_movement;
 // docs/found/Q795.md.
 mod scene_animation;
 mod scene_bot_nav;
+mod scene_camera_getters;
 mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_getters;
@@ -2072,6 +2073,14 @@ pub(crate) enum Request {
     ControlState {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentControlState>>,
+    },
+    /// One presence's kept camera words — the center and the rotation the
+    /// camera getters answer — for the camera getters' scene-call replay
+    /// test (Q480b). Test-only.
+    #[cfg(test)]
+    CameraState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<scene_camera_getters::AvatarCameraState>>,
     },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
@@ -7805,6 +7814,22 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's kept camera words — the center and the rotation the
+    /// two camera getters answer — read the way the recording's direct
+    /// camera reads carry them (Q480b). Tests only: the camera getters'
+    /// replay drives the camera updates through the frame's own inbound and
+    /// compares the kept words back through the frame, on the frame thread,
+    /// after the script's run landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn camera_state(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<scene_camera_getters::AvatarCameraState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::CameraState { agent, reply })?;
+        Ok(answer)
+    }
+
     /// The script thread's handle, for the Time row's replay (Q510): the
     /// frozen-clock seam (`set_region_clock`) and the posted listen events
     /// (`post_listen`) run on the thread, and the test drives a session as
@@ -8408,6 +8433,17 @@ fn answer(
                 ignored_controls: avatar.controls.ignored_controls,
                 last_commands: avatar.controls.last_commands,
                 pose_control_flags: avatar.pose.control_flags,
+            });
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::CameraState { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| {
+                let motion = avatar.body.view();
+                scene_camera_getters::AvatarCameraState {
+                    camera_center: motion.camera_center,
+                    camera_rotation: motion.camera_rotation,
+                }
             });
             let _ = reply.send(state);
         }
@@ -18664,6 +18700,13 @@ impl Scene {
             SCENE_GET_LOCAL_ROT => self.scene_get_local_rot(call),
             SCENE_GET_ROOT_POSITION => self.scene_get_root_position(call),
             SCENE_GET_ROOT_ROTATION => self.scene_get_root_rotation(call),
+            // Q480b's two camera getters (P4.G9.6b): the granting viewer's
+            // camera, behind the item's own grant gate. The bodies are the
+            // Phlox faces in `LSLSystemAPI.cs` 2155-2170 and 2171-2186, ported
+            // in `scene_camera_getters.rs`; the camera words they read are the
+            // frame's own kept camera state (`motion.rs`'s `handle_camera`).
+            SCENE_GET_CAMERA_POS => self.scene_get_camera_pos(call),
+            SCENE_GET_CAMERA_ROT => self.scene_get_camera_rot(call),
             SCENE_SET_POS => self.scene_set_pos(call),
             SCENE_SET_ROT => self.scene_set_rot(call),
             SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
@@ -31361,6 +31404,7 @@ mod tests {
     mod animation_replay;
     mod buy_parcel_pass_replay;
     mod cache_states;
+    mod camera_getters_replay;
     mod cast_ray_replay;
     mod changed_replay;
     mod collision_sound_behaviors;
