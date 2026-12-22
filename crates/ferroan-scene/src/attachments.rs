@@ -463,8 +463,17 @@ pub(crate) fn display_table(rows: &[(&str, String)], indent: usize) -> String {
 /// The pinned `Vector3.ToString` shape the `Position` row prints: `<x, y, z>`
 /// with each component's shortest round-trip text. The fixture's host ran the
 /// invariant culture; Ferroan's `f32` display is culture-free and agrees with
-/// it, where a comma-decimal host would diverge from the pin's culture-bound
-/// format (docs/found/Q571b.md).
+/// it there, where a comma-decimal host would diverge from the pin's
+/// culture-bound format (docs/found/Q571b.md). The agreement holds inside a
+/// band and not outside it: the pin switches to scientific below an exponent
+/// of -4 and at or above 9, so `1e-5` is its `1E-05` against Rust's `0.00001`
+/// and `1e9` its `1E+09` against `1000000000`, while `1e7` is `10000000` on
+/// both sides. The port is a registered deferral and not an oversight in this
+/// row: `docs/decisions/D-Q367-the-float-label-edge-crosses-the-bound.md`
+/// records every edge measured at runtime 10.0.15 and waits on the shortest
+/// round-trip tie-breaks as their own battery, and `dotnet_float_text` in
+/// `dialog.rs` answers the same way for the label walk. All four values the
+/// fixture's Position rows carry are inside the band.
 pub(crate) fn format_vector3(pos: &[f32; 3]) -> String {
     format!("<{}, {}, {}>", pos[0], pos[1], pos[2])
 }
