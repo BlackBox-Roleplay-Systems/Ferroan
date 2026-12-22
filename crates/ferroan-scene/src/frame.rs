@@ -15176,6 +15176,16 @@ impl Scene {
     /// whole [`StoredScene::posed_roots`] record and not
     /// [`Self::posed_positions`], because the reply's owner is the one a buy
     /// left on the group (Q656) and its group bit reads the group beside it.
+    ///
+    /// Both of the recount's predicates read the store, keyed on the root's
+    /// local id: `attached` and, new with the deleted test, `deleted`. The pin's
+    /// walk meets no deleted group at all —
+    /// `UnlinkSceneObject` (`Scene.cs` 2992-3015) takes it out of the
+    /// `Entities` the recount walks and marks it `IsDeleted` (3009), and
+    /// `TriggerObjectBeingRemovedFromScene` (2971-2974) has already dropped it
+    /// from every parcel's record — while Ferroan's admitted snapshot keeps the
+    /// group after [`StoredScene::remove_group`] marked it, so
+    /// [`StoredScene::is_removed`] answers 1205's `!IsDeleted` here (Q655).
     fn owner_tally(&self) -> HashMap<Uuid, crate::parcels::ParcelOwners> {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
@@ -15189,6 +15199,7 @@ impl Scene {
             &posed,
             &shadowed,
             &|local_id| self.objects.is_attachment(local_id),
+            &|local_id| self.objects.is_removed(local_id),
         )
     }
 
@@ -79932,6 +79943,253 @@ mod tests {
         // none left on the parcel.
         let after = ask();
         assert_eq!(after, vec![vec![(owner, false, 1)]], "{after:?}");
+    }
+
+    /// A delete takes the group out of the recount, through the production path
+    /// and not through the store's own door: `DeRezObject`'s Delete arm into
+    /// `derez_objects`, its no-trash branch into `delete_without_trash` and
+    /// `StoredScene::remove_group`, which marks the group's part ids and drops
+    /// its runtime parts and posed overlay while the admitted snapshot keeps the
+    /// group. The pin's recount walks `m_scene.Entities`
+    /// (`LandManagementModule.cs` 1202), where `UnlinkSceneObject`
+    /// (`Scene.cs` 2992-3015) has already taken the group out and marked it
+    /// `IsDeleted` (3009), and `TriggerObjectBeingRemovedFromScene`
+    /// (2971-2974) has dropped it from every parcel's `primsOverMe`
+    /// (1146-1154); 1205's `!sog.IsDeleted` is the test that would still catch
+    /// it. A recount over the snapshot with no such test answers the gone group's
+    /// owner and its parts again, so the reply carries a row for an object no
+    /// viewer can see and a count no parcel holds.
+    #[test]
+    fn a_delete_takes_the_group_out_of_the_owners_reply() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(111);
+        let stranger = Uuid::from_u128(112);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![link_part(113, owner, [120.0, 128.0, 30.0])],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![link_part(114, owner, [130.0, 128.0, 30.0])],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![link_part(115, stranger, [140.0, 128.0, 30.0])],
+                },
+            ],
+        );
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        // `link_parcels` is `test_cover`, which holds the one parcel of the
+        // region, local id 1.
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+        let roots: Vec<u32> = frame
+            .stored_groups()
+            .iter()
+            .map(|group| group.parts[0].local_id)
+            .collect();
+        // The trash setting off is what makes this the pin's plain delete: with
+        // it on the group joins the copy queue and leaves by the copy's own
+        // removal (`Scene.m_useTrashOnDelete`, `Scene.cs` 1069, read at 272).
+        frame.set_use_trash_on_delete(false).unwrap();
+        wait_frames(&frame, 3);
+
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .map(|reply| {
+                    reply
+                        .data
+                        .iter()
+                        .map(|block| (block.owner_id, block.is_group_owned, block.count))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The premise: two of the three solos are the caller's, so their one row
+        // holds two prims and the stranger's holds one.
+        let before = ask();
+        assert_eq!(
+            before,
+            vec![vec![(owner, false, 2), (stranger, false, 1)]],
+            "{before:?}"
+        );
+
+        // The caller deletes one of their own two, through the door the region's
+        // `DeRezObject` arm reaches.
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![roots[0]])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(
+            frame.objects.view(roots[0]).is_none(),
+            "the group left the scene"
+        );
+        assert!(
+            frame.objects.is_removed(roots[0]),
+            "and the store marks it deleted, as `IsDeleted` is"
+        );
+        assert!(
+            frame.objects.parts_of(roots[0]).is_none(),
+            "the parts answer nothing either"
+        );
+
+        // The recount answers the survivor alone: the caller's row holds one prim
+        // and not two, and the stranger's row is untouched.
+        let after = ask();
+        assert_eq!(
+            after,
+            vec![vec![(owner, false, 1), (stranger, false, 1)]],
+            "{after:?}"
+        );
+
+        // And the last of the caller's two: their row leaves the parcel whole,
+        // which is the shape `deleted-object-leaves-an-empty-parcel` records.
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![roots[1]])
+            .unwrap();
+        wait_frames(&frame, 3);
+        let last = ask();
+        assert_eq!(last, vec![vec![(stranger, false, 1)]], "{last:?}");
+    }
+
+    /// The delete of a bought root is the same hole with the seller's name in
+    /// it. The buy leaves the buyer on the posed overlay and the stored part on
+    /// the seller (`StoredScene::buy_original`, Q656), and `remove_group`'s
+    /// stored branch drops that overlay with the rest of the group's, so a
+    /// recount with no deleted test falls back to the stored part and answers
+    /// the seller for a group that is gone. The buy runs through production
+    /// here, `object_buy` into `buy_original`, and the removal is the one both
+    /// production paths call; why the viewer's Delete arm cannot run this second
+    /// half is the comment beside it.
+    #[test]
+    fn a_delete_after_a_buy_answers_neither_the_buyer_nor_the_seller() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(116);
+        let stranger = Uuid::from_u128(117);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(118);
+        part.name = "stranger's box".to_owned();
+        part.owner_id = stranger;
+        part.group_id = Uuid::nil();
+        part.group_position = [130.0, 130.0, 30.0];
+        part.shape.pcode = 9;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        part.sale_price = 0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        frame
+            .set_money_config(crate::money::MoneyModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.set_propagate_permissions(false);
+        frame.set_bypass_permissions(true);
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([130.0, 130.0, 25.0]));
+        frame
+            .arrive(owner, pose_at([130.0, 130.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .map(|reply| {
+                    reply
+                        .data
+                        .iter()
+                        .map(|block| (block.owner_id, block.is_group_owned, block.count))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The seller's row, then the buyer's once the buy has moved it onto the
+        // overlay (`a_buy_moves_the_owner_in_the_owners_reply` reads that half).
+        let before = ask();
+        assert_eq!(before, vec![vec![(stranger, false, 1)]], "{before:?}");
+        frame
+            .object_buy(
+                owner,
+                Uuid::nil(),
+                vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        let bought = ask();
+        assert_eq!(bought, vec![vec![(owner, false, 1)]], "{bought:?}");
+
+        // The group leaves through the store's own door and not through the
+        // viewer's, for a reason this row does not own. `CanDeleteObject`'s
+        // target read (`StoredScene::link_children`, and `describe` beside it)
+        // answers the stored snapshot, so after the buy — which leaves the buyer
+        // only on the posed overlay, `SetOwner` writing no taint — the buyer is
+        // refused and the seller admitted, where the pin reads the live group
+        // `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
+        // docs/found/Q655.md records that divergence. `remove_group` is the
+        // removal both production paths call (`delete_without_trash` and the
+        // copy path's), so the state the recount has to survive is the real one.
+        assert!(
+            frame.objects.remove_group(root),
+            "the group was there to leave"
+        );
+        wait_frames(&frame, 3);
+        assert!(frame.objects.view(root).is_none(), "the group left");
+        assert!(
+            frame.objects.is_removed(root),
+            "and it carries the pin's `IsDeleted` mark"
+        );
+
+        // Neither name. The buyer owns nothing on the parcel now, and the seller
+        // is left only in the snapshot the buy never wrote and the delete does
+        // not shrink — the reply is the admitted-caller-over-an-empty-parcel
+        // shape at 6999-7003, a packet with no blocks and not the silence a
+        // refusal gives.
+        let gone = ask();
+        assert_eq!(gone, vec![vec![]], "{gone:?}");
     }
 
     /// A stranger holding transferable copy duplicates into their own object:

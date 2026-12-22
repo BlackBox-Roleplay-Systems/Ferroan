@@ -22,14 +22,23 @@
 //! drops, and it splits nothing into owner, group and other. The two filters
 //! differ at the pin, so they differ here; the tally below keeps the recount's.
 //!
-//! `!IsDeleted` needs no test of its own: a group the pin marks deleted is
-//! removed from the scene's entities, and Ferroan's admitted groups and runtime
-//! parts are removed with it. `IsAttachment` is read from the registry
-//! [`crate::StoredScene::is_attachment`] answers, passed in as `attached`, for
-//! both walks: an admitted group by its root's local id and a runtime record by
-//! its own [`LivePrim::root`], the key the attachment sets use. That is the
-//! shape [`super::properties::select_over`] reads the same fact in, so the two
-//! walks that share the rebuild's filters cannot disagree about one.
+//! `!IsDeleted` is a test of its own here, and the pin asks it twice over: the
+//! recount walks `m_scene.Entities` (1202), where a group `UnlinkSceneObject`
+//! took out is already absent, and then re-tests `IsDeleted` on whatever comes
+//! back (1205). Ferroan's admitted groups live in a startup snapshot
+//! [`crate::StoredScene::remove_group`] does not shrink — it marks the group's
+//! part ids removed and drops the runtime parts and the posed overlay — so a
+//! group a delete or a return left the region with is still in `groups`, and a
+//! walk over that snapshot has to ask. [`crate::StoredScene::is_removed`]
+//! answers that mark, passed in as `deleted` and keyed on the root's local id
+//! as the attachment predicate is. A runtime-only object needs no test of its
+//! own: it lived only in the runtime set, which `remove_group` empties.
+//! `IsAttachment` is read from the registry [`crate::StoredScene::is_attachment`]
+//! answers, passed in as `attached`, for both walks: an admitted group by its
+//! root's local id and a runtime record by its own [`LivePrim::root`], the key
+//! the attachment sets use. That is the shape [`super::properties::select_over`]
+//! reads the same fact in, so the two walks that share the rebuild's filters
+//! cannot disagree about one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -78,6 +87,17 @@ pub struct OwnerEntry {
 /// `shadowed` holds the roots of admitted groups the runtime set has taken
 /// over, so those groups count through the live records instead (Q71).
 ///
+/// `deleted` answers `SceneObjectGroup.IsDeleted` for a root local id: a group
+/// a delete or a return took out of the region. The pin's recount never meets
+/// one twice over — `UnlinkSceneObject` (`Scene.cs` 2992-3015) takes the group
+/// out of the scene graph the `Entities` walk reads and marks it, and
+/// `TriggerObjectBeingRemovedFromScene` (2971-2974) has already dropped it from
+/// every parcel's `primsOverMe` (`LandManagementModule.cs` 1146-1154) — and
+/// Ferroan's snapshot keeps the group, so this walk skips it here. Without the
+/// skip a deleted admitted root answers its stored owner and part count again,
+/// and a bought one answers the seller, whose name the buy left only on the
+/// overlay `remove_group` drops (`StoredScene::buy_original`, Q656).
+///
 /// `attached` answers `SceneObjectGroup.IsAttachment` for a root local id, and
 /// both walks read it through it: an admitted group by `root.local_id` and a
 /// runtime record by its [`LivePrim::root`]. [`crate::StoredScene::count_inputs`]
@@ -90,13 +110,18 @@ pub(crate) fn object_owners(
     posed: &HashMap<u32, PosedRoot>,
     shadowed: &HashSet<u32>,
     attached: &dyn Fn(u32) -> bool,
+    deleted: &dyn Fn(u32) -> bool,
 ) -> HashMap<Uuid, ParcelOwners> {
     let mut tally = Tally::default();
     for group in groups {
         let Some(root) = group.parts.first() else {
             continue;
         };
-        if shadowed.contains(&root.local_id) || attached(root.local_id) {
+        // The pin's own two tests at 1205, in its order, and Ferroan's shadow
+        // test between them: a group the runtime set took over counts through
+        // its live record (Q71), and one that left the region counts through
+        // nothing.
+        if deleted(root.local_id) || shadowed.contains(&root.local_id) || attached(root.local_id) {
             continue;
         }
         // `SendLandObjectOwners` 1811 and 1828 read the owner and the group off
@@ -343,6 +368,7 @@ mod tests {
             &HashMap::new(),
             &HashSet::new(),
             &nothing,
+            &nothing,
         );
         // `EventManagerOnParcelPrimCountUpdate`'s own test (1205) excludes a
         // `SceneObjectGroup` that is `IsDeleted` or `IsAttachment` and nothing
@@ -372,6 +398,7 @@ mod tests {
             &HashMap::new(),
             &HashSet::new(),
             &attached,
+            &nothing,
         );
         // The same test at 1205 excludes the stored attachment, and the live
         // walk reads the same registry through the same predicate for its own
@@ -389,7 +416,8 @@ mod tests {
                 &live,
                 &HashMap::new(),
                 &HashSet::new(),
-                &only_stored
+                &only_stored,
+                &nothing,
             )
             .is_empty()
         );
@@ -401,7 +429,8 @@ mod tests {
                 &live,
                 &HashMap::new(),
                 &HashSet::new(),
-                &only_live
+                &only_live,
+                &nothing,
             )
             .is_empty()
         );
@@ -413,7 +442,15 @@ mod tests {
         let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0)];
         let live = [live(21, [10.0, 10.0, 0.0], CLUB, Uuid::nil(), 3)];
         let shadowed = HashSet::from([7]);
-        let owners = object_owners(&map, &groups, &live, &HashMap::new(), &shadowed, &nothing);
+        let owners = object_owners(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &shadowed,
+            &nothing,
+            &nothing,
+        );
         // Q71: the runtime set took the group over through a link or a delink,
         // so the stored group counts through the live record instead and
         // contributes once. Dropping the `shadowed` test would sum 2 + 3.
@@ -423,6 +460,68 @@ mod tests {
                 owner: CLUB,
                 parts: 3
             }]
+        );
+    }
+
+    /// A group that left the region is in no parcel's list. The pin's recount
+    /// walks `m_scene.Entities` (`LandManagementModule.cs` 1202), where
+    /// `UnlinkSceneObject` (`Scene.cs` 2992-3015) has already taken the group
+    /// out and marked it `IsDeleted` (3009), and 1205 re-tests the mark on
+    /// whatever comes back. Ferroan's startup snapshot keeps the group after
+    /// `StoredScene::remove_group` marked it, so the walk asks
+    /// [`crate::StoredScene::is_removed`]; without the question a deleted or
+    /// returned admitted root answers its stored owner and part count again.
+    #[test]
+    fn a_deleted_root_leaves_the_recount() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        let groups = [
+            placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0),
+            placed(ALICE, Uuid::nil(), [20.0, 20.0, 0.0], 1, 20, 0),
+        ];
+        // `remove_group` marked the first group's root and left the snapshot
+        // alone; the second group is still in the region.
+        let deleted = |root: u32| root == 7;
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+            &deleted,
+        );
+        // The survivor's row alone: BOB holds no row and his two parts are in
+        // no count. An implementation that kept him answers BOB/2 beside it.
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![OwnerEntry {
+                owner: ALICE,
+                parts: 1
+            }]
+        );
+        // The mark is what removes him: with nothing marked the same world
+        // answers both rows, in the order the recount met them.
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+            &nothing,
+        );
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![
+                OwnerEntry {
+                    owner: BOB,
+                    parts: 2
+                },
+                OwnerEntry {
+                    owner: ALICE,
+                    parts: 1
+                },
+            ]
         );
     }
 
@@ -440,6 +539,7 @@ mod tests {
             &live,
             &HashMap::new(),
             &HashSet::new(),
+            &nothing,
             &nothing,
         );
         // `GetLandObject(x, y, true)`'s bounds rule (1031-1039) is
@@ -465,6 +565,7 @@ mod tests {
             &live,
             &HashMap::new(),
             &HashSet::new(),
+            &nothing,
             &nothing,
         );
         // 1811-1822: one row per distinct `OwnerID`, first appearance first,
@@ -508,6 +609,7 @@ mod tests {
             &HashMap::new(),
             &HashSet::new(),
             &nothing,
+            &nothing,
         );
         assert_eq!(
             rows(&map, &owners, [10.0, 10.0]),
@@ -549,7 +651,15 @@ mod tests {
                 group: Uuid::nil(),
             },
         );
-        let owners = object_owners(&map, &groups, &[], &posed, &HashSet::new(), &nothing);
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &posed,
+            &HashSet::new(),
+            &nothing,
+            &nothing,
+        );
         // The recount keys an object by where it is now, not where it was
         // stored, so a moved root lands on the parcel it is over.
         assert_eq!(
@@ -567,6 +677,7 @@ mod tests {
             &[],
             &HashMap::new(),
             &HashSet::new(),
+            &nothing,
             &nothing,
         );
         // With no pose the stored `GroupPosition` is the position
@@ -607,7 +718,15 @@ mod tests {
                 group: ALICE,
             },
         );
-        let owners = object_owners(&map, &groups, &[], &posed, &HashSet::new(), &nothing);
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &posed,
+            &HashSet::new(),
+            &nothing,
+            &nothing,
+        );
         let parcel = owners
             .get(&id_at(&map, at))
             .expect("the object is over a parcel");
@@ -632,6 +751,7 @@ mod tests {
             &HashMap::new(),
             &HashSet::new(),
             &nothing,
+            &nothing,
         );
         let parcel = owners
             .get(&id_at(&map, at))
@@ -644,6 +764,61 @@ mod tests {
             }]
         );
         assert!(parcel.groups.is_empty(), "{:?}", parcel.groups);
+    }
+
+    /// The delete of a bought admitted root is the same hole with the seller's
+    /// name in it. `buy_original` writes the buyer onto the posed overlay when
+    /// the part is not a runtime prim and leaves the stored part on the seller
+    /// (`SceneObjectGroup.SetOwner` 3918-3944 writes no taint), and
+    /// `remove_group`'s stored branch drops that overlay with the rest of the
+    /// group's. A recount with no deleted test then falls back to the stored
+    /// part and answers the seller for a group that is gone.
+    #[test]
+    fn a_deleted_bought_root_answers_neither_the_buyer_nor_the_seller() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        // Stored: BOB's solo. Posed: the buyer, from the real buy.
+        let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 1, 7, 0)];
+        let mut posed = HashMap::new();
+        posed.insert(
+            7,
+            PosedRoot {
+                position: [10.0, 10.0, 0.0],
+                owner: ALICE,
+                group: Uuid::nil(),
+            },
+        );
+        let deleted = |root: u32| root == 7;
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &posed,
+            &HashSet::new(),
+            &nothing,
+            &deleted,
+        );
+        // No row at all: neither the buyer's, who bought it, nor the seller's,
+        // who is only left in the snapshot.
+        assert!(owners.is_empty(), "{owners:?}");
+
+        // The pose is what answers while the group is in the region, so the
+        // emptiness above is the mark's and not the overlay's.
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &posed,
+            &HashSet::new(),
+            &nothing,
+            &nothing,
+        );
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![OwnerEntry {
+                owner: ALICE,
+                parts: 1
+            }]
+        );
     }
 
     #[test]
@@ -733,7 +908,15 @@ mod tests {
         assert_eq!(reply.omitted_trailing_blocks, 0);
 
         let map = ParcelMap::test_cover(ALICE, 0);
-        let owners = object_owners(&map, &[], &[], &HashMap::new(), &HashSet::new(), &nothing);
+        let owners = object_owners(
+            &map,
+            &[],
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+            &nothing,
+        );
         assert!(owners.is_empty(), "{owners:?}");
     }
 }

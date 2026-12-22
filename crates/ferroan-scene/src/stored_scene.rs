@@ -7992,6 +7992,24 @@ impl StoredScene {
             .contains(&local_id)
     }
 
+    /// `SceneObjectGroup.IsDeleted` (`Scene.cs` 3009, which `UnlinkSceneObject`
+    /// sets when the scene graph takes the group out) for the group that holds
+    /// `local_id`: a group a delete or a return left the region with.
+    /// [`Self::remove_group`] is the only writer, and it marks every part id
+    /// the group held, so a root answers beside its members.
+    ///
+    /// The mark outlives the admitted snapshot. `Scene.groups`
+    /// (`frame/scene_state.rs`) keeps a group after it leaves — a take-over
+    /// included, whose runtime parts [`Self::remove_group`] drops — so a walk
+    /// over that snapshot has to read this rather than the snapshot alone. The
+    /// pin's recount walks `m_scene.Entities` (`LandManagementModule.cs`
+    /// 1202-1208), where a deleted group is absent twice over: gone from the
+    /// graph and marked. [`Self::return_candidates`] reads the same fact for
+    /// Q657's enumeration (Q655).
+    pub(crate) fn is_removed(&self, local_id: u32) -> bool {
+        self.hidden(local_id)
+    }
+
     pub(crate) fn set_empty_region(&self, empty: bool) {
         self.empty_region.store(empty, Ordering::Relaxed);
     }
