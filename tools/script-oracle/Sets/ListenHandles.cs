@@ -96,7 +96,7 @@ internal static partial class Program
             new[]
             {
                 ("listen-handles.lsl", HandlesScript),
-                ("listen-cap.lsl", CapScript),
+                ("listen-cap.lsl", ListenCapScript),
                 ("listen-regex.lsl", RegexScript),
                 ("listen-gate.lsl", GateDeniedScript),
             };
@@ -178,7 +178,7 @@ internal static partial class Program
     /// carried them reported four of them out of the loader and never rezzed
     /// the script.
     /// </summary>
-    private const string CapScript =
+    private const string ListenCapScript =
         "// P4.F3.3's cap script: llListen until the engine refuses one. The\n"
         + "// refusal's own answer is kept, and the script runs on past the loop.\n"
         + "default\n{\n"
@@ -336,7 +336,7 @@ internal static partial class Program
 
             // ── The cap ──────────────────────────────────────────────────────
             SceneObjectPart capPart = AddPrim(h, "Cap", CapPrimId, CapAt);
-            UUID capItem = h.RezScriptInto(capPart, CapScript);
+            UUID capItem = h.RezScriptInto(capPart, ListenCapScript);
             var capTap = new EventTap(h, capItem);
             WaitSay(h, capTap, capItem, "reg refused 64");
             if (!capTap.PumpUntil(() => h.RunStateOf(capItem) == "Waiting", Cap))
@@ -448,7 +448,7 @@ internal static partial class Program
         Line(sb, "pin " + revision);
         Line(sb, "engine " + engine);
         Line(sb, "script " + Hash(HandlesScript));
-        Line(sb, "capscript " + Hash(CapScript));
+        Line(sb, "capscript " + Hash(ListenCapScript));
         Line(sb, "regexscript " + Hash(RegexScript));
         Line(sb, "gatescript " + Hash(GateDeniedScript));
         Line(sb, "caps per-script " + perScript + " per-region " + perRegion + " rate " + rate);
