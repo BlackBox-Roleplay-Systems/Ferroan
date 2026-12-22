@@ -1927,6 +1927,105 @@ fn the_damage_disabled_section_is_a_silent_no_op() {
     );
 }
 
+/// The child-agent gate both lane bodies carry ahead of `AllowDamage`. The pin
+/// returns before it touches the world when the target presence is a child
+/// agent: `llDamage` at `LSLSystemAPI.cs` 21740 and `llSetHealth` at 20162 both
+/// run `if (sp == null || sp.IsChildAgent) return;`, reading
+/// `ScenePresence.cs` 1001's `IsChildAgent`. [`Scene::ll_damage`] and
+/// [`Scene::ll_set_health`] mirror it with their `if child { return None; }`,
+/// ahead of the `allow_damage` test the `damage-disabled` section proves. The
+/// recording has no child-agent damage or health section — the pin's harness
+/// never made the target one for this set — so this is the frame-side proof the
+/// gate holds where `damage-enabled` and `set-health` prove it opens: the same
+/// worn `on_damage` handler the enabled section runs, seated as that section
+/// seats it, with the target made a child instead of `AllowDamage` turned off.
+/// Mutating either gate to fall through posts the batch to this handler, which
+/// says and moves the health off the default, reddening the compares below.
+#[test]
+fn the_child_agent_gate_is_a_silent_no_op_for_ll_damage_and_ll_set_health() {
+    let (mut scene, script) = dh_worn_scene(
+        vec![
+            dh_group(vec![dh_part(DH_HUD_PART, Some(DH_HUD_ITEM))]),
+            dh_group(vec![dh_part(DH_DAMAGER_PART, None)]),
+        ],
+        true,
+    );
+    let (log, sink) = dh_sink("child-agent");
+    dh_worn_start(
+        &script,
+        DH_HUD_PART,
+        DH_HUD_ITEM,
+        dh_lsl("hud"),
+        "child-agent",
+        sink,
+    );
+    dh_seat(&scene, DH_HUD_PART, 1);
+    assert!(
+        scene.allow_damage,
+        "the gate under test is the child one, so the region must enable damage"
+    );
+    assert_eq!(
+        dh_presence_health(&scene),
+        HEALTH_DEFAULT,
+        "the presence does not start at the default health a no-op must leave it at"
+    );
+
+    // Make the target a child agent the way `MakeChildAgent` does
+    // (`ScenePresence.cs` 1185 sets `IsChildAgent = true`), and assert the
+    // gate's own input is set, so a body that stopped reading `child_agent()`
+    // could not pass on a presence that was never a child.
+    scene
+        .presences
+        .get_mut(&dh_target())
+        .expect("the target presence")
+        .body
+        .set_child(true);
+    assert!(
+        scene.presences[&dh_target()].body.child_agent(),
+        "the target is not a child agent, so the gate below is not exercised"
+    );
+
+    let caller = std::thread::current().id();
+    let (damage_refused, health_refused) = dh_drive(&script, || {
+        let damage = scene.ll_damage(
+            (Uuid::from_u128(DH_DAMAGER_PART), Uuid::from_u128(DH_OWNER)),
+            dh_target(),
+            10.0,
+            0,
+            caller,
+        );
+        let health = scene.ll_set_health(
+            (Uuid::from_u128(DH_DAMAGER_PART), Uuid::from_u128(DH_OWNER)),
+            dh_target(),
+            50.0,
+            caller,
+        );
+        // The child gate answers `None` for both: nothing is raised, so no wait
+        // is owed and there is no batch to land.
+        let refused = (damage.is_none(), health.is_none());
+        dh_wait_and_land(&mut scene, damage);
+        dh_wait_and_land(&mut scene, health);
+        refused
+    });
+    assert!(
+        damage_refused,
+        "llDamage raised damage through the door at a child agent"
+    );
+    assert!(
+        health_refused,
+        "llSetHealth raised damage through the door at a child agent"
+    );
+    assert!(
+        dh_takes(&log, 0).is_empty(),
+        "the refused call still ran the worn on_damage handler"
+    );
+    assert_eq!(
+        dh_presence_health(&scene),
+        HEALTH_DEFAULT,
+        "the child-agent call moved the presence's health off the default"
+    );
+}
+
 /// The `adjust-outside` section: `llAdjustDamage` at `state_entry`, where
 /// `RunningEvent` is null and the call shouts `ShoutError` on `DEBUG_CHANNEL`
 /// (`LSLSystemAPI.cs` 20146-20150, `SlConst.cs` 77), and the synchronous shim
