@@ -18,16 +18,20 @@
 //! console — it hands `compare_posts` two lists it builds itself — so it needs
 //! no subscriber and shares no scrollback.
 //!
-//! What this file cannot show is the two ends the pin leaves waiting and never
-//! answers: a wait nobody ends, and the server stopping. `RemoteConsole.cs` 281
-//! has no deadline, and a stopping server has no counterpart because the process
-//! simply ends, so there is no pin behaviour to record against;
-//! `crates/ferroan-log/src/console.rs`'s own tests carry both, under
-//! `console.prompt-wait` and the `Guard`'s drop. The close is the other case and
-//! it is recorded: the pin's `HandleHttpCloseSession` 464–509 touches no console
-//! state, so the question stays open and the closed session's own post is refused,
-//! and the case below drives Ferroan's release of that question and says where the
-//! two cannot agree.
+//! What this file cannot show is the end the pin leaves waiting and never
+//! answers: a wait nobody ends. `RemoteConsole.cs` 281 has no deadline, so
+//! there is no pin behaviour to record against and
+//! `crates/ferroan-log/src/console.rs`'s own tests carry it, under
+//! `console.prompt-wait`. The server stopping has no pin counterpart either —
+//! the process simply ends — but Ferroan's end of it is witnessed here through
+//! its own path: the last leg parks a handler in `ask`, drops the `Guard`
+//! itself and requires the handler's line to say `ended Stopped`, which is the
+//! `Guard::drop` call site's witness, in production nothing else calling
+//! `stop`. The close is the other case and it is recorded: the pin's
+//! `HandleHttpCloseSession` 464–509 touches no console state, so the question
+//! stays open and the closed session's own post is refused, and the case below
+//! drives Ferroan's release of that question and says where the two cannot
+//! agree.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -132,10 +136,35 @@ async fn the_console_answers_every_case_the_pin_records() {
         }
     }
 
-    // The guard's drop stops the console, so no handler is left waiting when the
-    // test ends.
-    drop(listen);
+    // The last leg is the `Guard`'s own `Drop`, and it is this file's witness
+    // for the one production path that releases a handler still waiting when
+    // the server goes away: `stop()` runs from `Drop` and nothing in production
+    // runs it, so a question is parked here, the `Guard` is dropped with the
+    // handler in `ask`, and the handler's line must say `ended Stopped`. The
+    // unit test in `crates/ferroan-log/src/console.rs` calls `state.stop()`
+    // directly, and before this leg existed deleting the `Drop` block left
+    // every test in the crate green — measured — while a dropped server left a
+    // parked handler until the 300 s bound reported `ended TimedOut`. The
+    // listener stays up until the dispatch is answered, the reply needing a
+    // live server, and goes down after.
+    let asker = console.session().await;
+    let asking = console.spawn_command(&asker, "ask fixture");
+    let mut collected = Vec::new();
+    // The scrollback carries the full prompt, the question with the default
+    // suffix `ConsoleBase.cs` 146 formats, so the wait is on the recording's
+    // own question line and not on the bare `question` field.
+    wait_for_question(&console, &asker, &question_line(&cases[0]), &mut collected).await;
     drop(guard);
+    let reply = asking.await.expect("the dispatch finished");
+    assert_eq!(reply.0, 200, "{}", reply.1);
+    let after = read(&console, &asker).await;
+    assert!(
+        after
+            .iter()
+            .any(|line| line.text == "ask fixture answered [ended Stopped] = aborted"),
+        "the Guard's drop did not release the parked handler: {after:?}"
+    );
+    drop(listen);
 }
 
 /// The comparison takes the drive and not the replies. `compare_posts` is handed
