@@ -78,7 +78,7 @@ the output's SHA-256 and size against the two numbers below and exit non-zero
 when either differs.
 
 Toolchain that produced the recorded bytes, as the script prints it on every
-run (measured 22 December 2026, on the eight rebuilds this record's SHA-256 was
+run (measured 22 December 2026, on the ten rebuilds this record's SHA-256 was
 re-produced from):
   compiler: gcc (GCC) 16.2.1 20260810
   linker: GNU ld (GNU Binutils) 2.47
@@ -124,9 +124,9 @@ this file does not do.
 
 The record: the bytes the recipe must produce, and the two numbers
 build-deterministic.sh holds and checks against its own output at the end.
-Re-produced on 22 December 2026 from eight clean builds, each in its own
+Re-produced on 22 December 2026 from ten clean builds, each in its own
 scratch directory with its own depth-1 checkout of both pinned commits; the
-eight outputs are byte-identical, so the scratch directory and the build tree's
+ten outputs are byte-identical, so the scratch directory and the build tree's
 spelling stay out of the bytes. The symver header's absolute path is measured
 by a pair of those builds that differ in it, in their scratch directory, and in
 nothing the compiler can see. One of the pair ran the script from this
@@ -136,23 +136,32 @@ outside the repository at /srv/netboot/ferroan-build/q153-symver-copy, which is
 on a different mount, so the two -include arguments name glibc-fmodf-symver.h
 under two different roots. Each run's own CMakeCache.txt records the argument
 it was configured with, in both CMAKE_C_FLAGS and CMAKE_CXX_FLAGS. The pair was
-run twice, the second time after the recipe's cache read-back was widened, and
-both times the two outputs were identical to each other and to the record, and
+run three times, once for each recipe this record's history carries, and all
+three times the two outputs were identical to each other and to the record, and
 no fragment of either path occurs in the bytes. docs/found/Q153.md carries the
 measurements. Two runs that shared one symver path separate only the scratch
 directory, which is why the pair exists.
 
-The refusal of a build that is not this file was proved by changing one option,
--DUSE_ASSERTS=ON: that builds the same target, passes the SSE2 guard and the
-symbol floor, and is then refused here at 3,435,160 bytes and SHA-256
-9e6ba499a6f99a3858cbaf29529cd41955415b04b7114b23bc8db62dff957d35. Two other
-one-option changes are refused earlier and by a different check, and a fourth
-by the target itself: -DDOUBLE_PRECISION=ON stops at the build, because joltc
-names its target joltc_double under that option and --target joltc then has no
-rule; -DCMAKE_BUILD_TYPE=Debug stops at the output's name, which joltc's
+The refusal of a build that is not this file was re-proved on 22 December 2026
+after the cache read-back was widened, with four one-option changes to a copy
+of the script, each refused before the build with a message naming the option
+and each leaving no output file behind: -DUSE_ASSERTS=ON,
+-DDOUBLE_PRECISION=ON and -DINTERPROCEDURAL_OPTIMIZATION=ON each exit 1 at "is
+'ON', expected OFF", and -DCMAKE_BUILD_TYPE=Debug exits 1 at "CMAKE_BUILD_TYPE
+is 'Debug', expected Release". Before the read-back was widened the same four
+stopped at four different places, three of them only after building for
+minutes: -DUSE_ASSERTS=ON reached the hash check and was refused at 3,435,160
+bytes and SHA-256
+9e6ba499a6f99a3858cbaf29529cd41955415b04b7114b23bc8db62dff957d35;
+-DDOUBLE_PRECISION=ON stopped at the build, because joltc names its target
+joltc_double under that option and --target joltc then has no rule;
+-DCMAKE_BUILD_TYPE=Debug stopped at the output's name, which joltc's
 CMAKE_DEBUG_POSTFIX "d" makes libjoltcd.so; and
--DINTERPROCEDURAL_OPTIMIZATION=ON builds and links but the symbol floor catches
-it first. docs/found/Q153.md records all four with their exit statuses.
+-DINTERPROCEDURAL_OPTIMIZATION=ON built and links but the symbol floor caught
+it first. docs/found/Q153.md records both runs with their exit statuses and the
+commands. What is left that reaches the hash check is a toolchain that differs
+from the one above, which is that check saying the bytes are not the recorded
+ones.
 
 SHA-256 3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5
 Size   2709968 bytes

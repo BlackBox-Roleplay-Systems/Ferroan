@@ -13,8 +13,11 @@ forced-include header, the record and the notice; the 2,709,968-byte
 `libjoltc.so` is built from the recipe wherever it is needed, and the recipe
 refuses to finish unless the bytes it produced are the recorded SHA-256
 `3afbf345…ae8aee5`. A public repository's history keeps the recipe and its hash
-instead of the artifact, so nothing here can put a `.so` into a commit: the
-script also refuses a scratch directory inside the working tree.
+instead of the artifact, so a run of the recipe from a checkout does not leave a
+`.so` where a commit would pick it up: the script refuses a scratch directory
+inside the working tree, and prints that it skipped the check when the script's
+own directory is not inside a resolvable work tree, because a copy run from
+outside any repository has no tree to compare against.
 
 ## linux-x64
 

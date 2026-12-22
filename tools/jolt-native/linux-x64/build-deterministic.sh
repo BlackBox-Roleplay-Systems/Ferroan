@@ -72,6 +72,14 @@ fi
 # string comparison of the two would let the artifact through. An ignored
 # path inside the tree is refused too - `.scratch/` is where a log goes, not
 # where a 2.7 MB library and its gigabytes of objects go.
+#
+# The check needs a work tree to compare against, and it fails open when there
+# is none: `rev-parse --show-toplevel` answers nothing for a script run from a
+# copy outside any repository, and the `|| true` lets that through. A guard that
+# can skip itself quietly is the shape this script's own instruction guard was
+# fixed for, so the skip is said out loud here, and the README and D-Q153 say
+# what the check guarantees - a run from a checkout - instead of reading as a
+# guarantee about every run.
 REPO_TOP=$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null || true)
 if [[ -n "$REPO_TOP" ]]; then
     REPO_TOP=$(cd "$REPO_TOP" && pwd -P)
@@ -84,6 +92,9 @@ if [[ -n "$REPO_TOP" ]]; then
             exit 1
             ;;
     esac
+else
+    echo "note: $ROOT is not inside a resolvable Git work tree, so the in-tree scratch check is skipped." >&2
+    echo "This run will not refuse a scratch directory that sits inside some repository's working tree; put it on the build disk." >&2
 fi
 
 # A bounded download: the pinned commit and nothing else. `git init` plus a
