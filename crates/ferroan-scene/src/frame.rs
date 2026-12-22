@@ -220,6 +220,7 @@ mod scene_buy_parcel_pass;
 // this file is being split, as the split's busy-file rule carries.
 mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
+mod scene_link_object_message;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
 // handlers were never in this file — and it holds one `impl Scene` block. What
@@ -7172,7 +7173,10 @@ impl TerrainFrame {
     /// let one oversized message be copied once per LSL item of the targeted
     /// prim and read as one refusal per item. The text itself is shared rather
     /// than owned by [`LinkMessagePost`], so the walk that does run copies the
-    /// items and not the buffer.
+    /// items and not the buffer. The `id`'s key text rides shared the same
+    /// way, bounded by `script.scene-key-bytes` — the cap the call's own
+    /// boundary enforced where the text crossed it, and the one the thread
+    /// refuses a longer post on.
     pub fn post_link_message(
         &self,
         part: Uuid,
@@ -18419,6 +18423,12 @@ impl Scene {
                 }
             }
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
+            // Q371's two calls (P4.F3.7): the link-message call and the
+            // object-message call. The bodies live in
+            // `scene_link_object_message.rs`, beside the row; the 50 ms
+            // back-pressure the link call can raise is P4.23/Q275's.
+            SCENE_MESSAGE_LINKED => self.scene_message_linked(call),
+            SCENE_MESSAGE_OBJECT => self.scene_message_object(call),
             SCENE_DIALOG => self.scene_dialog(call),
             SCENE_TEXT_BOX => self.scene_text_box(call),
             SCENE_LOAD_URL => self.scene_load_url(call),
@@ -31177,6 +31187,7 @@ mod tests {
     mod iw_search_replay;
     mod keyframed_replay;
     mod link_inventory_getters_replay;
+    mod link_object_message_replay;
     mod link_replay;
     mod link_unlink_replay;
     mod lookat_replay;
