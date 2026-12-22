@@ -801,9 +801,10 @@ mod tests {
     /// live-run steps and the CAPS polls stay together in the harness job in
     /// their original order, and each job keeps the scope dependency, the
     /// documentation-only guard and the pull-request guard Q793 added to it.
-    /// The two pairs that share a build directory stay in one job: the
-    /// region baseline coverage and the family-wide uniqueness below fail if
-    /// either member of a pair is dropped or split away from its partner.
+    /// The two pairs that share a build directory stay in one job and in order:
+    /// the region baseline coverage fails if a member is dropped, the family-wide
+    /// uniqueness fails if a command runs twice, and the per-job assertions below
+    /// fail if a member moves to another region job or the pair runs out of order.
     #[test]
     fn the_scenarios_split_keeps_every_check_exactly_once() {
         let workflow = include_str!("../../.github/workflows/live.yml");
@@ -854,6 +855,60 @@ mod tests {
                 "the split runs {command} in more than one job"
             );
         }
+        // The two pairs that share a build directory stay in one job and in
+        // order. Membership in the region union and the family-wide uniqueness
+        // above would both stay green if a member moved to another region job,
+        // so each pair is pinned to its own job's command block and to its
+        // relative order here: dropping a member fails the baseline below, a
+        // command in two jobs fails the uniqueness above, and a member moved to
+        // another job or the pair run out of order fails these two.
+        let archives_block = family
+            .split_once("\n  scenarios_terrain:\n")
+            .expect("the terrain job is gone from the family")
+            .0;
+        let region_before_services = family
+            .split_once("\n  scenarios_services:\n")
+            .expect("the services job is gone from the family")
+            .0;
+        let parcel_block = region_before_services
+            .split_once("\n  scenarios_parcel:\n")
+            .expect("the parcel job is gone from the family")
+            .1;
+        let archives_cmds: Vec<&str> = archives_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let parcel_cmds: Vec<&str> = parcel_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let pair_first_then_second = |cmds: &[&str], first: &str, second: &str| -> bool {
+            match (
+                cmds.iter().position(|c| *c == first),
+                cmds.iter().position(|c| *c == second),
+            ) {
+                (Some(i), Some(j)) => i < j,
+                _ => false,
+            }
+        };
+        assert!(
+            pair_first_then_second(
+                &archives_cmds,
+                "cargo xtask iar-save verify",
+                "cargo xtask iar-save crosscheck"
+            ),
+            "scenarios_archives must hold `iar-save verify` and `iar-save crosscheck`, the pair that shares one build directory, in this job and verify before crosscheck"
+        );
+        assert!(
+            pair_first_then_second(
+                &parcel_cmds,
+                "cargo xtask jolt config-verify",
+                "cargo xtask jolt file-verify"
+            ),
+            "scenarios_parcel must hold `jolt config-verify` and `jolt file-verify`, the pair that shares one build directory, in this job and config before file"
+        );
         // The region area still carries every verify command the old region
         // job ran — now the union of the three Q591d jobs — and the services
         // job its own: a dropped line, a merge resolution that lost a side or
