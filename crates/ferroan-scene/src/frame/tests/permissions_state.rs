@@ -18,9 +18,9 @@
 //! `llGetPermissions` reading the word the answer wrote — the one place the
 //! grant is read, which is the row's fourth bullet.
 //!
-//! The pin's bodies are `LSLSystemAPI.cs` 3324-3403 (`llRequestPermissions`),
+//! The pin's bodies are `LSLSystemAPI.cs` 3324-3404 (`llRequestPermissions`),
 //! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`) and
-//! 3472-3502 (`EndPermissions`) at Pin10 `7dbaf74dd6`, with
+//! 3472-3503 (`EndPermissions`) at Pin10 `7dbaf74dd6`, with
 //! `LLClientView.SendScriptQuestion` 12481-12499.
 //!
 //! Two of the pin's implicit-grant legs — an attachment's wearer and a sitter
@@ -161,7 +161,7 @@ fn perm_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 }
 
 /// One `ScriptQuestion` off the feed, as the pin's five fields
-/// (`LLClientView.cs` 12483-12488). A struct and not the tuple of five those
+/// (`LLClientView.cs` 12484-12488). A struct and not the tuple of five those
 /// fields would make: an index into a tuple says nothing about which field it
 /// is, and clippy's `type_complexity` refuses the tuple under this workspace's
 /// `-D warnings`.
@@ -204,10 +204,13 @@ fn perm_grant(frame: &TerrainFrame) -> (Uuid, i32) {
 }
 
 /// The viewer's answer, applied in frame order like the inbound post the
-/// circuit raises.
+/// circuit raises. The task id is the asking **part's** UUID and not the item's:
+/// the pin's `taskID != m_host.UUID` (3303) compares against the part, and the
+/// registry stores the part's UUID for exactly that, so an answer carrying the
+/// item here would be refused by the test's own harness rather than by the code.
 fn answer(frame: &TerrainFrame, agent: Uuid, questions: i32) {
     frame
-        .script_answer(agent, item_uuid(), item_uuid(), questions)
+        .script_answer(agent, part_uuid(), item_uuid(), questions)
         .expect("the frame is running");
     wait_frames(frame, 2);
 }
@@ -215,7 +218,7 @@ fn answer(frame: &TerrainFrame, agent: Uuid, questions: i32) {
 /// The granter's request opens one question, and the packet carries the pin's
 /// five fields: the part's UUID as the task, the item, the root part's name,
 /// the owner's key text and the requested mask (`LSLSystemAPI.cs` 3401-3403,
-/// `LLClientView.cs` 12483-12488).
+/// `LLClientView.cs` 12484-12488).
 #[test]
 fn a_request_from_the_granter_opens_one_question_with_the_pins_five_fields() {
     let frame = perm_frame(granter_uuid(), 0);
@@ -239,11 +242,15 @@ fn a_request_from_the_granter_opens_one_question_with_the_pins_five_fields() {
     } = questions.remove(0);
     assert_eq!(task, part_uuid(), "the task is the asking part");
     assert_eq!(item, item_uuid());
-    assert_eq!(name, b"Q809 part".to_vec(), "the root part's name");
+    // Both texts go through `text_field_with`, the port of
+    // `Util.StringToBytes256` → `Utils.StringToBytes(str, 255)`, which appends
+    // one NUL after the text (`create_update.rs`'s own doc for the helper).
+    assert_eq!(name, b"Q809 part\0".to_vec(), "the root part's name");
+    let mut owner_text = Uuid::from_u128(PERM_OWNER).to_string().into_bytes();
+    owner_text.push(0);
     assert_eq!(
-        owner,
-        Uuid::from_u128(PERM_OWNER).to_string().into_bytes(),
-        "the owner's key text: Ferroan's frame holds no user-account service, so the pin's own null lookup stands"
+        owner, owner_text,
+        "the owner's key text and its NUL: Ferroan's frame holds no user-account service, so the pin's own null lookup stands"
     );
     assert_eq!(mask, PERM_TAKE | PERM_TRIGGER);
     // The grant is untouched by the request alone (3356-3357 revokes only for
@@ -267,8 +274,8 @@ fn a_request_from_another_avatar_revokes_the_take_controls_bit_first() {
     assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
     assert_eq!(
         perm_grant(&frame),
-        (Uuid::nil(), PERM_TRIGGER),
-        "the bit gone, the rest of the mask and the granter kept"
+        (granter_uuid(), PERM_TRIGGER),
+        "the bit gone, the rest of the mask and the granter kept: EndPermissions zeroes the granter only when the mask reaches zero"
     );
     let questions = questions_of(&feed);
     assert_eq!(questions.len(), 1, "the request still asks");
