@@ -201,6 +201,26 @@ struct CapsState {
     /// 256 × 256, so the pin's size condition on `VTPBR` is always true
     /// here.
     supports_terrain_pbr: Arc<AtomicBool>,
+    /// `CapsFlags.WLEnv`, set by the `EnvironmentSettings` seed name
+    /// (`BunchOfCaps.cs` 400-402). The environment module's
+    /// `WindlightRefresh` reads the bit through `GetViewerCaps`
+    /// (`LLClientView.cs` 13767-13768) and posts the windlight-refresh
+    /// event for a viewer that carries it (Q569d). The two names' cap
+    /// handlers are P5.80f's and are not registered here: the bit is set
+    /// from the name the viewer asked for, not from what the server
+    /// registered (`BunchOfCaps.cs` 400-405).
+    wl_env: Arc<AtomicBool>,
+    /// `CapsFlags.AdvEnv`, set by the `ExtEnvironment` seed name
+    /// (`BunchOfCaps.cs` 403-405), read the same way (Q569d).
+    adv_env: Arc<AtomicBool>,
+    /// `ViewerFlags.SentTPBR` (`IClientAPI.cs` 611): the bit
+    /// `SendRegionHandshake` sets when it sends the PBR terrain detail
+    /// (`LLClientView.cs` 972-982) and `GetViewerCaps` preserves across
+    /// rebuilds (13783, docs/found/Q621.md). Ferroan's only send that
+    /// carries the PBR set is the terrain write's fan-out, whose builder
+    /// notes it (`ferroan-region`'s `light_share_push`); the login send
+    /// passes `false` and stays classic, as Q621 records.
+    sent_tpbr: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -216,7 +236,14 @@ struct RegisteredCaps {
 /// set and the material path reads, and `CapsFlags.TPBR`, which `VTPBR` on a
 /// 256 m region and `VETPBR` set and the two terrain lines read
 /// (`BunchOfCaps.cs` 385-408, `LLClientView.cs` 13771-13779,
-/// docs/found/Q621.md).
+/// docs/found/Q621.md). The two environment flags are the same mapping for
+/// the light-share push: `CapsFlags.WLEnv` from `EnvironmentSettings` and
+/// `CapsFlags.AdvEnv` from `ExtEnvironment` (`BunchOfCaps.cs` 400-405), read
+/// by `GetViewerCaps` (13767-13770) in the environment module's refresh
+/// branches (Q569d). `sent_tpbr` is not a cap bit: it is the stored
+/// `ViewerFlags.SentTPBR` bit `GetViewerCaps` preserves (13783), noted when
+/// a handshake fan-out sends the PBR terrain set (`LLClientView.cs`
+/// 972-982).
 #[derive(Clone, Default)]
 pub struct SeedFlags {
     /// `CapsFlags.SentSeeds`: set once a seed request has been answered.
@@ -227,6 +254,13 @@ pub struct SeedFlags {
     pub supports_pbr: Arc<AtomicBool>,
     /// `CapsFlags.TPBR` (docs/found/Q621.md).
     pub supports_terrain_pbr: Arc<AtomicBool>,
+    /// `CapsFlags.WLEnv`, the `EnvironmentSettings` seed name (Q569d).
+    pub wl_env: Arc<AtomicBool>,
+    /// `CapsFlags.AdvEnv`, the `ExtEnvironment` seed name (Q569d).
+    pub adv_env: Arc<AtomicBool>,
+    /// `ViewerFlags.SentTPBR`, the stored bit `GetViewerCaps` preserves
+    /// (Q569d).
+    pub sent_tpbr: Arc<AtomicBool>,
 }
 
 /// One agent's capabilities on the region HTTP listener.
@@ -335,6 +369,9 @@ impl CapsRegistry {
                 object_animations: Arc::default(),
                 supports_pbr: Arc::default(),
                 supports_terrain_pbr: Arc::default(),
+                wl_env: Arc::default(),
+                adv_env: Arc::default(),
+                sent_tpbr: Arc::default(),
             },
             events_path,
         });
@@ -369,6 +406,9 @@ impl CapsRegistry {
                 object_animations: Arc::clone(&registered.state.object_animations),
                 supports_pbr: Arc::clone(&registered.state.supports_pbr),
                 supports_terrain_pbr: Arc::clone(&registered.state.supports_terrain_pbr),
+                wl_env: Arc::clone(&registered.state.wl_env),
+                adv_env: Arc::clone(&registered.state.adv_env),
+                sent_tpbr: Arc::clone(&registered.state.sent_tpbr),
             })
     }
 
@@ -754,6 +794,9 @@ impl CapsServer {
             object_animations: Arc::default(),
             supports_pbr: Arc::default(),
             supports_terrain_pbr: Arc::default(),
+            wl_env: Arc::default(),
+            adv_env: Arc::default(),
+            sent_tpbr: Arc::default(),
         };
         let queue = state.queue.clone();
         let app = Router::new()
@@ -816,7 +859,7 @@ async fn seed(State(state): State<CapsState>, request: Request) -> Response {
     if request.method() != Method::POST || !is_seed_content_type(request.headers()) {
         return response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new());
     }
-    let bytes = match read_body(request.into_body(), SEED_BODY_LIMIT).await {
+    let bytes = match read_seed_body(request.into_body(), "seed").await {
         Ok(bytes) => bytes,
         Err(error) => return error.into_response(),
     };
@@ -836,6 +879,22 @@ async fn seed(State(state): State<CapsState>, request: Request) -> Response {
         let text = name.to_osd_string();
         if text == "ObjectAnimation" {
             state.object_animations.store(true, Ordering::Release);
+        }
+        // The two environment seed names (`BunchOfCaps.cs` 400-405 at Pin10
+        // `7dbaf74dd6`, Q569d): `EnvironmentSettings` sets
+        // `CapsFlags.WLEnv` and `ExtEnvironment` sets `CapsFlags.AdvEnv`.
+        // `GetViewerCaps` folds the two bits into the viewer's word
+        // (`LLClientView.cs` 13767-13770) and the environment module's
+        // `WindlightRefresh` branches on it (259-288). The names' cap
+        // handlers — `processEnv` and `processExtEnv`, registered by
+        // `OnRegisterCaps` (EnvironmentModule.cs 352-369) — are P5.80f's: the
+        // bits are set from the names the viewer asked for and not from what
+        // the server registered, so no handler needs to exist for them here.
+        if text == "EnvironmentSettings" {
+            state.wl_env.store(true, Ordering::Release);
+        }
+        if text == "ExtEnvironment" {
+            state.adv_env.store(true, Ordering::Release);
         }
         // The pin's two PBR bits (`BunchOfCaps.cs` 385-408): `VTPBR` on a
         // 256 m region and `VETPBR` set `CapsFlags.PBR` and
@@ -901,6 +960,33 @@ async fn read_cap_body(
                     ferroan_diag::Kind::Hard,
                     CAP_BODY_LIMIT as u64,
                     (CAP_BODY_LIMIT as u64).saturating_add(1),
+                    route,
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+/// A seed or event-queue poll body read up to `SEED_BODY_LIMIT`, reporting a
+/// refusal as `region.seed-body-bytes` for `route` the way [`read_cap_body`]
+/// reports `region.cap-body-bytes` (Q569d). `region.cap-body-bytes` covers
+/// every capability POST other than the seed, and the seed's own bound had no
+/// id before this row; the two new environment cap names arrive in the seed
+/// request body, which is the bound they are checked against.
+async fn read_seed_body(
+    body: axum::body::Body,
+    route: &str,
+) -> Result<axum::body::Bytes, ferroan_http::HttpError> {
+    match read_body(body, SEED_BODY_LIMIT).await {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => {
+            if let ferroan_http::HttpError::Limit { .. } = &error {
+                ferroan_diag::refuse(
+                    ferroan_diag::REGION_SEED_BODY_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    SEED_BODY_LIMIT as u64,
+                    (SEED_BODY_LIMIT as u64).saturating_add(1),
                     route,
                 );
             }
@@ -977,7 +1063,7 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
 async fn poll(State(state): State<CapsState>, request: Request) -> Response {
     // C# ignores method, MIME, ack/done and even malformed poll bodies.
     // Still bound the incoming bytes rather than accumulating an unlimited body.
-    if let Err(error) = read_body(request.into_body(), SEED_BODY_LIMIT).await {
+    if let Err(error) = read_seed_body(request.into_body(), "poll").await {
         return error.into_response();
     }
     match state.queue.poll().await {
@@ -1063,6 +1149,9 @@ mod tests {
             object_animations: Arc::default(),
             supports_pbr: Arc::default(),
             supports_terrain_pbr: Arc::default(),
+            wl_env: Arc::default(),
+            adv_env: Arc::default(),
+            sent_tpbr: Arc::default(),
         };
         // C# treats even OPTIONS and malformed bodies as polls on an EQ route.
         let request = Request::builder()
@@ -1196,6 +1285,9 @@ mod tests {
                 object_animations: Arc::default(),
                 supports_pbr: Arc::default(),
                 supports_terrain_pbr: Arc::default(),
+                wl_env: Arc::default(),
+                adv_env: Arc::default(),
+                sent_tpbr: Arc::default(),
             };
             let pbr = Arc::clone(&state.supports_pbr);
             let terrain = Arc::clone(&state.supports_terrain_pbr);
@@ -1225,6 +1317,9 @@ mod tests {
             object_animations: Arc::default(),
             supports_pbr: Arc::default(),
             supports_terrain_pbr: Arc::default(),
+            wl_env: Arc::default(),
+            adv_env: Arc::default(),
+            sent_tpbr: Arc::default(),
         };
         let pbr = Arc::clone(&state.supports_pbr);
         let terrain = Arc::clone(&state.supports_terrain_pbr);
@@ -1240,6 +1335,127 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!pbr.load(Ordering::Acquire));
         assert!(!terrain.load(Ordering::Acquire));
+    }
+
+    /// Q569d: `EnvironmentSettings` and `ExtEnvironment` set the
+    /// `WLEnv`/`AdvEnv` bits from the seed name itself
+    /// (`BunchOfCaps.cs` 400-405 at Pin10). Their cap handlers are
+    /// P5.80f's, so neither name is answered with a URL.
+    #[tokio::test]
+    async fn the_environment_seed_names_set_the_two_light_share_bits() {
+        for (name, want_wl, want_adv) in [
+            ("EnvironmentSettings", true, false),
+            ("ExtEnvironment", false, true),
+        ] {
+            let state = CapsState {
+                event_queue_url: "http://example.invalid/CE/test".into(),
+                queue: EventQueue::new(),
+                agent_id: Uuid::nil(),
+                granted: Vec::new(),
+                seeds_sent: Arc::new(AtomicBool::new(false)),
+                object_animations: Arc::default(),
+                supports_pbr: Arc::default(),
+                supports_terrain_pbr: Arc::default(),
+                wl_env: Arc::default(),
+                adv_env: Arc::default(),
+                sent_tpbr: Arc::default(),
+            };
+            let wl = Arc::clone(&state.wl_env);
+            let adv = Arc::clone(&state.adv_env);
+            let sent = Arc::clone(&state.seeds_sent);
+            let request = Request::builder()
+                .method(Method::POST)
+                .header(header::CONTENT_TYPE, "application/llsd+xml")
+                .body(axum::body::Body::from(name_list(["EventQueueGet", name])))
+                .unwrap();
+            let response = seed(State(state), request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(wl.load(Ordering::Acquire), want_wl, "{name}");
+            assert_eq!(adv.load(Ordering::Acquire), want_adv, "{name}");
+            assert!(sent.load(Ordering::Acquire));
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let map = from_xml(&body).unwrap();
+            assert!(map.get(name).is_undef(), "{name}");
+        }
+        // A seed without either name leaves both bits clear.
+        let state = CapsState {
+            event_queue_url: "http://example.invalid/CE/test".into(),
+            queue: EventQueue::new(),
+            agent_id: Uuid::nil(),
+            granted: Vec::new(),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            supports_terrain_pbr: Arc::default(),
+            wl_env: Arc::default(),
+            adv_env: Arc::default(),
+            sent_tpbr: Arc::default(),
+        };
+        let wl = Arc::clone(&state.wl_env);
+        let adv = Arc::clone(&state.adv_env);
+        let request = Request::builder()
+            .method(Method::POST)
+            .header(header::CONTENT_TYPE, "application/llsd+xml")
+            .body(axum::body::Body::from(name_list([
+                "EventQueueGet",
+                "GetTexture",
+            ])))
+            .unwrap();
+        let response = seed(State(state), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!wl.load(Ordering::Acquire));
+        assert!(!adv.load(Ordering::Acquire));
+    }
+
+    fn seed_body_refuses() -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| {
+                let rest = line.strip_prefix(
+                    "ferroan_limit_hits_total{limit=\"region.seed-body-bytes\",action=\"refuse\"} ",
+                )?;
+                rest.trim().parse().ok()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Q569d: the seed bound reports through its own id,
+    /// `region.seed-body-bytes`, on both routes that read a body — `seed`
+    /// and `poll`.
+    #[tokio::test]
+    async fn the_seed_body_limit_reports_its_own_id_on_both_routes() {
+        let state = CapsState {
+            event_queue_url: "http://example.invalid/CE/test".into(),
+            queue: EventQueue::new(),
+            agent_id: Uuid::nil(),
+            granted: Vec::new(),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            supports_terrain_pbr: Arc::default(),
+            wl_env: Arc::default(),
+            adv_env: Arc::default(),
+            sent_tpbr: Arc::default(),
+        };
+        let before = seed_body_refuses();
+        let over = Request::builder()
+            .method(Method::POST)
+            .header(header::CONTENT_TYPE, "application/llsd+xml")
+            .body(axum::body::Body::from(vec![b'x'; SEED_BODY_LIMIT + 1]))
+            .unwrap();
+        let refused = seed(State(state.clone()), over).await;
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(seed_body_refuses(), before + 1);
+        // The poll body is ignored but still bounded, and reports the same id.
+        let over = Request::builder()
+            .method(Method::POST)
+            .body(axum::body::Body::from(vec![b'x'; SEED_BODY_LIMIT + 1]))
+            .unwrap();
+        let refused = poll(State(state), over).await;
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(seed_body_refuses(), before + 2);
     }
 
     fn name_list<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<u8> {

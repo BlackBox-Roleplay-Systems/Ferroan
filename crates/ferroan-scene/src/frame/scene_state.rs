@@ -33,6 +33,13 @@ pub(super) struct Scene {
     pub(super) parcels: Option<Arc<crate::parcels::ParcelMap>>,
     pub(super) parcel_out: Option<ParcelSender>,
     pub(super) parcel_region: crate::parcels::ParcelRegion,
+    /// The `[LandManagement]` ban-line keys the enforcement reads (Q653):
+    /// `LandManagementModule`'s `m_showBansLines` (93), `m_allowedForcefulBans`
+    /// (92) and `m_BanLineSafeHeight` (111), at their field initialisers. The
+    /// ini read (143-148) and the `BanLineSafeHeight` setter's snap (111-120)
+    /// are Q704's (P5.12d); nothing on this row changes them yet, and the
+    /// enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
+    pub(super) ban_lines: scene_ban_enforcement::BanLines,
     /// The sink a given copy's bulk-update element is queued through
     /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
     /// points it at the recipient's own event queue, as it does
@@ -174,6 +181,15 @@ pub(super) struct Scene {
     /// `sendRegionHandshakeToAll` (205-208) always has the estate module
     /// beside it, so a region that fans out without one has a wiring bug.
     pub(super) handshake_builder: Option<crate::terrain_handshake::HandshakeBuilder>,
+    /// The region's Xfer download machine (`XferModule.cs` 39, Q735): the
+    /// files producers registered for viewer download and the transfers their
+    /// requests started. One instance per region, as `INonSharedRegionModule`
+    /// makes it, on the frame thread: the viewer's `RequestXfer`,
+    /// `ConfirmXferPacket` and `AbortXfer` arrive as inbound posts, and the
+    /// frame tick drives the resend and expiry sweep where the pin subscribes
+    /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
+    /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
+    pub(super) xfer: crate::xfer::XferModule,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for
@@ -260,6 +276,21 @@ pub(super) struct Scene {
     /// then run the pin's null-module case (`NPCModule.cs` 132–133,
     /// 142–143; `ScenePresence.cs` 2531–2546).
     pub(super) npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    /// The region's attachments module (`AttachmentsModule`), installed from
+    /// the resolved `[Attachments]` section and the gate's input before logins
+    /// (Q571b). The default is the region with no module: `Initialise` has
+    /// not run, so nothing is enabled or registered and the script rows'
+    /// null-module cases hold.
+    pub(super) attachments: crate::attachments::AttachmentsModule,
+    /// `Scene.m_extraSettings` (Scene.cs 359, 896): the region's extra
+    /// settings, by name (Q571b). The pin loads the dictionary from
+    /// `simDataService.GetExtra` at construction and persists each store
+    /// through `SaveExtra` (6789); Ferroan's store is in-memory and starts
+    /// empty, and the region-extra write and the change trigger — which has
+    /// no subscribers at this pin — are deferred (docs/found/Q571b.md). The
+    /// one writer at this part is `set auto_grant_attach_perms`; the pin's
+    /// one reader is `LSL_Api.cs` 4780, a phase 4 row.
+    pub(super) extra_settings: HashMap<String, String>,
     /// The region's bot session (`BotManager.m_bots` and the two outfit maps,
     /// `BotManager.cs` 144–151), by bot id (Q631). A bot is an NPC plus this
     /// record: the seat each record describes rides the presence's
