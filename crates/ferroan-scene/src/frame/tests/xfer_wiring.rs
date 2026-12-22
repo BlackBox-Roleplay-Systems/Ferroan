@@ -260,7 +260,9 @@ fn the_frame_tick_resends_a_stalled_transfer_through_the_feed() {
     // The transfer's resend deadline is the start plus the ping-slack and
     // the five-ping timeout clamped to 1 s (457-478): no viewer acks here,
     // so the sweep fires within a couple of seconds and re-sends the walk
-    // from packet 0 (the burst is the un-acked span, `SendBurst` 427-455).
+    // from packet 0 — `StartSend` leaves both walk counters at -1 (386-387),
+    // so the un-acked span `checkTime` re-bases the burst to (476-477) is one
+    // packet, and `SendBurst` (395-404) sends from `lastAckPacket + 1` (397).
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut resent = Vec::new();
     while resent.is_empty() && Instant::now() < deadline {
