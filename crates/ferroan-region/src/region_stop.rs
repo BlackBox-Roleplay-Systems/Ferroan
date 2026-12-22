@@ -74,6 +74,14 @@
 //! apart because the method is `void`. [`StopAnswer`] keeps them apart for the
 //! reply Q690 writes, and the warning line is the pin's.
 //!
+//! One thing the guard is not, and why: the pin never clears `m_shuttingDown`,
+//! because its `Close()` is synchronous on the RPC worker thread and cannot be
+//! abandoned. This one is `async`, so its caller's task can be, and the private
+//! `StopGuard` this module holds the flag in releases it when a stop is dropped
+//! before its last step, rather than leaving a region half-stopped and
+//! un-stoppable forever. Every step is idempotent, which is what makes the
+//! retry that follows safe; `StopGuard`'s own doc names them.
+//!
 //! # The bounds
 //!
 //! The pin bounds nothing in this path: no timeout on `Scene.Close()`, no
@@ -93,8 +101,12 @@
 //! wait that runs past its bound is dropped, reports [`REGION_STOP_BOUND`]
 //! through ferroan-diag with the step in the route, and the stop carries on to
 //! the next step rather than abandoning the rest — a half-run save is worse than
-//! a slow one. The bound is the five seconds the existing order already gives
-//! each of the three servers (`startup.rs` 1976, 1988 and 1997).
+//! a slow one. The one wait a drop is not enough for is `save-join`: dropping a
+//! `JoinHandle` detaches its task, so a bound that fires there aborts the writer
+//! and records the crossing as a failure, rather than answering `Stopped` while
+//! a task this stop started still holds the region's object store. The bound is
+//! the five seconds the existing order already gives each of the three servers
+//! (`startup.rs` 1976, 1988 and 1997).
 //!
 //! The one wait left outside the bound is the frame's own thread join, and it is
 //! outside for a reason: `TerrainFrame` exposes no handle to join, [`Drop`] joins
@@ -245,12 +257,31 @@ pub async fn finish_object_backup(
     }
     simulation.release_scene();
     drop(frame);
-    if let Some(LiveBackup { tx, task }) = backup.take() {
+    if let Some(LiveBackup { tx, mut task }) = backup.take() {
         drop(tx);
         // The writer's exit is a wait like the other two: a task that never
         // returns would hold this caller past every bound the stop claims.
-        if within(bound, task, "save-join").await.is_none() {
-            tracing::warn!("ferroan-region: the backup writer did not exit inside its bound");
+        //
+        // A bound that fires aborts the writer rather than letting the dropped
+        // wait detach it. [`within`] drops the future it timed out on, and
+        // dropping a `JoinHandle` leaves its task running with no owner: the
+        // writer would go on holding the region's object store and writing to
+        // it after the stop answered, with nothing able to observe or stop it.
+        // The crossing is remembered as a failure for the reason this function's
+        // doc gives for every other crossed wait — a stop never answers success
+        // while a writer task it started is still live. Aborting is safe at the
+        // writer's own await points: it holds at most one batch in hand, the
+        // store writes are per-statement, and the alternative it replaces lets
+        // the task outlive the region.
+        if within(bound, &mut task, "save-join").await.is_none() {
+            task.abort();
+            tracing::warn!(
+                "ferroan-region: the backup writer did not exit inside its bound and was aborted"
+            );
+            remember(
+                &mut failure,
+                "the backup writer did not exit in time".to_owned(),
+            );
         }
     }
     match failure {
@@ -355,6 +386,51 @@ struct Parts {
     save: Mutex<Option<LiveBackup>>,
 }
 
+/// The guard [`RegionStop::stop`] takes, held for the length of one call.
+///
+/// The pin's flag is one-way and never cleared: `Scene.cs` 1561–1565 returns at
+/// once when `m_shuttingDown` is set, and 1602 is the only write. That is safe
+/// there because `Scene.Close()` is synchronous on the RPC worker thread — it
+/// runs to its last step or the process dies with it — and [`RegionStop::stop`]
+/// is `async`, so the task its caller runs it in is not. An HTTP handler's
+/// future is dropped on a client disconnect, a listener shutdown or a timeout,
+/// and a stop abandoned between its guard and its last step would otherwise be
+/// abandoned for good: admissions closed and circuits kicked, no save and the
+/// frame still running, with every later `stop()` answered
+/// [`StopAnswer::AlreadyClosing`] and running nothing, so the region could never
+/// be finished.
+///
+/// So this releases the flag when the order has not run to its last step, which
+/// makes an abandoned stop recoverable. A retry is safe rather than merely
+/// possible because every step is idempotent: [`SimulationState::stop_accepting`]
+/// stores `false` (`crates/ferroan-region/src/simulation.rs` 938–940),
+/// `abort_every_admission` drains the map it aborts (788–802),
+/// `child_drive::close_staged_after_stop` takes what is left
+/// (`crates/ferroan-region/src/child_drive.rs` 102–105), `release_scene` assigns
+/// `None` (895–897) and [`TerrainFrame::stop`] sends a request the run loop
+/// answers once and refuses the next. The one leg that is *not* repeated is the
+/// save: a stop abandoned after [`finish_object_backup`] took the writer has
+/// already handed both batches to it, so the retry finds no writer and skips
+/// the leg rather than writing a second copy.
+///
+/// The release is a Ferroan answer to an abortable caller and not the pin's:
+/// [docs/found/Q805.md](../../../docs/found/Q805.md) records it beside the
+/// pin's own one-way flag.
+struct StopGuard {
+    stopping: Arc<AtomicBool>,
+    /// Set on the last line of the order, so a `Drop` that runs before it knows
+    /// the stop was abandoned and not finished.
+    complete: bool,
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.stopping.store(false, Ordering::Release);
+        }
+    }
+}
+
 /// What a stop answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopAnswer {
@@ -425,6 +501,13 @@ impl RegionStop {
     /// cannot hang: the flag is taken before the first step that can wait, so a
     /// second caller is answered while the first is still running and neither
     /// waits on the other.
+    ///
+    /// The guard is held in this module's private `StopGuard` rather than left
+    /// set, because this future is abortable and the pin's flag is not: a
+    /// caller whose task is dropped mid-order releases the flag, so a later call
+    /// runs the order again instead of being answered `AlreadyClosing` forever.
+    /// The answer a dropped caller never reads is not part of the contract;
+    /// what is, is that a stop is either finished or recoverable.
     pub async fn stop(&self) -> StopAnswer {
         // `Scene.cs` 1561–1565. Taken before anything that waits.
         if self
@@ -438,6 +521,12 @@ impl RegionStop {
             );
             return StopAnswer::AlreadyClosing;
         }
+        // Released by its `Drop` if this future is dropped before the last
+        // step, which is what makes an abandoned stop recoverable.
+        let mut guard = StopGuard {
+            stopping: Arc::clone(&self.stopping),
+            complete: false,
+        };
         // `Scene.cs` 1575.
         tracing::info!(
             "ferroan-region: Closing down the single simulator: {}",
@@ -525,6 +614,9 @@ impl RegionStop {
         if let Some(frame) = &self.parts.frame {
             frame.stop();
         }
+        // The last step ran, so the guard's `Drop` leaves the flag set: this
+        // region is stopped and a later call is the pin's `AlreadyClosing`.
+        guard.complete = true;
         StopAnswer::Stopped
     }
 }
@@ -532,6 +624,7 @@ impl RegionStop {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use tokio::sync::{mpsc, watch};
@@ -621,7 +714,7 @@ mod tests {
         }
     }
 
-    /// The `region.stop-bound` counter is process-global and three tests in this
+    /// The `region.stop-bound` counter is process-global and four tests in this
     /// module cross the bound inside one run, so they take this lock and compare
     /// exact deltas. A total would otherwise be reachable by another test's
     /// crossing, which is not the claim these assertions make.
@@ -642,6 +735,51 @@ mod tests {
             }
         }
         total
+    }
+
+    /// A witness for a task's own drop, which is what tells an abort from a
+    /// detach: the flag goes true when the future the task runs is dropped, and
+    /// a task whose handle was merely dropped is still running with its witness
+    /// still held.
+    struct SetOnDrop(Arc<AtomicBool>);
+
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    /// A backup writer that parks forever, and the flag its drop sets. It neither
+    /// takes a job nor ends when the sender closes, so every wait on it crosses
+    /// its bound; the parked future is the one `finish_object_backup`'s
+    /// `save-join` aborts.
+    fn parked_writer() -> (tokio::task::JoinHandle<()>, Arc<AtomicBool>) {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn({
+            let witness = Arc::clone(&dropped);
+            async move {
+                let _watch = SetOnDrop(witness);
+                std::future::pending::<()>().await
+            }
+        });
+        (task, dropped)
+    }
+
+    /// Wait for a task's witness to fire. A cancellation is scheduled, not
+    /// performed by the call that asks for it, so this polls on the runtime's own
+    /// clock rather than reading the flag once; a detached task never sets it and
+    /// the wait answers false at its deadline.
+    async fn awaited_the_drop(dropped: &AtomicBool) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if dropped.load(Ordering::Acquire) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     /// The row's first acceptance: stopping one region leaves another in the same
@@ -735,6 +873,115 @@ mod tests {
         assert!(door_closed(&region).await);
     }
 
+    /// A stop whose caller's future is dropped is recoverable, and the pin's
+    /// one-way flag would not be.
+    ///
+    /// `Scene.Close()` is synchronous on the RPC worker thread, so the pin never
+    /// clears `m_shuttingDown` and cannot: its close runs to the last step or the
+    /// process dies with it. `stop` is `async` and the task a caller runs it in
+    /// is not — an HTTP handler's future is dropped on a client disconnect, a
+    /// listener shutdown or a request timeout — so an abandoned stop has to be
+    /// finishable by someone else. Left one-way it is not, and the region is lost
+    /// in the middle: admissions closed and circuits kicked, no save and its
+    /// frame still running, with every later call answered `AlreadyClosing` and
+    /// running nothing.
+    ///
+    /// The abandonment is the real thing and not a race. The first stop is
+    /// aborted while it sits inside its save — the first bound crossing is the
+    /// `save-finish` wait on the writer that parks, and the order cannot finish
+    /// before three of them — and the handle answers `is_cancelled`, so the
+    /// assertion below is about a stop that was cut short and not one that
+    /// completed. The bound is a second, which leaves the abort two seconds
+    /// inside the order's shortest possible completion, on a host loaded enough
+    /// to schedule the polling loop late.
+    #[tokio::test]
+    async fn an_abandoned_stop_releases_its_guard_so_a_later_stop_finishes() {
+        let region = frame();
+        let (tx, _rx) = mpsc::channel::<ferroan_scene::QueuedBackup>(1);
+        let (writer, dropped) = parked_writer();
+        let backup = LiveBackup::new(tx, writer);
+
+        let bound = Duration::from_secs(1);
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Abandoned Region",
+            Some(Arc::clone(&region)),
+            simulation(),
+            None,
+            None,
+            Some(backup),
+            bound,
+        );
+        let _serial = BOUND_LOCK.lock().await;
+        let before = stop_bound_drops();
+
+        let first = tokio::spawn({
+            let stop = stop.clone();
+            async move { stop.stop().await }
+        });
+        // Wait for the order to be inside its save. `save-collect` and the first
+        // `save-queue` send succeed against a frame that ticks and a queue with
+        // room, so the first crossing is the answer wait on the parked writer —
+        // past the guard, past the admissions and the kick, and three bounds
+        // before the last step.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while stop_bound_drops() == before {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first stop never reached a bounded wait"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(stop.stopping(), "the guard was never taken");
+
+        // Drop the caller's task mid-order, as a disconnect or a listener
+        // shutdown does.
+        first.abort();
+        let Err(error) = first.await else {
+            panic!(
+                "the first stop ran to its last step instead of being cancelled, \
+                 so nothing was abandoned and the test proves less than it claims"
+            );
+        };
+        assert!(
+            error.is_cancelled(),
+            "the first stop's handle answered {error:?}, which is not a cancellation"
+        );
+
+        // The guard is released, so a later caller can finish the region. This
+        // is the assertion the pin's one-way flag fails: `stopping()` stays true
+        // and every call after it answers `AlreadyClosing` forever.
+        assert!(
+            !stop.stopping(),
+            "an abandoned stop left the guard set, so the region can never be finished"
+        );
+        assert!(
+            !door_closed(&region).await,
+            "the abandoned stop reached the frame, so the save leg was never cut short"
+        );
+
+        let answer = tokio::time::timeout(Duration::from_secs(30), stop.stop())
+            .await
+            .expect("the retry hung");
+        assert_eq!(
+            answer,
+            StopAnswer::Stopped,
+            "the retry was answered as already closing, so the abandoned stop was not recoverable"
+        );
+        assert!(
+            door_closed(&region).await,
+            "the retry did not reach the frame"
+        );
+        assert!(
+            awaited_the_drop(&dropped).await,
+            "the retry answered with the backup writer it started still live"
+        );
+        assert!(
+            stop.stopping(),
+            "a finished stop leaves the guard set, as the pin's does"
+        );
+    }
+
     /// The row's third acceptance: a stop ends within its bound when something
     /// downstream never answers.
     ///
@@ -805,12 +1052,19 @@ mod tests {
     /// the second send waits on the full queue, and the writer never exits. Each
     /// of the three must report, and the stop must still answer `Stopped` — a
     /// bound that fires is a report, not an abandonment.
+    ///
+    /// And the writer must be *gone* when it answers. `save-join`'s bound drops
+    /// its wait, and dropping a `JoinHandle` detaches the task behind it, so a
+    /// stop that only dropped the handle would answer `Stopped` with a task still
+    /// live and still holding the region's object store — the witness below is
+    /// what tells the two apart, since a detached task is running and its
+    /// witness has not dropped.
     #[tokio::test]
     async fn a_stop_whose_writer_never_drains_reports_every_wait_it_crosses() {
         let region = frame();
         let (tx, _rx) = mpsc::channel::<ferroan_scene::QueuedBackup>(1);
         // Parks forever: it neither takes a job nor ends when the sender closes.
-        let writer = tokio::spawn(std::future::pending::<()>());
+        let (writer, dropped) = parked_writer();
         let backup = LiveBackup::new(tx, writer);
 
         let bound = Duration::from_millis(100);
@@ -842,6 +1096,10 @@ mod tests {
             "save-finish, save-queue and save-join each crossed and must report"
         );
         assert!(door_closed(&region).await);
+        assert!(
+            awaited_the_drop(&dropped).await,
+            "the stop answered with the backup writer it started still live"
+        );
     }
 
     /// Frame health the query method can read from live state. The run loop
