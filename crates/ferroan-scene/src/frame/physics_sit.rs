@@ -224,11 +224,11 @@ impl Scene {
         }
         // 3678–3679: no physics scene answers false and the direct path runs.
         // A region always has one.
-        // 3681–3692: the part's actor. Ferroan's part holds an actor when the
-        // worker placed a body for it, which is the test `scene_prim` makes
-        // before it answers one (`stored_scene.rs` 381–383: "A part that gets
-        // no actor has no body"), and `physics_prims` (7447) is what collects
-        // those answers into the worker's prim list.
+        // 3681–3692: the part's actor. Ferroan's part holds an actor once the
+        // frame has placed a body for it, which `sync_prim_bodies` (`run.rs` 48)
+        // does from the prims `physics_prims` collects (`stored_scene.rs` 7447)
+        // and `scene_prim` answers — "A part that gets no actor has no body"
+        // (381–383).
         if !self.part_has_actor(part, root) {
             if part.physics_shape_type == PHYS_NONE {
                 // 3683–3685: a `none` shape with no actor is refused with the

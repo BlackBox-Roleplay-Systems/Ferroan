@@ -238,11 +238,27 @@ fn the_gate_on_queues_the_query_and_seats_nothing_yet() {
     assert!(scene.presences[&agent].seat.is_none());
 }
 
-/// The frame thread never waits. [`submit_sit_rays`] is the loop's own hand-off:
-/// it posts what the route queued to a real worker and drains what came back.
-/// The worker holds no body for this part, so it answers the ignore status
-/// (3718–3719), which seats nothing — and the whole round trip ran without the
-/// frame blocking on the query.
+/// The frame thread never waits: [`submit_sit_rays`] is the sit pass the loop's
+/// `hand_to_physics` calls, and it posts what the route queued to a real worker
+/// and drains what came back, the whole round trip running without the frame
+/// blocking on the query.
+///
+/// What it proves is narrow, and said here rather than left to the name. The
+/// worker holds no body the sit ray resolves, so it answers the ignore status
+/// (3718–3719) and all three assertions below are negative: they would hold
+/// equally if the post were refused or the answer dropped, and a refused post is
+/// what [`a_stopped_worker_drains_the_record_without_seating`] measures. A
+/// positive delivery witness needs the worker to answer a status with an
+/// observable effect, and the only hand-off found that gives it a body is
+/// `sync_prim_bodies(_, _, true)`, which rewrites the stored group from the
+/// worker's view — the seat then answers 1, and the block carries the relative
+/// offset where its world position belongs (`-1.1650009 -0.98999786
+/// 1.1499996` for a seat at 128 128 25). That is a gap in the prim hand-off
+/// fixture rather than in this row, so it is recorded and not worked around.
+/// The accepted-and-composed path is witnessed by
+/// [`a_query_the_worker_has_not_answered_stays_in_the_record`], which puts a
+/// posted query in the record, and by
+/// [`an_answered_query_seats_through_the_completion_pass`], which composes one.
 #[test]
 fn the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing() {
     let (mut scene, feed, agent, _seat) = sit_scene(seat_part(0, PHYSICS));
@@ -260,6 +276,12 @@ fn the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing() {
             std::thread::yield_now();
         }
     }
+    let packets = feed.take_avatar_packets(usize::MAX);
+    assert!(
+        packets.is_empty(),
+        "an ignore status owes nothing, and the worker's own answer is what \
+         decided that: {packets:?}"
+    );
     assert!(
         scene.sit_waiting.is_empty(),
         "the query was answered or dropped"
@@ -268,7 +290,6 @@ fn the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing() {
         scene.presences[&agent].seat.is_none(),
         "an ignore status seats nothing"
     );
-    assert!(feed.take_avatar_packets(usize::MAX).is_empty());
     drop(physics);
 }
 
