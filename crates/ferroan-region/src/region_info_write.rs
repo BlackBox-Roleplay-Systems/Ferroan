@@ -305,10 +305,11 @@ pub struct RegionInfoWriteJob {
 
 /// One job on the region's write queue (Q621): the region-info write Q616
 /// added, one (260) terrain packet, one (260) `setregionterrain` packet
-/// (Q622), one (260) `estatechangecovenantid` packet (Q724), or one estate
-/// console setter (Q727). All five paths mutate the same
-/// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker serves
-/// all five and they cannot interleave a read-modify-write.
+/// (Q622), one (260) `estatechangecovenantid` packet (Q724), one estate
+/// console setter (Q727), or one script-driven settings save (Q803). All six
+/// paths mutate the same `Scene.RegionInfo.RegionSettings` object and persist
+/// it, so one worker serves all six and they cannot interleave a
+/// read-modify-write.
 pub enum RegionWriteJob {
     /// `setregioninfo` (260) or `DispatchRegionInfo`.
     Info(RegionInfoWriteJob),
@@ -331,6 +332,23 @@ pub enum RegionWriteJob {
     /// case, so a corner they carry none for still saves and still resends the
     /// handshake (122-124, 160-162, 183-185, 238-240).
     Console(ferroan_scene::ConsoleWrite),
+    /// One script-driven `RegionSettings.Save()` the frame thread admitted
+    /// (Q803). The sixth path to the one `RegionSettings` object: unlike the
+    /// five above it starts from a *script* and not from a viewer, so the pin's
+    /// inline `OnSave?.Invoke(this)` (`RegionSettings.cs` 120-123) runs here
+    /// instead, and the frame thread never waits on the row. The job carries
+    /// the model's `UseEstateSun` as it stood at the admit and the caller's
+    /// answer, and the leg assigns the one onto the row it opens — the same
+    /// read-modify-write [`save_settings_row`] runs for the five, and with the
+    /// same two refusals.
+    ///
+    /// No fan-out and no trigger: `osSetRegionSunSettings` calls `rs.Save()`
+    /// and nothing else, the estate packet's sun fields are the literals
+    /// `EstateManagementModule.cs` 1908 and 1911 put in the args whatever the
+    /// settings hold, and `TriggerRegionInfoChange()`'s only subscriber is the
+    /// covenant check [docs/found/Q616.md] records as inert. The write has no
+    /// wire observable, which is Q520's row's own finding.
+    SettingsSave(ferroan_scene::SettingsSaveJob),
 }
 
 /// One (260) `estatechangecovenantid` packet (Q724): the converted covenant
@@ -378,15 +396,86 @@ pub enum WriteStage {
 /// dropped answer.
 pub fn spawn_write_worker(
     frame: Arc<TerrainFrame>,
-    mut inbox: mpsc::Receiver<RegionWriteJob>,
+    inbox: mpsc::Receiver<RegionWriteJob>,
+    store: Option<ObjectStore>,
+    region: Uuid,
+) -> tokio::task::JoinHandle<()> {
+    // A channel whose sender is held for the task's life never yields, so the
+    // settings leg of [`run_worker`] waits forever and the worker is exactly
+    // the one Q616 started: one queue, no script-driven save.
+    let (hold, settings) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let _hold = hold;
+        run_worker(frame, inbox, settings, store, region).await
+    })
+}
+
+/// [`spawn_write_worker`] with the frame's script-driven save queue as a second
+/// leg of the same task (Q803).
+///
+/// Both queues are drained by **one** worker, because the row's
+/// read-modify-write is what the single worker exists to serialise: a sixth
+/// path on a second task could store over a viewer write's read. The worker
+/// takes whichever job is ready first, so a save admitted between two viewer
+/// writes runs between them and never inside one; each queue keeps its own
+/// order, which is what "two saves in a row keep their order" needs, since both
+/// of them arrive on the frame's one queue.
+///
+/// The frame's sender for `settings` lives on `Scene`, so the queue closes when
+/// the frame thread's scene does. That is not the worker's stop — the write
+/// queue may still hold jobs — so [`run_worker`] swaps the closed receiver for
+/// one that never yields and goes on serving the write queue.
+pub fn spawn_write_worker_with_settings(
+    frame: Arc<TerrainFrame>,
+    inbox: mpsc::Receiver<RegionWriteJob>,
+    settings: mpsc::Receiver<ferroan_scene::SettingsSaveJob>,
     store: Option<ObjectStore>,
     region: Uuid,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(job) = inbox.recv().await {
-            run_job(&frame, job, store.as_ref(), region).await;
-        }
+        run_worker(frame, inbox, settings, store, region).await
     })
+}
+
+/// The worker's loop over both queues.
+async fn run_worker(
+    frame: Arc<TerrainFrame>,
+    mut inbox: mpsc::Receiver<RegionWriteJob>,
+    mut settings: mpsc::Receiver<ferroan_scene::SettingsSaveJob>,
+    store: Option<ObjectStore>,
+    region: Uuid,
+) {
+    // The replacement leg's sender, held so the fresh channel never closes.
+    // Nothing here holds the frame's own, which lives on `Scene`.
+    let mut _settings_hold: Option<mpsc::Sender<ferroan_scene::SettingsSaveJob>> = None;
+    loop {
+        let mut closed = false;
+        tokio::select! {
+            job = inbox.recv() => {
+                let Some(job) = job else { return };
+                run_job(&frame, job, store.as_ref(), region).await;
+            }
+            job = settings.recv() => {
+                match job {
+                    Some(job) => {
+                        run_job(
+                            &frame,
+                            RegionWriteJob::SettingsSave(job),
+                            store.as_ref(),
+                            region,
+                        )
+                        .await
+                    }
+                    None => closed = true,
+                }
+            }
+        }
+        if closed {
+            let (hold, fresh) = mpsc::channel(1);
+            settings = fresh;
+            _settings_hold = Some(hold);
+        }
+    }
 }
 
 /// One job end to end, with the outcome logged once here so both callers —
@@ -446,7 +535,49 @@ async fn run_job(
                 tracing::warn!("ferroan-region: the estate console write failed: {error}");
             }
         }
+        RegionWriteJob::SettingsSave(job) => {
+            // The one path of the six that answers its caller, and not through
+            // a log line alone: a script-driven `Save()` has no HTTP answer and
+            // no packet queue to drop into, so the outcome rides the job's own
+            // `done` channel and the warning joins it for the readout. The pin
+            // prints nothing here either — `Save()` is an event invoke — so
+            // the line is Ferroan's, as `run_job`'s own comment states.
+            let ferroan_scene::SettingsSaveJob {
+                use_estate_sun,
+                done,
+            } = job;
+            let outcome = write_settings_save_job(store, region, use_estate_sun).await;
+            if let Err(error) = &outcome {
+                tracing::warn!(
+                    "ferroan-region: the script-driven settings save failed: {error}"
+                );
+            }
+            if let Some(done) = done {
+                let _ = done.send(outcome);
+            }
+        }
     }
+}
+
+/// One script-driven `RegionSettings.Save()` end to end (Q803): the row the
+/// store holds, the model's `UseEstateSun` assigned onto it, and the write.
+/// The same read-modify-write and the same two refusals as the five
+/// viewer-driven paths — no store configured is the pin's `OnSave?.Invoke`
+/// with no subscriber, and a store with no row for this region has nothing to
+/// modify — so a skipped save answers `Ok` and is logged by
+/// [`save_settings_row`] rather than refused.
+///
+/// No fan-out and no trigger, for the reason [`RegionWriteJob::SettingsSave`]
+/// gives: the pin's sun call saves and sends nothing.
+async fn write_settings_save_job(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    use_estate_sun: bool,
+) -> Result<(), String> {
+    save_settings_row(store, region, "sun settings", move |row| {
+        row.use_estate_sun = use_estate_sun;
+    })
+    .await
 }
 
 /// One estate console setter end to end (Q727): the model write on the frame

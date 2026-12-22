@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The environment module's door and the script-driven settings save's frame
+//! half (Q803), in its own file per the row's busy-file rule as Q569d's
+//! capability-light-share half is. `frame.rs` carries only the `mod` line, the
+//! three dispatch arms and the three [`Request`] variants; everything that
+//! reads the module, admits a save or hands the region its queue lives here.
+//!
+//! The two halves are one ownership, not two. The region built the module and
+//! owns it behind an `Arc` of tokio's mutex
+//! (`SimulationState::environment`, `ferroan-region`); Q569d reads it
+//! region-side for the light-share block and drops the guard before it posts.
+//! This is the other end of that same `Arc`: installed once at startup, before
+//! logins, and read on the frame thread through
+//! [`TerrainFrame::environment_region_day_length`]. See
+//! [`crate::environment_door`] for why the read takes the guard with
+//! `blocking_lock` and why no guard is ever held across an await that waits on
+//! this thread.
+//!
+//! The save is the frame's other half of the region's writer. The pin invokes
+//! `OnSave` inline (`RegionSettings.cs` 120-123); Ferroan admits the job here
+//! and the region's write worker runs it, so the frame thread never waits on a
+//! database round trip and the row's read-modify-write stays on the one task
+//! the five viewer-driven paths already serialise on.
+
+use super::*;
+
+use ferroan_diag::{Kind, refuse};
+
+use crate::environment_door::{SETTINGS_SAVE_JOBS, SettingsSaveJob, SharedEnvironment};
+
+impl TerrainFrame {
+    /// Install the region's environment module (Q803). The region calls this
+    /// once at startup, before logins, as the pin's `World.RequestModuleInterface`
+    /// resolves only after `EnvironmentModule.AddRegion` (108-116) has
+    /// registered it. The default until then is `None`, and a getter read
+    /// answers `None` — the pin's pre-`RegionLoaded` state, which its
+    /// `GetRegionEnvironment` (1007-1010) reaches as a throw on `m_scene` and
+    /// this port answers as no environment.
+    ///
+    /// The argument is the region's own `Arc`, cloned from
+    /// `SimulationState::environment`: the frame reads the module the cap
+    /// handlers, the stores and the light-share push write, and a second
+    /// instance would be a second `m_DefaultEnv` for one region.
+    pub fn set_environment_module(
+        &self,
+        module: SharedEnvironment,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EnvironmentModule { module, reply })?;
+        Ok(answer)
+    }
+
+    /// One getter read through the installed module, end to end (Q803): the
+    /// post, the frame thread, the guard and the answer.
+    ///
+    /// `GetRegionDayLength` (`EnvironmentModule.cs` 1063-1066) is the getter
+    /// this row reads, because it is one of the twelve the row names and it is
+    /// the one of them with no clock in it — `GetDayFractionTime` (1013-1018)
+    /// reads `Util.UnixTimeSinceEpochSecs` inside the method and has no seam,
+    /// so a fixed clock is the oracle's problem and not the frame's. Q461 owns
+    /// the fifteen LSL names this serves; the path is what was missing.
+    ///
+    /// The answer is `None` before the module's `RegionLoaded` ran, or before
+    /// the region installed the module at all.
+    pub fn environment_region_day_length(
+        &self,
+    ) -> Result<Pending<Option<i32>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EnvironmentRegionDayLength { reply })?;
+        Ok(answer)
+    }
+
+    /// Admit one script-driven `RegionSettings.Save()` on the frame thread
+    /// (Q803). The job goes to the region's write worker, which runs the same
+    /// read-modify-write the five viewer-driven paths run; the frame thread
+    /// does not wait for it.
+    ///
+    /// `done` is the caller's answer: `Ok(())` once the row is stored, `Err`
+    /// with the store's own words when the read or the write failed, `Err` when
+    /// the queue is full or closed and the save was never admitted, and `Ok`
+    /// for a save the store skipped — no store configured, or no row for this
+    /// region — which is what the five viewer-driven paths answer too. `None`
+    /// admits the job with nobody waiting.
+    ///
+    /// A refused post is [`TerrainError::Stopped`], like every other request on
+    /// a frame that has stopped; a refused *queue* is the `Err` above and the
+    /// `region.settings-saves` readout.
+    pub fn save_region_settings(
+        &self,
+        use_estate_sun: bool,
+        done: Option<oneshot::Sender<Result<(), String>>>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::SaveRegionSettings {
+            use_estate_sun,
+            done,
+        })
+    }
+
+    /// The region's write worker takes this once and runs each admitted save.
+    /// The queue is the frame's own and bounded by
+    /// [`SETTINGS_SAVE_JOBS`]; the worker it feeds is the region's, so a save
+    /// and a viewer write cannot interleave a read-modify-write of the row.
+    pub fn settings_save_inbox(&self) -> Option<crate::environment_door::SettingsSaveInbox> {
+        self.settings_save_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+}
+
+impl Scene {
+    /// The frame-thread read behind
+    /// [`TerrainFrame::environment_region_day_length`] (Q803).
+    ///
+    /// The guard is taken with `blocking_lock` and dropped before the answer is
+    /// built: `get_region_day_length` copies an `i32` out of the environment
+    /// and nothing here holds the module while the frame goes on to the next
+    /// request. The frame loop is a plain thread, so blocking on it is the
+    /// honest wait and not a yield to a scheduler this thread does not live in.
+    pub(super) fn environment_region_day_length(&self) -> Option<i32> {
+        let module = self.environment.as_ref()?;
+        let module = module.blocking_lock();
+        module.get_region_day_length()
+    }
+
+    /// The admit behind [`TerrainFrame::save_region_settings`] (Q803), on the
+    /// frame thread. A full or closed queue refuses the save and reports
+    /// `region.settings-saves` before the answer goes back, so a script loop
+    /// cannot grow the queue and a refused save leaves a readout.
+    pub(super) fn admit_settings_save(
+        &mut self,
+        use_estate_sun: bool,
+        done: Option<oneshot::Sender<Result<(), String>>>,
+    ) {
+        let job = SettingsSaveJob {
+            use_estate_sun,
+            done,
+        };
+        match self.settings_save_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                refuse(
+                    ferroan_diag::REGION_SETTINGS_SAVES,
+                    Kind::Hard,
+                    SETTINGS_SAVE_JOBS as u64,
+                    SETTINGS_SAVE_JOBS as u64 + 1,
+                    "settings save",
+                );
+                let _ = job.done.map(|done| {
+                    done.send(Err("the settings-save queue is full".to_owned()))
+                });
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                log::warn!(
+                    "ferroan-scene: no settings-save worker; the region's sun settings were not saved"
+                );
+                let _ = job.done.map(|done| {
+                    done.send(Err("the settings-save queue is closed".to_owned()))
+                });
+            }
+        }
+    }
+}

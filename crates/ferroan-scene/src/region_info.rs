@@ -217,6 +217,23 @@ pub struct RegionInfoSettings {
     pub terrain_raise_limit: f64,
     /// `TerrainLowerLimit` (357), default -100.
     pub terrain_lower_limit: f64,
+    /// `UseEstateSun` (`RegionSettings.cs` 363-368), default true: the one sun
+    /// member of the pin's in-memory object that carries state. Q803's
+    /// scene-side home for the region's sun settings, and the only one of the
+    /// four the script-driven `Save()` has to persist — the other three are
+    /// inert properties whose getters are constants and whose setters are
+    /// empty ([`Self::fixed_sun`], [`Self::sun_position`],
+    /// [`Self::sun_vector`]), so `RegionSettings.cs` 377-407 has nothing to
+    /// store behind them and [`crate::settings::prepared`] writes their
+    /// constants whatever a legacy row kept.
+    ///
+    /// No packet reads it: `HandleRegionInfoRequest`
+    /// (`EstateManagementModule.cs` 1911) puts the literal `false` in the
+    /// `RegionInfo` args, which [`Self::packet`] reproduces at its
+    /// `use_estate_sun`, and the estate setter hard-codes the field false
+    /// (`EstateSettings.cs` 126-131). What reads it is the stored column, and
+    /// the writer that carries it is the script-driven save Q803 adds.
+    pub use_estate_sun: bool,
     /// `Covenant` (`RegionSettings.cs` 409-415), default the nil UUID: the
     /// estate's covenant asset id. The estate floater's `estateupdateinfo`
     /// parameter 6 (`LLClientView.cs` 6717), the (260)
@@ -264,6 +281,7 @@ impl Default for RegionInfoSettings {
             water_height: 20.0,
             terrain_raise_limit: 100.0,
             terrain_lower_limit: -100.0,
+            use_estate_sun: true,
             covenant: Uuid::nil(),
             covenant_changed: 0,
             loaded_creation_datetime: 0,
@@ -296,6 +314,7 @@ impl RegionInfoSettings {
             water_height: settings.water_height,
             terrain_raise_limit: settings.terrain_raise_limit,
             terrain_lower_limit: settings.terrain_lower_limit,
+            use_estate_sun: settings.use_estate_sun,
             covenant: settings.covenant,
             covenant_changed: settings.covenant_datetime,
             loaded_creation_datetime: settings.loaded_creation_datetime,
@@ -326,6 +345,37 @@ impl RegionInfoSettings {
     /// before the designator, as ICU 72+ spells it.
     pub fn loaded_creation_time(&self) -> Vec<u8> {
         ferroan_scripting::dotnet_long_time(i64::from(self.loaded_creation_datetime))
+    }
+
+    /// `RegionSettings.SunVector` (`RegionSettings.cs` 377-381): the pin's
+    /// getter is the constant `Vector3.Zero` and its setter is empty, so the
+    /// property has no state and `osSetRegionSunSettings`'s
+    /// `rs.SunPosition = sunHour + 6` (Q520) computes a value nothing reads.
+    /// Ferroan keeps the getter and drops the setter: there is nothing to
+    /// assign to, and a model field here would be a second source of truth the
+    /// stored row could contradict. [`crate::settings::prepared`] writes these
+    /// three constants whatever a legacy row kept, which is what the pin's
+    /// `StoreRegionSettings` does with the same three properties
+    /// (`PGSQLSimulationData.cs` 1673-1678).
+    pub fn sun_vector(&self) -> [f64; 3] {
+        [0.0; 3]
+    }
+
+    /// `RegionSettings.FixedSun` (`RegionSettings.cs` 397-401): the constant
+    /// `false` over an empty setter, for the reason
+    /// [`Self::sun_vector`] gives. The estate flag word's sun bit is vacuous
+    /// for the same reason — the condition at `EstateManagementModule.cs`
+    /// 165-166 reads this always-false getter (Q714's `request` rows record
+    /// it).
+    pub fn fixed_sun(&self) -> bool {
+        false
+    }
+
+    /// `RegionSettings.SunPosition` (`RegionSettings.cs` 403-407): the
+    /// constant `0` over an empty setter, for the reason [`Self::sun_vector`]
+    /// gives.
+    pub fn sun_position(&self) -> f64 {
+        0.0
     }
 
     /// The twelve fields the viewer write paths carry, onto the stored row:
