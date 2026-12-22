@@ -1303,6 +1303,17 @@ impl Animator {
         self.set_movement(Movement::Sit);
     }
 
+    /// The presence's sit animation name, which `PhysicsSitResponse`
+    /// (`ScenePresence.cs` 3785–3788 at Pin10) picks from the sit ray's status
+    /// and `StandUp` (3414) resets. The pin's own test reads it off the
+    /// presence, and this is the readback of the same field. Nothing in a region
+    /// reads it — the name reaches the viewer through the animator's own sit
+    /// state — so it exists for the test only.
+    #[cfg(test)]
+    pub(crate) fn sit_animation(&self) -> &'static str {
+        self.sit_animation
+    }
+
     /// `SetMovementAnimations`.
     pub fn set_movement(&mut self, movement: Movement) -> bool {
         self.current = movement;

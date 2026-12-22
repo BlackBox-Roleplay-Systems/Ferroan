@@ -1,0 +1,620 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q199a (P3.79a): the physics sit host against the pin's `PhysicsSit` and
+//! `PhysicsSitResponse` (`ScenePresence.cs` 3673–3701 and 3716–3793 at Pin10),
+//! driven through the viewer's real sit route and through the frame loop's own
+//! hand-off, with one case driving the real physics worker.
+//!
+//! The bits the pin wrote — the three alert strings' `Util.StringToBytes256`
+//! bytes and the four statuses' observables — are the recording
+//! `fixtures/physics-sit/responses.txt`, written by `tools/physics-sit-oracle`
+//! from a real TestScene presence at Pin10 (`cargo xtask physics-sit
+//! generate|verify`), and [`the_recorded_alert_bytes_are_the_pins_own`]. The
+//! frame side of each case is here.
+
+use super::*;
+
+use std::sync::Arc;
+
+use ferroan_physics::{
+    Physics, Refusal, STATUS_IGNORE, STATUS_NO_SURFACE, STATUS_SEATED, STATUS_WIDE_TOP, ScenePrim,
+    ScenePrimShape, SitResponse,
+};
+
+use crate::frame::NO_SUITABLE_SURFACE;
+use crate::frame::physics_sit::{
+    NO_SUITABLE_SURFACE_PHYSICS, RESTRICTED_LAND_SIT, SIT_INFLIGHT, SitRequest, SitWait,
+    submit_sit_rays,
+};
+use crate::parcels::{LandAccess, Parcel, ParcelMap};
+use crate::prim_flags::{PHYS_NONE, PHYSICS};
+
+/// `AccessList.Ban` (`LandObject.cs` 897) and `ParcelFlags.UseBanList` (892),
+/// the two the ban clause reads.
+const ACCESS_BAN: u32 = 2;
+const USE_BAN_LIST: u32 = 1024;
+
+/// The seat's UUID, the agent's and the seat's world position, shared by every
+/// case so a mutation that moves the seat is visible in the assertion.
+const SEAT: u128 = 0x7199_0001;
+const AGENT: u128 = 0x7199;
+
+/// A seat part with the given shape type and flags, no sit target and no range
+/// limit, so the viewer's route takes the engine branch (3508–3517).
+fn seat_part(shape: u8, flags: u32) -> crate::ObjectGroup {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(SEAT);
+    part.group_position = [128.0, 128.0, 25.0];
+    part.shape.pcode = 1;
+    part.shape.scale = [2.0, 2.0, 1.0];
+    part.physics_shape_type = shape;
+    part.flags = flags;
+    part.sit_active_range = 0.0;
+    crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![part],
+    }
+}
+
+/// A scene with one seat, an arrived viewer two metres away and the arrival's
+/// packets drained. The viewer stands off the part so a sit ray has length, as
+/// `JoltSitAvatar.cs` 85–92 requires.
+fn sit_scene(group: crate::ObjectGroup) -> (Scene, Arc<ViewerFeed>, Uuid, u32) {
+    let mut scene = object_scene(
+        vec![group],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    let agent = Uuid::from_u128(AGENT);
+    let feed = open_stored_viewer(&mut scene, agent);
+    let (reply, _stored) = pending();
+    assert!(answer(
+        Request::Arrive {
+            agent,
+            pose: pose_at([126.0, 128.0, 25.0]),
+            look_at: [1.0, 0.0, 0.0],
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let seat = scene
+        .objects
+        .root_of_uuid(Uuid::from_u128(SEAT))
+        .expect("the seat is admitted");
+    let _ = feed.take_avatar_packets(usize::MAX);
+    (scene, feed, agent, seat)
+}
+
+/// Drive one `AgentRequestSit` and take the packets it owed.
+fn sit(scene: &mut Scene, feed: &Arc<ViewerFeed>, agent: Uuid) -> Vec<AvatarPacket> {
+    apply(
+        Inbound::SitRequest {
+            agent,
+            target: Uuid::from_u128(SEAT),
+            offset: [0.0, 0.0, 0.0],
+        },
+        scene,
+    );
+    feed.take_avatar_packets(usize::MAX)
+}
+
+/// One seated answer for the seat the scene holds.
+fn seated_answer(part_id: u32) -> SitResponse {
+    SitResponse {
+        status: STATUS_SEATED,
+        part_id,
+        offset: [0.0, 0.0, 0.5],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    }
+}
+
+/// 3681–3685: a part with no actor whose `PhysicsShapeType` is `none` is
+/// refused with the modal alert, and the sit ends there. This is the refusal
+/// the viewer's route was missing — it went straight to the position fallback
+/// and seated the avatar.
+#[test]
+fn a_none_shape_part_with_no_actor_alerts_and_seats_nothing() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(PHYS_NONE, 0));
+    let packets = sit(&mut scene, &feed, agent);
+    assert_eq!(
+        packets.len(),
+        1,
+        "the refusal owes one packet, the alert: {packets:?}"
+    );
+    let AvatarPacket::Alert(text) = &packets[0] else {
+        panic!("expected the modal alert, got {:?}", packets[0]);
+    };
+    assert_eq!(
+        *text, NO_SUITABLE_SURFACE_PHYSICS,
+        "the pin's string carries the leading space"
+    );
+    assert!(
+        scene.presences[&agent].seat.is_none(),
+        "a refused sit seats nothing"
+    );
+    assert_eq!(scene.sit_out.len(), 0);
+    assert_eq!(scene.sit_waiting.len(), 0);
+    assert_eq!(
+        scene.objects.root_of_uuid(Uuid::from_u128(SEAT)),
+        Some(seat)
+    );
+}
+
+/// 3686–3690: every other shape with no actor answers false and the direct
+/// path seats. The refusal is the shape test, not a blanket one.
+#[test]
+fn a_phantom_part_with_no_actor_seats_at_the_fallback() {
+    let (mut scene, feed, agent, _seat) = sit_scene(seat_part(0, 0));
+    let packets = sit(&mut scene, &feed, agent);
+    assert_eq!(
+        packets.len(),
+        2,
+        "the response and the seated block: {packets:?}"
+    );
+    assert!(scene.presences[&agent].seat.is_some());
+    assert!(scene.sit_out.is_empty() && scene.sit_waiting.is_empty());
+}
+
+/// 3694–3700 with `JoltScene.cs` 2483–2484's gate off: `SitAvatar` answers 0,
+/// `PhysicsSit` returns false and core seats the avatar at the clicked point
+/// itself — the base `PhysicsScene.SitAvatar`'s answer (380–383), and the one
+/// the pin's BasicPhysics run gives.
+#[test]
+fn the_gate_off_leaves_an_actor_part_to_the_fallback() {
+    let (mut scene, feed, agent, _seat) = sit_scene(seat_part(0, PHYSICS));
+    scene.physics_sit_gate = false;
+    give_an_actor(&mut scene);
+    let packets = sit(&mut scene, &feed, agent);
+    assert_eq!(packets.len(), 2, "the gate off seats at the fallback");
+    assert!(scene.sit_out.is_empty() && scene.sit_waiting.is_empty());
+}
+
+/// 3694–3700 with the gate on and an actor: the query is queued, the sit stops
+/// here on 3696's 1, and nothing seats until the answer lands.
+#[test]
+fn the_gate_on_queues_the_query_and_seats_nothing_yet() {
+    let (mut scene, feed, agent, _seat) = sit_scene(seat_part(0, PHYSICS));
+    scene.physics_sit_gate = true;
+    give_an_actor(&mut scene);
+    let packets = sit(&mut scene, &feed, agent);
+    assert!(
+        packets.is_empty(),
+        "a dispatched sit owes nothing until its answer: {packets:?}"
+    );
+    assert_eq!(scene.sit_out.len(), 1, "the query is queued");
+    assert!(scene.sit_waiting.is_empty());
+    assert!(scene.presences[&agent].seat.is_none());
+}
+
+/// The frame thread never waits. [`submit_sit_rays`] is the loop's own hand-off:
+/// it posts what the route queued to a real worker and drains what came back.
+/// The worker holds no body for this part, so it answers the ignore status
+/// (3718–3719), which seats nothing — and the whole round trip ran without the
+/// frame blocking on the query.
+#[test]
+fn the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing() {
+    let (mut scene, feed, agent, _seat) = sit_scene(seat_part(0, PHYSICS));
+    scene.physics_sit_gate = true;
+    give_an_actor(&mut scene);
+    sit(&mut scene, &feed, agent);
+    assert_eq!(scene.sit_out.len(), 1);
+    let physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
+    for attempt in 0..2000 {
+        submit_sit_rays(&physics, &mut scene);
+        if scene.sit_out.is_empty() && scene.sit_waiting.is_empty() {
+            break;
+        }
+        if attempt % 64 == 0 {
+            std::thread::yield_now();
+        }
+    }
+    assert!(
+        scene.sit_waiting.is_empty(),
+        "the query was answered or dropped"
+    );
+    assert!(
+        scene.presences[&agent].seat.is_none(),
+        "an ignore status seats nothing"
+    );
+    assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+    drop(physics);
+}
+
+/// The composition's four statuses through the real completion pass: an ignore
+/// answers nothing, a no-surface answers the alert, and a seated status seats
+/// and answers the viewer with the composed response and the animation the
+/// status picks (3785–3790).
+#[test]
+fn each_status_composes_what_the_pin_composes() {
+    for (status, alert, seated, animation, row) in [
+        (STATUS_IGNORE, false, false, "", "response-ignore-root"),
+        (
+            STATUS_NO_SURFACE,
+            true,
+            false,
+            "",
+            "response-no-surface-root",
+        ),
+        (STATUS_SEATED, false, true, "SIT", "response-seated-root"),
+        (
+            STATUS_WIDE_TOP,
+            false,
+            true,
+            "SIT_GROUND",
+            "response-wide-top-root",
+        ),
+    ] {
+        // The pin's own row for this status over a root part. The literals the
+        // assertions below hold to are the recording's, not this file's.
+        let pin = recorded(row);
+        assert_eq!(
+            pin[STATUS_COLUMN],
+            status.to_string(),
+            "the status of {row}"
+        );
+        assert_eq!(
+            pin[SEATED_COLUMN],
+            if seated { "1" } else { "0" },
+            "{row}: the pin seated the presence"
+        );
+        if seated {
+            assert_eq!(
+                pin[SIT_ANIMATION_COLUMN], animation,
+                "{row}: 3785–3788 pick the sit animation from the status"
+            );
+            assert_eq!(
+                [
+                    figure(&pin, FIXTURE_POS_X, row),
+                    figure(&pin, FIXTURE_POS_X + 1, row),
+                    figure(&pin, FIXTURE_POS_X + 2, row),
+                ],
+                [0.0, 0.0, 0.5],
+                "{row}: the seat offset the pin recorded is not the one Ferroan composes"
+            );
+        }
+        let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+        let mut answer = seated_answer(seat);
+        answer.status = status;
+        scene.physics_sit_response(agent, answer);
+        let packets = feed.take_avatar_packets(usize::MAX);
+        if !seated {
+            assert!(
+                scene.presences[&agent].seat.is_none(),
+                "status {status} seats nothing"
+            );
+            assert_eq!(
+                packets.len(),
+                usize::from(alert),
+                "status {status} owes the alert alone: {packets:?}"
+            );
+            if alert {
+                let AvatarPacket::Alert(text) = &packets[0] else {
+                    panic!("expected the alert, got {:?}", packets[0]);
+                };
+                assert_eq!(text, NO_SUITABLE_SURFACE_PHYSICS);
+            }
+            continue;
+        }
+        assert_eq!(
+            packets.len(),
+            2,
+            "status {status}: the response and the block"
+        );
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, Uuid::from_u128(SEAT));
+        assert_eq!(
+            response.sit_transform.sit_position.to_array(),
+            [0.0, 0.0, 0.5],
+            "the seat offset is the callback's, relative to the part"
+        );
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.velocity, [0.0, 0.0, 0.0], "3744–3745 zero both");
+        assert!(scene.presences[&agent].seat.is_some());
+        assert_eq!(
+            scene.presences[&agent].body.sit_animation(),
+            animation,
+            "3785–3788 pick the sit animation from the status"
+        );
+    }
+}
+
+/// 3727–3729: the seat the callback names is gone, and the callback returns
+/// without seating. The avatar is untouched and owes nothing.
+#[test]
+fn a_deleted_seat_answers_the_null_part_case() {
+    let (mut scene, feed, agent, _seat) = sit_scene(seat_part(0, PHYSICS));
+    let before = scene.presences[&agent].pose.position;
+    scene.physics_sit_response(agent, seated_answer(u32::MAX));
+    assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+    assert!(scene.presences[&agent].seat.is_none());
+    assert_eq!(scene.presences[&agent].pose.position, before);
+}
+
+/// The avatar leaves while a query is in flight. The pin's callback would seat
+/// a presence `RemoveClient` took; Ferroan's drops the answer instead, and the
+/// record drains.
+#[test]
+fn an_answer_that_arrives_after_the_avatar_left_seats_nothing() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+    let (tx, rx) = std::sync::mpsc::channel();
+    scene.sit_waiting.push(SitWait { agent, reply: rx });
+    let _ = tx.send(Ok(seated_answer(seat)));
+    scene.presences.remove(&agent);
+    scene.deliver_sit_replies();
+    assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+    assert!(scene.sit_waiting.is_empty(), "the record drains");
+    assert!(!scene.presences.contains_key(&agent));
+}
+
+/// A stopped worker answers nothing: the channel disconnects, the record
+/// drains and no seat stays pending on a region that has stopped stepping.
+#[test]
+fn a_stopped_worker_drains_the_record_without_seating() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<SitResponse, Refusal>>();
+    scene.sit_waiting.push(SitWait { agent, reply: rx });
+    let _ = tx.send(Err(Refusal::Stopped));
+    drop(tx);
+    scene.deliver_sit_replies();
+    assert!(scene.sit_waiting.is_empty());
+    assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+    assert!(scene.presences[&agent].seat.is_none());
+    let _ = seat;
+}
+
+/// `region.sit-inflight`: the record is bounded, and a query past the bound is
+/// refused with its readout and answered the way a missed sit ray is, so no
+/// seat stays pending on a query that was never posted.
+#[test]
+fn the_in_flight_record_is_bounded_and_reports() {
+    let (mut scene, feed, agent, _seat) = sit_scene(seat_part(0, PHYSICS));
+    scene.physics_sit_gate = true;
+    give_an_actor(&mut scene);
+    for index in 0..SIT_INFLIGHT {
+        assert!(
+            scene.queue_physics_sit(SitRequest {
+                agent,
+                local: 1 + index as u32,
+                camera: [0.0, 0.0, 0.0],
+                offset: [0.0, 0.0, 0.0],
+            }),
+            "slot {index} takes"
+        );
+    }
+    assert_eq!(scene.sit_out.len(), SIT_INFLIGHT);
+    let packets = sit(&mut scene, &feed, agent);
+    assert_eq!(
+        packets.len(),
+        1,
+        "the refused query answers the missed-ray alert: {packets:?}"
+    );
+    let AvatarPacket::Alert(text) = &packets[0] else {
+        panic!("expected the alert, got {:?}", packets[0]);
+    };
+    assert_eq!(text, NO_SUITABLE_SURFACE_PHYSICS);
+    assert_eq!(
+        scene.sit_out.len(),
+        SIT_INFLIGHT,
+        "the refused query is not queued"
+    );
+    assert!(scene.presences[&agent].seat.is_none());
+}
+
+/// `CanEnterLandPosition` (3703–3713) through `CanBeOnThisLand`
+/// (`LandObject.cs` 809–830): an agent banned on the parcel, under the ban
+/// line, is refused with its own alert and seats nothing. The estate's four
+/// exemptions (811–821) are `ParcelMap::exempts`'s own, which the ban
+/// enforcement rows pin; this case is the clause they feed.
+#[test]
+fn a_seat_the_land_channel_refuses_alerts_and_seats_nothing() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+    scene.parcels = Some(Arc::new(banned_cover()));
+    // The seat is at 25 m, under the ban line's 100, so the ban list decides.
+    scene.physics_sit_response(agent, seated_answer(seat));
+    let packets = feed.take_avatar_packets(usize::MAX);
+    assert_eq!(packets.len(), 1, "the refusal owes the alert alone");
+    let AvatarPacket::Alert(text) = &packets[0] else {
+        panic!("expected the alert, got {:?}", packets[0]);
+    };
+    assert_eq!(text, RESTRICTED_LAND_SIT);
+    assert!(scene.presences[&agent].seat.is_none());
+}
+
+/// One parcel covering the region, owned by an agent nobody is, with `AGENT`
+/// banned on it: the map `CanBeOnThisLand`'s ban clause refuses.
+fn banned_cover() -> ParcelMap {
+    let map = crate::parcels::test_parcel_cover(Uuid::from_u128(0x7199_7000), 0);
+    let mut parcel: Parcel = map.parcels()[0].clone();
+    parcel.flags |= USE_BAN_LIST;
+    parcel.access.push(LandAccess {
+        agent: Uuid::from_u128(AGENT),
+        flags: ACCESS_BAN,
+        expires: 0,
+    });
+    map.replaced(parcel.local_id, parcel)
+        .expect("the covering parcel replaces")
+}
+
+/// Give the seat an actor in the frame's own record, the way `sync_prim_bodies`
+/// leaves one after it places a body. The record is the read `PhysicsSit`'s
+/// actor test makes; a hand-built entry keeps these cases off the native
+/// worker, which
+/// [`the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing`]
+/// drives for real.
+fn give_an_actor(scene: &mut Scene) {
+    let seat = scene
+        .objects
+        .root_of_uuid(Uuid::from_u128(SEAT))
+        .expect("the seat is admitted");
+    let local = scene
+        .objects
+        .parts_of(seat)
+        .map(|(part, _)| part.local_id)
+        .expect("the seat resolves");
+    scene.physics_placed.insert(
+        seat,
+        vec![ScenePrim {
+            local,
+            shape: ScenePrimShape::Bounds {
+                half: [1.0, 1.0, 0.5],
+            },
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: 0,
+            friction: 0.5,
+            restitution: 0.0,
+            rotation_axis_locks: 0,
+        }],
+    );
+}
+
+/// The pin's own recording, `fixtures/physics-sit/responses.txt`: 12 rows over a
+/// real TestScene presence at Pin10, written by `tools/physics-sit-oracle` and
+/// held against the pin by `cargo xtask physics-sit verify`. 26 space-separated
+/// columns under `#` comments; the file's header names every one, and the
+/// positions this module reads are the constants below. The rows the recording
+/// cannot state absolutely — the seat's LocalId — are recorded as a relation,
+/// which is why `parented` is a flag and not a number.
+const FIXTURE: &str = include_str!("../../../../../fixtures/physics-sit/responses.txt");
+const FIXTURE_COLUMNS: usize = 26;
+const STATUS_COLUMN: usize = 2;
+const SEATED_COLUMN: usize = 7;
+const FIXTURE_POS_X: usize = 8;
+const SIT_ANIMATION_COLUMN: usize = 22;
+const ALERT_PACKET_COLUMN: usize = 24;
+const ALERT_BYTES_COLUMN: usize = 25;
+
+/// One recorded row by name, with every row's column count checked.
+fn recorded(name: &str) -> Vec<String> {
+    recorded_rows()
+        .into_iter()
+        .find(|columns| columns[0] == name)
+        .unwrap_or_else(|| panic!("the recording carries no {name} row"))
+}
+
+/// The recording's rows in file order, comments and blanks skipped.
+fn recorded_rows() -> Vec<Vec<String>> {
+    FIXTURE
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(|line| {
+            let columns: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert_eq!(
+                columns.len(),
+                FIXTURE_COLUMNS,
+                "a row of the recording carries {FIXTURE_COLUMNS} columns: {line:?}"
+            );
+            columns
+        })
+        .collect()
+}
+
+/// One recorded figure, which the oracle writes in the round-trippable `R`
+/// format.
+fn figure(columns: &[String], index: usize, row: &str) -> f32 {
+    columns[index].parse().unwrap_or_else(|_| {
+        panic!(
+            "the {row} row's column {index:?} {:?} is not a number",
+            columns[index]
+        )
+    })
+}
+
+/// A recorded alert field decoded, with the one trailing NUL the pin's builder
+/// appends taken off the end. `Util.StringToBytes256` is `Utils.StringToBytes`
+/// with a 255 cut (`Util.cs` 2880–2883) and the rule that cut answers is pinned
+/// by `fixtures/alert-bytes`; what this compares is the field the pin recorded
+/// against Ferroan's own constant, so a text that lost its leading space, a
+/// period or the whole sentence fails here.
+fn recorded_alert(field: &str) -> Vec<u8> {
+    assert!(
+        field.len() % 2 == 0,
+        "the recorded alert field {field:?} is hex"
+    );
+    let bytes: Vec<u8> = (0..field.len())
+        .step_by(2)
+        .map(|pair| {
+            u8::from_str_radix(&field[pair..pair + 2], 16)
+                .unwrap_or_else(|_| panic!("the recorded alert field {field:?} is not hex"))
+        })
+        .collect();
+    assert_eq!(
+        bytes.last(),
+        Some(&0),
+        "the pin's builder ends the alert field with a NUL"
+    );
+    bytes[..bytes.len() - 1].to_vec()
+}
+
+/// The row's claim about its two alerts, against the bytes the pin wrote. 3685
+/// and 3723's modal alert and 3581's agent alert are the same words: they differ
+/// by the leading space and by the packet, and a recording that carried the sit
+/// status alone could not tell them apart, so both are here as bytes.
+#[test]
+fn the_recorded_alert_bytes_are_the_pins_own() {
+    // 3683–3685 and 3721–3725: the modal alert of a sit the physics engine
+    // refused, from the part's own `none` shape with no actor and from a
+    // status-zero answer alike. Both rows carry one field, and it is Ferroan's
+    // constant plus the builder's NUL.
+    for name in [
+        "physics-sit-none-shape-no-actor",
+        "response-no-surface-root",
+        "response-no-surface-child",
+    ] {
+        let row = recorded(name);
+        assert_eq!(
+            row[ALERT_PACKET_COLUMN], "AlertMessage",
+            "{name} rides the modal packet (3186–3192)"
+        );
+        assert_eq!(
+            recorded_alert(&row[ALERT_BYTES_COLUMN]),
+            NO_SUITABLE_SURFACE_PHYSICS.as_bytes(),
+            "{name}: the pin's alert bytes are not Ferroan's constant"
+        );
+    }
+
+    // 3579–3583: the manual sit a scripted-sit-only part refuses, the same words
+    // with no leading space on the non-modal agent-alert packet (3232–3243),
+    // which is `NO_SUITABLE_SURFACE` at frame.rs 1466. The bytes are the text the
+    // sit code handed the sender; the "/" that sender prepends before the same
+    // builder is `fixtures/alert-bytes`'s rule and not this row's.
+    let agent = recorded("request-scripted-sit-only");
+    assert_eq!(
+        agent[ALERT_PACKET_COLUMN], "AgentAlertMessage",
+        "the refusal rides the agent-alert packet"
+    );
+    assert_eq!(
+        recorded_alert(&agent[ALERT_BYTES_COLUMN]),
+        NO_SUITABLE_SURFACE.as_bytes(),
+        "the pin's agent-alert bytes are not Ferroan's constant"
+    );
+
+    // The claim itself, on both sides: the leading space is the whole of the
+    // text's difference, and the packet is the other half.
+    assert_eq!(
+        NO_SUITABLE_SURFACE_PHYSICS,
+        format!(" {NO_SUITABLE_SURFACE}"),
+        "Ferroan's two alerts differ by the leading space alone"
+    );
+    assert_ne!(
+        recorded("response-no-surface-root")[ALERT_PACKET_COLUMN],
+        agent[ALERT_PACKET_COLUMN],
+        "and the two packets the pin records differ"
+    );
+}

@@ -63,14 +63,21 @@
 //! `SendSitResponse`, `SendAvatarDataToAllAgents`, the `sitAnimation` the status
 //! picks and `SetMovementAnimations("SIT")` (3785–3790).
 //!
-//! Two of the pin's four trailing effects are not here, and both are deferrals
-//! this module continues rather than starts: `TriggerScriptChangedEvent(Changed.LINK)`
-//! (3791) has no Ferroan door, because the scene crate posts no `RegionEvent` on
-//! any path and the scripting crate's `region_post` is reached by no frame path,
-//! and `TriggerParcelPrimCountTainted()` (3792) has none either, nothing in the
-//! tree reading a parcel-count taint. [`crate::sit`]'s own note records the
-//! same two as deferred, and [docs/found/Q199a.md](../../../docs/found/Q199a.md)
-//! carries the files and lines.
+//! The pin's two trailing script-side effects are not here, and both are
+//! deferrals this module continues rather than starts.
+//! `TriggerScriptChangedEvent(Changed.LINK)` (3791) does have a Ferroan door —
+//! `Scene::post_part_changed` (`frame.rs` 19557, Q507's channel, with
+//! `CHANGED_LINK` = 32 at 19515) — and the deferral is not an absent door but
+//! the one [docs/found/Q629.md](../../../../docs/found/Q629.md) already records for
+//! a sit's script side, which `frame.rs` 13067–13070 carries for `HandleAgentSit`'s
+//! copy (3938–3939) and 30840–30842 for `StandUp`'s (3424–3427). The pin fires
+//! the same pair from all three and has a fourth copy commented out at
+//! 3565–3566, and Ferroan's direct seat fires neither, so posting it here and
+//! nowhere else would make the engine seat and the fallback seat differ where
+//! the pin does not. `TriggerParcelPrimCountTainted()` (3792) has no door at
+//! all: nothing in the tree reads a parcel-count taint.
+//! [docs/found/Q199a.md](../../../../docs/found/Q199a.md) carries the files, the
+//! lines and what wiring it would take.
 //!
 //! The frame thread never waits. [`submit_sit_rays`] posts what the sit route
 //! queued and runs the composition for whatever the worker answered, on the
@@ -125,7 +132,7 @@ pub(super) const BAN_LINE_SAFE_HEIGHT: f32 = 100.0;
 
 /// Sit queries the frame holds at once, queued or unanswered —
 /// `region.sit-inflight`. The pin caps nothing: every `SitAvatar` goes to the
-/// `Util.FireAndForget` pool (`Util.cs` 193) and core waits for no answer at
+/// `Util.FireAndForget` pool (`Util.cs` 3358) and core waits for no answer at
 /// all. Ferroan bounds the record because the frame thread owns it and the
 /// answers arrive on a later turn. The bound counts a region's viewers, not its
 /// prims: one query per sit request, and the worker answers a sit ray on the
@@ -287,7 +294,7 @@ impl Scene {
     /// Take one slot of [`SIT_INFLIGHT`] for a queued query. False refuses and
     /// reports through `region.sit-inflight`; the caller then answers the viewer
     /// the way a missed sit ray is answered.
-    fn queue_physics_sit(&mut self, request: SitRequest) -> bool {
+    pub(super) fn queue_physics_sit(&mut self, request: SitRequest) -> bool {
         let held = self.sit_out.len() + self.sit_waiting.len();
         if held >= SIT_INFLIGHT {
             refuse(
@@ -318,7 +325,7 @@ impl Scene {
     /// `DoDenyMinors`/`DenyMinors`/`DoDenyAnonymous`/`DenyAnonymous` against the
     /// agent's `UserFlags`, and the frame holds no user flags. A seat the pin
     /// would refuse as restricted therefore seats here, and
-    /// [docs/found/Q199a.md](../../../docs/found/Q199a.md) records it.
+    /// [docs/found/Q199a.md](../../../../docs/found/Q199a.md) records it.
     fn can_enter_land_position(&self, agent: Uuid, target: [f32; 3]) -> bool {
         let Some(map) = self.parcels.as_ref() else {
             // 3706–3708: no land channel, or no land object at the point.

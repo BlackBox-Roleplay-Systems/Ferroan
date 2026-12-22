@@ -31247,6 +31247,7 @@ mod tests {
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
     mod parcel_join;
+    mod physics_sit_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
