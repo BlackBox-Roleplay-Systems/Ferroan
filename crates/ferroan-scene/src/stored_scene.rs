@@ -7718,7 +7718,7 @@ impl StoredScene {
     /// inventory item id leaves and its rez parameter stays, the pin clearing
     /// the one field and not the pair. A runtime group carries the pair in
     /// its link metadata, which is where the write lands ([`Self::group_meta`]
-    /// 6888 reads the same entry). An admitted group's metadata is its startup
+    /// reads the same entry). An admitted group's metadata is its startup
     /// row, `EditBack::Stored` carries parts and updates but no group-level
     /// field, and `group_meta` falls through to that row whenever
     /// `runtime.parts` does not hold the root — so a clear over an admitted
