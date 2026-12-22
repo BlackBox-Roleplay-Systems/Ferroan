@@ -441,7 +441,7 @@ pub const REGION_PERMS_OPEN_QUESTIONS: &str = "region.perms-open-questions";
 /// and the owner's name, each cut the way `Util.StringToBytes256` cuts at the
 /// pin (`Util.cs` 2880-2883 → `Utils.StringToBytes(str, 255)`), 254 bytes of
 /// text and a NUL, because the template's `Variable 1` field carries a one-byte
-/// length (`message_template.msg` 4252-4253) and a longer text cannot be
+/// length (`message_template.msg` 4253-4254) and a longer text cannot be
 /// written at all. The part's name is the script's own — `llSetObjectName`
 /// writes it — so the cut is a bound on external input, reported through
 /// `ferroan_scene::create_update::text_field_with`'s own truncate action.

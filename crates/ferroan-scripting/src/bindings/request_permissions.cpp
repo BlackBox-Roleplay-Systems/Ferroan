@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // llRequestPermissions (Q809, P4.12a): a key and an integer, and no answer.
-// The pin's body is `LSLSystemAPI.cs` 3324-3403 at Pin10 7dbaf74dd6, and the
+// The pin's body is `LSLSystemAPI.cs` 3324-3404 at Pin10 7dbaf74dd6, and the
 // engine's own signature is the shim's `void llRequestPermissions( key agent,
 // integer permissions )` (`builtins.txt` 366; the Phlox compiler's table
 // agrees, `Source/InWorldz.Phlox/grammar/FuncProtoDefs.txt` 954-959 and
