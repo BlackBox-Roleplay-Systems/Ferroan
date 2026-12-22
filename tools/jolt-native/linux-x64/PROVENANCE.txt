@@ -78,7 +78,7 @@ the output's SHA-256 and size against the two numbers below and exit non-zero
 when either differs.
 
 Toolchain that produced the recorded bytes, as the script prints it on every
-run (measured 22 December 2026, on the two rebuilds this record's SHA-256 was
+run (measured 22 December 2026, on the six rebuilds this record's SHA-256 was
 re-produced from):
   compiler: gcc (GCC) 16.2.1 20260810
   linker: GNU ld (GNU Binutils) 2.47
@@ -124,10 +124,23 @@ this file does not do.
 
 The record: the bytes the recipe must produce, and the two numbers
 build-deterministic.sh holds and checks against its own output at the end.
-Re-produced on 22 December 2026 from two clean builds in two different scratch
-directories, each with its own depth-1 checkout of both pinned commits; the two
-outputs are byte-identical, which is also the proof that the symver header's
-absolute -include path does not reach the bytes.
+Re-produced on 22 December 2026 from six clean builds, each in its own scratch
+directory with its own depth-1 checkout of both pinned commits; the six outputs
+are byte-identical, so the scratch directory and the build tree's spelling stay
+out of the bytes. Two of those six also differ in the one path the recipe hands
+the compiler as an absolute path, the forced-include header, and that pair is
+what measures whether the header's path stays out too. One of the two ran the
+script from this repository's working tree; the other ran the same script -
+byte-identical by SHA-256, as is the header - from a second copy of the same
+commit unpacked outside the repository at
+/srv/netboot/ferroan-build/q153-symver-copy, which is on a different mount, so
+the two -include arguments name glibc-fmodf-symver.h under two different roots.
+Each run's own CMakeCache.txt records the argument it was configured with, in
+both CMAKE_C_FLAGS and CMAKE_CXX_FLAGS. The two outputs are identical to each
+other and to the record, and no fragment of either path occurs in the bytes.
+docs/found/Q153.md carries the experiment's measurements. Two runs that shared
+one symver path separate only the scratch directory, which is why this pair
+exists.
 
 The refusal of a build that is not this file was proved by changing one option,
 -DUSE_ASSERTS=ON: that builds the same target, passes the SSE2 guard and the
