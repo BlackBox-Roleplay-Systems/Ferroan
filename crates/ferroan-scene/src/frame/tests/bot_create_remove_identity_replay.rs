@@ -1526,8 +1526,12 @@ fn the_lists_answer_sorted_where_the_pin_answers_insertion_order() {
 /// name and hashes it (491-504 over `OutfitKey` 323-327) with no length test, and
 /// Ferroan charges `region.bot-outfit-name-bytes` before it does, as Q515's
 /// `save_outfit` does under the same route (`docs/LIMITS.md`,
-/// `docs/found/Q515.md`). Both sides of the bound are driven here, because a bound
-/// that refused everything would pass the recording's sections.
+/// `docs/found/Q515.md`). That order is read off the code and not asserted here,
+/// because the fold is a side-effect-free read: the charge sits above the lookup
+/// (`frame.rs` 13282 over 13292) and swapping the two changes no observable
+/// answer, so no test can tell them apart. Both sides of the bound are driven
+/// here, because a bound that refused everything would pass the recording's
+/// sections.
 #[test]
 fn an_outfit_name_past_its_bound_is_refused_before_the_create() {
     let sections = bot_cri_recording();
@@ -1610,8 +1614,12 @@ fn an_outfit_name_past_its_bound_is_refused_before_the_create() {
             assert_eq!(sleep_ms, 2000, "the refusal did not leave the body's 2000");
             // The bound is Ferroan's own, so its refusal wears the pin's one
             // create-failure reason (`BotManager.cs` 535-539, which the body
-            // shouts for every `null`-free reason) and the bound itself reports
-            // `region.bot-outfit-name-bytes` beside it. The module doc of
+            // shouts for every `null`-free reason). What this test asserts of the
+            // refusal is that shout and the two fields around it, and no more: the
+            // report beside it is asserted one door up, at `frame.rs`'s
+            // `an_outfit_name_past_the_bound_is_refused_at_the_create_door`, which
+            // reads the `region.bot-outfit-name-bytes` counter across the refusal
+            // and across a name at the bound (44178-44189). The module doc of
             // `frame/scene_bot_identity.rs` records the mapping.
             assert_eq!(
                 shout.as_deref(),
@@ -1622,8 +1630,14 @@ fn an_outfit_name_past_its_bound_is_refused_before_the_create() {
         other => panic!("the over-bound name answered {other:?}"),
     }
 
-    // The refusal stored nothing: the session holds the one bot the bound-length
-    // name created, and the store holds no outfit under either name.
+    // The refusal stored nothing the session can show: it holds the one bot the
+    // bound-length name created and no second. The outfit store is not read here,
+    // and reading it could not falsify a reordering of this door either: a create
+    // never writes the store — the only production `store_outfit` is
+    // `save_outfit`'s, at `frame.rs` 27353 under its own `SAVE_ROUTE` bound at
+    // 27331 — so `create_bot` reads it through `bot_appearance` (13292) and writes
+    // nothing, and an empty listing here would hold under every ordering of a path
+    // that has no write to reorder.
     let all = bot_cri_scene_call(
         &frame,
         ferroan_scripting::scene_ids::SCENE_BOT_GET_ALL_BOTS_IN_REGION,
