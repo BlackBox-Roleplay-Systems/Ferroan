@@ -38,7 +38,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! SQLite backup of one region's prims and its default parcel.
+//! SQLite and MySQL backup of one region's prims and its default parcel.
 //!
 //! [`persists`] and [`periodic_due`] decide which groups a backup includes.
 //! The frame queues a [`BackupBatch`] and does not run SQL. [`save_groups`]
@@ -46,6 +46,11 @@
 //! leaves a part that left the group. [`remove_group`] deletes one group.
 //! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
 //! region has no land row, and no other land.
+//!
+//! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
+//! runs the same batch through [`crate::persist_mysql`], which ports
+//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths; PostgreSQL is Q75b,
+//! split out of P2.9b, and every entry point refuses it.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -74,9 +79,9 @@ pub const DEFAULT_BACKUP_FRAMES: u64 = 200;
 /// Largest accepted `UpdateStorageEveryNFrames`. Zero is refused because the frame test divides by it.
 pub const MAX_BACKUP_FRAMES: u64 = 1_000_000;
 
-const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
-const DEFAULT_PARCEL_AREA: i64 = 65_536;
-const DEFAULT_BITMAP_LEN: usize = 512;
+pub(crate) const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
+pub(crate) const DEFAULT_PARCEL_AREA: i64 = 65_536;
+pub(crate) const DEFAULT_BITMAP_LEN: usize = 512;
 
 /// `[Startup] UseSceneBackup`, `PeriodicBackup` and the persistence window.
 /// `PeriodicBackup` is the scene property, not an ini key. It starts true.
@@ -355,14 +360,23 @@ pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
 /// root, and its uuid is the scene group id. Each part is deleted by UUID
 /// before it is inserted, which is how a linked part leaves its old
 /// `SceneGroupID`. A part that left the group stays until [`remove_group`].
+///
+/// On MySQL the same batch runs as [`crate::persist_mysql`]'s `REPLACE INTO`
+/// of `MySQLSimulationData.StoreObject` plus each part's
+/// `StorePrimInventory` replacement, in one transaction (D72's write rule).
 pub async fn save_groups(
     pool: &Pool,
     region: Uuid,
     groups: &[ObjectGroup],
 ) -> Result<(), ObjectError> {
     check_counts(groups)?;
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::save_groups(pool, region, groups).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite or MySQL".to_owned(),
+        ));
     };
     let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -392,9 +406,19 @@ pub async fn save_groups(
 }
 
 /// `RemoveObject`. The group's prims, shapes and task items are deleted. Land is left in place.
+///
+/// On MySQL the three deletes run as [`crate::persist_mysql`]'s subquery
+/// triple, which reaches the same rows as the pin's collect-then-`IN`
+/// sequence and needs no region predicate, as `MySQLSimulationData.RemoveObject`
+/// itself has none.
 pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::remove_group(pool, group).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite or MySQL".to_owned(),
+        ));
     };
     let mut tx = sqlite.begin().await.map_err(store)?;
     delete_group(&mut tx, &uuid_text(group), &uuid_text(region)).await?;
@@ -405,13 +429,23 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
 /// `StoreLandObject` for the default whole-region parcel, and only when this
 /// region has no land row. A second call does not write another parcel, and
 /// this path writes no access row. The bitmap is the 256 m square.
+///
+/// On MySQL the row is [`crate::persist_mysql`]'s `REPLACE INTO land` of
+/// `MySQLSimulationData.StoreLandObject` with the same fixture values. The
+/// access-list half of `StoreLandObject` stays unwritten here on both
+/// backends; non-default parcels and their access lists are P2.0e4.w1.
 pub async fn store_default_parcel_if_absent(
     pool: &Pool,
     region: Uuid,
     parcel: &DefaultParcel,
 ) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::store_default_parcel_if_absent(pool, region, parcel).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite or MySQL".to_owned(),
+        ));
     };
     let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -428,7 +462,7 @@ pub async fn store_default_parcel_if_absent(
     Ok(())
 }
 
-fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
+pub(crate) fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
     let mut prims = 0u64;
     for group in groups {
         let count = group.parts.len() as u64;
@@ -840,7 +874,7 @@ async fn insert_default_parcel(
 
 /// NULL when the stored flag matches the offset and rotation. An active target
 /// at a zero offset is the state those columns do not give, so it is stored.
-fn explicit_sit(part: &ObjectPart) -> Option<i32> {
+pub(crate) fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     let derived = part.sit_target_position.iter().any(|value| *value != 0.0)
         || part.sit_target_rotation[0] != 0.0
         || part.sit_target_rotation[1] != 0.0
@@ -854,15 +888,15 @@ fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     }
 }
 
-fn bit(value: bool) -> i64 {
+pub(crate) fn bit(value: bool) -> i64 {
     i64::from(u8::from(value))
 }
 
-fn channel(color: u32, shift: u32) -> i64 {
+pub(crate) fn channel(color: u32, shift: u32) -> i64 {
     i64::from(((color >> shift) & 0xff) as u8)
 }
 
-fn uuid_text(id: Uuid) -> String {
+pub(crate) fn uuid_text(id: Uuid) -> String {
     id.as_hyphenated().to_string()
 }
 

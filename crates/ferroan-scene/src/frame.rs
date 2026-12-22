@@ -215,6 +215,7 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_buy_parcel_pass;
+mod scene_os_terrain_height;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -18567,6 +18568,31 @@ impl Scene {
             SCENE_SET_INERTIA_AS_SPHERE => self.scene_set_inertia_as_sphere(call),
             SCENE_SET_INERTIA_AS_CYLINDER => self.scene_set_inertia_as_cylinder(call),
             SCENE_CLEAR_INERTIA => self.scene_clear_inertia(call),
+            // The eight `os*` terrain calls of P4.G15.3 (Q519). The bodies
+            // are the Phlox faces in `LSLSystemAPI.cs` 13449-13494 and
+            // 13757-13799, ported in `scene_os_terrain_height.rs`; the two
+            // setter names and the two getter names share one handler each
+            // under their own gate and bounds-shout name, as the pin's two
+            // body pairs do. `map` rides the arms that read it or answer for
+            // its absence; the cell write and the flush's taint ride the
+            // scene's pending mutation, which the frame loop applies after
+            // the answer and before the next request is answered.
+            SCENE_SET_TERRAIN_HEIGHT => {
+                self.scene_os_set_terrain_height(call, map, "osSetTerrainHeight")
+            }
+            SCENE_TERRAIN_SET_HEIGHT => {
+                self.scene_os_set_terrain_height(call, map, "osTerrainSetHeight")
+            }
+            SCENE_GET_TERRAIN_HEIGHT => {
+                self.scene_os_get_terrain_height(call, map, "osGetTerrainHeight")
+            }
+            SCENE_TERRAIN_GET_HEIGHT => {
+                self.scene_os_get_terrain_height(call, map, "osTerrainGetHeight")
+            }
+            SCENE_TERRAIN_FLUSH => self.scene_os_terrain_flush(call),
+            SCENE_SET_TERRAIN_TEXTURE => self.scene_os_set_terrain_texture(call),
+            SCENE_SET_TERRAIN_TEXTURES => self.scene_os_set_terrain_textures(call),
+            SCENE_SET_TERRAIN_TEXTURE_HEIGHT => self.scene_os_set_terrain_texture_height(call),
             SCENE_GET_GEOMETRIC_CENTER => self.scene_get_geometric_center(call),
             SCENE_GET_BOUNDING_BOX => self.scene_get_bounding_box(call),
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
@@ -31203,6 +31229,7 @@ mod tests {
     mod object_rez_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod ossl_terrain_replay;
     mod parcel_experience_entries;
     mod parcel_join;
     mod position_replay;
@@ -31394,6 +31421,8 @@ mod tests {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
@@ -55164,6 +55193,8 @@ mod tests {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
