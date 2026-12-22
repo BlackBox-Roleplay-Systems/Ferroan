@@ -56,7 +56,9 @@
 //! * a non-`POST` method, 405 with no body;
 //! * the script marker header or an untrusted peer, 403 with no body, as the
 //!   agent route answers it;
-//! * a body that will not parse as a JSON object, 400 with `false`;
+//! * a body that will not parse as a JSON object, or that will not read at
+//!   all — the pin's `DeserializeJSONOSMap` catches a failed read into the
+//!   same null — 400 with `false`;
 //! * a body past [`CROSS_IN_BYTES`], 413 with `false` — Ferroan's own bound
 //!   (`region.cross-in-bytes`), the pin having none;
 //! * an unknown `action`, 400 with no body;
@@ -116,6 +118,7 @@ use ferroan_scene::{
     from_xml2,
 };
 use flate2::read::GzDecoder;
+use http_body_util::LengthLimitError;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -158,16 +161,7 @@ pub(crate) async fn handle(
     let gzip = is_gzip(request.headers());
     let body = match to_bytes(request.into_body(), CROSS_IN_BYTES).await {
         Ok(body) => body,
-        Err(_) => {
-            refuse(
-                REGION_CROSS_IN_BYTES,
-                Kind::Hard,
-                CROSS_IN_BYTES as u64,
-                CROSS_IN_BYTES as u64 + 1,
-                "/object",
-            );
-            return object_reply(StatusCode::PAYLOAD_TOO_LARGE, "false");
-        }
+        Err(error) => return refused_body(error.into_inner()),
     };
     let args = match decode_body(&body, gzip) {
         Ok(args) => args,
@@ -314,6 +308,40 @@ pub(crate) async fn handle(
             object_reply(StatusCode::INTERNAL_SERVER_ERROR, "")
         }
     }
+}
+
+/// The answer a body [`to_bytes`] refused gets, which is not one answer.
+///
+/// `http_body_util::Limited` boxes [`LengthLimitError`] when the body passes
+/// the cap and boxes the inner body's own error when the read fails, and the
+/// pin answers those apart. It caps no inbound object body, so the cap is
+/// Ferroan's own bound and answers 413 with `false` while reporting
+/// `region.cross-in-bytes` — with the floor the cap allows, since `Limited`
+/// stops reading at it and all that is known is that the body was longer.
+/// [`decode_body`]'s inflated path can measure what it refuses, because the
+/// whole compressed body is read before the cap is crossed.
+///
+/// A read failure is not a limit hit. It is what
+/// `Utils.DeserializeJSONOSMap`'s catch turns into null
+/// (`Simulation/Utils.cs` 92–95 at Pin10) and the handler into 400 with
+/// `false` (`ObjectHandlers.cs` 83–89), so no limit is reported and the error
+/// chain goes to the diag log instead: the pin logs nothing here, and a
+/// refused request that leaves no readout is what this crate's diagnostics
+/// rule exists to prevent. The sender reads any HTTP error as a failed create
+/// and keeps its source either way (`EntityTransferModule.cs` 2978–2988).
+fn refused_body(error: axum::BoxError) -> Response {
+    if error.downcast_ref::<LengthLimitError>().is_none() {
+        ferroan_diag::log_error("/object", &*error);
+        return object_reply(StatusCode::BAD_REQUEST, "false");
+    }
+    refuse(
+        REGION_CROSS_IN_BYTES,
+        Kind::Hard,
+        CROSS_IN_BYTES as u64,
+        CROSS_IN_BYTES as u64 + 1,
+        "/object",
+    );
+    object_reply(StatusCode::PAYLOAD_TOO_LARGE, "false")
 }
 
 /// One reply on this route: the status, the stack's default content type,
@@ -1514,8 +1542,110 @@ mod tests {
         task.abort();
     }
 
+    /// The three body-bound tests read the process-global refusal counter and
+    /// assert their own refusal's delta, so they must not interleave: the
+    /// shape the IAR drive's and the give drive's ceiling tests take, and the
+    /// one `ferroan-scene`'s bound tests take through `parcels::limits_lock`
+    /// (docs/found/Q78.md's check 4). An async mutex, because the refusal each
+    /// one guards happens across awaits.
+    static CROSS_IN_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// The refusal counter for one limit id, read out of the metrics render.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One direct call into the handler, the two refusals below sharing the
+    /// state `serve` builds. A socket cannot pin either of them: an over-cap
+    /// body races the client's write against the server's early close, and an
+    /// incomplete one is answered by the stack before the handler runs.
+    async fn call_object(body: axum::body::Body) -> (StatusCode, String) {
+        let base = "http://127.0.0.1:1".to_string();
+        let caps = CapsRegistry::new(&base).unwrap();
+        let (sender, _receiver) = mpsc::channel(2);
+        let state = SimulationState::new(&test_config(&base, REGION), caps, sender);
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(OBJECT_PATH)
+            .body(body)
+            .unwrap();
+        let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4321)));
+        let answer = handle(State(state), peer, request).await;
+        let (parts, body) = answer.into_parts();
+        let bytes = to_bytes(body, 1024).await.unwrap();
+        (parts.status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A body whose read fails once it starts: what a client that drops the
+    /// connection mid-`POST` looks like to `to_bytes`.
+    struct FailingBody(Option<std::io::Error>);
+
+    impl futures_core::Stream for FailingBody {
+        type Item = Result<axum::body::Bytes, std::io::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            match self.get_mut().0.take() {
+                Some(error) => std::task::Poll::Ready(Some(Err(error))),
+                None => std::task::Poll::Ready(None),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_raw_body_past_the_cap_is_refused_with_the_limit() {
+        let _metrics = CROSS_IN_METRICS.lock().await;
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_IN_BYTES);
+        let (status, body) =
+            call_object(axum::body::Body::from(vec![b'x'; CROSS_IN_BYTES + 1])).await;
+        assert_eq!(
+            status,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the cap is the bound the pin does not have"
+        );
+        assert_eq!(body, "false");
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_IN_BYTES),
+            before + 1,
+            "the raw path reports the bound the inflated path reports"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_will_not_read_is_the_pins_null_path_not_a_limit_hit() {
+        let _metrics = CROSS_IN_METRICS.lock().await;
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_IN_BYTES);
+        let (status, body) = call_object(axum::body::Body::from_stream(FailingBody(Some(
+            std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the connection closed under the body",
+            ),
+        ))))
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "`DeserializeJSONOSMap` catches the failed read into null and the \
+             handler answers this, not a 413"
+        );
+        assert_eq!(body, "false");
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_IN_BYTES),
+            before,
+            "no cap was crossed, so a read failure reports no limit"
+        );
+    }
+
     #[tokio::test]
     async fn an_oversized_body_is_refused_with_the_limit() {
+        let _metrics = CROSS_IN_METRICS.lock().await;
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_IN_BYTES);
         let (base, task) = serve(None).await;
         let client = client();
         // A gzip body that inflates past the ceiling: the compressed form is
@@ -1532,6 +1662,11 @@ mod tests {
             .unwrap();
         assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(answer.text().await.unwrap(), "false");
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_IN_BYTES),
+            before + 1,
+            "the inflated path reports the bound, with the length it measured"
+        );
 
         task.abort();
     }

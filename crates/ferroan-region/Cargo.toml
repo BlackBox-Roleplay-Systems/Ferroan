@@ -26,6 +26,11 @@ ferroan-services = { path = "../ferroan-services" }
 ferroan-types = { path = "../ferroan-types" }
 tracing = "0.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The error type `axum::body::to_bytes` boxes when a body passes its cap, and
+# the one that tells a bound hit from a read failure (Q78's check-2 finding).
+# Already in the graph through `axum`, and `ferroan-services` carries the same
+# edge, so this adds no package to it.
+http-body-util = "0.1"
 hyper = { version = "1", features = ["http1"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
@@ -40,6 +45,10 @@ workspace = true
 [dev-dependencies]
 ferroan-capture = { path = "../ferroan-capture" }
 ferroan-testkit = { path = "../ferroan-testkit" }
+# `Body::from_stream` takes a `futures_core::Stream`, which the read-failure
+# test builds by hand (Q78). Already in the graph through `axum`; this adds no
+# package to it.
+futures-core = "0.3"
 # The monitor figures fixture's recorded types (Q700). `serde` is already in
 # the lock through `serde_json`; this adds no package to the graph.
 serde = { version = "1", features = ["derive"] }

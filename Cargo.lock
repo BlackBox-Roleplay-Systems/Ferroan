@@ -720,6 +720,8 @@ dependencies = [
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
+ "futures-core",
+ "http-body-util",
  "hyper",
  "reqwest",
  "serde",
