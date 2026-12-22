@@ -813,24 +813,22 @@ mod tests {
     }
 
     /// Q37a1a: the dynamic tail is the block's whole remainder after the
-    /// fixed slots, and it outlasts the widest command that asks for dynamic
-    /// ports. `the_second_grid_slots_follow_the_existing_ones` pins the slot
-    /// offsets; this pins the tail those slots leave and the margin it keeps,
-    /// so moving the dynamic start or adding a slot past it reddens here.
+    /// fixed slots, and this pins where it starts and how wide it is, so
+    /// moving the dynamic start or adding a fixed slot past it reddens here.
+    /// `the_second_grid_slots_follow_the_existing_ones` pins the slot offsets
+    /// themselves. The widest command's dynamic usage is a measurement of the
+    /// call graph spread across the harness's other modules, not a property of
+    /// this one, so it lives in docs/LIVE.md's port-base paragraph and in
+    /// docs/found/Q37a1a.md as prose: a unit test cannot derive it without
+    /// running the harness, and an assertion over a hand-written literal would
+    /// advertise a protection this test does not have.
     #[test]
-    fn the_dynamic_tail_is_the_block_remainder_and_outlasts_the_widest_run() {
+    fn the_dynamic_tail_is_the_block_remainder_after_the_fixed_slots() {
         // The fixed slots are 0..=20 contiguous, so the tail starts at the
-        // first free offset and runs to the end of the block: eleven slots.
+        // first free offset and runs to the end of the block.
         assert_eq!(DYNAMIC, Slot::HGRegion as u8 + 1);
-        let tail = SPAN - u16::from(DYNAMIC);
-        assert_eq!(tail, 11);
-        // The widest command that asks for dynamic ports, measured across the
-        // harness (the trace is in docs/LIVE.md's port-base paragraph and in
-        // docs/found/Q37a1a.md): `live compare presence` asks for five — two
-        // presence sequences and the shared report. The `live run` grid path,
-        // with or without `--hg`, asks for none; its ports are fixed slots.
-        const WIDEST_DYNAMIC_USER: u16 = 5;
-        assert!(WIDEST_DYNAMIC_USER < tail);
+        // Its width is the block's remainder: the eleven offsets 21 to 31.
+        assert_eq!(SPAN - u16::from(DYNAMIC), 11);
     }
 
     #[test]
