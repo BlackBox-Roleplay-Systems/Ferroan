@@ -82,10 +82,13 @@
 //! The frame thread never waits. [`submit_sit_rays`] posts what the sit route
 //! queued and runs the composition for whatever the worker answered, on the
 //! frame loop's own turn beside the camera rays' hand-off; nothing blocks and
-//! no query is waited for. A query whose avatar left, whose seat was deleted or
-//! whose worker stopped is dropped without seating: the pin's callback would
-//! seat a presence the scene no longer holds, and a stopped worker answers
-//! nothing at all.
+//! no query is waited for. A query whose avatar left or whose seat was deleted
+//! is dropped without seating: the pin's callback would seat a presence the
+//! scene no longer holds. A post the worker's queue refused answers the viewer
+//! the way a missed sit ray is — the ray never ran and the route already told
+//! the viewer the sit is in flight — while a query whose channel died with the
+//! worker dies with it: a stopped worker answers nothing at all, and no seat
+//! stays pending on a region that has stopped stepping.
 //!
 //! The in-flight record is Ferroan's bound, not the pin's: `Util.FireAndForget`
 //! caps nothing, and [`SIT_INFLIGHT`] is one. A query past it is refused with
@@ -569,13 +572,16 @@ pub(super) fn submit_sit_rays(physics: &Physics, scene: &mut Scene) {
 
 /// One posted query's answer, taken without waiting: an answer that landed at
 /// once is composed at once, as a camera ray the worker answers at once is
-/// delivered at once; a post that did not land is dropped, `try_post` having
-/// reported it through `physics.request-queue` and answered the refusal on the
-/// receiver; and an answer that has not landed stays in the record for a later
-/// turn, which is the arm that keeps the frame thread from ever waiting for a
-/// sit ray.
+/// delivered at once; a post that did not land answers the viewer at once with
+/// the refusal `try_post` reported through `physics.request-queue` — the ray
+/// never ran and the route already told the viewer the sit is in flight, so the
+/// refusal owes the reply a missed sit ray gives, as the record's full refusal
+/// does; an answer that has not landed stays in the record for a later turn,
+/// which is the arm that keeps the frame thread from ever waiting for a sit
+/// ray; and a receiver that died without an answer is the worker's own death,
+/// whose query dies with the channel, as `region.sit-inflight`'s row registers.
 ///
-/// Named and not inlined in [`submit_sit_rays`] because the third arm is the
+/// Named and not inlined in [`submit_sit_rays`] because the held arm is the
 /// one a real worker cannot be made to reach deterministically: it holds no body
 /// for a test seat and answers the ignore status, so the query is composed or
 /// dropped before the drain runs and the record never shows it held.
@@ -586,7 +592,19 @@ pub(super) fn take_sit_answer(
 ) {
     match reply.try_recv() {
         Ok(Ok(answer)) => scene.physics_sit_response(agent, answer),
-        Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {}
+        Ok(Err(_)) => {
+            // The worker's queue refused the post, so the ray never ran. The
+            // route answered 3696's 1 — the sit is in flight as far as the
+            // viewer knows — so the refusal owes the reply a missed sit ray
+            // gives, the status-zero alert, exactly as the record's full
+            // refusal does (`queue_physics_sit`), and no viewer waits on a
+            // query that was never posted.
+            scene.sit_alert(agent, NO_SUITABLE_SURFACE_PHYSICS);
+        }
+        // The channel died without an answer: the worker's own death, and the
+        // registered arm — a stopped worker's queries die with the channel and
+        // no seat stays pending on a region that has stopped stepping.
+        Err(mpsc::TryRecvError::Disconnected) => {}
         Err(mpsc::TryRecvError::Empty) => scene.sit_waiting.push(SitWait { agent, reply }),
     }
 }

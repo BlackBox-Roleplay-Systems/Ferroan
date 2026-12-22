@@ -823,6 +823,48 @@ fn a_stopped_worker_drains_the_record_without_seating() {
     let _ = seat;
 }
 
+/// A post the worker's queue refused never ran its ray, and the route already
+/// answered the viewer that the sit is in flight (3696's 1), so the refusal
+/// owes the reply a missed sit ray gives: the status-zero alert, no seat and
+/// nothing held. The channel that died with the worker is the other registered
+/// arm and this test pins both halves: the refusal answers, the dead channel
+/// stays silent. The receivers are hand-built, as
+/// [`a_stopped_worker_drains_the_record_without_seating`]'s are, because a
+/// real worker's queue refusal cannot be made to land deterministically.
+#[test]
+fn a_refused_post_answers_the_viewer_the_missed_ray_does() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<SitResponse, Refusal>>();
+    let _ = tx.send(Err(Refusal::Full));
+    drop(tx);
+    take_sit_answer(&mut scene, agent, rx);
+    let packets = feed.take_avatar_packets(usize::MAX);
+    assert_eq!(
+        packets.len(),
+        1,
+        "the refused post answers the alert alone: {packets:?}"
+    );
+    let AvatarPacket::Alert(text) = &packets[0] else {
+        panic!("expected the alert, got {:?}", packets[0]);
+    };
+    assert_eq!(text, NO_SUITABLE_SURFACE_PHYSICS);
+    assert!(
+        scene.sit_waiting.is_empty(),
+        "the refused query is not held"
+    );
+    assert!(scene.presences[&agent].seat.is_none());
+
+    let (tx, rx) = std::sync::mpsc::channel::<Result<SitResponse, Refusal>>();
+    drop(tx);
+    take_sit_answer(&mut scene, agent, rx);
+    assert!(
+        feed.take_avatar_packets(usize::MAX).is_empty(),
+        "the dead channel owes nothing: its query dies with it"
+    );
+    assert!(scene.sit_waiting.is_empty());
+    let _ = seat;
+}
+
 /// `region.sit-inflight`: the record is bounded, and a query past the bound is
 /// refused with its readout and answered the way a missed sit ray is, so no
 /// seat stays pending on a query that was never posted.
