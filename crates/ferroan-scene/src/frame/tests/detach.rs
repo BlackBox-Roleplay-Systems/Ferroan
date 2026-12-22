@@ -1040,11 +1040,35 @@ fn the_detach_outcomes_match_the_detach_oracle() {
                 .iter()
                 .enumerate()
                 .map(|(index, packet)| {
+                    // The oracle's `SendRole` reads the id each send actually
+                    // carries and compares it, so the role is a fact about the
+                    // packet and not about its variant: `zero` is the tail's
+                    // `UUID.Zero`, `from-item` is the wear's own item, `group`
+                    // is the object's own uuid and `other` is a value this
+                    // recording cannot name. A role hard-coded from the variant
+                    // would compare equal to the fixture even for a send
+                    // carrying the nil or another object's id — and the id is
+                    // what the 892 and 913 replies exist to witness, the wear's
+                    // item being a random one no fixture can name. The `delete`
+                    // key below already derives its own boolean by comparison.
                     let (kind, role) = match packet {
-                        AvatarPacket::RemoveInventoryItem(_) => {
-                            ("remove-inventory-item", "from-item")
-                        }
-                        AvatarPacket::ClearFollowCamProperties(_) => ("clear-follow-cams", "group"),
+                        AvatarPacket::RemoveInventoryItem(message) => (
+                            "remove-inventory-item",
+                            match message.inventory_data.first().map(|row| row.item_id) {
+                                None => "other",
+                                Some(id) if id.is_nil() => "zero",
+                                Some(id) if id == worn_item() => "from-item",
+                                Some(_) => "other",
+                            },
+                        ),
+                        AvatarPacket::ClearFollowCamProperties(message) => (
+                            "clear-follow-cams",
+                            if message.object_data.object_id == root.uuid {
+                                "group"
+                            } else {
+                                "other"
+                            },
+                        ),
                         _ => ("other", "other"),
                     };
                     format!("{} {kind} {role}", index + 1)
