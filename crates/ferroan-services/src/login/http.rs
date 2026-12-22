@@ -180,7 +180,7 @@ async fn llsd_login(http: &LoginHttp, peer: SocketAddr, body: Body) -> Response 
         return bad_request();
     }
     let handlers = LLLoginHandlers::new(http.service.as_ref(), http.proxy);
-    let Ok(reply) = handlers.handle_llsd_login(&llsd, peer) else {
+    let Ok(reply) = handlers.handle_llsd_login(&llsd, peer).await else {
         return bad_request();
     };
     (
@@ -250,8 +250,16 @@ async fn xml_rpc_login(
             .and_then(|value| value.to_str().ok()),
     };
     let reply = match call.method.as_str() {
-        "login_to_simulator" => handlers.handle_xmlrpc_login(&call.params, peer, &appended),
-        "set_login_level" => handlers.handle_xmlrpc_set_login_level(&call.params, peer, &appended),
+        "login_to_simulator" => {
+            handlers
+                .handle_xmlrpc_login(&call.params, peer, &appended)
+                .await
+        }
+        "set_login_level" => {
+            handlers
+                .handle_xmlrpc_set_login_level(&call.params, peer, &appended)
+                .await
+        }
         // 1264–1271: the not-found fault, and no CORS header with it.
         _ => return serialize(ReplyBody::method_not_found(&call.method), false),
     };

@@ -1,0 +1,5 @@
+# D158
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D158 | Hypergrid V2 in Ferroan | Build Hypergrid V2 ([plan](../plans/HYPERGRID-V2.md)) in Ferroan as an opt-in, separately negotiated extension beside V1. V1 stays the default (`Open`) and keeps working unchanged with stock OpenSimulator and Tranquillity. V2 ships after P1.14 shows V1 round-trip parity; the wire specification, conformance vectors and signing library may start earlier. On a mixed grid V2 terminates at a Rust federation boundary with the grid's C# services behind it; a topology that cannot enforce that does not advertise V2. Four entries follow before the rows that need them: protocol and conformance, authority and operations, storage and rollout, V1 differences and provenance. | Chosen by the maintainer, 4 December 2026, after a design review of the draft against Pin10. Tranquillity needs no V2 release (D7); there is no C# oracle for V2, so its evidence is the published specification, standards and independent vectors, and two-Ferroan-grid campaigns. Rows: HG0a to HG4 in [TASKS.md](../../TASKS.md). |

@@ -1,0 +1,5 @@
+# TB198
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB198 | 26 Nov 2026, Q215 | `ArchiveWriteRequest.cs` (606–613), `RAW32.cs` `SaveToStream`, and `ArchiveReadRequest.cs` (524–530) at `c401bceecd` | Pin8's `save oar` writes a zero-length terrain member for a region with a cell at or above 4095 m, and that archive then fails to load. Heights go up to `MaxSimulationHeight` 50000. `SupportedHeight` fails when `MaxHeight`, which is `(int)max + 1`, is not greater than 4095 (`TerrainModule.cs` 562–571, `TerrainChannel.cs` 174–187). The load then hits `EndOfStreamException` in `LoadStream` and the read loop aborts the whole load. Source inspection. | An operator saving and reloading a region whose terrain reaches 4095 m. No viewer protocol needs the empty member. | The future save-oar row owns this gate. Q217's deferred save writes the database row through `SaveTerrain` and does not go through `SaveToStream`. | Not filed yet |

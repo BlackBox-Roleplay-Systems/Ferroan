@@ -81,8 +81,9 @@ pub(crate) fn fixture() -> serde_json::Value {
 /// whose first cell is that checkout, and the first backticked 40-hex in it.
 /// The `OpenSim-Tranquillity-jolt` row does not match that prefix, and this is
 /// not a Jolt recording: D157 keeps the Jolt oracles on Pin9 and everything
-/// else, this fixture included, on Pin10.
-fn pinned_revision() -> String {
+/// else, this fixture included, on Pin10. `pub(crate)` because
+/// `dynamic_texture::recordings` checks the same row for the reuse recording.
+pub(crate) fn pinned_revision() -> String {
     let text = include_str!("../../../../docs/REFERENCES.md");
     for line in text.lines() {
         let trimmed = line.trim();

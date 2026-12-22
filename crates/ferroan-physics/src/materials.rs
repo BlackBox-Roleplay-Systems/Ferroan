@@ -347,6 +347,7 @@ mod replay {
                 link_root: t[at("link")].parse().expect("link"),
                 friction: bits(t[at("friction")]),
                 restitution: bits(t[at("restitution")]),
+                rotation_axis_locks: 0,
             });
         }
         assert_eq!(prims.len(), 9);
@@ -845,6 +846,7 @@ mod replay {
             link_root: local,
             friction: 0.7,
             restitution: 0.3,
+            rotation_axis_locks: 0,
         };
         assert_eq!(
             physics
@@ -961,6 +963,7 @@ mod replay {
             link_root: 7001,
             friction: 0.7,
             restitution: 0.3,
+            rotation_axis_locks: 0,
         };
         assert_eq!(
             physics

@@ -87,6 +87,14 @@
 //! `region.parcel-info-text-bytes`. A refused insert caches nothing and the
 //! reply still goes out, because the pin's cache never gates a reply.
 //!
+//! Those two bounds, and the reply's own cuts under `parcel.info-text`, are
+//! process-global counters while this crate's lib tests run in parallel
+//! threads, so a test that reads one by delta holds
+//! `crate::parcels::limits_lock` — and so does every test that can raise one:
+//! a raiser that does not lands inside another test's window between its two
+//! readings and moves them. The reply builder's cut tests and the frame's
+//! refusal-path tests are the raisers for these three ids.
+//!
 //! The maturity byte keeps its three sources distinct (open question 4). The
 //! base byte runs the pin's whole chain: the handler captures
 //! `data.RegionAccess = RegionInfo.AccessLevel` — `ConvertMaturityToAccessLevel`
@@ -826,6 +834,9 @@ mod tests {
     /// compared with the one its own recorded datagram carries.
     #[test]
     fn the_name_and_desc_cuts_match_the_probe() {
+        // A raiser of `parcel.info-text`: the lock is the module doc's, so
+        // the delta readings elsewhere in this binary stay exact.
+        let _limits = crate::parcels::limits_lock();
         let mut land = land();
         land.name = "d".repeat(300);
         land.description = "d".repeat(300);
@@ -868,6 +879,8 @@ mod tests {
     /// pin does.
     #[test]
     fn the_sim_name_field_is_cut_at_the_width_the_field_holds() {
+        // A raiser of `parcel.info-text`, as above.
+        let _limits = crate::parcels::limits_lock();
         assert_eq!(sim_name_field("abc"), vec![b'a', b'b', b'c', 0]);
         assert!(sim_name_field("").is_empty());
         // A NUL ends the text; the one-argument overload zero-fills past it.
@@ -1793,6 +1806,10 @@ mod tests {
     /// instead of the requested one fails here.
     #[test]
     fn the_reply_encodes_to_the_pinned_datagram() {
+        // A raiser of `parcel.info-text`: the recorded wide cases cut through
+        // the same field the delta readings in this module measure, so the
+        // lock is the module doc's here too.
+        let _limits = crate::parcels::limits_lock();
         let fixture = fixture();
         let agent: Uuid = fixture.users.agent.parse().expect("the recorded agent");
         let mut compared = 0;

@@ -72,7 +72,7 @@
 //! [`sound`] holds the arithmetic `SoundModule` decides with and [`frame`] decides
 //! who hears it.
 //! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
-//! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
+//! Estate edits, the terrain upload's application, physics and wind `LayerData` are later rows; the upload machine itself is [`xfer_upload`], which no production path calls yet.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
@@ -88,35 +88,52 @@ pub mod animation;
 pub mod avatars;
 mod bits;
 pub mod bot;
+pub mod bot_persistence;
 pub mod buy;
+mod cast_ray;
+pub mod chat;
 pub mod client_flags;
 pub mod coarse;
+mod collision_sounds;
 mod compress;
 mod compressed_update;
+mod controls;
 pub mod create_update;
 pub mod crossing;
 mod culling;
 pub mod descendents;
+pub mod dialog;
+mod dotnet_sort;
+pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
 mod environment_module;
 mod error;
 mod estate;
+pub mod estate_console;
+pub mod estate_flag_write;
+pub mod estate_floater;
 mod estate_store;
 pub mod features;
+pub mod fixed6;
 mod frame;
 mod gltf;
 pub mod grid_info;
 pub mod health;
 mod height;
+pub mod http_request;
 pub mod iar;
 mod initial;
+pub mod instant_message;
+mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+mod llraw;
+mod look_at;
 pub mod map_refresh;
 pub mod media_write;
 mod merge;
@@ -131,21 +148,26 @@ mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
 mod persist;
 mod prim_appearance;
 mod prim_flags;
+mod prim_params;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
 pub mod region_info;
 mod region_start;
 pub mod remote_data;
+pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod script_rez;
+pub mod server_teleport;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
@@ -155,7 +177,12 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+mod terrain_brush;
+pub mod terrain_formats;
 pub mod terrain_handshake;
+pub mod terrain_image;
+pub mod terrain_terragen;
+mod vehicle;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -173,6 +200,7 @@ mod water;
 pub mod wind;
 pub mod wind_volumes;
 pub mod xfer;
+pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
@@ -205,12 +233,21 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
+    ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_MANAGERS, EstateAccess,
+    EstateBanSends, EstateBansDelta, EstateDeltaSend, EstateError, EstateManagersReply,
+    MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags, open_create_pool, open_estate,
     open_estate_on, open_stored_estate_on,
 };
-pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
+pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
+pub use estate_store::{
+    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
+    load_estate, load_estate_by_id, write_estate,
+};
 pub use ferroan_physics::CameraReply;
-pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
+pub use region_info::{
+    EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
+    WaterApplied, WaterDone, WaterWrite,
+};
 pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
@@ -239,28 +276,33 @@ pub use ferroan_scripting::{
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
-    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
+    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink,
+    landed_z, object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
+pub use llraw::{is_llraw_name, load_llraw, save_llraw};
 pub use media_write::{MediaError, MediaWrite};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchiveCandidate, ArchivePermissions, ArchivedRegion, LoadOarOptions, LoadOarParse,
-    LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport, OarSceneSettings, OarSettings,
-    OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain, PermissionClass, SaveError,
-    SaveMember, SaveOarOptions, SaveOarParse, SaveObject, SaveRegion, SaveReport, ScenesGroup,
-    SimulatorRegion, archivable, can_archive_object, create_control_file, land_data_path, load_oar,
-    load_oar_settings, load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan,
-    object_body, object_filename, object_path, parse_load_oar, parse_save_oar, save_oar,
+    ArchiveCandidate, ArchivePermissions, ArchivedRegion, AssetData, AssetReport, AssetWrite,
+    LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport,
+    OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain,
+    ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
+    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, ScenesGroup, SimulatorRegion,
+    UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming, can_archive_object,
+    create_control_file, gather_region_assets, land_data_path, load_oar, load_oar_settings,
+    load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan, object_body,
+    object_filename, object_path, parse_load_oar, parse_save_oar, request_assets, save_oar,
     save_oar_to_file, save_object, terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, ObjectGroup, ObjectPart, ObjectRaw,
-    ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, open_objects,
+    ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, omv_uuid_parsed,
+    open_objects,
 };
 pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
@@ -279,19 +321,21 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
+pub use server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,
 };
-pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
+pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, GatheredAssets, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
-    store_loaded_baked_terrain,
+    store_baked_terrain, store_loaded_baked_terrain, store_terrain,
 };
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
 };
+pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;

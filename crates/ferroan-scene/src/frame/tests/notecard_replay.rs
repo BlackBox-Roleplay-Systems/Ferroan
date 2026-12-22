@@ -43,11 +43,12 @@ const T0: u64 = 5_000;
 
 /// How long a replay waits for a say the frame owes it: the fetch answer
 /// travels the frame's request loop and the script thread's command queue,
-/// and a loaded host stretches both.
-const NC_WAIT: Duration = Duration::from_secs(30);
+/// and a loaded host stretches both. `pub(super)` because Q376's frame-level
+/// replays share the wait.
+pub(super) const NC_WAIT: Duration = Duration::from_secs(30);
 
 /// The pacing of the wait loops: a pump every two milliseconds.
-const NC_TICK: Duration = Duration::from_millis(2);
+pub(super) const NC_TICK: Duration = Duration::from_millis(2);
 
 /// The row's uuids: the root and child prims, the script items, and the two
 /// notecard assets, in the Q375 numbering.
@@ -239,8 +240,8 @@ default {
 
 /// The region ini every replay opens on: Jolt as the shipped default, the
 /// viewer cache off as the other frame replays carry it, and whatever the
-/// section adds.
-fn notecard_config(extra: &str) -> Config {
+/// section adds. `pub(super)` because Q376's frame-level replays open on it.
+pub(super) fn notecard_config(extra: &str) -> Config {
     let mut text = String::from(
         "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
     );
@@ -250,7 +251,8 @@ fn notecard_config(extra: &str) -> Config {
     Config::parse(&text).unwrap()
 }
 
-fn script_row(item_id: u128, name: &str) -> InventoryItem {
+/// `pub(super)` because Q376's frame-level replays build the same rows.
+pub(super) fn script_row(item_id: u128, name: &str) -> InventoryItem {
     let mut row = crate::xml::blank_item(1);
     row.item_id = Uuid::from_u128(item_id);
     row.inv_type = crate::region_start::INV_TYPE_LSL;
@@ -260,7 +262,8 @@ fn script_row(item_id: u128, name: &str) -> InventoryItem {
     row
 }
 
-fn card_row(item_id: u128, asset_id: u128, name: &str) -> InventoryItem {
+/// `pub(super)` because Q376's value replay builds the same inventory rows.
+pub(super) fn card_row(item_id: u128, asset_id: u128, name: &str) -> InventoryItem {
     let mut row = crate::xml::blank_item(1);
     row.item_id = Uuid::from_u128(item_id);
     row.asset_type = ASSET_TYPE_NOTECARD;
@@ -281,7 +284,8 @@ fn notecard_part() -> ObjectPart {
 }
 
 /// One prim per session start, as `start_region_script` re-reads it.
-fn script_item(item_id: u128, part_id: Uuid) -> RegionScriptItem {
+/// `pub(super)` because Q376's frame-level replays start the same items.
+pub(super) fn script_item(item_id: u128, part_id: Uuid) -> RegionScriptItem {
     RegionScriptItem {
         item_id: Uuid::from_u128(item_id),
         part_id,
@@ -289,7 +293,8 @@ fn script_item(item_id: u128, part_id: Uuid) -> RegionScriptItem {
     }
 }
 
-fn notecard_frame(config: Config, parts: Vec<ObjectPart>) -> TerrainFrame {
+/// `pub(super)` because Q376's frame-level replays open on the same frame.
+pub(super) fn notecard_frame(config: Config, parts: Vec<ObjectPart>) -> TerrainFrame {
     TerrainFrame::with_object_settings(
         None,
         None,
@@ -310,8 +315,9 @@ fn notecard_frame(config: Config, parts: Vec<ObjectPart>) -> TerrainFrame {
 
 /// One session's drive, as the timer and wallclock replays keep it: the
 /// thread's frozen clock, the sink's notes, and what the session has said
-/// and run so far.
-struct Run {
+/// and run so far. `pub(super)` because Q376's frame-level replay of the
+/// recording's own script drives a session through it.
+pub(super) struct Run {
     thread: Arc<ScriptThread>,
     notes: Receiver<RegionNote>,
     item: Uuid,
@@ -322,7 +328,9 @@ struct Run {
 
 impl Run {
     /// The thread and the sink's ends, the clock frozen at [`T0`].
-    fn open(frame: &TerrainFrame) -> (Arc<ScriptThread>, Receiver<RegionNote>, Sender<RegionNote>) {
+    pub(super) fn open(
+        frame: &TerrainFrame,
+    ) -> (Arc<ScriptThread>, Receiver<RegionNote>, Sender<RegionNote>) {
         let thread = frame
             .script_thread_handle()
             .unwrap()
@@ -336,7 +344,7 @@ impl Run {
         (thread, rx, tx)
     }
 
-    fn at(thread: Arc<ScriptThread>, notes: Receiver<RegionNote>, item: u128) -> Run {
+    pub(super) fn at(thread: Arc<ScriptThread>, notes: Receiver<RegionNote>, item: u128) -> Run {
         Run {
             thread,
             notes,
@@ -345,6 +353,29 @@ impl Run {
             says: Vec::new(),
             ran: Vec::new(),
         }
+    }
+
+    /// The start of one session without waiting for its outcome: the sink's
+    /// other end goes in, and the hold is the frame's answer to the start.
+    ///
+    /// The hold only lands when the first drive completes, and a first drive
+    /// that blocks — a synchronous notecard read waiting on the fetch its own
+    /// call queued — completes only after whatever unblocks it. A replay of
+    /// such a script drives the fetch from another thread while this thread
+    /// holds the start, and reads the hold back after it.
+    pub(super) fn start_hold(
+        &self,
+        frame: &TerrainFrame,
+        item: RegionScriptItem,
+        source: &[u8],
+        tx: Sender<RegionNote>,
+    ) -> Pending<RegionScriptOutcome> {
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        frame
+            .start_region_script(item, source, true, sink, shipped_layout())
+            .expect("the frame is running")
     }
 
     /// The start of one session: the sink's other end goes in, and the
@@ -356,14 +387,9 @@ impl Run {
         source: &[u8],
         tx: Sender<RegionNote>,
     ) -> RegionScriptOutcome {
-        let sink: RegionSink = Box::new(move |note| {
-            let _ = tx.send(note);
-        });
-        frame
-            .start_region_script(item, source, true, sink, shipped_layout())
-            .unwrap()
+        self.start_hold(frame, item, source, tx)
             .blocking_wait()
-            .unwrap()
+            .expect("the start answers")
     }
 
     /// The drain at the current reading. It must converge.
@@ -402,7 +428,11 @@ impl Run {
                     }
                 }
                 RegionNote::Ran(ran) => {
-                    for event in ran {
+                    // Q245 gave the trace its second field, whether the event
+                    // ran or the pin dropped it. This file's assertions compare
+                    // the names the pin's trace spells, so it reads the first
+                    // field and leaves the second to the rows that assert it.
+                    for (event, _ran_or_dropped) in ran {
                         self.ran.push(format!("{event}"));
                     }
                 }
@@ -412,12 +442,18 @@ impl Run {
     }
 
     /// The says on one channel so far, in order.
-    fn says_on(&self, channel: i32) -> Vec<&str> {
+    pub(super) fn says_on(&self, channel: i32) -> Vec<&str> {
         self.says
             .iter()
             .filter(|(c, _)| *c == channel)
             .map(|(_, text)| text.as_str())
             .collect()
+    }
+
+    /// Every say the sink has handed over, in arrival order, each with its
+    /// channel: the ordering witness one channel's filter cannot give.
+    pub(super) fn says_all(&self) -> &[(i32, String)] {
+        &self.says
     }
 
     /// Pump and drain until a say equals `text`, or [`NC_WAIT`] passes: the
@@ -431,7 +467,7 @@ impl Run {
     /// The same wait for a say merely starting with `prefix` — the keys the
     /// reads draw are random, and their exact text is the job's, not the
     /// test's.
-    fn wait_say_prefix(&mut self, prefix: &str) {
+    pub(super) fn wait_say_prefix(&mut self, prefix: &str) {
         self.wait_say_where(prefix, |s| s.starts_with(prefix));
     }
 
@@ -454,7 +490,7 @@ impl Run {
 
     /// Nothing more reaches the sink: every say was handed over once, and
     /// the session rests waiting with an empty queue and no wake.
-    fn assert_quiet(&mut self) {
+    pub(super) fn assert_quiet(&mut self) {
         let deadline = Instant::now() + Duration::from_millis(300);
         loop {
             self.drain();

@@ -1,0 +1,1 @@
+QR9 follows Tranquillity `Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs` (pending endpoints and circuit authorization), `Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` (avatar local ID) and `SceneBase.cs` (local ID allocation) at `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`.

@@ -75,16 +75,21 @@
 //! (`SceneObjectGroup.cs` 931–957 at Pin10) starts a crossing instead, and
 //! [`Applied::cross`] names the position the crossing is for.
 
-/// `ObjectChangeType.Position`.
-const POSITION: u8 = 0x01;
-/// `ObjectChangeType.Rotation`.
-const ROTATION: u8 = 0x02;
+/// `ObjectChangeType.Position`. Crate-visible: the scene-call write path
+/// (Q497's `llSetPos` and `llSetRegionPos`) builds the position change
+/// directly, as `llSetScale` builds the scale change.
+pub(crate) const POSITION: u8 = 0x01;
+/// `ObjectChangeType.Rotation`. Crate-visible: Q497's `llSetRot` and
+/// `llSetLocalRot` build the rotation change directly.
+pub(crate) const ROTATION: u8 = 0x02;
 /// `ObjectChangeType.Scale`. Crate-visible: the scene-call write path
 /// (Q432c's `llSetScale`) builds the scale change directly, the one kind a
 /// script's own call can name.
 pub(crate) const SCALE: u8 = 0x04;
-/// `ObjectChangeType.Group`.
-const GROUP: u8 = 0x08;
+/// `ObjectChangeType.Group`. Crate-visible: Q497's root pose writes ride the
+/// group branch (`UpdateGroupPosition`, `UpdateGroupRotationR`), which the
+/// single-prim branch does not run.
+pub(crate) const GROUP: u8 = 0x08;
 
 /// One `MultipleObjectUpdate` `ObjectData` block.
 #[derive(Clone, Debug)]
@@ -635,7 +640,12 @@ fn quat_inverse(q: [f32; 4]) -> [f32; 4] {
     [q[0] * oonorm, q[1] * oonorm, q[2] * oonorm, -q[3] * oonorm]
 }
 
-fn vec_mul_quat(vec: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
+/// OpenMetaverse's `operator*(Vector3, Quaternion)` (`Vector3.cs` 1557-1582
+/// at libopenmetaverse `a3596616`). Crate-visible beyond this module: the
+/// look-at row's kept-left branch ([`crate::look_at`]) turns a unit vector by
+/// the group rotation through the same operation, and one transcription keeps
+/// the two from drifting.
+pub(crate) fn vec_mul_quat(vec: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
     let (x, y, z, w) = (rot[0], rot[1], rot[2], rot[3]);
     let (x2, y2, z2) = (x + x, y + y, z + z);
     let wx2 = w * x2;

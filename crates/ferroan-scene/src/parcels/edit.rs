@@ -30,7 +30,7 @@
 //   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
 //     (GenericParcelOwnerPermission 1138-1152, CanEditParcelProperties 1405-1411,
 //      IsGroupMember 530-544, IsAdministrator 617-631, IsGridAdministrator
-//      641-660, IsEstateManager 674-681)
+//      640-660, IsEstateManager 674-679, CanTerraformLand 2029-2072)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs (911-923, 942-953)
 //   Source/OpenSim.Framework/LandUpdateArgs.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -40,7 +40,8 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `LandObject.UpdateLandProperties`: one viewer's parcel edit.
+//! `LandObject.UpdateLandProperties`: one viewer's parcel edit, and the
+//! permission rules the other land writers fold.
 //!
 //! The UDP `ParcelPropertiesUpdate` reaches this through
 //! `LandManagementModule.ClientOnParcelPropertiesUpdateRequest` (1682-1695).
@@ -51,9 +52,18 @@
 //! [`EditOutcome`] and does the sends `LandManagementModule.UpdateLandProperties`
 //! (1648-1680) makes.
 //!
+//! [`can_terraform_land`] is the second entry, the terrain brush's per-cell
+//! admission (P5.18k, Q624): `PermissionsModule.CanTerraformLand` (2029-2072),
+//! asked once per cell of the brush's bound box.
+//!
 //! The observations behind each branch are in
 //! [fixtures/parcel-props](../../../../fixtures/parcel-props/README.md), recorded
-//! by `tools/parcel-props-oracle` from the pinned method.
+//! by `tools/parcel-props-oracle` from the pinned method, and behind the
+//! terraform rule in
+//! [fixtures/terrain-brush](../../../../fixtures/terrain-brush/README.md),
+//! recorded by `tools/terrain-brush-oracle`.
+
+use std::sync::Arc;
 
 use uuid::Uuid;
 
@@ -72,10 +82,15 @@ pub mod flags {
     pub const ALLOW_TERRAFORM: u32 = 16;
     pub const ALLOW_DAMAGE: u32 = 32;
     pub const CREATE_OBJECTS: u32 = 64;
-    /// `ForSaleObjects`, named by `UpdateLandSold`'s cleared mask
-    /// (LandObject.cs 761) and the god force-owner's (1744, 1766, 1794): the
-    /// buy row validates against `ForSale` alone (1845), and the transfer
-    /// clears both bits.
+    /// `ForSaleObjects`, the other of the two 540-542 records as never settable.
+    /// `UpdateLandSold`'s cleared mask names it (LandObject.cs 761), the buy row
+    /// validates against `ForSale` alone (1845) and the transfer clears both
+    /// bits. `ClientOnParcelGodForceOwner` clears it (1744, 1766, 1794) although
+    /// no edit can put it there, so [`crate::parcels::god::SALE_AND_DIRECTORY`]
+    /// carries it. The number is the package's, read out of the assembly by
+    /// `tools/god-land-oracle` (`fixtures/god-land`), not inferred from the bit's
+    /// place in the table: an earlier draft put it at 1 << 24 and the oracle
+    /// answered 128.
     pub const FOR_SALE_OBJECTS: u32 = 128;
     pub const USE_ACCESS_GROUP: u32 = 256;
     pub const USE_ACCESS_LIST: u32 = 512;
@@ -105,9 +120,18 @@ pub mod flags {
 }
 
 /// `GroupPowers` (OpenMetaverse `GroupPowers`), the powers the ported parcel
-/// methods ask for.
+/// and terrain methods ask for. The values are read out of the
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly the oracles resolve, as [`flags`]
+/// is.
 pub mod powers {
     pub const FIND_PLACES: u64 = 131072;
+    /// `LandDivideJoin`, which `Subdivide` (LandManagementModule.cs 1241) and
+    /// `Join` (1384) ask `CanEditParcelProperties` for. Q649 (P5.2) reads it,
+    /// and the divide's oracle now records the assembly's own value as the
+    /// fixture's `landDivideJoin`, which `parcels/divide.rs`' replay asserts
+    /// equal to this constant; the bit's own closing evidence — a member whose
+    /// role lacks it is refused — is P5.30 (Q752).
+    pub const LAND_DIVIDE_JOIN: u64 = 32768;
     pub const LAND_CHANGE_IDENTITY: u64 = 262144;
     pub const SET_LANDING_POINT: u64 = 524288;
     pub const CHANGE_MEDIA: u64 = 1048576;
@@ -119,6 +143,14 @@ pub mod powers {
     pub const LAND_MANAGE_ALLOWED: u64 = 536870912;
     pub const LAND_MANAGE_BANNED: u64 = 1073741824;
     pub const LAND_MANAGE_PASSES: u64 = 2147483648;
+    /// `GroupPowers.AllowEditLand`, bit 23 — the power
+    /// `CanTerraformLand` (2069) asks of a group-owned parcel's group. The
+    /// enum is not in the pin's source; the value was read out of the shipped
+    /// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly by reflection on .NET 10, the
+    /// same provenance `crates/ferroan-services`' groups rules carry
+    /// (docs/found/Q33e.md), and Q624's oracle records the pin's own
+    /// group-member case against it.
+    pub const ALLOW_EDIT_LAND: u64 = 8388608;
 }
 
 /// `AccessList.Ban`. `AccessList.Both` (3) carries it.
@@ -198,7 +230,7 @@ pub struct EditContext<'a> {
     /// (911-923, 942-953). [`PermissionMode::Enforce`] keeps the folded rules.
     pub permissions: PermissionMode,
     /// `EstateSettings.IsEstateManagerOrOwner(agent)` (376-379), read by
-    /// `PermissionsModule.IsEstateManager` (674-681) and by `CanResell`.
+    /// `PermissionsModule.IsEstateManager` (674-679) and by `CanResell`.
     pub estate_staff: bool,
     /// `RegionSettings.AllowLandResell`.
     pub allow_land_resell: bool,
@@ -361,7 +393,7 @@ pub fn update_land_properties(
         next.media_auto_scale = args.media_auto_scale;
         next.media_id = args.media_id;
         next.media_url = args.media_url.clone();
-        next.music_url = args.music_url.clone();
+        next.music_url = Arc::from(args.music_url.as_str());
         if !args.without_media_details {
             next.media_type = args.media_type.clone();
             next.media_description = args.media_description.clone();
@@ -472,41 +504,81 @@ fn is_member_of(ctx: &EditContext<'_>, group: Uuid) -> bool {
 /// question 11 of the plan). The argument is kept at the call sites so the
 /// ported lines read as the pin's do.
 fn can_edit(ctx: &EditContext<'_>, parcel: &Parcel, power: u64, allow_manager: bool) -> bool {
+    parcel_owner_permission(
+        ctx.agent,
+        parcel,
+        power,
+        ctx.administrator,
+        ctx.permissions,
+        ctx.memberships,
+        allow_manager,
+    )
+}
+
+/// `PermissionsModule.GenericParcelOwnerPermission` (1138-1152), the body
+/// `CanEditParcelProperties` (1405-1411) reaches, for the callers that ask the
+/// question outside a field edit: `Subdivide` (LandManagementModule.cs 1241)
+/// and `Join` (1384) with `GroupPowers.LandDivideJoin`, and
+/// `SetParcelOtherCleanTime` (2384) with `GroupPowers.LandOptions`.
+///
+/// `allow_manager` is the argument the call site passes. The helper drops it and
+/// passes false, so an estate manager who is not the parcel owner and not an
+/// administrator is refused on every one of these powers (TB233, section 5
+/// question 11 of the plan). The argument is kept at the call sites so the
+/// ported lines read as the pin's do.
+///
+/// Under bypass the module answers `m_bypassPermissionsValue` before any
+/// rule (1407-1408), and with no module registered the handler-less
+/// Scene.Permissions.CanEditParcelProperties (942-953) answers true. The
+/// circuit never carries a nil agent, so neither arm's nil shape — the
+/// module's has none here, `IsAdministrator`'s does — is observable on
+/// this path.
+pub fn parcel_owner_permission(
+    agent: Uuid,
+    parcel: &Parcel,
+    power: u64,
+    administrator: bool,
+    permissions: PermissionMode,
+    memberships: &dyn Fn(Uuid) -> Option<u64>,
+    allow_manager: bool,
+) -> bool {
     // The pin's CanEditParcelProperties (1410) passes false for
     // allowEstateManager whatever the call site asked for, so the estate
     // manager branch of GenericParcelOwnerPermission (1146-1147) never fires
     // from here (TB233).
     let _ = allow_manager;
-    // Under bypass the module answers `m_bypassPermissionsValue` before any
-    // rule (1407-1408), and with no module registered the handler-less
-    // Scene.Permissions.CanEditParcelProperties (942-953) answers true. The
-    // circuit never carries a nil agent, so neither arm's nil shape — the
-    // module's has none here, `IsAdministrator`'s does — is observable on
-    // this path.
-    if !matches!(ctx.permissions, PermissionMode::Enforce) {
+    if !matches!(permissions, PermissionMode::Enforce) {
         return true;
     }
-    if parcel.owner == ctx.agent {
+    if parcel.owner == agent {
         return true;
     }
-    if parcel.group_owned && is_group_member(ctx, parcel.group, power) {
+    if parcel.group_owned && is_group_member(memberships, parcel.group, power) {
         return true;
     }
-    ctx.administrator
+    administrator
 }
 
-/// `PermissionsModule.IsAdministrator` (617-631) as the group rule (588) and
-/// `CanResell` (742) read it: the folded rule under enforcement; under bypass
-/// `IsGridAdministrator` (641-643) answers `m_bypassPermissionsValue` for a
-/// non-nil user, after `IsAdministrator`'s own nil check (619-620); with no
-/// module registered the handler-less `Scene.Permissions.IsAdministrator`
-/// (911-923) answers true.
-fn is_administrator(ctx: &EditContext<'_>) -> bool {
-    match ctx.permissions {
-        PermissionMode::Enforce => ctx.administrator,
-        PermissionMode::Bypass => !ctx.agent.is_nil(),
+/// `PermissionsModule.IsAdministrator` (617-631) as the group rule (588),
+/// `CanResell` (742) and `JoinDivideAllowed` (1331-1336) read it: the folded
+/// rule under enforcement; under bypass `IsGridAdministrator` (641-643)
+/// answers `m_bypassPermissionsValue` for a non-nil user, after
+/// `IsAdministrator`'s own nil check (619-620); with no module registered the
+/// handler-less `Scene.Permissions.IsAdministrator` (911-923) answers true.
+pub(crate) fn permissions_administrator(
+    agent: Uuid,
+    administrator: bool,
+    permissions: PermissionMode,
+) -> bool {
+    match permissions {
+        PermissionMode::Enforce => administrator,
+        PermissionMode::Bypass => !agent.is_nil(),
         PermissionMode::NoModule => true,
     }
+}
+
+fn is_administrator(ctx: &EditContext<'_>) -> bool {
+    permissions_administrator(ctx.agent, ctx.administrator, ctx.permissions)
 }
 
 /// `PermissionsModule.CanEditParcelProperties` (1405-1411) for a caller
@@ -521,11 +593,84 @@ pub fn can_edit_parcel_properties(
     can_edit(ctx, parcel, power, allow_manager)
 }
 
+/// `PermissionsModule.CanTerraformLand` (2029-2072), the per-cell admission
+/// the terrain brush asks (P5.18k, Q624): `TerrainModule.client_OnModifyTerrain`
+/// calls it once per cell of the bound box with the cell's coordinates and a
+/// Z of −1, so the parcel is the clipped-XY lookup's answer and
+/// `parcelLocalID` never enters — the frame resolves
+/// [`super::ParcelMap::at_metres_clipped`] and hands the parcel here.
+///
+/// The arguments are the fold [`EditContext`] carries, minus the fields this
+/// rule never reads (`contains`, the estate's three flags and the resale
+/// bit): `administrator` and `estate_staff` are the caller's folds of
+/// `IsAdministrator` (617-631) and `IsEstateManager` (674-679), and
+/// `memberships` answers `GroupsModule.GetMembershipData`'s powers the way
+/// [`EditContext::memberships`] does — `None` is no membership, which is also
+/// what `GroupsModule is null` (532-533) answers.
+///
+/// The order is the pin's. Bypass answers `m_bypassPermissionsValue` before
+/// any rule (2032, the initializer's true at 82); with no module registered
+/// the handler-less `Scene.Permissions.CanTerraformLand` (Scene.Permissions.cs
+/// 833-845) finds no handler and answers true, which [`PermissionMode`]
+/// carries the same way [`is_administrator`] does. Then the estate override —
+/// `GenericEstatePermission` (1125-1136), read at 2035-2036: `IsEstateManager`
+/// or `IsAdministrator` — true for an estate manager or an administrator
+/// whatever the parcel says. Then the region's `BlockTerraform`
+/// (RegionSettings.cs 135-138, read at 2040-2041): false for everyone the
+/// estate override did not already admit, "no one but the estate's managers,
+/// whatever the parcel allows". The parcel's own rules follow: the
+/// `AllowTerraform` flag (2062), the owner (2065), and a group-owned
+/// parcel's non-zero group holding [`powers::ALLOW_EDIT_LAND`] (2068-2069).
+/// `LandData` is never null on a parcel this map holds, so the null-LandData
+/// refusal (2059-2060) has no Ferroan counterpart.
+pub fn can_terraform_land(
+    agent: Uuid,
+    memberships: &dyn Fn(Uuid) -> Option<u64>,
+    administrator: bool,
+    estate_staff: bool,
+    permissions: PermissionMode,
+    parcel: Option<&Parcel>,
+    block_terraform: bool,
+) -> bool {
+    // `if (m_bypassPermissions) return m_bypassPermissionsValue;` (2032) and
+    // the handler-less facade's true: both modes answer before any rule.
+    if !matches!(permissions, PermissionMode::Enforce) {
+        return true;
+    }
+    // `GenericEstatePermission(userID)` (2035-2036): the estate manager or
+    // the administrator.
+    if estate_staff || administrator {
+        return true;
+    }
+    if block_terraform {
+        return false;
+    }
+    // `if (parcel is null) return false;` (2055-2056): the clipped-XY lookup
+    // found no parcel for the cell.
+    let Some(parcel) = parcel else {
+        return false;
+    };
+    if parcel.flags & flags::ALLOW_TERRAFORM != 0 {
+        return true;
+    }
+    if parcel.owner == agent {
+        return true;
+    }
+    if parcel.group_owned
+        && !parcel.group.is_nil()
+        && memberships(parcel.group)
+            .is_some_and(|held| held & powers::ALLOW_EDIT_LAND == powers::ALLOW_EDIT_LAND)
+    {
+        return true;
+    }
+    false
+}
+
 /// `PermissionsModule.IsGroupMember` (530-544). `powers` of 0 asks for no power
 /// and any membership answers; otherwise the held powers must carry every asked
 /// bit.
-fn is_group_member(ctx: &EditContext<'_>, group: Uuid, power: u64) -> bool {
-    match (ctx.memberships)(group) {
+fn is_group_member(memberships: &dyn Fn(Uuid) -> Option<u64>, group: Uuid, power: u64) -> bool {
+    match memberships(group) {
         None => false,
         Some(held) => (held != 0 && power == 0) || (held & power) == power,
     }
@@ -534,6 +679,58 @@ fn is_group_member(ctx: &EditContext<'_>, group: Uuid, power: u64) -> bool {
 /// `Vector3.IsFinite` on all three components.
 fn finite(value: [f32; 3]) -> bool {
     value.iter().all(|component| component.is_finite())
+}
+
+#[cfg(test)]
+/// A parcel with only the fields `CanTerraformLand` reads set: owner,
+/// group, the group-owned bit and the flags. The rest zero, as a freshly
+/// stored parcel's are.
+pub(crate) fn terraform_parcel(owner: Uuid, group: Uuid, group_owned: bool, flags: u32) -> Parcel {
+    Parcel {
+        id: Uuid::nil(),
+        local_id: 1,
+        owner,
+        group,
+        group_owned,
+        name: String::new(),
+        description: String::new(),
+        area: 0,
+        simwide_area: 0,
+        auction: 0,
+        category: 0,
+        claim_date: 0,
+        claim_price: 0,
+        sale_price: 0,
+        status: 0,
+        flags,
+        landing_type: 0,
+        media_auto_scale: 0,
+        media_id: Uuid::nil(),
+        media_url: String::new(),
+        music_url: Arc::from(""),
+        pass_hours: 0.0,
+        pass_price: 0,
+        snapshot: Uuid::nil(),
+        dwell: 0.0,
+        media_type: String::new(),
+        media_description: String::new(),
+        media_size: [0; 2],
+        media_loop: false,
+        obscure_media: false,
+        obscure_music: false,
+        see_avs: false,
+        any_av_sounds: false,
+        group_av_sounds: false,
+        location: [0.0; 3],
+        look_at: [0.0; 3],
+        aabb_min: [0.0; 3],
+        aabb_max: [0.0; 3],
+        auth_buyer: Uuid::nil(),
+        other_clean_time: 0,
+        environment: None,
+        environment_version: 0,
+        access: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -809,7 +1006,7 @@ mod tests {
             media_auto_scale: record.media_auto_scale,
             media_id: uuid(&record.media_id),
             media_url: record.media_url.clone(),
-            music_url: record.music_url.clone(),
+            music_url: Arc::from(record.music_url.as_str()),
             pass_hours: record.pass_hours,
             pass_price: record.pass_price,
             snapshot: uuid(&record.snapshot_id),
@@ -938,7 +1135,7 @@ mod tests {
         // owner, or a manager the case added.
         let estate_staff = actor == uuid(&users.estate_owner)
             || (input.estate_managers && actor == uuid(&users.manager));
-        // IsGridAdministrator (641-660): the oracle scene holds no presence,
+        // IsGridAdministrator (640-660): the oracle scene holds no presence,
         // so the account service answers the case's user level. The fold is
         // the one the region's gate makes — `StaffGate`, the module's rules
         // under enforcement and bypass, and nobody under `NoModule` — whatever
@@ -1111,7 +1308,11 @@ mod tests {
             "{case}: landing point"
         );
         assert_eq!(parcel.look_at, record.user_look_at, "{case}: look at");
-        assert_eq!(&parcel.music_url, &record.music_url, "{case}: music url");
+        assert_eq!(
+            &*parcel.music_url,
+            record.music_url.as_str(),
+            "{case}: music url"
+        );
         assert_eq!(&parcel.media_url, &record.media_url, "{case}: media url");
         assert_eq!(parcel.media_id, uuid(&record.media_id), "{case}: media id");
         assert_eq!(
@@ -1211,5 +1412,164 @@ mod tests {
         let stored = outcome.parcel.expect("the owner's edit stores");
         assert_eq!(stored.location, [8.0, 8.0, 22.0], "the point stores");
         assert_eq!(stored.look_at, [0.0; 3], "the look-at becomes zero");
+    }
+    /// `CanTerraformLand` (PermissionsModule.cs 2029-2072) rule by rule, in
+    /// the pin's order: the bypass value, the estate override, `BlockTerraform`,
+    /// the parcel lookup, the `AllowTerraform` flag, the owner and the group
+    /// member with `AllowEditLand`.
+    #[test]
+    fn can_terraform_land_follows_the_pin_rule_order() {
+        let owner = Uuid::from_u128(0xa1);
+        let stranger = Uuid::from_u128(0xb1);
+        let group = Uuid::from_u128(0xf1);
+        let no_memberships = |asked: Uuid| -> Option<u64> {
+            assert_eq!(asked, group);
+            None
+        };
+        let with_power =
+            |asked: Uuid| -> Option<u64> { (asked == group).then_some(powers::ALLOW_EDIT_LAND) };
+        let without_power = |_asked: Uuid| -> Option<u64> { Some(0) };
+
+        // The bypass answers before any rule (2032): both non-enforce modes
+        // answer true for anyone, parcel or not.
+        for parcel in [None, Some(terraform_parcel(owner, Uuid::nil(), false, 0))] {
+            assert!(can_terraform_land(
+                stranger,
+                &no_memberships,
+                false,
+                false,
+                PermissionMode::Bypass,
+                parcel.as_ref(),
+                true
+            ));
+            assert!(can_terraform_land(
+                stranger,
+                &no_memberships,
+                false,
+                false,
+                PermissionMode::NoModule,
+                parcel.as_ref(),
+                true
+            ));
+        }
+
+        // The estate override (2035-2036) answers before `BlockTerraform`
+        // (2040-2041): staff and administrators paint a blocked region.
+        let blocked = terraform_parcel(owner, Uuid::nil(), false, 0);
+        assert!(can_terraform_land(
+            stranger,
+            &no_memberships,
+            false,
+            true,
+            PermissionMode::Enforce,
+            Some(&blocked),
+            true
+        ));
+        assert!(can_terraform_land(
+            stranger,
+            &no_memberships,
+            true,
+            false,
+            PermissionMode::Enforce,
+            Some(&blocked),
+            true
+        ));
+
+        // `BlockTerraform` refuses everyone but the estate's managers,
+        // whatever the parcel allows (2040-2041) — the flag does not save it.
+        let flagged = terraform_parcel(owner, Uuid::nil(), false, flags::ALLOW_TERRAFORM);
+        assert!(!can_terraform_land(
+            owner,
+            &no_memberships,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&flagged),
+            true
+        ));
+
+        // No parcel answers false (2055-2056).
+        assert!(!can_terraform_land(
+            owner,
+            &no_memberships,
+            false,
+            false,
+            PermissionMode::Enforce,
+            None,
+            false
+        ));
+
+        // The `AllowTerraform` flag admits a stranger (2062).
+        assert!(can_terraform_land(
+            stranger,
+            &no_memberships,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&flagged),
+            false
+        ));
+
+        // The owner admits (2065); a stranger without the flag refuses (2071).
+        assert!(can_terraform_land(
+            owner,
+            &no_memberships,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&blocked),
+            false
+        ));
+        assert!(!can_terraform_land(
+            stranger,
+            &no_memberships,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&blocked),
+            false
+        ));
+
+        // The group rule (2068-2069): group-owned, a non-nil group, and the
+        // membership holding `AllowEditLand`. The bit, not the membership,
+        // decides; a nil group never holds it.
+        let owned = terraform_parcel(stranger, group, true, 0);
+        assert!(can_terraform_land(
+            owner,
+            &with_power,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&owned),
+            false
+        ));
+        assert!(!can_terraform_land(
+            owner,
+            &without_power,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&owned),
+            false
+        ));
+        assert!(!can_terraform_land(
+            owner,
+            &no_memberships,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&owned),
+            false
+        ));
+        let groupless = terraform_parcel(stranger, Uuid::nil(), true, 0);
+        assert!(!can_terraform_land(
+            owner,
+            &with_power,
+            false,
+            false,
+            PermissionMode::Enforce,
+            Some(&groupless),
+            false
+        ));
     }
 }

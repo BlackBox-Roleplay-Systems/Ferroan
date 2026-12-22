@@ -381,6 +381,7 @@ mod tests {
                     link_root: local,
                     friction: 18.0,
                     restitution: 0.5,
+                    rotation_axis_locks: 0,
                 });
             } else {
                 physics
