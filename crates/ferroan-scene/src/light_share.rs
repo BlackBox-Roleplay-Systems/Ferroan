@@ -854,9 +854,9 @@ mod tests {
     }
 
     /// The block's shape: 249 bytes, the default word's first three floats at
-    /// offset 0 (`waterColor`), the default UUID's bytes at 84, the u16
-    /// `maxAltitude` 1605 little-endian at 244 and the three lock bytes
-    /// `Convert.ToByte`'s 0/0/1 at 246-248.
+    /// offset 0 (`waterColor`), the default UUID's bytes at 68 (`horizon` at
+    /// 84), the u16 `maxAltitude` 1605 little-endian at 244 and the three
+    /// lock bytes `Convert.ToByte`'s 0/0/1 at 246-248.
     #[test]
     fn the_default_block_carries_the_default_word_at_the_pins_offsets() {
         let ls = RegionLightShareData::default();
