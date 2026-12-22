@@ -41,11 +41,17 @@
 //! lives on the NPC module's own record behind `Scene::npc_attachments` and
 //! that trait carrying no owner reader; `RequestParcelCheck` (3493-3494), which
 //! Q475 recorded as a no-op until Phase 5 supplies parcel script rules; and
-//! `CancelPermissionRequests` (3186-3194), whose three triggers — a reset, an
-//! unload and an owner change — are other rows' seams, so this module's registry
-//! outlives a stopped script until that script's answer arrives and
-//! [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`] is the bound that makes the
-//! outliving finite. The `WhileOurs` and `WhileHeld` thread guards (3434, 3488
+//! `CancelPermissionRequests` (3186-3194), whose two call sites —
+//! `ReleaseScriptResources` at 837 under `end != ScriptEnd.StateChange`, which a
+//! reset and an unload reach, and `OwnerChanged` at 3559 — are other rows'
+//! seams. What the pin does on a granter's disconnect this module does carry:
+//! `handleConnectionClosed` (3296-3299) clears the wait. Ferroan's registry has
+//! no seam of its own at any of the five sites that remove a presence — the
+//! `Request::Remove` handler evicts `sit_claims` for the leaving agent under
+//! D203 and reaches no further — so the same end is read on every request,
+//! dropping an entry whose granter has left the region or whose item has gone
+//! under [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`]'s drop action, and the cap
+//! is then a backstop and not a wedge. The `WhileOurs` and `WhileHeld` thread guards (3434, 3488
 //! and the two inside `PermsChange`) have no counterpart for the reason Q475's
 //! `scene_take_controls` states: the frame thread owns the scene state alone and
 //! runs the call to its answer on that thread (D39), so there is no window for a
@@ -60,7 +66,7 @@
 
 use super::*;
 
-use ferroan_diag::{REGION_PERMS_OPEN_QUESTIONS, REGION_PERMS_QUESTION_TEXT};
+use ferroan_diag::{REGION_PERMS_OPEN_QUESTIONS, REGION_PERMS_QUESTION_TEXT, drop_bound};
 
 /// `SlConst.PERMISSION_ATTACH` (`SlConst.cs` 211 at Pin10): one of the bits
 /// [`IMPLICIT_ATTACHMENT`] grants an attachment's wearer.
@@ -95,10 +101,11 @@ const ABSENT_GRANTER_SLEEP_MS: u32 = 200;
 /// 64 because a question is open only for a script the script thread holds and
 /// the thread holds 64 (`script.region-held`), which is the count a region can
 /// legitimately reach; the pin caps nothing, its two words dying with the script
-/// instance (docs/limits/region.perms-open-questions.md). `pub(super)` so the
-/// cap's own case in `tests/permissions_state.rs` counts against the constant
-/// and not against a second copy of the number.
-pub(super) const QUESTIONS_CAP: usize = 64;
+/// instance (docs/limits/region.perms-open-questions.md). Private, and the
+/// cap's own case in `tests/permissions_state.rs` counts the limit file's 64
+/// rather than this constant, so a change here turns that case red instead of
+/// moving with it.
+const QUESTIONS_CAP: usize = 64;
 
 /// One permission question an `llRequestPermissions` left open: the Ferroan
 /// home of the pin's `m_waitingForScriptAnswer` and `m_requestedPerms`
@@ -252,9 +259,56 @@ impl Scene {
         // and a second request always sends a second question, overwriting
         // `m_requestedPerms` — so an answer to the first is AND-ed against the
         // later mask. The registry is keyed by the item and the insert
-        // replaces, which is that. The cap is Ferroan's own: an entry outlives
-        // a stopped script until its answer arrives, and 64 requests with no
-        // answer left open is the state the pin also reaches without a ceiling.
+        // replaces, which is that.
+        //
+        // The pin ends an open question when the granter's viewer disconnects:
+        // the request subscribes `handleConnectionClosed` (3396) and that
+        // handler (3296-3299) clears the wait under the same lock, through
+        // `ClearWaitingForScriptAnswer` (3288-3294). Ferroan's registry has no
+        // seam of its own at any of the sites that remove a presence, so the
+        // same end is read here, on every request and where the cap would
+        // otherwise bite:
+        // an entry whose granter is no longer a presence, or whose stored part
+        // no longer holds its item, is stale in the pin's own sense and is
+        // dropped, and the drop is reported under the same id with its own
+        // action. Without the sweep 64 abandoned questions would refuse every
+        // request in the region for its life -- a wedge the pin cannot reach,
+        // its two words dying with the script instance -- and the cap's own
+        // justification, that a question is open only while its granter can
+        // still answer, would be enforced nowhere.
+        let held_before = self.perms_questions.len();
+        let mut stale: Vec<Uuid> = Vec::new();
+        for (open_item, question) in &self.perms_questions {
+            let gone = !self.presences.contains_key(&question.granter)
+                || self
+                    .objects
+                    .part_item_grant(question.local_id, *open_item)
+                    .is_none();
+            if gone {
+                stale.push(*open_item);
+            }
+        }
+        for open_item in stale {
+            self.perms_questions.remove(&open_item);
+        }
+        let swept = held_before - self.perms_questions.len();
+        if swept > 0 {
+            drop_bound(
+                REGION_PERMS_OPEN_QUESTIONS,
+                Kind::Hard,
+                u64::try_from(QUESTIONS_CAP).unwrap_or(u64::MAX),
+                u64::try_from(swept).unwrap_or(u64::MAX),
+                "perms-open-questions",
+            );
+            log::warn!(
+                "ferroan-scene: {swept} permission question(s) were dropped whose granter had left the region or whose item was gone"
+            );
+        }
+        // The cap is Ferroan's own: the pin caps nothing, its two words dying
+        // with the script instance. 64 because a question is open only for a
+        // script the script thread holds and the thread holds 64
+        // (`script.region-held`), which is the count a region can legitimately
+        // reach (docs/limits/region.perms-open-questions.md).
         let open = self.perms_questions.len();
         if !self.perms_questions.contains_key(&item_id) && open >= QUESTIONS_CAP {
             refuse(

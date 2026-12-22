@@ -34,7 +34,6 @@
 //! beside the row's oracle recording and its live scenario.
 
 use super::*;
-use crate::frame::scene_permissions::QUESTIONS_CAP;
 use ferroan_scripting::{SceneArgs, SceneOwner};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -56,6 +55,13 @@ const PERM_CAP_PART: u128 = 0x8091_0001;
 const PERM_CAP_ITEM: u128 = 0x8092_0001;
 /// The owner every part carries (Program.cs `Owner`).
 const PERM_OWNER: u128 = 0x3333;
+
+/// The open-question cap the limit file documents: `region.perms-open-questions`
+/// at 64 (`docs/limits/region.perms-open-questions.md`). A literal and not
+/// `scene_permissions`'s own `QUESTIONS_CAP`, which is private, so the case's
+/// witness is that the bound the document names is the bound the code applies:
+/// a change to either turns this red instead of moving with the other.
+const PERM_CAP: usize = 64;
 
 /// `SlConst.PERMISSION_TAKE_CONTROLS` (SlConst.cs 218 at Pin10).
 const PERM_TAKE: i32 = 4;
@@ -583,11 +589,11 @@ fn cap_grant(frame: &TerrainFrame) -> (Uuid, i32) {
 ///
 /// The case is Ferroan's own and not the pin's, so what it pins is the bound and
 /// the shape of the refusal rather than a behaviour to match: the first
-/// `QUESTIONS_CAP` requests each open one question, and the next one leaves the
+/// 64 requests each open one question, and the next one leaves the
 /// registry, the granter's feed and the stored grant all as they were.
 #[test]
 fn the_request_past_the_open_question_cap_is_refused_and_sends_no_question() {
-    let count = QUESTIONS_CAP + 1;
+    let count = PERM_CAP + 1;
     let groups: Vec<ObjectGroup> = (0..u128::try_from(count).expect("the cap fits"))
         .map(|index| ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -597,19 +603,19 @@ fn the_request_past_the_open_question_cap_is_refused_and_sends_no_question() {
         .collect();
     let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).expect("the frame starts");
     let feed = rooted(&frame, granter_uuid());
-    for index in 0..u128::try_from(QUESTIONS_CAP).expect("the cap fits") {
+    for index in 0..u128::try_from(PERM_CAP).expect("the cap fits") {
         let answer = perm_answer(&frame, cap_call(index, granter_uuid(), PERM_TAKE));
         assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
     }
     assert_eq!(
         questions_of(&feed).len(),
-        QUESTIONS_CAP,
+        PERM_CAP,
         "the cap is reached and not passed"
     );
     let answer = perm_answer(
         &frame,
         cap_call(
-            u128::try_from(QUESTIONS_CAP).expect("the cap fits"),
+            u128::try_from(PERM_CAP).expect("the cap fits"),
             granter_uuid(),
             PERM_TAKE,
         ),
@@ -627,5 +633,65 @@ fn the_request_past_the_open_question_cap_is_refused_and_sends_no_question() {
         cap_grant(&frame),
         (granter_uuid(), PERM_TAKE),
         "the refused request writes no grant either, and the one it addressed is untouched"
+    );
+}
+
+/// A granter whose serve has ended ends their open question, which is the pin's
+/// own leg: the request subscribes `handleConnectionClosed` (3396) and that
+/// handler (3296-3299) clears the wait under `m_permRequestLock`. Ferroan's
+/// registry has no seam of its own at any of the sites that remove a presence,
+/// so it reads the same end on the next request and drops the stale entries
+/// first — without which the 64 above would refuse the region's next live
+/// request for the region's life, a wedge the pin cannot reach because its two
+/// words die with the script instance.
+#[test]
+fn a_departed_granters_questions_are_swept_before_the_cap_bites() {
+    let groups: Vec<ObjectGroup> = (0..u128::try_from(PERM_CAP + 1).expect("the cap fits"))
+        .map(|index| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![cap_part(index)],
+        })
+        .collect();
+    let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).expect("the frame starts");
+    let feed = rooted(&frame, granter_uuid());
+    for index in 0..u128::try_from(PERM_CAP).expect("the cap fits") {
+        perm_answer(&frame, cap_call(index, granter_uuid(), PERM_TAKE));
+    }
+    assert_eq!(
+        questions_of(&feed).len(),
+        PERM_CAP,
+        "the cap is reached, every question to the one granter"
+    );
+    assert!(
+        frame
+            .remove(granter_uuid())
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the removal answered")
+            .is_some(),
+        "the granter was a presence for the removal to take"
+    );
+    // A second viewer asks on an item no request has touched. The sweep runs
+    // before the cap, so the region admits it rather than refusing.
+    let second = rooted(&frame, other_uuid());
+    let answer = perm_answer(
+        &frame,
+        cap_call(
+            u128::try_from(PERM_CAP).expect("the cap fits"),
+            other_uuid(),
+            PERM_TAKE,
+        ),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        questions_of(&second).len(),
+        1,
+        "the departed granter's questions were swept, so the live request is asked and not refused"
+    );
+    assert_eq!(
+        cap_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the sweep drops the entry and writes no grant, as the pin's clear does"
     );
 }
