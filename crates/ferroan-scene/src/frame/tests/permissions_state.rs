@@ -13,10 +13,13 @@
 //! request-time revoke of the take-controls bit for another avatar, the
 //! absent granter's end-everything plus the pin's 200 ms pause, the zero
 //! mask's end-everything with no question, the answer's AND against the
-//! requested mask, an answer from another agent writing nothing, a "no"
-//! leaving the answering agent as the granter with a zero mask, and
-//! `llGetPermissions` reading the word the answer wrote — the one place the
-//! grant is read, which is the row's fourth bullet.
+//! requested mask, an answer from another agent writing nothing, an answer
+//! naming another part writing nothing, a "no" leaving the answering agent as
+//! the granter with a zero mask, a second request replacing the mask an answer
+//! is cut against, and `llGetPermissions` reading the word the answer wrote —
+//! the one place the grant is read, which is the row's fourth bullet. The last
+//! case is the one bound that is Ferroan's own and not the pin's: the
+//! open-question cap, which the pin reaches nowhere and bounds nowhere.
 //!
 //! The pin's bodies are `LSLSystemAPI.cs` 3324-3404 (`llRequestPermissions`),
 //! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`) and
@@ -31,6 +34,7 @@
 //! beside the row's oracle recording and its live scenario.
 
 use super::*;
+use crate::frame::scene_permissions::QUESTIONS_CAP;
 use ferroan_scripting::{SceneArgs, SceneOwner};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -45,6 +49,11 @@ const PERM_PART: u128 = 0x8090_0001;
 const PERM_ITEM: u128 = 0x8090_0011;
 const PERM_GRANTER: u128 = 0x8090_0021;
 const PERM_OTHER: u128 = 0x8090_0031;
+/// The cap's case's own part and item bases. Counting 65 up from `PERM_PART`
+/// and `PERM_ITEM` would land on `PERM_GRANTER` and `PERM_OTHER`, so the case
+/// that needs 65 of each carries its own hundred.
+const PERM_CAP_PART: u128 = 0x8091_0001;
+const PERM_CAP_ITEM: u128 = 0x8092_0001;
 /// The owner every part carries (Program.cs `Owner`).
 const PERM_OWNER: u128 = 0x3333;
 
@@ -221,7 +230,10 @@ fn answer(frame: &TerrainFrame, agent: Uuid, questions: i32) {
 /// `LLClientView.cs` 12484-12488).
 #[test]
 fn a_request_from_the_granter_opens_one_question_with_the_pins_five_fields() {
-    let frame = perm_frame(granter_uuid(), 0);
+    // A non-zero seed: a zero mask cannot tell "the request left the grant alone"
+    // from "the request wrote a zero mask over the granter's", and the case's
+    // last assertion is that it left both words alone.
+    let frame = perm_frame(granter_uuid(), PERM_TRIGGER);
     let feed = rooted(&frame, granter_uuid());
     let answer = perm_answer(
         &frame,
@@ -254,8 +266,9 @@ fn a_request_from_the_granter_opens_one_question_with_the_pins_five_fields() {
     );
     assert_eq!(mask, PERM_TAKE | PERM_TRIGGER);
     // The grant is untouched by the request alone (3356-3357 revokes only for
-    // another avatar or a request without the take-controls bit).
-    assert_eq!(perm_grant(&frame), (granter_uuid(), 0));
+    // another avatar or a request without the take-controls bit, and neither
+    // holds: the granter is the asker and the mask carries the bit).
+    assert_eq!(perm_grant(&frame), (granter_uuid(), PERM_TRIGGER));
 }
 
 /// Another avatar's request revokes the take-controls bit before it asks
@@ -469,10 +482,10 @@ fn an_answer_naming_another_part_writes_nothing() {
 /// the registry is keyed by the item and the insert replaces, which is the
 /// pin's one `m_requestedPerms` per script instance.
 ///
-/// The cap on the registry (`region.perms-open-questions`) has no case here:
-/// it is reached only by 64 items each leaving a question open, and building
-/// that many stored parts is a fixture this row's file does not need. The
-/// refusal is recorded in [docs/found/Q809.md](../../../../../docs/found/Q809.md).
+/// The cap on the registry (`region.perms-open-questions`) has its own case
+/// below, on 65 stored parts; what this one shows is that a second request on
+/// the *same* item does not spend a second slot, the registry being keyed by
+/// the item.
 #[test]
 fn a_second_request_replaces_the_mask_an_answer_is_cut_against() {
     let frame = perm_frame(Uuid::nil(), 0);
@@ -506,5 +519,113 @@ fn a_second_request_replaces_the_mask_an_answer_is_cut_against() {
         perm_grant(&frame),
         (granter_uuid(), PERM_TAKE),
         "the answer is AND-ed against the mask the last request asked for"
+    );
+}
+
+fn cap_part_uuid(index: u128) -> Uuid {
+    Uuid::from_u128(PERM_CAP_PART + index)
+}
+
+fn cap_item_uuid(index: u128) -> Uuid {
+    Uuid::from_u128(PERM_CAP_ITEM + index)
+}
+
+/// One stored part of the cap's case, under its own id: the registry is keyed
+/// by the item, so reaching the cap needs that many items and no answer to any
+/// of them.
+fn cap_part(index: u128) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = cap_part_uuid(index);
+    part.owner_id = Uuid::from_u128(PERM_OWNER);
+    part.name = "Q809 cap part".to_owned();
+    let mut script = crate::xml::blank_item(1);
+    script.item_id = cap_item_uuid(index);
+    script.inv_type = crate::region_start::INV_TYPE_LSL;
+    script.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    script.running = true;
+    // A grant already on the item, so the case's last assertion has something
+    // to show untouched: a part seeded with nothing would read `(nil, 0)`
+    // whether or not the refused request wrote to it.
+    script.perms_granter = granter_uuid();
+    script.perms_mask = PERM_TAKE;
+    part.items.push(script);
+    part
+}
+
+/// The cap's case's call: part `index`, item `index`, the same granter and mask
+/// every time, so the only thing that differs between the 64th and the 65th is
+/// the registry's own length.
+fn cap_call(index: u128, agent: Uuid, mask: i32) -> SceneCall {
+    SceneCall {
+        func: SCENE_REQUEST_PERMISSIONS,
+        session: SessionId::Item(cap_item_uuid(index)),
+        owner: SceneOwner::Part(cap_part_uuid(index)),
+        item: Some(cap_item_uuid(index)),
+        args: request_args(agent, mask),
+    }
+}
+
+/// The stored item's grant in the cap's frame, whose part and item are under
+/// their own bases and so are not what [`perm_grant`] resolves.
+fn cap_grant(frame: &TerrainFrame) -> (Uuid, i32) {
+    let local = frame
+        .local_id_of_uuid(cap_part_uuid(0))
+        .expect("the stored part resolved");
+    frame
+        .objects
+        .part_item_grant(local, cap_item_uuid(0))
+        .expect("the item carries a grant row")
+}
+
+/// The open-question cap refuses the request past it, and the refusal is the
+/// pin's silent return: no question to the granter and no `run_time_permissions`
+/// to the script (`region.perms-open-questions`, which the pin caps nowhere).
+///
+/// The case is Ferroan's own and not the pin's, so what it pins is the bound and
+/// the shape of the refusal rather than a behaviour to match: the first
+/// `QUESTIONS_CAP` requests each open one question, and the next one leaves the
+/// registry, the granter's feed and the stored grant all as they were.
+#[test]
+fn the_request_past_the_open_question_cap_is_refused_and_sends_no_question() {
+    let count = QUESTIONS_CAP + 1;
+    let groups: Vec<ObjectGroup> = (0..u128::try_from(count).expect("the cap fits"))
+        .map(|index| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![cap_part(index)],
+        })
+        .collect();
+    let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).expect("the frame starts");
+    let feed = rooted(&frame, granter_uuid());
+    for index in 0..u128::try_from(QUESTIONS_CAP).expect("the cap fits") {
+        let answer = perm_answer(&frame, cap_call(index, granter_uuid(), PERM_TAKE));
+        assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    }
+    assert_eq!(
+        questions_of(&feed).len(),
+        QUESTIONS_CAP,
+        "the cap is reached and not passed"
+    );
+    let answer = perm_answer(
+        &frame,
+        cap_call(
+            u128::try_from(QUESTIONS_CAP).expect("the cap fits"),
+            granter_uuid(),
+            PERM_TAKE,
+        ),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the refusal is the pin's silent return"
+    );
+    assert!(
+        questions_of(&feed).is_empty(),
+        "the refused request sends no question"
+    );
+    assert_eq!(
+        cap_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the refused request writes no grant either, and the one it addressed is untouched"
     );
 }

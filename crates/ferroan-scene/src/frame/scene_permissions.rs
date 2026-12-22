@@ -95,8 +95,10 @@ const ABSENT_GRANTER_SLEEP_MS: u32 = 200;
 /// 64 because a question is open only for a script the script thread holds and
 /// the thread holds 64 (`script.region-held`), which is the count a region can
 /// legitimately reach; the pin caps nothing, its two words dying with the script
-/// instance (docs/limits/region.perms-open-questions.md).
-const QUESTIONS_CAP: usize = 64;
+/// instance (docs/limits/region.perms-open-questions.md). `pub(super)` so the
+/// cap's own case in `tests/permissions_state.rs` counts against the constant
+/// and not against a second copy of the number.
+pub(super) const QUESTIONS_CAP: usize = 64;
 
 /// One permission question an `llRequestPermissions` left open: the Ferroan
 /// home of the pin's `m_waitingForScriptAnswer` and `m_requestedPerms`
