@@ -133,6 +133,13 @@
 // its motor and angular motor held for the hold and released, the angular
 // motor's integrated ramp and decay, and the pin's own summary figures
 // (CarTurnOracle.cs).
+// It also writes car.txt (Q165, P3.22a): the harness car scenario at physics
+// rate 0 with the shipped [Jolt] section - the same configured InWorldz car
+// without the turn key, its release speed and displacement, and at every
+// heartbeat the ground branch's own two words, the contact flag the provider
+// was armed with and the gravity share the controller wrote to the body,
+// beside the section's own VehicleGroundGravityFactor read off the run's scene
+// (CarOracle.cs).
 // It also writes attract-roll.txt and attract-pitch.txt (Q164, P3.21b): the
 // harness attract scenarios at physics rate 0 with the shipped [Jolt] section
 // - the stock InWorldz balloon rolled, then pitched, 30 degrees at the
@@ -367,6 +374,10 @@ static partial class RecordOracle
         // Q162 (P3.20c): the carturn recording — the angular motor and banking's
         // integrated channel, shared with P3.22a (Q165).
         manifest.Append("carturn").Append('\n');
+        // Q165 (P3.22a): the car recording — the same configured car without the
+        // turn key, carrying the ground branch's contact state and the gravity
+        // share the controller wrote at every heartbeat.
+        manifest.Append("car").Append('\n');
         // Q164 (P3.21b): the attract recordings — the roll, then the pitch,
         // perturbation of a buoyant balloon under the stock InWorldz vertical
         // attractor, and its integrated return.
@@ -630,6 +641,12 @@ static partial class RecordOracle
         string carturn = CarTurnText();
         RejectMachinePaths(carturn, reference);
         File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
+        // Q165 (P3.22a): the car channel, the ground branch's integrated run —
+        // the same configured car without the turn key, carrying the contact
+        // state and the gravity share the controller wrote at every heartbeat.
+        string car = CarDriveText();
+        RejectMachinePaths(car, reference);
+        File.WriteAllText(Path.Combine(directory, "car.txt"), car);
         // Q164 (P3.21b): the attract channels, the vertical attractor's
         // integrated return under the two perturbations the row names.
         string attractRoll = AttractRollText();
