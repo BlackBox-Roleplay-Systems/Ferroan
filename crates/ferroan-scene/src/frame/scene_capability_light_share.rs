@@ -101,6 +101,7 @@ use crate::light_share::{
     RefreshReport, RefreshSpec, VIEWER_ADV_ENV, VIEWER_WL_ENV, ViewerCapsState, viewer_caps_word,
 };
 use ferroan_protocol::msgs::{GenericMessage, generic_message::ParamList};
+use ferroan_protocol::str_field;
 
 impl TerrainFrame {
     /// One light-share refresh (Q569d): `EnvironmentModule.WindlightRefresh`
@@ -212,6 +213,18 @@ impl Scene {
     /// pin's `UUID.Random()` per send (911, 913); the agent and session ids
     /// the pin writes at 1344-1345 are the circuit's own to stamp, and the
     /// transaction id stays the pin's `UUID.Zero` (1346).
+    ///
+    /// The method field carries the terminating NUL the pin's own writer
+    /// appends. `SendGenericMessage` (LLClientView.cs 1335-1408) writes the
+    /// method with `Util.osUTF8Getbytes(method, data, pos + 1, 255, true)`
+    /// at 1351 and stores the returned length at 1352, and that writer's
+    /// `NullTerm` arm (Util.cs 3063-3067) appends a 0 when the last byte is
+    /// not already 0 and counts it in the length it returns — so the wire
+    /// carries `Windlight\0` under a length of 10 and `WindlightReset\0`
+    /// under a length of 15. [`str_field`] is the project helper for that
+    /// call, and the parameter block is *not* terminated: 1374-1399 copies
+    /// each block raw, cut at 255, so the 249-byte light-share block keeps
+    /// its own last byte.
     fn send_light_share(&self, agent: Uuid, spec: &RefreshSpec, report: &mut RefreshReport) {
         let block = spec.light_share.as_deref().unwrap_or_default();
         let (method, parameters): (&str, Vec<ParamList>) = if block.is_empty() {
@@ -229,7 +242,7 @@ impl Scene {
             )
         };
         let mut message = GenericMessage::default();
-        message.method_data.method = method.as_bytes().to_owned();
+        message.method_data.method = str_field(method);
         message.method_data.invoice = Uuid::new_v4();
         message.param_list = parameters;
         self.send(&agent, AvatarPacket::GenericMessage(Box::new(message)));

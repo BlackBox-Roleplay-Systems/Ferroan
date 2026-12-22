@@ -1661,7 +1661,11 @@ async fn the_generic_message_packet_carries_the_circuits_own_viewer_pair() {
     let recipient = Uuid::from_u128(0x51);
     let invoice = Uuid::parse_str("569d0000-0000-4000-8000-000000000009").unwrap();
     let mut message = GenericMessage::default();
-    message.method_data.method = b"Windlight".to_vec();
+    // The field the frame's `send_light_share` now builds, NUL and all: the
+    // pin's writer appends the 0 and counts it in the length (1351-1352
+    // through `Util.cs` 3063-3067), so a push without it is not what the
+    // walk sends.
+    message.method_data.method = b"Windlight\0".to_vec();
     message.method_data.invoice = invoice;
     message.param_list.push(ParamList {
         parameter: vec![0xab; 249],
@@ -1705,7 +1709,14 @@ async fn the_generic_message_packet_carries_the_circuits_own_viewer_pair() {
         Uuid::nil(),
         "the pin's UUID.Zero at 1346"
     );
-    assert_eq!(decoded.method_data.method, b"Windlight".to_vec());
+    assert_eq!(decoded.method_data.method, b"Windlight\0".to_vec());
+    // The wire's own field, not only the decode's: `var1` writes the length
+    // the slice carries, so the pin's `Windlight\0` reaches the viewer as a
+    // 10 over those ten bytes (1351-1352). The body's first 48 bytes are
+    // `AgentData`'s three UUIDs (message_template.msg 5788-5792), which puts
+    // the length byte at 48 and the method at 49.
+    assert_eq!(packet.body[48], 10, "the pin's method length");
+    assert_eq!(&packet.body[49..59], b"Windlight\0");
     assert_eq!(decoded.method_data.invoice, invoice);
     assert_eq!(decoded.param_list.len(), 1);
     assert_eq!(decoded.param_list[0].parameter, vec![0xab; 249]);

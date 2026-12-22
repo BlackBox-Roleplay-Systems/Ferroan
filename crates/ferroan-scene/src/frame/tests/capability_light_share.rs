@@ -25,6 +25,7 @@ use crate::light_share::{
     RefreshReport, RefreshSpec, RegionLightShareData, ViewerCapsBits, ViewerCapsState,
     light_share_block,
 };
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 const WL_AGENT: Uuid = Uuid::from_u128(0x569d_0000_0000_4000_8000_0000_0000_0001);
@@ -167,12 +168,16 @@ fn the_walk_reaches_the_three_branches() {
         vec![(WL_AGENT, 1)]
     );
     // The legacy branch: the block rides as the pin's `Windlight` message —
-    // one 249-byte parameter, the ids the circuit stamps left nil, the
-    // invoice the pin's `UUID.Random()` answers.
+    // the method field under the terminating NUL the pin's own writer
+    // appends (`LLClientView.cs` 1351 through `Util.cs` 3063-3067, which
+    // counts the 0 in the length it returns, so a length of 10), one
+    // 249-byte parameter that gains no NUL of its own (1374-1399), the ids
+    // the circuit stamps left nil, and the invoice the pin's `UUID.Random()`
+    // answers.
     let messages = generic_messages(&legacy_feed);
     assert_eq!(messages.len(), 1);
     let message = &messages[0];
-    assert_eq!(message.method_data.method, b"Windlight".to_vec());
+    assert_eq!(message.method_data.method, b"Windlight\0".to_vec());
     assert_eq!(message.param_list.len(), 1);
     assert_eq!(message.param_list[0].parameter.len(), 249);
     assert_ne!(message.method_data.invoice, Uuid::nil());
@@ -211,7 +216,10 @@ fn the_legacy_branch_answers_windlight_reset_for_a_null_environment() {
     assert_eq!(report.events, 0);
     let messages = generic_messages(&feed);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].method_data.method, b"WindlightReset".to_vec());
+    // The reset arm's method carries its own NUL under a length of 15
+    // (`Util.cs` 3063-3067), and the empty list leaves 1359-1365 writing a
+    // single zero where the parameter count goes.
+    assert_eq!(messages[0].method_data.method, b"WindlightReset\0".to_vec());
     assert!(
         messages[0].param_list.is_empty(),
         "the reset send carries no parameter"
@@ -444,4 +452,154 @@ fn the_frame_door_carries_the_spec_and_answers_the_report() {
         vec![(agent, 2)]
     );
     assert!(generic_messages(&feed).is_empty());
+}
+
+/// The oracle's `Convert.ToHexString` read back to bytes, for the one field
+/// the recording carries as hex.
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    assert!(hex.len() % 2 == 0, "the recorded field is whole bytes");
+    (0..hex.len() / 2)
+        .map(|index| {
+            u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)
+                .unwrap_or_else(|error| panic!("the recorded field is hex: {error}"))
+        })
+        .collect()
+}
+
+/// One arm's port field against the bytes the pin's writer recorded: the
+/// length byte the pin stores at `LLClientView.cs` 1352 is the length of the
+/// field the port builds, and the bytes after it are the method under its
+/// terminator.
+fn compare_recorded_field(name: &str, ported: &[u8], recorded: &BTreeMap<String, Vec<u8>>) {
+    let field = recorded
+        .get(name)
+        .unwrap_or_else(|| panic!("the fixture recorded no {name} send"));
+    assert_eq!(
+        field[0] as usize,
+        ported.len(),
+        "{name}: the wire's length byte is the field's own length"
+    );
+    assert_eq!(
+        &field[1..],
+        ported,
+        "{name}: the field is not the bytes the pin's writer recorded"
+    );
+}
+
+/// The method field against the bytes the pin's own writer recorded, for both
+/// arms of `SendLightShare` (908-914).
+///
+/// `SendGenericMessage` (`LLClientView.cs` 1335-1408) writes the method with
+/// `Util.osUTF8Getbytes(method, data, pos + 1, 255, true)` at 1351 and stores
+/// the length that call returns at 1352, and that writer's `NullTerm` arm
+/// (`Util.cs` 3063-3067) appends a 0 when the last byte is not already 0 and
+/// counts it in the length it returns — so the wire carries `Windlight\0`
+/// under a 10 and `WindlightReset\0` under a 15. The oracle now records what
+/// that pinned call produces for every send probe; the recording's text half
+/// carries the method *name* only, which is why the first port's bare word
+/// matched it. This is the case that does not, and it runs the real walk and
+/// reads the real packet rather than the builder's input, because the defect
+/// was in what the builder handed the packet and not in the name it chose.
+///
+/// It reads the environment-module fixture and lives in this file because the
+/// replay in `crate::environment_module` compares the module's block and word
+/// and never builds the packet: this file is where the row's `GenericMessage`
+/// is produced.
+#[test]
+fn the_method_field_is_the_bytes_the_pins_writer_recorded() {
+    const FIXTURE: &str = include_str!("../../../../../fixtures/environment-module/module.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(FIXTURE).expect("the committed fixture parses");
+
+    // Every recorded send, by the arm's name. The field is the length byte
+    // 1352 stores followed by that many bytes, the last of them the NUL.
+    let mut recorded: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut sends = 0;
+    for case in fixture["cases"].as_array().expect("the fixture's cases") {
+        let Some(specs) = case["spec"]["light_share"].as_array() else {
+            continue;
+        };
+        let Some(seen) = case["observed"]["light_share"].as_array() else {
+            continue;
+        };
+        assert_eq!(
+            specs.len(),
+            seen.len(),
+            "the spec and the observation run in step"
+        );
+        for (index, probe) in specs.iter().enumerate() {
+            let kind = probe["kind"].as_str().expect("the probe's kind");
+            if !matches!(kind, "send" | "send-null" | "send-empty") {
+                continue;
+            }
+            let hex = seen[index]["method_field_hex"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{kind} recorded no wire method field"));
+            let field = hex_bytes(hex);
+            assert_eq!(
+                field[0] as usize + 1,
+                field.len(),
+                "{kind}: the length byte counts the field it prefixes"
+            );
+            assert_eq!(
+                *field.last().expect("the field is not empty"),
+                0,
+                "{kind}: the writer terminated the method"
+            );
+            let name = String::from_utf8(field[1..field.len() - 1].to_vec())
+                .expect("the recorded method is text");
+            match recorded.get(&name) {
+                Some(previous) => assert_eq!(
+                    *previous, field,
+                    "{name}: every recorded send carries one field"
+                ),
+                None => {
+                    recorded.insert(name, field);
+                }
+            }
+            sends += 1;
+        }
+    }
+    assert!(sends > 0, "the fixture recorded no send to compare");
+    assert_eq!(
+        recorded.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["Windlight", "WindlightReset"],
+        "the two arms 908-914 answers"
+    );
+
+    // The reset arm: the walk's null block, through the frame's own door.
+    let mut scene = bare_scene();
+    let feed = seated(&mut scene, LEGACY_AGENT);
+    let seen: EventSeen = Arc::new(Mutex::new(Vec::new()));
+    let report = scene.windlight_refresh(&spec(
+        |_| ViewerCapsState::none(),
+        Arc::clone(&seen),
+        true,
+        None,
+        0,
+        true,
+        None,
+    ));
+    assert_eq!(report.light_share_reset, 1);
+    let messages = generic_messages(&feed);
+    assert_eq!(messages.len(), 1);
+    compare_recorded_field("WindlightReset", &messages[0].method_data.method, &recorded);
+
+    // The block arm: the same viewer with the block the store would carry.
+    let mut scene = bare_scene();
+    let feed = seated(&mut scene, LEGACY_AGENT);
+    let seen: EventSeen = Arc::new(Mutex::new(Vec::new()));
+    let report = scene.windlight_refresh(&spec(
+        |_| ViewerCapsState::none(),
+        Arc::clone(&seen),
+        true,
+        None,
+        0,
+        true,
+        block(),
+    ));
+    assert_eq!(report.light_share, 1);
+    let messages = generic_messages(&feed);
+    assert_eq!(messages.len(), 1);
+    compare_recorded_field("Windlight", &messages[0].method_data.method, &recorded);
 }

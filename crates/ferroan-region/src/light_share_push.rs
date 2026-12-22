@@ -547,7 +547,10 @@ mod tests {
         assert_eq!(report.light_share, 1);
         let messages = generic_messages(&feed);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].method_data.method, b"WindlightReset".to_vec());
+        // The method field carries the pin writer's NUL, counted in the
+        // length it returns (`LLClientView.cs` 1351-1352 through
+        // `Util.cs` 3063-3067), so the reset arm's is 15 over 14 bytes.
+        assert_eq!(messages[0].method_data.method, b"WindlightReset\0".to_vec());
         assert!(messages[0].param_list.is_empty());
     }
 
@@ -612,7 +615,7 @@ mod tests {
         );
         let messages = generic_messages(&feed);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].method_data.method, b"WindlightReset".to_vec());
+        assert_eq!(messages[0].method_data.method, b"WindlightReset\0".to_vec());
         pool.close().await;
     }
 
@@ -645,7 +648,7 @@ mod tests {
         };
         let messages = generic_messages(&feed);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].method_data.method, b"Windlight".to_vec());
+        assert_eq!(messages[0].method_data.method, b"Windlight\0".to_vec());
         assert_eq!(messages[0].param_list.len(), 1);
         assert_eq!(messages[0].param_list[0].parameter, expected);
         pool.close().await;
