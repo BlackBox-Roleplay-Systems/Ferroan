@@ -729,6 +729,20 @@ pub(super) struct Scene {
     pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
+    /// The permission questions an `llRequestPermissions` has left open against
+    /// a granter's viewer (Q809, P4.12a), keyed by the asking script's
+    /// inventory item — the pin's one `m_waitingForScriptAnswer` and one
+    /// `m_requestedPerms` per script instance (`LSLSystemAPI.cs` 3166-3168 at
+    /// Pin10 `7dbaf74dd6`), which die with that instance and which
+    /// `CancelPermissionRequests` (3177-3194) ends on a reset, an unload and an
+    /// owner change. Ferroan's registry is scene state, so an entry outlives a
+    /// stopped script until that script's answer arrives or the request that
+    /// opened it is replaced; [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`] is
+    /// the bound and a request that would open one more is refused with a
+    /// readout. The frame thread owns the map alone (D39): an answer arrives on
+    /// the inbound queue and is applied in frame order, and the question it
+    /// matches is the one this map held when the answer was applied.
+    pub(super) perms_questions: HashMap<Uuid, PermsQuestion>,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
     /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
     /// handler posts one per admitted start, after the copied item has

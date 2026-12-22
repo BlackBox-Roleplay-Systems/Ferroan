@@ -1336,6 +1336,16 @@ fn ran_name(event: RanEvent) -> &'static str {
         // carries for it, so the two vocabularies agree, as the third break's
         // arm did.
         RanEvent::LinksetData => "LINKSET_DATA",
+        // Q809's, which this row's own variant left the match non-exhaustive —
+        // the fifth break, and the second the row's own caused. This row's
+        // scripts never post one, and the arm is here for the same reason the
+        // rest are, so a variant the engine grows cannot reach a trace
+        // comparison unnamed. The word is the pin's own —
+        // `SupportedEventList.cs` 50 at Pin10 7dbaf74dd6 spells the event
+        // `RUN_TIME_PERMISSIONS`, which is also what `events.rs`'s
+        // post-payload name and `executor.rs`'s `RanEvent` display carry for
+        // it, so the three vocabularies agree, as the fourth break's arm did.
+        RanEvent::RunTimePermissions => "RUN_TIME_PERMISSIONS",
     }
 }
 

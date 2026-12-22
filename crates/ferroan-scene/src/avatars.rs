@@ -371,6 +371,23 @@ pub enum AvatarPacket {
     /// marks 189 `Unencoded`, so the circuit carries it reliable and plain,
     /// as the pin's own packet class does.
     ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `LLClientView.SendScriptQuestion` (Q809, 12481-12499): one viewer's
+    /// `ScriptQuestion` (188), the permission question a running script's
+    /// `llRequestPermissions` puts to the granter — the task and item ids, the
+    /// root part's name and owner, the requested mask and the script's
+    /// experience id (`LSLSystemAPI.cs` 3401-3403 at Pin10). Built by the
+    /// frame's `send_script_question` (Q809's child module
+    /// `frame/scene_permissions.rs`). The pin writes it with
+    /// `OutPacket` on the `Task` category (12498) and the template marks 188
+    /// `Unencoded` (`message_template.msg` 4245), so the circuit carries it
+    /// reliable and plain. Like `ScriptControlChange` it carries no
+    /// `AgentData`, so there is no session for the circuit to stamp; its
+    /// `Experience` block is a separate group in the template and the encoder
+    /// writes it always, which is what
+    /// `fixtures/oracle/packet/ScriptQuestion.bin` measures: 70 bytes, 10 of
+    /// header and 60 of body, and the body's last 16 are the block carrying
+    /// the same synthetic id every other UUID field of the fixture carries.
+    ScriptQuestion(Box<ferroan_protocol::msgs::ScriptQuestion>),
     /// `LLClientView.SendGenericMessage` (Q569d, 1335-1408): one viewer's
     /// `GenericMessage` (261) — the light-share push's `Windlight` and
     /// `WindlightReset` ride it (`EnvironmentModule.SendLightShare`

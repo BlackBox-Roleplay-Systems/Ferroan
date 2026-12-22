@@ -321,6 +321,14 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q809's (P4.12a) own module, not a Q795 move: the row adds no banner group
+// to this file, so the permission question's registry, the request handler's
+// pin order, the answer handler and the two readers live in their own `impl
+// Scene` from the start. This file carries only the declaration, the two
+// `scene_ids` names the dispatch below matches on and those two arms, the
+// one-post `script_answer` door beside the other inbound doors, and the
+// `ScriptQuestion` arm of the `packet_kinds` test helper.
+mod scene_permissions;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -350,6 +358,9 @@ use inbound::Avatar;
 use inbound::Inbound;
 #[cfg(test)]
 use inbound::apply;
+// Q809's open-question record: `scene_state.rs`'s `Scene` field names it and
+// the child module below reads and writes it, so the declaration lives here
+// and the body in `scene_permissions`.
 use inbound::apply_inbound;
 #[cfg(test)]
 use run::hand_to_physics;
@@ -361,6 +372,7 @@ use run::sync_prim_bodies;
 #[cfg(test)]
 use run::tick;
 use scene_dynamic_texture_blend::AssetDecision;
+use scene_permissions::PermsQuestion;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
 #[cfg(test)]
@@ -7145,6 +7157,26 @@ impl TerrainFrame {
     /// inbound slot, no answer.
     pub fn agent_sit(&self, agent: Uuid) -> Result<(), TerrainError> {
         self.push(Inbound::AgentSit { agent })
+    }
+
+    /// One forwarded permission answer (Q809): the granter's viewer said yes
+    /// to a question a running script asked. The body is
+    /// [`Scene::script_answer`] in `scene_permissions`; one inbound slot, no
+    /// answer, and a full queue refuses the post with the question still open
+    /// — the pin's shape for an answer that arrives after its question ended.
+    pub fn script_answer(
+        &self,
+        agent: Uuid,
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptAnswer {
+            agent,
+            task_id,
+            item_id,
+            questions,
+        })
     }
 
     /// One forwarded `AgentAnimation`: each block's id and `StartAnim`. A
@@ -18997,6 +19029,10 @@ impl Scene {
             SCENE_TAKE_CONTROLS => self.scene_take_controls(call),
             SCENE_RELEASE_CONTROLS => self.scene_release_controls(call),
             SCENE_GET_PERMISSIONS_KEY => self.scene_get_permissions_key(call),
+            // Q809's request and the mask the same item's grant carries: both
+            // bodies are in the child module `scene_permissions`.
+            SCENE_REQUEST_PERMISSIONS => self.scene_request_permissions(call),
+            SCENE_GET_PERMISSIONS => self.scene_get_permissions(call),
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -32766,6 +32802,7 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
+            perms_questions: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -54570,7 +54607,13 @@ mod tests {
                 // straight off the feed. The light-share push (Q569d) falls
                 // on an environment refresh and names the method, not an
                 // agent id, in the packet's own `MethodData`.
+                // `SendScriptQuestion` (Q809) falls on the granter's own
+                // viewer, as the control packet above falls on the controlling
+                // one, and names no agent id either: the packet's five fields
+                // are the task, the item, the two texts and the mask, which
+                // the permissions tests read straight off the feed.
                 | AvatarPacket::ScriptControlChange(_)
+                | AvatarPacket::ScriptQuestion(_)
                 | AvatarPacket::GenericMessage(_) => None,
             })
             .collect()
@@ -56549,6 +56592,7 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
+            perms_questions: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
