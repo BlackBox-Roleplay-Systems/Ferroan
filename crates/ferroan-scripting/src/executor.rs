@@ -122,6 +122,49 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
     Ok(())
 }
 
+/// The rotation arithmetic the port runs, as the pin's OpenMetaverse types
+/// answer it from the CPU (`Sse41.IsSupported`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RotationArithmetic {
+    /// The `Sse41.IsSupported` branch: both normalizes divide by the square
+    /// root, and `Quaternion.Normalize` sums the four squares pairwise.
+    Sse41,
+    /// The scalar branch: both normalizes multiply by `1/sqrt`, and the
+    /// quaternion square sum runs left to right. Every non-x86 host answers
+    /// this, as `Sse41.IsSupported` answers there.
+    Scalar,
+}
+
+/// The rotation arithmetic the port runs on this host. The host's CPU
+/// answers once per process, as it does in C#.
+pub fn rotation_arithmetic() -> RotationArithmetic {
+    // SAFETY: the call is the process-wide query of `ferroan_executor.h`:
+    // no pointer, no buffer and no thread affinity, and it answers 0 or 1.
+    let path = unsafe { ferroan_executor_rotation_arithmetic() };
+    if path == 1 {
+        RotationArithmetic::Sse41
+    } else {
+        RotationArithmetic::Scalar
+    }
+}
+
+/// Forces the rotation arithmetic every later normalize runs: `None`
+/// restores the host's answer. The force is process-wide and takes effect
+/// on the next normalize, on whichever thread reads it; a test drives one
+/// host against both of the pin's recordings with it, and production callers
+/// leave the host's answer in place.
+pub fn force_rotation_arithmetic(arithmetic: Option<RotationArithmetic>) {
+    let path = match arithmetic {
+        Some(RotationArithmetic::Sse41) => 1,
+        Some(RotationArithmetic::Scalar) => 0,
+        None => -1,
+    };
+    // SAFETY: the call stores the selector in the shim's own atomic and
+    // answers nothing: no pointer, no buffer and no thread affinity. The
+    // shim reads it as one of its two valid selections or the host's answer.
+    unsafe { ferroan_executor_rotation_arithmetic_force(path) };
+}
+
 /// Bytes one saved thread payload may carry, saved out and restored in.
 ///
 /// The engine's `serializeState` writes the payload and `restoreState` reads
@@ -5929,6 +5972,8 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+    fn ferroan_executor_rotation_arithmetic() -> c_int;
+    fn ferroan_executor_rotation_arithmetic_force(path: c_int);
     fn ferroan_executor_perms_open(
         source: *const u8,
         len: usize,
@@ -7222,8 +7267,8 @@ pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), five integers, three floats,
-/// two vectors, two rotations and two lists, in call order within each kind. A
+/// between them, a key crossing as its text), five integers, four floats, two
+/// vectors, two rotations and two lists, in call order within each kind. A
 /// list argument is the flat preorder the engine's own type numbers mark;
 /// the pointers it carries are the shim's for the duration of the call.
 #[repr(C)]
@@ -7233,7 +7278,7 @@ pub(crate) struct FerroanSceneArgs {
     pub text_count: c_int,
     pub ints: [c_int; 5],
     pub int_count: c_int,
-    pub floats: [f32; 3],
+    pub floats: [f32; 4],
     pub float_count: c_int,
     pub vectors: [[f32; 3]; 2],
     pub vector_count: c_int,
@@ -13309,7 +13354,7 @@ seen = 1
             text_count: 0,
             ints: [0; 5],
             int_count: 0,
-            floats: [0.0; 3],
+            floats: [0.0; 4],
             float_count: 0,
             vectors: [[0.0; 3]; 2],
             vector_count: 0,

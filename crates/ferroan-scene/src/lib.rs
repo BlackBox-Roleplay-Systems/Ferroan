@@ -85,6 +85,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod animation;
+pub mod arrival;
+pub mod attachments;
 pub mod avatars;
 mod bits;
 pub mod bot;
@@ -94,6 +96,7 @@ mod cast_ray;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
+mod collision_filter;
 mod collision_sounds;
 mod compress;
 mod compressed_update;
@@ -130,6 +133,7 @@ pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
 pub mod land_id;
+pub mod light_share;
 mod link;
 pub mod linkset_store;
 mod llraw;
@@ -204,6 +208,7 @@ pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
+pub use arrival::{IncomingCreate, IncomingCreateOutcome};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use buy::{
     AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,

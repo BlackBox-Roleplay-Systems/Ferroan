@@ -667,6 +667,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-oracle generate|verify
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
+       cargo xtask attachments-oracle generate|verify
        cargo xtask bot-persistence-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
@@ -720,6 +721,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live record-twice
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>]
+       cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check
@@ -796,6 +798,12 @@ fn main() -> ExitCode {
         }
         ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
         ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
+        ["attachments-oracle", "generate"] => {
+            access_oracle::run_into("attachments", "AttachmentsOracle", "attachments", true)
+        }
+        ["attachments-oracle", "verify"] => {
+            access_oracle::run_into("attachments", "AttachmentsOracle", "attachments", false)
+        }
         ["bot-persistence-oracle", "generate"] => access_oracle::run_into(
             "bot-persistence",
             "BotPersistenceOracle",

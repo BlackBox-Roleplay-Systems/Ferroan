@@ -380,6 +380,33 @@ pub struct RegionConfig {
     /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
     /// throwing out of `Initialise` does.
     pub npc: ferroan_scene::npc::NpcModuleConfig,
+    /// `[Attachments]`: the region's attachments module verdicts (Q571b).
+    /// Unlike `[NPC]`, a missing section leaves the module **on** — the
+    /// `Initialise` else branch (`AttachmentsModule.cs` 74) sets `Enabled =
+    /// true` and the wear option keeps its field initial true (54) — and a
+    /// disabled section still reads `WearReplacesAll`, the two reads sitting
+    /// together with no `Enabled` gate between them (69–70). The default is
+    /// the shipped region: `RegionServerDefaults.ini` carries the section with
+    /// `Enabled = true` uncommented and `WearReplacesAll` commented
+    /// (1128–1137). A value that is neither `true` nor `false` stops startup,
+    /// as Nini's `GetBoolean` throwing `ArgumentException` out of
+    /// `Initialise` does — the module controller has no catch around it
+    /// (RegionModulesControllerPlugin.cs 400–403), so the pin aborts scene
+    /// construction where Ferroan refuses the region.
+    pub attachments: ferroan_scene::attachments::AttachmentsModuleConfig,
+    /// The attachments gate's input (Q571b): `[Modules]
+    /// InventoryAccessModule` equals `BasicInventoryAccessModule` exactly,
+    /// the comparison that module's own `Initialise`
+    /// (InventoryAccessModule.cs 76–91) makes to decide whether its
+    /// `AddRegion` (107–117) registers `IInventoryAccessModule` — the
+    /// interface `AttachmentsModule.RegionLoaded`
+    /// (111–121) requires before it keeps the attachments module. The shipped
+    /// `Standalone.ini` sets the key quoted (22) and the master does not set
+    /// it, so a stock standalone region passes the gate and a master-only
+    /// region does not (docs/found/Q571b.md records the divergence: Ferroan
+    /// has no Hypergrid inventory connector, so a config naming that module
+    /// reads as absent here exactly as a config naming nothing does).
+    pub inventory_access: bool,
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
     /// world map module registers `IWorldMapModule` on the scene, which the
     /// `refreshmapvisibility` estate command's first check reads
@@ -918,6 +945,9 @@ impl RegionConfig {
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
+            attachments: attachments_config(server)?,
+            inventory_access: server.get("Modules", "InventoryAccessModule")
+                == Some("BasicInventoryAccessModule"),
             world_map_module: world_map_module(server),
             land_management: land_management_config(server)?,
             bot_persistence: bot_persistence_config(server)?,
@@ -1684,6 +1714,30 @@ fn npc_int(config: &Config) -> Result<i32, RegionConfigError> {
             )
         }),
     }
+}
+
+/// Nini's two reads over `[Attachments]`, in `Initialise`'s own order
+/// (AttachmentsModule.cs 64–76): a missing section answers the else branch —
+/// `Enabled = true` (74) with the wear option at its field initial true (54) —
+/// and a present section reads both keys at their `true` defaults (69–70),
+/// the disabled section included, since no `Enabled` gate sits between the
+/// reads. A value that is neither `true` nor `false` stops startup, as Nini's
+/// `GetBoolean` throwing `ArgumentException` out of `Initialise` does; the
+/// oracle records both throws with their messages, and the read order matters
+/// — a garbage `Enabled` leaves `WearReplacesAll` unread, as the fixture's
+/// `not-read` line records. [`boolean_or`] lowercases without trimming, and
+/// the parser trims unquoted values and strips the quotes, so the padded and
+/// quoted variants answer like the pin's.
+fn attachments_config(
+    server: &Config,
+) -> Result<ferroan_scene::attachments::AttachmentsModuleConfig, RegionConfigError> {
+    if !server.section_names().any(|name| name == "Attachments") {
+        return Ok(ferroan_scene::attachments::AttachmentsModuleConfig::default());
+    }
+    Ok(ferroan_scene::attachments::AttachmentsModuleConfig {
+        enabled: boolean_or(server, "Attachments", "Enabled", true)?,
+        wear_replaces_all: boolean_or(server, "Attachments", "WearReplacesAll", true)?,
+    })
 }
 
 /// `[BotPersistence]`: `BotPersistenceManager.Initialize` 121–144 at Pin10.
@@ -4538,6 +4592,232 @@ mod tests {
         let disabled = resolve(&sections["disabled-keeps-initial-cap"]).unwrap();
         assert!(!disabled.enabled);
         assert_eq!(disabled.max_npcs_per_scene, 40);
+    }
+
+    /// Q571b's `[Attachments]` verdicts against the attachments oracle: every
+    /// recorded read the resolver answers, every recorded throw the resolver
+    /// refuses, and the two shipped runs from the pin's own bytes. The
+    /// fixture's `shipped-master` carries no section text (the oracle ran the
+    /// whole embedded ini), so the resolver compares on `shipped-section`,
+    /// the `[Attachments]` block extracted from that same file; the two
+    /// agreeing is what proves the stock region: the module on with both
+    /// verdicts at their Nini defaults.
+    ///
+    /// The read order matters and the fixture records it: a garbage
+    /// `Enabled` throws before `WearReplacesAll` is read, which the
+    /// `not-read` line names — the resolver's `?` on the first read leaves
+    /// the second unevaluated, the same way. A disabled section still reads
+    /// `WearReplacesAll` (69–70 sit together with no `Enabled` gate between
+    /// them), which `disabled-reads-wear` records; and a missing section
+    /// answers the else branch — both verdicts true — which `missing`
+    /// records.
+    #[test]
+    fn attachments_verdicts_match_the_attachments_oracle() {
+        use std::collections::HashMap;
+
+        /// The oracle's marker for the variant that ran the whole embedded ini
+        /// and therefore recorded no section text.
+        const WHOLE_FILE: &str = "<the pin's RegionServerDefaults.ini, embedded>";
+
+        let table = include_str!("../../../fixtures/attachments/config.txt");
+        let mut sections: HashMap<String, String> = HashMap::new();
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut inventory_access: HashMap<String, String> = HashMap::new();
+        let mut gate_warning = String::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("variant ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                order.push(name.to_owned());
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("inventory-access ") {
+                let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+                inventory_access.insert(name.to_owned(), value.to_owned());
+                continue;
+            }
+            if let Some(warning) = line.strip_prefix("gate-warning ") {
+                gate_warning = warning.to_owned();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let row = rows.get_mut(name).expect("variant row");
+            if let Some(rest) = line.strip_prefix("read ") {
+                let (key, value) = rest.split_once(' ').expect("read line");
+                row.insert(key.to_owned(), value.to_owned());
+            } else if let Some((key, value)) = line.split_once(' ') {
+                if key == "section" {
+                    sections.insert(name.to_owned(), unescape_oracle(value));
+                } else {
+                    row.insert(key.to_owned(), value.to_owned());
+                }
+            }
+        }
+        // The variants the row's claims rest on must all be present.
+        for required in [
+            "shipped-section",
+            "shipped-master",
+            "bare",
+            "missing",
+            "enabled-false",
+            "enabled-true",
+            "enabled-garbage",
+            "enabled-empty",
+            "enabled-padded-case",
+            "enabled-quoted",
+            "lower-key-miss",
+            "section-lower-miss",
+            "wear-false",
+            "wear-garbage",
+            "wear-missing-key-default",
+            "disabled-reads-wear",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+
+        let resolve = |section: &str| {
+            let mut cfg = server();
+            // `merge`, not the `entries` loop: the shipped `[Attachments]`
+            // block's keys carry comments around them, and a section with no
+            // keys at all must survive the merge for `bare` — Nini keeps the
+            // empty section and answers `Configs["Attachments"] != null` for
+            // it, which is what the resolver's presence test needs.
+            cfg.merge(&Config::parse(section).unwrap()).unwrap();
+            RegionConfig::from_configs(&cfg, &regions()).map(|config| config.attachments)
+        };
+
+        let mut compared = 0;
+        let mut skipped = Vec::new();
+        for name in &order {
+            let row = &rows[name];
+            let Some(section) = sections.get(name) else {
+                skipped.push(name.as_str());
+                continue;
+            };
+            if section == WHOLE_FILE {
+                skipped.push(name.as_str());
+                continue;
+            }
+            let threw = ["enabled", "wear-replaces-all"]
+                .iter()
+                .filter_map(|key| row.get(*key))
+                .any(|value| value.starts_with("threw"));
+            if threw {
+                assert!(
+                    resolve(section).is_err(),
+                    "{name}: the resolver must stop startup where the module throws"
+                );
+                compared += 1;
+                continue;
+            }
+            let config = resolve(section).unwrap_or_else(|error| panic!("{name}: {error}"));
+            for (key, value) in [
+                ("enabled", config.enabled),
+                ("wear-replaces-all", config.wear_replaces_all),
+            ] {
+                match row.get(key).map(String::as_str) {
+                    Some("true") => assert!(value, "{name}: {key}"),
+                    Some("false") => assert!(!value, "{name}: {key}"),
+                    // The else branch (74): no section, no read, the
+                    // defaults — `Enabled = true` and the wear option's field
+                    // initial.
+                    Some("section-absent") => {
+                        assert!(
+                            value,
+                            "{name}: {key} answers its default without the section"
+                        )
+                    }
+                    Some(other) => panic!("{name}: the fixture lost {key} ({other})"),
+                    None => panic!("{name}: the fixture lost the {key} read"),
+                }
+            }
+            compared += 1;
+        }
+        assert_eq!(
+            compared + skipped.len(),
+            order.len(),
+            "every variant accounted for"
+        );
+        assert_eq!(
+            skipped,
+            ["shipped-master"],
+            "only the whole-file run is skipped"
+        );
+
+        // The stock region: the shipped section's block leaves the module on
+        // with both verdicts at their Nini defaults.
+        let shipped = resolve(&sections["shipped-section"]).unwrap();
+        assert!(shipped.enabled, "the shipped section leaves the module on");
+        assert!(
+            shipped.wear_replaces_all,
+            "the shipped WearReplacesAll is commented, so the read answers true"
+        );
+        // A missing section leaves the module ON — the opposite of `[NPC]`'s
+        // missing section — because `Initialise`'s else branch (74) sets
+        // `Enabled = true`.
+        let missing = resolve(&sections["missing"]).unwrap();
+        assert!(missing.enabled, "a missing section leaves the module on");
+        assert!(missing.wear_replaces_all);
+
+        // The gate's input, from the pin's own shipped bytes: the standalone
+        // include names the module (quoted in the file, Nini stripping the
+        // quotes) and the master does not set the key. The resolver's verdict
+        // is the exact-name comparison; the quoted spelling must reach it the
+        // same, as the parser strips the quotes the way the pin's Nini does.
+        assert_eq!(
+            inventory_access
+                .get("shipped-standalone")
+                .map(String::as_str),
+            Some("BasicInventoryAccessModule")
+        );
+        assert_eq!(
+            inventory_access.get("shipped-master").map(String::as_str),
+            Some(""),
+            "the master sets no such key"
+        );
+        for (variant, value) in &inventory_access {
+            let mut cfg = server();
+            if !value.is_empty() {
+                cfg.merge(
+                    &Config::parse(&format!("[Modules]\nInventoryAccessModule = {value}\n"))
+                        .unwrap(),
+                )
+                .unwrap();
+            }
+            let config = RegionConfig::from_configs(&cfg, &regions()).unwrap();
+            assert_eq!(
+                config.inventory_access,
+                value == "BasicInventoryAccessModule",
+                "{variant}: the gate's input"
+            );
+        }
+        // The quoted spelling the file carries reaches the same verdict.
+        let mut quoted = server();
+        quoted
+            .merge(
+                &Config::parse(
+                    "[Modules]\nInventoryAccessModule = \"BasicInventoryAccessModule\"\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            RegionConfig::from_configs(&quoted, &regions())
+                .unwrap()
+                .inventory_access,
+            "the quoted value strips like the pin's"
+        );
+
+        // The gate's warning is the pin's verbatim, typo included.
+        assert!(
+            !gate_warning.is_empty(),
+            "the fixture lost the gate warning"
+        );
+        assert_eq!(gate_warning, ferroan_scene::attachments::GATE_WARNING);
     }
 
     /// The money oracle's escape, reversed: `\n`, `\r`, `\t` and `\\` become

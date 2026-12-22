@@ -51,6 +51,10 @@ pub(crate) struct RunSpec {
     /// When set, each C# region ini selects BasicPhysics. The default omits
     /// the key, so the shipped default stays ubODE. Ferroan has no switch.
     pub basic_physics: bool,
+    /// When set, the run brings the harness's second grid up beside the
+    /// first (Q37a1a): `--hg` on a grid run. Grid mode only; the default
+    /// run starts one grid and costs exactly what it cost before.
+    pub hg: bool,
 }
 
 impl RunSpec {
@@ -350,6 +354,9 @@ fn run_spec(spec: RunSpec) -> ExitCode {
         if !spec.rust_services.is_empty() {
             return live::finish(Err("--rust is used with grid mode".to_string()));
         }
+        if spec.hg {
+            return live::finish(Err("--hg is used with grid mode".to_string()));
+        }
         return live::run(&spec.scenario, spec.basic_physics);
     }
     if let Err(error) = require_known_services(&spec.rust_services) {
@@ -457,6 +464,7 @@ fn compare_alias(service: &str, rest: &[&str]) -> Result<Command, ParseFail> {
         || flags.rust_services.is_some()
         || flags.backend.is_some()
         || flags.basic_physics
+        || flags.hg
     {
         return Err(if flags.backend.is_some() {
             ParseFail::Message("--backend is used with live assets".to_string())
@@ -489,6 +497,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.db_set
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -514,6 +523,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -536,6 +546,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -560,6 +571,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.bind.is_some()
                 || flags.rust_services.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(ParseFail::Usage);
             }
@@ -577,6 +589,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(if flags.backend.is_some() {
                     ParseFail::Message("--backend is used with live assets".to_string())
@@ -603,6 +616,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 || flags.rust_services.is_some()
                 || flags.backend.is_some()
                 || flags.basic_physics
+                || flags.hg
             {
                 return Err(if flags.backend.is_some() {
                     ParseFail::Message("--backend is used with live assets".to_string())
@@ -661,6 +675,7 @@ fn parse_run(args: &[&str]) -> Result<Command, ParseFail> {
         rust_services: flags.rust_services.unwrap_or_default(),
         db: flags.db,
         basic_physics: flags.basic_physics,
+        hg: flags.hg,
     }))
 }
 
@@ -673,6 +688,7 @@ struct Flags {
     running: bool,
     backend: Option<AssetBackend>,
     basic_physics: bool,
+    hg: bool,
 }
 
 fn enforce_flags(
@@ -688,6 +704,7 @@ fn enforce_flags(
             || flags.region_ferroan
             || flags.rust_services.is_some()
             || flags.basic_physics
+            || flags.hg
         {
             return Err(ParseFail::Usage);
         }
@@ -758,6 +775,7 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
         running: false,
         backend: None,
         basic_physics: false,
+        hg: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -806,6 +824,8 @@ fn flags(args: &[&str]) -> Result<Flags, ParseFail> {
                 parsed.basic_physics = true;
                 index += 1;
             }
+            // The harness's second grid (Q37a1a): a switch, not a value.
+            "--hg" => parsed.hg = true,
             _ => return Err(ParseFail::Usage),
         }
         index += 1;
@@ -1123,6 +1143,48 @@ mod tests {
     }
 
     #[test]
+    fn hg_is_a_switch_on_grid_runs_and_refused_elsewhere() {
+        // The second grid (Q37a1a): `--hg` on a grid run, and nowhere else.
+        let spec = run(&["run", "login", "grid", "--hg"]);
+        assert!(spec.hg);
+        assert!(spec.grid);
+        // The default run keeps the flag off, and beside the other grid
+        // flags the switch parses in any position.
+        assert!(!run(&["run", "login", "grid"]).hg);
+        assert!(run(&["run", "login", "grid", "--hg", "--rust", "accounts"]).hg);
+        assert!(run(&["run", "login", "grid", "--rust", "accounts", "--hg"]).hg);
+        // A standalone run parses the flag for run_spec to refuse; the
+        // sweep test carries the per-scenario matrix.
+        let standalone = run(&["run", "login", "--hg"]);
+        assert!(standalone.hg);
+        assert!(!standalone.grid);
+        // Every other command that takes flags refuses it at parse time.
+        for args in [
+            vec!["up", "grid", "--region", "ferroan", "--hg"],
+            vec!["experience", "--hg"],
+            vec!["compare", "region", "--hg"],
+            vec!["assets", "--hg"],
+            vec!["auth", "--hg"],
+            vec!["accounts", "--hg"],
+            vec!["grid", "--hg"],
+            vec!["griduser", "--hg"],
+            // The running assets form keeps its one shape.
+            vec!["run", "assets", "--running", "--hg"],
+        ] {
+            let parsed = parse(&args);
+            assert!(
+                matches!(parsed, Err(ParseFail::Usage)),
+                "{args:?} should be usage, got {parsed:?}"
+            );
+        }
+        // The running assets form without the flag still parses.
+        assert!(matches!(
+            parse(&["run", "assets", "--running"]),
+            Ok(Command::RunningAssets { .. })
+        ));
+    }
+
+    #[test]
     fn prim_capture_requires_the_csharp_grid_and_basicphysics() {
         for scenario in [
             "prim-capture",
@@ -1424,7 +1486,8 @@ mod tests {
     }
 
     /// Every scenario's grid / `--region ferroan` / `--physics basicphysics` /
-    /// `--running` combinations, recorded before the registration table.
+    /// `--hg` / `--running` combinations, recorded before the registration
+    /// table.
     #[test]
     fn every_scenario_keeps_its_accepted_flags() {
         const KNOWN: &[&str] = &[
@@ -1481,7 +1544,9 @@ mod tests {
                 for region in [false, true] {
                     for physics in [false, true] {
                         for running in [false, true] {
-                            expect_flags(scenario, grid, region, physics, running);
+                            for hg in [false, true] {
+                                expect_flags(scenario, grid, region, physics, running, hg);
+                            }
                         }
                     }
                 }
@@ -1489,7 +1554,14 @@ mod tests {
         }
     }
 
-    fn expect_flags(scenario: &str, grid: bool, region: bool, physics: bool, running: bool) {
+    fn expect_flags(
+        scenario: &str,
+        grid: bool,
+        region: bool,
+        physics: bool,
+        running: bool,
+        hg: bool,
+    ) {
         let mut args = vec!["run", scenario];
         if grid {
             args.push("grid");
@@ -1500,13 +1572,16 @@ mod tests {
         if physics {
             args.extend_from_slice(&["--physics", "basicphysics"]);
         }
+        if hg {
+            args.push("--hg");
+        }
         if running {
             args.push("--running");
         }
         let parsed = parse(&args);
         let label = args.join(" ");
         if running {
-            if scenario == "assets" && !grid && !region && !physics {
+            if scenario == "assets" && !grid && !region && !physics && !hg {
                 match parsed {
                     Ok(Command::RunningAssets { db }) => {
                         assert_eq!(db, Database::Sqlite, "{label}")
@@ -1644,6 +1719,7 @@ mod tests {
                 assert_eq!(spec.grid, grid, "{label}");
                 assert_eq!(spec.ferroan_region, region, "{label}");
                 assert_eq!(spec.basic_physics, physics, "{label}");
+                assert_eq!(spec.hg, hg, "{label}");
                 assert!(spec.rust_services.is_empty(), "{label}");
                 assert_eq!(spec.db, Database::Sqlite, "{label}");
             }
