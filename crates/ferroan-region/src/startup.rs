@@ -1485,6 +1485,10 @@ async fn stage_estate(
         let handshake_config = config.handshake.clone();
         let handshake_caps = caps.clone();
         match frame.set_handshake_builder(Arc::new(move |agent, terrain| {
+            // Q569d: the latch `SendRegionHandshake`'s PBR arm makes
+            // (LLClientView.cs 972-982), the bit `GetViewerCaps` preserves
+            // at 13783, noted for the viewer this packet is built for.
+            ferroan_region::light_share_push::note_handshake_pbr(&handshake_caps, agent);
             terrain_handshake_for(&handshake_config, &handshake_caps, agent, terrain)
         })) {
             Ok(pending) => {

@@ -317,11 +317,11 @@ fn the_parser_refuses_a_malformed_scene_marker() {
         // An argument letter outside the scene alphabet.
         "// ferroan-binding id=43200 name=X args=q result=void lsl=L cfn=c tables=ll scene=read",
         // Argument counts past FerroanSceneArgs: five vectors, six
-        // integers, four floats, five texts (`s` and `k` between them),
+        // integers, five floats, five texts (`s` and `k` between them),
         // three rotations, three lists.
         "// ferroan-binding id=43200 name=X args=vvvvv result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=iiiiii result=void lsl=L cfn=c tables=ll scene=read",
-        "// ferroan-binding id=43200 name=X args=ffff result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=fffff result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=skksk result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=rrr result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=lll result=void lsl=L cfn=c tables=ll scene=read",
@@ -347,18 +347,18 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
     // them, and the generated arm's counts tuple is what refuses a call that
     // arrives with a different shape. One over each limit is refused above.
     let at_bounds = [
-        "",              // no arguments
-        "s",             // one text
-        "k",             // one key
-        "sk",            // text and key share the text budget
-        "ssss",          // four texts
-        "skks",          // four text and key between them
-        "iiiii",         // five integers
-        "fff",           // three floats
-        "vv",            // two vectors
-        "rr",            // two rotations
-        "ll",            // two lists
-        "iiiifffvvrrll", // five integers, three floats and two of each of the rest
+        "",               // no arguments
+        "s",              // one text
+        "k",              // one key
+        "sk",             // text and key share the text budget
+        "ssss",           // four texts
+        "skks",           // four text and key between them
+        "iiiii",          // five integers, the cap Q432d lifted it to
+        "ffff",           // four floats, the cap Q469 lifted it to
+        "vv",             // two vectors
+        "rr",             // two rotations
+        "ll",             // two lists
+        "iiiiffffvvrrll", // five integers, four floats and two of each of the rest
     ];
     for args in at_bounds {
         let line = format!(

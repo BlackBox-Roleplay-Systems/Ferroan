@@ -305,6 +305,17 @@ pub enum AvatarPacket {
     /// field, so the circuit's reliable and plain defaults are the wire's.
     /// The packet carries no `AgentData`, so there is no session to stamp.
     ClearFollowCamProperties(Box<ferroan_protocol::msgs::ClearFollowCamProperties>),
+    /// `SendGenericMessage` (Q569d, `LLClientView.cs` 1335-1408): one
+    /// viewer's `GenericMessage` (261) — the light-share push's `Windlight`
+    /// and `WindlightReset` ride it (`EnvironmentModule.SendLightShare`
+    /// 908-914). The pin hand-builds the packet from the static
+    /// `GenericMessageHeader` (1258-1263, reliable only — "not doing spec
+    /// zeroencode on this"), so the circuit stamps the viewer's own agent and
+    /// session into `AgentData` (1344-1345) and forces plain coding; the
+    /// transaction id is the pin's `UUID.Zero` (1346). The category is
+    /// `Task`, which the task outbox models, and the parameter cut at 255
+    /// (1377-1378) is the `var1` writer's own.
+    GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
