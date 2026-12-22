@@ -2482,10 +2482,10 @@ mod tests {
         cases
     }
 
-    /// P4.F1.14's and P4.F1.14b's recording against the Phlox engine (Q349, Q350). Every `in`
-    /// line is the call the tool made; the `ret` (or `retlen`/`retsha`, or Q350's `ret null`),
-    /// `exc`, `err` and `sleep` lines are what the engine answered. The Rust walk must reproduce
-    /// all of it for all seventy-three cases.
+    /// P4.F1.14's, P4.F1.14b's and P4.F1.14c's recording against the Phlox engine (Q349, Q350,
+    /// Q351). Every `in` line is the call the tool made; the `ret` (or `retlen`/`retsha`, or
+    /// Q350's `ret null`), `exc`, `err` and `sleep` lines are what the engine answered. The Rust
+    /// walk must reproduce all of it for all one hundred three cases.
     #[test]
     fn the_codec_cases_match_the_phlox_recording() {
         let text = fixture_text();
@@ -2513,7 +2513,7 @@ mod tests {
             "the recording was captured on the Phlox engine"
         );
         let cases = parse_recording(&text);
-        assert_eq!(cases.len(), 73, "the recording carries the row's cases");
+        assert_eq!(cases.len(), 103, "the recording carries the row's cases");
         for case in &cases {
             let mut host = RecordingHost::default();
             let result =
