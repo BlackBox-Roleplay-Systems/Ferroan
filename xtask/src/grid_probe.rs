@@ -2284,6 +2284,169 @@ mod tests {
         let _ = stub.await;
     }
 
+    /// Q808: the recovery runs on the bytes the Pin10 presence handler
+    /// recorded. `fixtures/presence/service.json` holds the oracle's request
+    /// bodies and reply bytes at Pin10 `7dbaf74dd6` (its own `pin` field,
+    /// asserted below; regenerate with `cargo xtask presence service-generate`).
+    /// All three request bodies the recovery posts are asserted byte-for-byte
+    /// against the recording — the `getagent` probe (`after logout`), the
+    /// `LogoutAgent` clear (`logout`) and the `getagents` verify (`no known
+    /// users`) — and the replies the stub serves are recorded bytes: the
+    /// `Success` from `logout`, the `null` from `no known users`, and the row
+    /// shape from `local login`. One disclosure: the recording logged session
+    /// `…0007` out without ever probing `getagent` for it, so no row reply
+    /// for that exact session exists; the stub serves the pin's recorded row
+    /// reply shape for the probe, which the production parser reads through
+    /// the real `parse_xml_response` path. A key-casing, envelope or
+    /// form-order difference reddens this test.
+    #[tokio::test]
+    async fn the_recovery_runs_on_the_pins_recorded_presence_replies() {
+        fn hex(text: &str) -> Vec<u8> {
+            assert_eq!(text.len() % 2, 0, "hex text with an odd length");
+            text.as_bytes()
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| {
+                    u8::from_str_radix(std::str::from_utf8(pair).expect("hex pair"), 16)
+                        .expect("hex digits")
+                })
+                .collect()
+        }
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/presence/service.json"),
+        )
+        .expect("the presence service fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("fixture json");
+        assert_eq!(
+            fixture["pin"].as_str().expect("the fixture's pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the presence fixture was recorded at another pin; re-read the handlers there"
+        );
+        let steps = fixture["steps"].as_array().expect("fixture steps");
+        let step = |label: &str| {
+            steps
+                .iter()
+                .find(|entry| entry["label"].as_str() == Some(label))
+                .unwrap_or_else(|| panic!("the fixture has no {label:?} step"))
+        };
+        let row = step("local login");
+        let logged_out = step("logout");
+        let after = step("after logout");
+        let known = step("no known users");
+        let row_reply = hex(row["reply"].as_str().expect("row reply"));
+        let logout_reply = hex(logged_out["reply"].as_str().expect("logout reply"));
+        let null_reply = hex(known["reply"].as_str().expect("null reply"));
+        let after_body = after["body"].as_str().expect("after body").to_string();
+        let logout_body = logged_out["body"]
+            .as_str()
+            .expect("logout body")
+            .to_string();
+        let known_body = known["body"].as_str().expect("known body").to_string();
+
+        // The recorded IDs: the principal from the row reply's UserID, the
+        // session from the logout request.
+        let reply = String::from_utf8_lossy(&row_reply).into_owned();
+        let principal = reply
+            .split("<UserID>")
+            .nth(1)
+            .and_then(|rest| rest.split("</UserID>").next())
+            .expect("the row reply carries a UserID")
+            .to_string();
+        let session = logout_body
+            .split("SessionID=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .expect("the logout request carries a SessionID")
+            .to_string();
+        // The guards on the recorded shapes the recovery reads.
+        assert!(reply.contains("<result type=\"List\">"), "{reply}");
+        assert!(
+            reply.contains(&format!("<UserID>{principal}</UserID>")),
+            "{reply}"
+        );
+        assert!(
+            String::from_utf8_lossy(&logout_reply).contains(">Success<"),
+            "the logout reply"
+        );
+        assert!(
+            String::from_utf8_lossy(&null_reply).contains(">null<"),
+            "the getagents reply"
+        );
+        assert!(
+            known_body.contains(&format!("uuids[]={principal}")),
+            "{known_body}"
+        );
+        assert!(
+            after_body.contains(&format!("SessionID={session}")),
+            "{after_body}"
+        );
+
+        // The stub serves the recorded reply bytes and records the bodies
+        // the recovery posts.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        let probe = format!("METHOD=getagent&SessionID={session}");
+        let clear = format!("METHOD=logout&SessionID={session}");
+        let verify = format!("METHOD=getagents&uuids[]={principal}");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        let server = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            for _ in 0..3 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let request = read_http(&mut socket).await;
+                let body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_string())
+                    .unwrap_or_default();
+                let reply: &[u8] = if body.contains(&probe) {
+                    &row_reply
+                } else if body.contains(&clear) {
+                    &logout_reply
+                } else if body.contains(&verify) {
+                    &null_reply
+                } else {
+                    &[]
+                };
+                recorder.lock().unwrap().push(body);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(reply).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let principal_uuid = uuid::Uuid::parse_str(&principal).expect("a uuid");
+        let session_uuid = uuid::Uuid::parse_str(&session).expect("a uuid");
+        let ledger = Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
+        ledger.record(principal_uuid, session_uuid);
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: Arc::clone(&ledger),
+        };
+        let result = recover_lost_logout(&uri, &principal, &context)
+            .await
+            .expect("the recorded replies must clear the row");
+        assert!(matches!(result, Recovery::Cleared), "{result:?}");
+        let bodies = seen.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 3, "{bodies:?}");
+        assert_eq!(bodies[0], after_body, "the probe is not the pin's bytes");
+        assert_eq!(bodies[1], logout_body, "the clear is not the pin's bytes");
+        assert_eq!(bodies[2], known_body, "the verify is not the pin's bytes");
+        assert_eq!(
+            ledger.drain_cleared()[0].session_id,
+            session_uuid,
+            "the recorded session is the one cleared"
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
     /// The end-to-end wiring: `run_scenarios` settles after the scenario,
     /// recovers the lost logout at its window's deadline, and leaves the
     /// cleared row in the shared ledger, where the invocation's report
