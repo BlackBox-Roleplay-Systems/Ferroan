@@ -726,11 +726,18 @@ mod tests {
     }
 
     /// The pin's `Util.getEndPoint` over the registered host: the literal
-    /// resolves beside the row's port, and every null the pin answers — the
-    /// absent host, the blank host, the two any-addresses, the refused
-    /// ports, the absent port and the host name that is not a literal —
-    /// answers null here, the DNS arm's divergence `docs/found/Q36e.md`
-    /// records.
+    /// resolves beside the row's port, and every null the pin's own
+    /// `getEndPoint` answers — the absent host, the blank host, the two
+    /// any-addresses, the refused ports and the host name that is not a
+    /// literal, whose DNS arm is `docs/found/Q36e.md`'s divergence — answers
+    /// null here.
+    ///
+    /// The absent port is **not** one of those nulls, and the two answers
+    /// differ: the getter evaluates `m_internalEndPoint.Port` before
+    /// `getEndPoint` runs, a row whose map carries no `serverPort` leaves
+    /// that field null, and the pin throws into the catch at 691–696 while
+    /// Ferroan answers null and the login proceeds. `endpoint_of`'s own doc
+    /// names the corner and `docs/found/Q36g1.md` records it.
     #[test]
     fn the_endpoint_resolves_the_literal_and_answers_the_pins_nulls() {
         let resolved = |host: &str, port: Option<i32>| endpoint_of(&grid_region(Some(host), port));
@@ -961,12 +968,20 @@ mod tests {
     /// same schema and no rows), Null grid and presence data, and the friends
     /// service over its own store. Every test here reddens on a mutation in
     /// the method it drives: a dropped bound call, a mis-mapped field, a lost
-    /// read-back. The methods it does not drive are the three region
-    /// reads — bounded by the store's `regions.results` rather than by this
-    /// id, and witnessed in `tests/regions_null_bounds.rs`, which drives the
-    /// `get_flagged` path all three delegate to — the inventory state and
-    /// the presence and avatar passes, all of which ride the same
-    /// `map_err(|_| Failure)` shape the driven methods prove.
+    /// read-back. The five grid reads are the methods it does not drive.
+    /// The three list reads cannot be driven in this binary at all: a Null
+    /// provider's flag list reads the process-wide `Instance`, which no test
+    /// here may install, and `tests/regions_null_bounds.rs` is the separate
+    /// binary that does — it witnesses the `regions.results` bound all three
+    /// delegate to, and `D-Q36g1-the-login-list-reads-share-one-bound` names
+    /// the route. `region_by_uuid` and `region_by_name` are the pass-through
+    /// `region.as_ref().map(region_row)` whose mapping the row test above
+    /// holds field by field, `region_by_name`'s `uri:` parse being the grid
+    /// service's own and replayed from the pin's recordings in
+    /// `tests/grid_service.rs`. Every other method the seam carries is driven
+    /// here over a real store, and the four the self-review named — the three
+    /// presence passes, the avatar appearance and the grid-user logout — are
+    /// driven by the tests below rather than left on the error shape alone.
     mod methods {
         use super::*;
         use crate::account::{AccountService, AccountStore, SystemClock as AccountSystemClock};
@@ -1024,6 +1039,13 @@ mod tests {
             )
         }
 
+        async fn avatar_service(dir: &ferroan_testkit::TempDir) -> AvatarService {
+            AvatarService::new(
+                AvatarStore::open(pool_for(dir, "Avatar.db", "Avatar").await)
+                    .expect("avatar store"),
+            )
+        }
+
         async fn grid_user_service(
             dir: &ferroan_testkit::TempDir,
         ) -> GridUserService<GridUserStore, GridUserSystemClock> {
@@ -1053,6 +1075,7 @@ mod tests {
             stores: ServiceStores,
             account: AccountService,
             auth: AuthService,
+            avatar: AvatarService,
             grid_user: GridUserService<GridUserStore, GridUserSystemClock>,
             friends: FriendsService,
             inventory: InventoryService,
@@ -1074,6 +1097,8 @@ mod tests {
                 let grid_user = grid_user_service(&dir).await;
                 let friends_handle = friends_service(&dir).await;
                 let friends = friends_service(&dir).await;
+                let avatar_handle = avatar_service(&dir).await;
+                let avatar = avatar_service(&dir).await;
                 let inventory_handle = inventory_service(&dir).await;
                 let inventory = inventory_service(&dir).await;
                 let raw_inventory = pool_for(&dir, "XInventoryStore.db", "XInventoryStore")
@@ -1104,13 +1129,7 @@ mod tests {
                     GridUserHttp::new(grid_user_handle, false),
                     GridHttp::new(Arc::new(grid_service), false),
                     presence,
-                    AvatarHttp::new(
-                        AvatarService::new(
-                            AvatarStore::open(pool_for(&dir, "Avatar.db", "Avatar").await)
-                                .expect("avatar store"),
-                        ),
-                        false,
-                    ),
+                    AvatarHttp::new(avatar_handle, false),
                     InventoryHttp::new(inventory_handle, false),
                     Some(FriendsHttp::new(friends_handle, false)),
                 );
@@ -1119,6 +1138,7 @@ mod tests {
                     stores,
                     account,
                     auth,
+                    avatar,
                     grid_user,
                     friends,
                     inventory,
@@ -1634,6 +1654,142 @@ mod tests {
                 .expect("the token answers");
             assert_eq!(wrong.real_id, Uuid::nil());
             assert!(wrong.token.is_empty());
+        }
+
+        /// The presence trio over the harness's real presence service: the
+        /// write `presence_login_agent` makes is the row `presence_agents` then
+        /// answers, which carries the one payload map among these methods —
+        /// `PresenceInfo.user_id` into `god_kill::Session` — so a mis-mapped or
+        /// dropped field reddens it, and `presence_logout` releases the row the
+        /// next read no longer answers. A principal the service holds no
+        /// session for answers the empty list and not the failure.
+        #[tokio::test]
+        async fn the_presence_methods_write_the_session_and_read_it_back() {
+            let harness = MethodHarness::new().await;
+            let principal = "Presence Probe".to_string();
+            let session = uuid_of(0x91);
+            let secure = uuid_of(0x92);
+
+            assert!(harness
+                .stores
+                .presence_login_agent(&principal, session, secure)
+                .await
+                .expect("the login answers"));
+
+            let agents = harness
+                .stores
+                .presence_agents(&[principal.clone()])
+                .await
+                .expect("the read answers")
+                .expect("the service never answers null");
+            assert_eq!(agents.len(), 1);
+            assert_eq!(agents[0].user_id, principal);
+
+            let absent = harness
+                .stores
+                .presence_agents(&["Nobody At Home".to_string()])
+                .await
+                .expect("the read answers")
+                .expect("the service never answers null");
+            assert!(absent.is_empty());
+
+            assert!(harness
+                .stores
+                .presence_logout(session)
+                .await
+                .expect("the logout answers"));
+
+            let after = harness
+                .stores
+                .presence_agents(&[principal])
+                .await
+                .expect("the read answers")
+                .expect("the service never answers null");
+            assert!(after.is_empty());
+
+            // The mount refuses a startup with no inventory section, so the
+            // state query is constant and the pin's 527 null test has no
+            // counterpart here.
+            assert!(harness.stores.inventory_configured());
+        }
+
+        /// The avatar appearance over the harness's real avatar store: the
+        /// appearance the seam answers is the one a second service over a
+        /// second pool to the same file wrote, so a dropped read or a
+        /// mis-mapped field reddens it, and a principal the store holds no
+        /// rows for answers the default appearance the pin answers too.
+        #[tokio::test]
+        async fn the_avatar_method_answers_the_stored_appearance_and_the_default() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x93);
+            // A serial the default does not carry, so the read-back proves the
+            // stored row and not the empty-row-set default the absent case
+            // below answers — the two would compare equal otherwise.
+            let mut appearance = AvatarAppearance::default();
+            appearance.serial = 4242;
+
+            assert!(harness
+                .avatar
+                .set_appearance(principal, &appearance)
+                .await
+                .expect("the write answers"));
+
+            let read = harness
+                .stores
+                .avatar_appearance(principal)
+                .await
+                .expect("the read answers")
+                .expect("the stored appearance answers");
+            assert_eq!(read.serial, 4242);
+            assert_eq!(read, appearance);
+
+            // A principal with no stored rows answers the default, and the pin
+            // answers the same: `GetAvatar` returns an empty `AvatarData` with
+            // `AvatarType = 1` on an empty row set (`AvatarService.cs` 70–78)
+            // and `ToAvatarAppearance` returns `new AvatarAppearance()` when
+            // `Data.Count == 0` (`IAvatarService.cs` 274–279). The seam's
+            // `None` is the failed fetch, not the empty row set.
+            let absent = harness
+                .stores
+                .avatar_appearance(uuid_of(0x94))
+                .await
+                .expect("the read answers")
+                .expect("an empty row set answers the default");
+            assert_eq!(absent, AvatarAppearance::default());
+        }
+
+        /// The grid-user logout over the harness's real store: the write the
+        /// pin's 509 and 519 make, read back through the store's own record so
+        /// the asserted fields are the ones the seam wrote and not a count.
+        /// The read-back is the first query this handle makes, deliberately:
+        /// `load` caches a miss (`griduser/service.rs` 271–273), so a read
+        /// before the write would answer the cached miss after it.
+        #[tokio::test]
+        async fn the_logged_out_method_marks_the_record_offline() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x95);
+            let region = uuid_of(0x96);
+            assert!(harness
+                .stores
+                .logged_out(
+                    &principal.to_string(),
+                    Uuid::nil(),
+                    region,
+                    "<0.0, 0.0, 0.0>",
+                    "<0.0, 0.0, 0.0>",
+                )
+                .await
+                .expect("the write answers"));
+
+            let row = harness
+                .grid_user
+                .get_info(&principal.to_string())
+                .await
+                .expect("the read answers")
+                .expect("the record exists");
+            assert!(!row.online);
+            assert_eq!(row.last_region, region.to_string());
+            assert!(row.logout > 0);
         }
     }
 }
