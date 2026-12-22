@@ -155,9 +155,9 @@ pub use launch::{
     WireAppearance, make_agent, random_circuit_code, set_service_urls, settle,
 };
 pub use native::{
-    AccountRow, Admission, Admitted, AuthToken, CommandOutcome, Decision, Failure, GridUserInfoRow,
-    LLLoginService, LoginStores, RegionRow, TELEPORT_GODLIKE, TELEPORT_VIA_HOME,
-    TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, URI_REGEX,
+    AccountRow, Admission, Admitted, AuthToken, COMMANDS, CommandOutcome, Decision, Failure,
+    GridUserInfoRow, LLLoginService, LoginCommand, LoginStores, RegionRow, TELEPORT_GODLIKE,
+    TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, URI_REGEX,
 };
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};

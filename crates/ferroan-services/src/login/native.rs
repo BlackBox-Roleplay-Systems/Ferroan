@@ -2185,8 +2185,11 @@ fn clamp_coordinate(value: f32, min: f32, max: f32) -> Result<f32, Failure> {
 }
 
 /// The lines a console command writes, and the error a command this build
-/// does not know answers. `ferroan-robust` has no `MainConsole` to write to,
-/// as `account::commands` records for the same reason.
+/// does not know answers. The pin's handler writes them with
+/// `MainConsole.Instance.Output` (1192–1226); `ferroan-robust` has no
+/// `MainConsole`, as `account::commands` records for the same reason, and
+/// the mount registers [`COMMANDS`] on this process's remote console
+/// instead, where these lines arrive as that console's entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandOutcome {
     /// What the pin would have written with `MainConsole.Instance.Output`.
@@ -2207,6 +2210,62 @@ impl CommandOutcome {
         }
     }
 }
+
+/// One console registration the pin's constructor makes: the words the
+/// console matches its input against by prefix, the help fragment the
+/// session's help tree carries in the shape `ProcessTreeLevel` writes
+/// (`CommandConsole.cs` 545–589, the grid table's shape), and the
+/// subcommand `HandleLoginCommand` indexes at `cmd[1]` (1194–1197).
+#[derive(Clone, Copy)]
+pub struct LoginCommand {
+    /// The registered words.
+    pub words: &'static [&'static str],
+    /// The help fragment, with usage and description escaped as the pin's
+    /// text nodes serialize: `login level <level>` arrives on the wire as
+    /// `login level &lt;level&gt;`.
+    pub help_xml: &'static str,
+    /// The subcommand [`LLLoginService::command`] reads at `argv[1]`.
+    pub subcommand: &'static str,
+}
+
+impl LoginCommand {
+    /// The argv [`LLLoginService::command`] takes: `cmd[0]` the command
+    /// word, `cmd[1]` the subcommand and `cmd[2]` onward the words after
+    /// the registered ones, exactly as ferroan-log hands them to the
+    /// closure (1194–1197).
+    pub fn argv<'a>(&self, args: &[&'a str]) -> Vec<&'a str> {
+        let mut argv = vec!["login", self.subcommand];
+        argv.extend_from_slice(args);
+        argv
+    }
+}
+
+/// The three registrations, in the pin's order (`RegisterCommands`,
+/// 1174–1190). Unlike `GridService`'s six, whose calls pass `shared` true
+/// (`GridService.cs` 94–131), the login calls pass it false, and the pin
+/// has no suppression gate at all: the constructor registers them
+/// unconditionally (289–293). The group, the shared flag, the usage lines
+/// and the descriptions are the recording's own — `success.json`'s console
+/// specs, `Users False login level login level <level> … ->
+/// HandleLoginCommand`, which `tests/login_flow.rs`'s
+/// `the_console_commands_match_the_recording` asserts.
+pub const COMMANDS: &[LoginCommand] = &[
+    LoginCommand {
+        words: &["login", "level"],
+        help_xml: r#"<Level Name="login"><Level Name="level"><Command><Module>Users</Module><Shared>False</Shared><HelpText>login level &lt;level&gt;</HelpText><LongHelp>Set the minimum user level to log in</LongHelp><Description></Description></Command></Level></Level>"#,
+        subcommand: "level",
+    },
+    LoginCommand {
+        words: &["login", "reset"],
+        help_xml: r#"<Level Name="login"><Level Name="reset"><Command><Module>Users</Module><Shared>False</Shared><HelpText>login reset</HelpText><LongHelp>Reset the login level to allow all users</LongHelp><Description></Description></Command></Level></Level>"#,
+        subcommand: "reset",
+    },
+    LoginCommand {
+        words: &["login", "text"],
+        help_xml: r#"<Level Name="login"><Level Name="text"><Command><Module>Users</Module><Shared>False</Shared><HelpText>login text &lt;text&gt;</HelpText><LongHelp>Set the text users will see on login</LongHelp><Description></Description></Command></Level></Level>"#,
+        subcommand: "text",
+    },
+];
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
@@ -4739,6 +4798,66 @@ mod tests {
                 error: Some("unknown login command".to_string())
             }
         );
+    }
+
+    /// The registration table the mount hands to ferroan-log, against the
+    /// recording's own spec lines: the words, the group and shared flag
+    /// inside the help fragment, the usage and description, and the argv
+    /// splice that lands the words on `command`'s three indices.
+    #[test]
+    fn the_command_table_carries_the_recording_s_three_specs() {
+        assert_eq!(COMMANDS.len(), 3, "the pin registers three commands");
+        let specs = [
+            (
+                ["login", "level"],
+                "login level &lt;level&gt;",
+                "Set the minimum user level to log in",
+            ),
+            (
+                ["login", "reset"],
+                "login reset",
+                "Reset the login level to allow all users",
+            ),
+            (
+                ["login", "text"],
+                "login text &lt;text&gt;",
+                "Set the text users will see on login",
+            ),
+        ];
+        for (entry, (words, usage, description)) in COMMANDS.iter().zip(specs) {
+            assert_eq!(entry.words, &words[..], "the words differ from the pin's");
+            assert!(
+                entry.help_xml.starts_with("<Level Name=\"login\">"),
+                "the help fragment nests one level per word, as the writer does"
+            );
+            assert!(
+                entry
+                    .help_xml
+                    .contains("<Module>Users</Module><Shared>False</Shared>"),
+                "the group and shared flag are the recording's own"
+            );
+            assert!(
+                entry
+                    .help_xml
+                    .contains(&format!("<HelpText>{usage}</HelpText>")),
+                "the usage line is the recording's own"
+            );
+            assert!(
+                entry
+                    .help_xml
+                    .contains(&format!("<LongHelp>{description}</LongHelp>")),
+                "the description is the recording's own"
+            );
+            // The splice the registration's closure runs: the command word,
+            // the subcommand, then the words after the registered ones.
+            assert_eq!(
+                entry.argv(&["500"]),
+                ["login", entry.subcommand, "500"],
+                "the splice keeps the pin's three indices"
+            );
+        }
+        // `login reset` takes no words: the splice with none.
+        assert_eq!(COMMANDS[1].argv(&[]), ["login", "reset"]);
     }
 
     /// Panic under the guard, which is the only way to reach a poisoned

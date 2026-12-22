@@ -353,7 +353,19 @@ fn run() -> Result<(), String> {
                 client,
                 library,
             );
-            login_router = Some(LoginHttp::new(std::sync::Arc::new(login_service), setup.proxy).into_router());
+            // The pin's constructor registers the three console commands
+            // (`LLLoginService.cs` 289–293 calls `RegisterCommands`,
+            // 1174–1190) with no suppression gate; the mount registers
+            // them on this process's remote console the way the grid block
+            // below registers its six, and the wiring lives in
+            // `console_wiring` so `tests/console_login_registration.rs`
+            // drives it.
+            let login_service = std::sync::Arc::new(login_service);
+            ferroan_robust::console_wiring::register_login_console_commands(
+                &log_guard,
+                login_service.clone(),
+            );
+            login_router = Some(LoginHttp::new(login_service, setup.proxy).into_router());
             shared_account = Some(account);
             shared_auth = Some(auth);
             shared_grid_user = Some(grid_user);
