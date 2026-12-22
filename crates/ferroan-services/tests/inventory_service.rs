@@ -73,9 +73,10 @@ async fn sqlite_inventory_http_matches_the_pin() {
     // snapshot and its re-read. See BOUNDS_SERIAL.
     let _bounds = BOUNDS_SERIAL.lock().await;
     let (http, pool, dir) = open().await;
-    let rules = expected(Backend::Sqlite);
+    let fixture = fixture();
+    let rules = expected(Backend::Sqlite, &fixture);
     let mut observed = Vec::new();
-    let counts = replay(&http, &pool, &fixture(), &rules, &mut observed).await;
+    let counts = replay(&http, &pool, &fixture, &rules, &mut observed).await;
     assert!(
         observed.is_empty(),
         "{} of the recording's observations differ:\n{}",
@@ -139,8 +140,9 @@ fn sql_config(backend: Backend, connection: &str) -> Config {
 /// The recording is the pin's answer over SQLite, and `docs/found/Q28g1.md`
 /// states why it cannot be the expectation on the other two backends. Each rule
 /// here is narrow on purpose, because a rule that is wide is a waiver: an absent
-/// row is one named id on one named table with its reason, a version shortfall is one named
-/// folder's and bounded, and a different reply is one named step's answer taken
+/// row is one named id on one named table with its reason, a version shortfall is
+/// one named folder's capped by the version rises the recording's own steps made,
+/// and a different reply is one named step's answer taken
 /// from another recorded step rather than written out as a literal. Every
 /// difference the run observes must be covered by one of them and every one of
 /// them must fire, so a difference no rule covers fails and a rule that stops
@@ -155,23 +157,36 @@ struct Expected {
     /// step that reads one is skipped with it.
     absent: &'static [(&'static str, &'static str, &'static str)],
     /// Folders whose version a write this backend refuses or does not perform
-    /// left below the recording's, with the largest shortfall any of their
-    /// snapshots shows. A version above the recording's, or one short by more
-    /// than the bound, fails.
-    versions: &'static [(&'static str, &'static str, u32)],
+    /// left below the recording's: the folder, the reason, and the recorded steps
+    /// whose writes leave it there. A version above the recording's, or one short
+    /// by more than [`Expected::caps`] allows, fails.
+    ///
+    /// The steps are named so that the cap is a figure of the pin's recording and
+    /// not of the run under test: [`version_cap`] reads the `version` cells the
+    /// pin wrote at those steps and sums their rises, so a store regression that
+    /// widens a shortfall past what the pin's SQLite recording advanced the
+    /// folder by is outside the cap and fails.
+    versions: &'static [(&'static str, &'static str, &'static [&'static str])],
     /// Replies this backend answers with another recorded step's answer: the
     /// step, the step whose recording is the expected answer, and why.
     replies: &'static [(&'static str, &'static str, &'static str)],
+    /// Each named folder's version cap, filled in by [`expected`] from the
+    /// recording rather than written as a literal. A folder with no rule has no
+    /// entry, and a rule whose steps raised nothing caps at 0, which no shortfall
+    /// reaches: both fail rather than waive.
+    caps: HashMap<String, u32>,
 }
 
-/// The rules the records state for this backend.
-fn expected(backend: Backend) -> Expected {
-    match backend {
+/// The rules the records state for this backend, with each version rule's cap
+/// taken from the recording rather than written here.
+fn expected(backend: Backend, fixture: &Value) -> Expected {
+    let mut rules = match backend {
         Backend::Sqlite => Expected {
             skipped: &[],
             absent: &[],
             versions: &[],
             replies: &[],
+            caps: HashMap::new(),
         },
         Backend::Mysql => Expected {
             skipped: &[
@@ -203,7 +218,7 @@ fn expected(backend: Backend) -> Expected {
                 "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
                 "the add item whose flags this schema refuses never stored, so the parent folder \
                  it would have advanced is one version below the recording's from that step on",
-                1,
+                &["add item with a flags value that wraps"],
             )],
             replies: &[(
                 "add item with a flags value that wraps",
@@ -215,6 +230,7 @@ fn expected(backend: Backend) -> Expected {
                  pin's own MySQL plugin answers when its ExecuteNonQuery swallows the refusal \
                  (docs/found/Q28b.md, D172)",
             )],
+            caps: HashMap::new(),
         },
         Backend::Postgres => Expected {
             skipped: &[],
@@ -224,23 +240,118 @@ fn expected(backend: Backend) -> Expected {
                     "b8b8b8b8-b8b8-4b8b-8b8b-b8b8b8b8b803",
                     "the purge deletes the folder's items and no delete adds a version on this \
                      backend",
-                    1,
+                    &["purge the folder under trash"],
                 ),
                 (
                     "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
                     "the item deletes leave the parent's version where the recording's deletes \
                      advanced it",
-                    3,
+                    &["delete items", "delete items with an unparseable id"],
                 ),
                 (
                     "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c906",
                     "the item delete leaves the parent's version where the recording's advanced it",
-                    1,
+                    &["delete items with a principal that does not parse"],
                 ),
             ],
             replies: &[],
+            caps: HashMap::new(),
         },
+    };
+    let rises = recording_version_rises(fixture);
+    for &(folder, _, steps) in rules.versions {
+        rules
+            .caps
+            .insert(folder.to_string(), version_cap(folder, steps, &rises));
     }
+    rules
+}
+
+/// The version rise each recorded step made to each folder it carries, as
+/// `(folder id, step label, rise)`, read off the recording's own `version` cells.
+///
+/// This is where a version rule's cap comes from, and the cap is the sum of the
+/// rises the rule's steps name, so the figure is the pin's recording's and not the
+/// run under test's: `fixtures/inventory/service.json` is the pin's
+/// `XInventoryService` over SQLite (`backend` `sqlite`, pin `7dbaf74dd6`), and the
+/// walk reads the `version` column the pin wrote.
+///
+/// The steps a cap can be built from are the ones whose writes reach an item
+/// delete, and the pin reaches one four ways. `XInventoryService.DeleteItems`
+/// 724-753 calls `m_Database.DeleteItems("inventoryID", id)` once per item
+/// (748-749); `PurgeFolder` 624-644 calls
+/// `m_Database.DeleteItems("parentFolderID", folder.ID)` (641); `DeleteFolders`
+/// 598-617 purges each folder before deleting it (612-613); and a store the
+/// backend's schema refuses is the fourth, SQLite's `Store` incrementing at
+/// `SQLiteXInventoryData.cs` 138-146 where PostgreSQL's does at
+/// `PGSQLXInventoryData.cs` 227-235. Every delete reaches
+/// `SqliteItemHandler.Delete(string[], string[])` 163-180, which calls
+/// `IncrementFolderVersion` once per distinct parent (172-177); the single-item
+/// overload at 148-161 gets there through the virtual `Delete(string, string)` at
+/// `SQLiteGenericTableHandler.cs` 287-290, which is what the comment at 157 of the
+/// SQLite handler says and why its own increment is commented out. `PGSQLItemHandler`
+/// 123-236 overrides `Store` and `MoveItem` but not `Delete`, so on PostgreSQL
+/// `PGSQLGenericTableHandler.Delete` 474-477 runs and increments nothing.
+///
+/// A rise is measured against the snapshot of the step immediately before it,
+/// which is what makes the figure the step's own: nothing between two adjacent
+/// snapshots wrote the folder, and a step whose predecessor carries no snapshot
+/// contributes nothing rather than a rise attributed to the wrong step. A folder a
+/// step removes is in no later snapshot and contributes nothing, so it needs no
+/// rule; a folder that does not exist contributes nothing either, the pin's
+/// `update inventoryfolders set version=version+1` matching no row on either
+/// backend. Only a rise counts: a `version` that fell is no increment this backend
+/// could have failed to perform.
+fn recording_version_rises(fixture: &Value) -> Vec<(String, String, u32)> {
+    let mut rises = Vec::new();
+    let mut previous: Option<HashMap<String, u32>> = None;
+    for step in fixture["steps"].as_array().expect("steps") {
+        let label = step["label"].as_str().expect("label").to_string();
+        let table = step.get("table");
+        if let (Some(table), Some(before)) = (table, previous.as_ref()) {
+            for (folder, version) in folder_versions(table) {
+                if let Some(prior) = before.get(folder.as_str())
+                    && let Some(rise) = version.checked_sub(*prior)
+                    && rise > 0
+                {
+                    rises.push((folder, label.clone(), rise));
+                }
+            }
+        }
+        previous = table.map(folder_versions);
+    }
+    rises
+}
+
+/// One snapshot's folders as `(folder id, version)`, the `version` cell read as
+/// the number the recording carries it in.
+fn folder_versions(table: &Value) -> HashMap<String, u32> {
+    table["folders"]
+        .as_array()
+        .expect("a recorded table")
+        .iter()
+        .filter_map(|row| {
+            let folder = row["folderID"].as_str()?.to_string();
+            let version = row["version"].as_str()?.parse().ok()?;
+            Some((folder, version))
+        })
+        .collect()
+}
+
+/// The cap one version rule allows: the sum of the version rises the recording
+/// shows at the steps the rule names, for that folder.
+///
+/// A step the rule names that the recording does not carry, or one that raised no
+/// version of this folder, adds nothing, so the cap comes out short and the rule
+/// cannot fire rather than widening. The test asserts every named step is in the
+/// recording and every cap is at least one, so a cap that came out short fails
+/// with its cause named instead of reading as a waiver.
+fn version_cap(folder: &str, steps: &[&str], rises: &[(String, String, u32)]) -> u32 {
+    rises
+        .iter()
+        .filter(|(own, label, _)| own == folder && steps.contains(&label.as_str()))
+        .map(|(_, _, rise)| *rise)
+        .sum()
 }
 
 /// The MySQL and PostgreSQL legs of the same replay the SQLite test above runs.
@@ -278,9 +389,10 @@ async fn the_recorded_observations_hold_on_mysql_and_postgres() {
     let pool = Pool::connect(backend, &connection)
         .await
         .unwrap_or_else(|error| panic!("the pool on {backend:?}: {error}"));
-    let rules = expected(backend);
+    let fixture = fixture();
+    let rules = expected(backend, &fixture);
     let mut observed = Vec::new();
-    let counts = replay(&http, &pool, &fixture(), &rules, &mut observed).await;
+    let counts = replay(&http, &pool, &fixture, &rules, &mut observed).await;
 
     let name = backend_name(backend);
     assert!(
@@ -294,11 +406,33 @@ async fn the_recorded_observations_hold_on_mysql_and_postgres() {
         skipped, rules.skipped,
         "{name}: the steps this backend could not run are not the declared ones"
     );
-    for (folder, why, bound) in rules.versions {
+    let labels: Vec<&str> = fixture["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .filter_map(|step| step["label"].as_str())
+        .collect();
+    for &(folder, why, steps) in rules.versions {
         assert!(
-            counts.version_shortfalls.iter().any(|(id, _)| id == folder),
-            "{name}: the version rule for {folder} never fired, and a rule that stops firing is \
-             a waiver: {why} (bound {bound})"
+            steps.iter().all(|step| labels.contains(step)),
+            "{name}: the version rule for {folder} names {steps:?} and the recording carries no \
+             such step, so its cap is not the pin's figure: {why}"
+        );
+        let cap = rules.caps.get(folder).copied().unwrap_or(0);
+        let worst = counts
+            .version_shortfalls
+            .iter()
+            .filter(|(id, _)| id == folder)
+            .map(|(_, shortfall)| *shortfall)
+            .max()
+            .unwrap_or(0);
+        assert_eq!(
+            worst, cap,
+            "{name}: the rule for {folder} caps at {cap}, the rises the recording's own version \
+             cells show at {steps:?}, and this run measured its worst shortfall at {worst}. A cap \
+             wider than the pin's figure waives a shortfall the recording does not have, a \
+             narrower one leaves a cell no rule covers, and a rule that never fired is a waiver \
+             either way: {why}"
         );
     }
     for (side, id, why) in rules.absent {
@@ -890,14 +1024,19 @@ fn compare_table(
 }
 
 /// The shortfall a declared version rule covers, or `None` when this cell's
-/// difference is not one: the folder is named, the recording's version is the
-/// higher of the two, and the gap is inside the declared bound.
+/// difference is not one: the folder is named by a rule, the recording's version
+/// is the higher of the two, and the gap is inside the cap the recording's own
+/// version rises at that rule's steps add up to. A folder with no rule has no cap
+/// and so is never covered.
 fn version_shortfall(rules: &Expected, id: &str, recorded: &str, answered: &str) -> Option<u32> {
-    let (_, _, bound) = rules.versions.iter().find(|(own, _, _)| *own == id)?;
+    if !rules.versions.iter().any(|(own, _, _)| *own == id) {
+        return None;
+    }
+    let cap = rules.caps.get(id).copied().unwrap_or(0);
     let recorded: u32 = recorded.parse().ok()?;
     let answered: u32 = answered.parse().ok()?;
     let shortfall = recorded.checked_sub(answered)?;
-    (shortfall >= 1 && shortfall <= *bound).then_some(shortfall)
+    (shortfall >= 1 && shortfall <= cap).then_some(shortfall)
 }
 
 /// The snapshot's projection: every column of the table cast to the text the
