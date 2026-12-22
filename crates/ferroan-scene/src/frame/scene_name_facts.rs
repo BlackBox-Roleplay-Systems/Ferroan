@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q484a's three names (P4.G9.10a, `TASKS.md` 675): the names the frame can
+//! Q484a's three names (P4.G9.10a, `TASKS.md` 676): the names the frame can
 //! answer from the scene state it already owns, with no account service, no
 //! display-name module and no prim-wide delivery. Every body here is
 //! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10 `7dbaf74dd6` —

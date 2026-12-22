@@ -7,8 +7,8 @@
 //! `populate_say` for the default script's run, `populate_start` for the
 //! region's start and `populate_print` for the two entries `begin_script` and
 //! `run_quanta` build — and each of the three calls `register_scene(L, "ll")`,
-//! the one table all three markers carry (`executor.cpp` 9950, 11718
-//! and 16934 at the tip this row was written on). The region-start site
+//! the one table all three markers carry (`executor.cpp` 9951, 11730
+//! and 16954 at the tip this row hands back). The region-start site
 //! is already covered by the recording's own replay
 //! (`crates/ferroan-scene/src/frame/tests/frame_names_replay.rs`), which calls
 //! all three through a region start, so a registration dropped from
