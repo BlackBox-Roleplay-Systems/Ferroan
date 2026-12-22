@@ -5,8 +5,8 @@
 //! (Q805).
 //!
 //! The process stops a region today in two stages of `serve` — `stage_circuits`
-//! (`crates/ferroan-region/src/startup.rs` 1779–1846) flips the circuit watch and
-//! drains the dispatch, and `stage_shutdown` (1853–2009) aborts the workers,
+//! (`crates/ferroan-region/src/startup.rs` 1789–1861) flips the circuit watch and
+//! drains the dispatch, and `stage_shutdown` (1863–2019) aborts the workers,
 //! deregisters, joins the three servers, closes the chat route and runs the
 //! shutdown save. That order is a *process* order: it takes the pieces `serve`
 //! owns as arguments and ends the process. This module is the region-scoped
@@ -35,29 +35,38 @@
 //! stop runs them in that order:
 //!
 //! 1. **agents** — `SimulationState::stop_accepting`, the admission the process
-//!    shutdown closes at `startup.rs` 1824; then the circuit watch flip (1825),
+//!    shutdown closes at `startup.rs` 1834; then the circuit watch flip (1835),
 //!    which is what makes every connected viewer's dispatch task send
-//!    `CircuitStop::Shutdown` (`circuit_dispatch.rs` 645–659): a reliable
+//!    `CircuitStop::Shutdown` (`circuit_dispatch.rs` 646 and 651): a reliable
 //!    `KickUser` carrying the pin's own text `The simulator is going down.`
-//!    (`crates/ferroan-client/src/circuit.rs` 2667–2680) and then
-//!    `DisableSimulator` (2691–2694), the two packets `Scene.Close`'s kick loop
+//!    (`crates/ferroan-client/src/circuit.rs` 2704–2717) and then
+//!    `DisableSimulator` (2696–2703), the two packets `Scene.Close`'s kick loop
 //!    and `SendShutdownConnectionNotice` send (`Scene.cs` 1596 and 1598,
 //!    `LLClientView.cs` 698–714 and 6113–6116). Then the admissions the drive
 //!    spawned are aborted and every staged close taken
-//!    (`startup.rs` 1886–1887), the Robust-side `CloseAgent` leg.
+//!    (`startup.rs` 1896–1897), the Robust-side `CloseAgent` leg.
 //! 2. **listeners** — the region's chat route, `StartChat::close`
-//!    (`startup.rs` 2002–2006, `region_scripts.rs` 361–374). The three servers
+//!    (`startup.rs` 2012–2016, `region_scripts.rs` 361–374). The three servers
 //!    are not the region's; see "What this path leaves out".
-//! 3. **saves** — [`finish_object_backup`], the same call `startup.rs` 2007
+//! 3. **saves** — [`finish_object_backup`], the same call `startup.rs` 2017
 //!    makes, which is `Backup(true)` (`Scene.cs` 1616) and the pin's synchronous
 //!    persist of every dirty object.
-//! 4. **the frame** — the scene release and the frame's drop inside that same
-//!    call, then [`TerrainFrame::stop`], the request the frame's own `Drop` sends
-//!    (`crates/ferroan-scene/src/frame.rs` 8019–8026). The pin does not join its
-//!    heartbeat thread either: `Scene.Close()` never names `m_heartbeatThread`
-//!    (`Scene.cs` 455, written only at 1685–1687) and the loop ends when
-//!    `Update`'s condition sees `m_shuttingDown` (`Scene.cs` 1752), so `Close()`
-//!    returns while the thread may still be inside one more frame.
+//! 4. **the frame** — the scene release and the frame's told-to-stop inside that
+//!    same call, then [`TerrainFrame::stop`], the request the frame's own `Drop`
+//!    sends (`crates/ferroan-scene/src/frame.rs` 8023–8032). **The handle keeps
+//!    the frame.** [`finish_object_backup`] releases the simulation's clone and
+//!    drops its own, but [`RegionStop`] holds one [`Arc`] for as long as the
+//!    caller does, so `TerrainFrame::drop` — which sends this request and then
+//!    *joins* the thread — runs when the last handle goes, not inside the stop.
+//!    That is deliberate: joining is an unbounded wait, and this path's whole
+//!    claim is that every wait in it is bounded. The pin does not free its scene
+//!    in `Close()` either, and it does not join its heartbeat thread:
+//!    `Scene.Close()` never names `m_heartbeatThread` (`Scene.cs` 455, written
+//!    only at 1685–1687) and the loop ends when `Update`'s condition sees
+//!    `m_shuttingDown` (`Scene.cs` 1752), so `Close()` returns while the thread
+//!    may still be inside one more frame. Who owns the handle's lifetime — and
+//!    with it the frame's — is Q690's, which stores the handle on
+//!    [`crate::remote_admin::AdminRegion`].
 //!
 //! The guard is the pin's: `Scene.Close()` returns at once when `m_shuttingDown`
 //! is already set, logging `[SCENE]: Ignoring close request because already
@@ -77,13 +86,20 @@
 //! message!"), so the total close time grows with the number of root agents.
 //!
 //! Ferroan's waits are the ones the existing order already makes, and each takes
-//! [`STOP_BOUND`]: the admission aborts, the staged closes, the chat route's join
-//! and the shutdown save's two awaits. A wait that runs past its bound is
-//! dropped, reports [`REGION_STOP_BOUND`] through ferroan-diag with the step in
-//! the route, and the stop carries on to the next step rather than abandoning
-//! the rest — a half-run save is worse than a slow one. The bound is the five
-//! seconds the existing order already gives each of the three servers
-//! (`startup.rs` 1966, 1978 and 1987).
+//! [`STOP_BOUND`]: the admission aborts (`admissions`), the staged closes
+//! (`staged-closes`), the chat route's join (`chat-route`), the frame's backup
+//! answer (`save-collect`), each of the two queue sends (`save-queue`), each of
+//! the two answers (`save-finish`) and the writer's own exit (`save-join`). A
+//! wait that runs past its bound is dropped, reports [`REGION_STOP_BOUND`]
+//! through ferroan-diag with the step in the route, and the stop carries on to
+//! the next step rather than abandoning the rest — a half-run save is worse than
+//! a slow one. The bound is the five seconds the existing order already gives
+//! each of the three servers (`startup.rs` 1976, 1988 and 1997).
+//!
+//! The one wait left outside the bound is the frame's own thread join, and it is
+//! outside for a reason: `TerrainFrame` exposes no handle to join, [`Drop`] joins
+//! inside itself, and this path does not drop the last [`Arc`] (above). A caller
+//! that wants the join pays for it when the handle goes.
 //!
 //! # What this path leaves out
 //!
@@ -92,22 +108,22 @@
 //! is a question for the row that wires the listener (Q690) or for the
 //! shutdown-and-restart row (Q692):
 //!
-//! - **The deregistration and the presence removal** (`startup.rs` 1958–1960).
+//! - **The deregistration and the presence removal** (`startup.rs` 1968–1970).
 //!   The pin deregisters inside `Scene.Close()` (`Scene.cs` 1581–1582), before
 //!   the kick, and warns on a failure (1582). Ferroan's two steps are
 //!   process-shutdown steps: the presence call is a free function of the region
-//!   binary (`crates/ferroan-region/src/main.rs` 1198) and the grid client is
+//!   binary (`crates/ferroan-region/src/main.rs` 1116) and the grid client is
 //!   built from the region config, so neither has a library-side counterpart to
 //!   reuse. A runtime close here leaves the region registered.
 //! - **The three servers** (metrics, remote-admin and HTTP, `startup.rs`
-//!   1961–1993). They outlive one region: the remote-admin listener is what
+//!   1971–2002). They outlive one region: the remote-admin listener is what
 //!   answers the call that stops it, so stopping it from inside would drop the
 //!   reply. The pin's `CloseRegion` does not touch its HTTP server either
 //!   (`OpenSimBase.cs` 757–769).
 //! - **The region's drive tasks** (the copy, buy, appearance, terrain, notecard,
 //!   crossing, rez, script-rez, region-write, remote-load and notecard-fetch
-//!   workers, `startup.rs` 1892–1956). `serve` spawns them and holds them as
-//!   locals (67–100); no handle carries them today, so this path leaves them
+//!   workers, `startup.rs` 1891–1966). `serve` spawns them and holds them as
+//!   locals (67–85); no handle carries them today, so this path leaves them
 //!   running and the process shutdown aborts them.
 //! - **The heartbeat restart** `GetHealth` can trigger through `CheckHeartbeat`
 //!   (`Scene.cs` 6062 and 6134–6141) is not ported; see
@@ -131,7 +147,7 @@ use crate::simulation::SimulationState;
 /// The pin has no bound here at all — see the module doc — so this is a Ferroan
 /// number, taken from the one already in the order it reuses: the five seconds
 /// `stage_shutdown` gives each of the three servers before it aborts them
-/// (`startup.rs` 1966, 1978 and 1987). The pin's own waits are shorter and
+/// (`startup.rs` 1976, 1988 and 1997). The pin's own waits are shorter and
 /// fixed: 500 ms at `Scene.cs` 1607 and 500 ms per root agent inside `Kick`
 /// (`LLClientView.cs` 711–712).
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
@@ -139,7 +155,7 @@ pub const STOP_BOUND: Duration = Duration::from_secs(5);
 /// The region's shutdown save: the backup writer's queue and its task.
 ///
 /// `main.rs` builds one per region that writes its object store
-/// (`start_object_backup`, `crates/ferroan-region/src/main.rs` 616–651) and this
+/// (`start_object_backup`, `crates/ferroan-region/src/main.rs` 612–648) and this
 /// module drains it, so the process shutdown and a runtime stop write through one
 /// writer in one order. Q805 moved it here from `main.rs` for that reason and
 /// the bodies are unchanged apart from the bound parameter.
@@ -172,12 +188,14 @@ impl LiveBackup {
 /// login callback can still hold that frame, so the writer must not wait for
 /// every sender to disappear.
 ///
-/// `bound` is `None` for the process shutdown, which has always waited on these
-/// two awaits without one, and [`STOP_BOUND`] for a runtime stop, whose caller is
-/// a request handler. Neither side has the pin's bound: `Scene.cs` 1616's
+/// `bound` is `None` for the process shutdown, which has always waited on every
+/// one of these without one, and [`STOP_BOUND`] for a runtime stop, whose caller
+/// is a request handler. Neither side has the pin's bound: `Scene.cs` 1616's
 /// `Backup(true)` runs to completion on the closing thread. A wait that runs past
 /// the bound is dropped, reported, and remembered as a failure exactly as an
-/// uncollected batch is.
+/// uncollected batch is. The routes it reports are `save-collect` (the frame's
+/// answer), `save-queue` (either send, which waits on a writer that has stopped
+/// taking), `save-finish` (either answer) and `save-join` (the writer's exit).
 pub async fn finish_object_backup(
     frame: Option<Arc<TerrainFrame>>,
     backup: &mut Option<LiveBackup>,
@@ -227,9 +245,13 @@ pub async fn finish_object_backup(
     }
     simulation.release_scene();
     drop(frame);
-    if let Some(live) = backup.take() {
-        drop(live.tx);
-        let _ = live.task.await;
+    if let Some(LiveBackup { tx, task }) = backup.take() {
+        drop(tx);
+        // The writer's exit is a wait like the other two: a task that never
+        // returns would hold this caller past every bound the stop claims.
+        if within(bound, task, "save-join").await.is_none() {
+            tracing::warn!("ferroan-region: the backup writer did not exit inside its bound");
+        }
     }
     match failure {
         Some(error) => Err(error),
@@ -251,17 +273,20 @@ async fn send_backup(
     bound: Option<Duration>,
 ) -> Result<(), String> {
     let (done_tx, done_rx) = oneshot::channel();
-    if live
-        .tx
-        .send(ferroan_scene::QueuedBackup {
-            batch,
-            done: Some(done_tx),
-            finish,
-        })
-        .await
-        .is_err()
-    {
-        return Err("shutdown backup was not queued".to_owned());
+    let queued = ferroan_scene::QueuedBackup {
+        batch,
+        done: Some(done_tx),
+        finish,
+    };
+    // The writer's queue is bounded, so this send waits on a writer that has
+    // stopped taking — the same stall the answer below waits on, and a stop that
+    // bounded only the answer would hang here first (Q805's self-review).
+    match within(bound, live.tx.send(queued), "save-queue").await {
+        Some(Ok(())) => {}
+        // INFALLIBLE: the sender errs only when the channel is closed, which is
+        // the answer the original code gave the same case.
+        Some(Err(_closed)) => return Err("shutdown backup was not queued".to_owned()),
+        None => return Err("the shutdown backup was not queued in time".to_owned()),
     }
     match within(bound, done_rx, "save-finish").await {
         Some(Ok(answered)) => answered.map_err(|_| "shutdown backup did not answer".to_owned()),
@@ -323,7 +348,7 @@ struct Parts {
     frame: Option<Arc<TerrainFrame>>,
     simulation: Mutex<SimulationState>,
     /// The circuit dispatch's stop watch, the sender `stage_circuits` creates
-    /// (`startup.rs` 1791) and flips at 1825. `None` for a region whose dispatch
+    /// (`startup.rs` 1801) and flips at 1835. `None` for a region whose dispatch
     /// was never spawned, which is what a frame built without one has.
     kick: Option<watch::Sender<bool>>,
     chat: Option<Arc<std::sync::Mutex<StartChat>>>,
@@ -423,13 +448,13 @@ impl RegionStop {
         let mut simulation = self.parts.simulation.lock().await;
         let mut save = self.parts.save.lock().await;
         // 1. agents. The admission closes and the watch flips, in the order
-        // `stage_circuits` runs them (startup.rs 1824–1825).
+        // `stage_circuits` runs them (startup.rs 1834–1835).
         simulation.stop_accepting();
         if let Some(kick) = &self.parts.kick {
             let _ = kick.send(true);
         }
         // The admissions the drive spawned outlive the drive task, so they are
-        // aborted and their staged closes taken (startup.rs 1886–1887).
+        // aborted and their staged closes taken (startup.rs 1896–1897).
         if within(
             Some(self.bound),
             simulation.abort_every_admission(),
@@ -455,7 +480,7 @@ impl RegionStop {
             );
         }
         // 2. listeners. The chat route, joined after the admissions as
-        // `stage_shutdown` joins it (startup.rs 1999–2006). The join runs off the
+        // `stage_shutdown` joins it (startup.rs 2012–2016). The join runs off the
         // worker so the bound can drop it: `StartChat::close` blocks on the
         // delivery thread, and a bound that fires leaves that thread to finish on
         // its own — it has already been told to stop — rather than holding this
@@ -483,7 +508,7 @@ impl RegionStop {
                 ),
             }
         }
-        // 3. saves, then 4. the frame: one call, as `stage_shutdown` 2007 makes
+        // 3. saves, then 4. the frame: one call, as `stage_shutdown` 2017 makes
         // it. `finish_object_backup` releases the scene and drops this handle's
         // frame; the stop then sends the request the frame's own `Drop` sends, so
         // the thread ends without anything joining it.
@@ -596,6 +621,12 @@ mod tests {
         }
     }
 
+    /// The `region.stop-bound` counter is process-global and three tests in this
+    /// module cross the bound inside one run, so they take this lock and compare
+    /// exact deltas. A total would otherwise be reachable by another test's
+    /// crossing, which is not the claim these assertions make.
+    static BOUND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// The `region.stop-bound` drop count, read from the diagnostics' own metrics
     /// text, so the bound is witnessed as reporting and not only as returning.
     fn stop_bound_drops() -> u64 {
@@ -643,7 +674,7 @@ mod tests {
             "the stopped region's frame still answers requests"
         );
         // The circuit watch, flipped in the order `stage_circuits` runs it
-        // (`startup.rs` 1824–1825): this is the step that makes every connected
+        // (`startup.rs` 1834–1835): this is the step that makes every connected
         // viewer's dispatch send `CircuitStop::Shutdown`.
         assert!(
             *kicked.borrow(),
@@ -743,6 +774,7 @@ mod tests {
             Some(backup),
             bound,
         );
+        let _serial = BOUND_LOCK.lock().await;
         let before = stop_bound_drops();
         let started = tokio::time::Instant::now();
         let answer = tokio::time::timeout(Duration::from_secs(10), stop.stop())
@@ -754,15 +786,61 @@ mod tests {
             elapsed >= bound,
             "the stop did not wait out its {bound:?} bound: {elapsed:?}"
         );
-        // At least, not exactly: the counter is process-global and the two tests
-        // that read it run in parallel threads. Zero would mean `within` stopped
-        // reporting; one would mean only one of the two save waits crossed.
-        assert!(
-            stop_bound_drops() - before >= 2,
-            "both save waits crossed the bound and each must report it"
+        // Exactly two: the writer took both batches and answered neither, so the
+        // two `save-finish` waits crossed and nothing else did. The writer's exit
+        // did not, because dropping the sender closed the queue and the writer's
+        // loop ended — the case the next test pins.
+        assert_eq!(
+            stop_bound_drops() - before,
+            2,
+            "both save answers crossed the bound and each must report it"
         );
         // The order still ran to the frame: a dropped wait does not abandon the
         // steps after it.
+        assert!(door_closed(&region).await);
+    }
+
+    /// The other three routes, on a writer that never takes anything: with a
+    /// queue of one and no reader, the first send fits and its answer crosses,
+    /// the second send waits on the full queue, and the writer never exits. Each
+    /// of the three must report, and the stop must still answer `Stopped` — a
+    /// bound that fires is a report, not an abandonment.
+    #[tokio::test]
+    async fn a_stop_whose_writer_never_drains_reports_every_wait_it_crosses() {
+        let region = frame();
+        let (tx, _rx) = mpsc::channel::<ferroan_scene::QueuedBackup>(1);
+        // Parks forever: it neither takes a job nor ends when the sender closes.
+        let writer = tokio::spawn(std::future::pending::<()>());
+        let backup = LiveBackup::new(tx, writer);
+
+        let bound = Duration::from_millis(100);
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Never Drains",
+            Some(Arc::clone(&region)),
+            simulation(),
+            None,
+            None,
+            Some(backup),
+            bound,
+        );
+        let _serial = BOUND_LOCK.lock().await;
+        let before = stop_bound_drops();
+        let started = tokio::time::Instant::now();
+        let answer = tokio::time::timeout(Duration::from_secs(10), stop.stop())
+            .await
+            .expect("the stop ran past ten seconds on a writer that never drains");
+        let elapsed = started.elapsed();
+        assert_eq!(answer, StopAnswer::Stopped);
+        assert!(
+            elapsed >= 3 * bound,
+            "the stop waited out fewer than its three bounds: {elapsed:?}"
+        );
+        assert_eq!(
+            stop_bound_drops() - before,
+            3,
+            "save-finish, save-queue and save-join each crossed and must report"
+        );
         assert!(door_closed(&region).await);
     }
 
@@ -774,10 +852,13 @@ mod tests {
     async fn the_frame_publishes_its_health_from_live_state() {
         let region = frame();
         let health = region.health();
-        let start = health.stamps();
-        assert!(start.first_heartbeat, "a fresh frame has not beaten yet");
-        assert_eq!(start.last_frame_tick, 0);
-        assert_eq!(start.last_login, 0);
+        // Only the login stamp is safe to read before the loop below. The run
+        // loop starts ticking as soon as `start_without_map` returns, so the
+        // first two stamps may already have moved by the time this reads them,
+        // and an assert on their start state would fail on a loaded host. Their
+        // start state is `FrameHealth::new`'s, which the unit tests beside the
+        // module pin without a thread racing them.
+        assert_eq!(health.stamps().last_login, 0, "a fresh region has no login");
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -792,6 +873,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
+        assert_eq!(
+            health.stamps().last_login,
+            0,
+            "the run loop stamped a login, which only an arrival does"
+        );
         region
             .arrive(
                 Uuid::from_u128(4242),
@@ -822,6 +908,7 @@ mod tests {
     /// every bounded wait in the stop goes through.
     #[tokio::test]
     async fn a_wait_ends_at_its_bound_and_an_absent_bound_does_not() {
+        let _serial = BOUND_LOCK.lock().await;
         let before = stop_bound_drops();
         let started = tokio::time::Instant::now();
         let never = std::future::pending::<()>();
@@ -832,8 +919,9 @@ mod tests {
             elapsed >= Duration::from_millis(50),
             "the bound did not wait: {elapsed:?}"
         );
-        assert!(
-            stop_bound_drops() - before >= 1,
+        assert_eq!(
+            stop_bound_drops() - before,
+            1,
             "the crossed wait must report through the limit id"
         );
 
