@@ -270,6 +270,7 @@ mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
 mod scene_link_object_message;
 mod scene_notecard_remote_script;
+mod scene_parcel_media_music;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
 // handlers were never in this file — and it holds one `impl Scene` block. What
@@ -285,6 +286,9 @@ mod scene_state;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
+// Q569d: the capability word and the light-share push's frame half, in its
+// own file per the row's busy-file rule, as Q618's is.
+mod scene_capability_light_share;
 // Q618: the estate ban delta's frame half, in its own file per the row's
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
@@ -304,6 +308,12 @@ mod scene_npc_movement;
 // carries only the declaration, the two `scene_ids` names the dispatch below
 // matches on and the two arms themselves.
 mod scene_return_objects;
+// Q571b's (P2.13b) own module, not a Q795 move: the row adds no banner group
+// to this file, so the attachments install, the four console commands, the two
+// script marks' doors and the report assembly live in their own `impl
+// TerrainFrame` and `impl Scene` from the start, and this file carries only
+// the declaration, the `mod tests` line beside it and the dispatch arms.
+mod scene_attachments;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -2005,6 +2015,23 @@ pub(crate) enum Request {
         link: ViewerLink,
         reply: oneshot::Sender<u32>,
     },
+    /// The installed module's active state, read back after
+    /// [`Request::AttachmentsConfig`] (Q571b): the region's console
+    /// registrations and the gate's warning read it.
+    AttachmentsActive {
+        reply: oneshot::Sender<bool>,
+    },
+    /// The resolved `[Attachments]` section and the gate's input, installed
+    /// before logins (Q571b). `inventory_access` is the region's verdict on
+    /// `[Modules] InventoryAccessModule` — whether the scene holds an
+    /// inventory-access interface, which `RegionLoaded`'s gate (111–121)
+    /// asks for before it registers anything. The answer is the module's
+    /// active state, `Enabled` after the gate.
+    AttachmentsConfig {
+        config: crate::attachments::AttachmentsModuleConfig,
+        inventory_access: bool,
+        reply: oneshot::Sender<bool>,
+    },
     /// The baked terrain row read back (Q624): what the install above left in
     /// `scene.baked` — the store's `bakedterrain` row when it had one, the
     /// startup map's copy otherwise. A read-back so the region-side install in
@@ -2133,6 +2160,17 @@ pub(crate) enum Request {
     DamageListener {
         listener: Option<Arc<dyn DamageListener>>,
         reply: oneshot::Sender<()>,
+    },
+    /// `debug attachments log` (Q571b): the words after the three the console
+    /// consumed. The answer is the command's console output.
+    DebugAttachmentsLog {
+        args: Vec<String>,
+        reply: oneshot::Sender<String>,
+    },
+    /// `debug attachments status` (Q571b): the answer is the command's
+    /// console output — the pin's two lines joined with a newline.
+    DebugAttachmentsStatus {
+        reply: oneshot::Sender<String>,
     },
     /// `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) for one NPC (Q628):
     /// `CloseAgent`, then the record's removal. The answer is whether the NPC
@@ -2979,6 +3017,12 @@ pub(crate) enum Request {
         send: ServerTeleportSender,
         reply: oneshot::Sender<()>,
     },
+    /// `set auto_grant_attach_perms` (Q571b): the words after the two the
+    /// console consumed. The answer is the command's console output.
+    SetAutoGrantAttachPerms {
+        args: Vec<String>,
+        reply: oneshot::Sender<String>,
+    },
     /// The baked terrain row (Q624): `TerrainModule.m_baked`, installed from
     /// the store's `bakedterrain` before logins. Until it lands the frame
     /// thread holds the startup map's copy, the pin's `AddRegion` fallback
@@ -3074,6 +3118,13 @@ pub(crate) enum Request {
     SetTerrainSettings {
         settings: crate::terrain_handshake::TerrainSettings,
         reply: oneshot::Sender<()>,
+    },
+    /// `attachments show` (Q571b): the words after the two the console
+    /// consumed — none for the all-avatars walk, a first and last name for
+    /// the named report. The answer is the command's console output.
+    ShowAttachments {
+        names: Vec<String>,
+        reply: oneshot::Sender<String>,
     },
     /// The live region facts the `llRequestSimulatorData` lane body reads
     /// (Q460): the body runs on a lane worker and must not hold the scene,
@@ -3227,6 +3278,14 @@ pub(crate) enum Request {
     WaterHeight {
         height: f32,
         reply: oneshot::Sender<()>,
+    },
+    /// One light-share refresh (Q569d): `EnvironmentModule.WindlightRefresh`
+    /// (259-288) or `WindlightRefreshForced` (290-316) on the spec the
+    /// region's push builds — the caps source, the event sink and the
+    /// precomputed light-share block. The reply is the walk's report.
+    WindlightRefresh {
+        spec: crate::light_share::RefreshSpec,
+        reply: oneshot::Sender<crate::light_share::RefreshReport>,
     },
     /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
     /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
@@ -8477,6 +8536,29 @@ fn answer(
             );
             let _ = reply.send(local_id);
         }
+        Request::AttachmentsActive { reply } => {
+            // The registration equals the gate's verdict after installation
+            // (`installed` sets both halves together), and the answer the
+            // region reads back for its console registrations.
+            let _ = reply.send(scene.attachments.enabled());
+        }
+        Request::AttachmentsConfig {
+            config,
+            inventory_access,
+            reply,
+        } => {
+            // `AddRegion` registers `IAttachmentsModule` and subscribes the
+            // three events while `Enabled` (AttachmentsModule.cs 80–89), and
+            // `RegionLoaded`'s gate (111–121) clears both halves and disables
+            // the module when the scene holds no inventory-access interface.
+            // Ferroan resolves that interface's presence from the shipped
+            // `[Modules] InventoryAccessModule` verdict the region installed
+            // with the section, so the active state is the two agreeing; the
+            // gate's warning is the region's to log (startup.rs, Q571b).
+            let active = config.enabled && inventory_access;
+            scene.attachments = crate::attachments::AttachmentsModule::installed(&config, active);
+            let _ = reply.send(active);
+        }
         Request::BakedTerrain { reply } => {
             let _ = reply.send(scene.baked.clone());
         }
@@ -8634,6 +8716,12 @@ fn answer(
         Request::DamageListener { listener, reply } => {
             scene.damage_listener = listener;
             let _ = reply.send(());
+        }
+        Request::DebugAttachmentsLog { args, reply } => {
+            let _ = reply.send(scene.debug_attachments_log(&args));
+        }
+        Request::DebugAttachmentsStatus { reply } => {
+            let _ = reply.send(scene.debug_attachments_status());
         }
         Request::DeleteNpc { agent, reply } => {
             // `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) (Q628).
@@ -9599,6 +9687,9 @@ fn answer(
             scene.server_teleport_out = Some(send);
             let _ = reply.send(());
         }
+        Request::SetAutoGrantAttachPerms { args, reply } => {
+            let _ = reply.send(scene.set_auto_grant_attach_perms(&args));
+        }
         Request::SetBakedTerrain { baked, reply } => {
             scene.baked = Some(baked);
             let _ = reply.send(());
@@ -9678,6 +9769,9 @@ fn answer(
         Request::SetTerrainSettings { settings, reply } => {
             scene.terrain = settings;
             let _ = reply.send(());
+        }
+        Request::ShowAttachments { names, reply } => {
+            let _ = reply.send(scene.show_attachments(&names));
         }
         Request::SimulatorFacts { reply } => {
             // Q460: the live region facts the `llRequestSimulatorData` lane
@@ -9989,6 +10083,9 @@ fn answer(
             // is counted there, not answered here.
             scene.water_pending = Some(height);
             let _ = reply.send(());
+        }
+        Request::WindlightRefresh { spec, reply } => {
+            let _ = reply.send(scene.windlight_refresh(&spec));
         }
         Request::WorldMapModule { module, reply } => {
             scene.world_map = module;
@@ -18653,6 +18750,15 @@ impl Scene {
             SCENE_REGION_SAY => self.scene_region_say(call),
             SCENE_REGION_SAY_TO => self.scene_region_say_to(call),
             SCENE_OWNER_SAY => self.scene_owner_say(call),
+            // Q491's four parcel media and music calls, one arm over the row's
+            // own module: the walk, the gate and the two stored writes live in
+            // `scene_parcel_media_music`. Q795c's split has landed, so this file
+            // carries the row's import union, its module line beside
+            // `mod scene_state;`, this arm and the test module line, and no body.
+            SCENE_SET_PARCEL_MUSIC_URL
+            | SCENE_GET_PARCEL_MUSIC_URL
+            | SCENE_PARCEL_MEDIA_COMMAND_LIST
+            | SCENE_PARCEL_MEDIA_QUERY => self.scene_parcel_media_music(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
@@ -32253,8 +32359,10 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod animation_replay;
+    mod attachments;
     mod buy_parcel_pass_replay;
     mod cache_states;
+    mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
     mod collision_sound_behaviors;
@@ -32315,6 +32423,7 @@ mod tests {
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
     mod parcel_join;
+    mod parcel_media_music_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
@@ -32367,24 +32476,36 @@ mod tests {
         groups: Vec<crate::ObjectGroup>,
         interest: crate::culling::CullSettings,
     ) -> Scene {
+        let mut next = 1u32;
+        object_scene_with(groups, interest, || {
+            let id = next;
+            next += 1;
+            id
+        })
+    }
+
+    /// The scene body every object test builds on, with the local-id
+    /// allocator the caller chooses: [`object_scene`] hands out 1, 2, 3, … in
+    /// part order, and the attachments report test hands out the fixture's
+    /// recorded ids, whose output carries them (Q571b).
+    fn object_scene_with(
+        groups: Vec<crate::ObjectGroup>,
+        interest: crate::culling::CullSettings,
+        allocate: impl FnMut() -> u32,
+    ) -> Scene {
         // A scene built by hand has no region worker behind it: a script rez it
         // admits waits on a queue nobody drains, and a test that wants the
         // answer takes the receiver from [`script_rez_scene`] instead. The
         // receiver is held for its drop, as the backup one is, so the channel
         // stays open rather than closing under the sender.
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
-        let mut next = 1u32;
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
             None,
             crate::stored_scene::PhysicsScaleLimits::default(),
             true,
             interest.viewer_cache,
-            || {
-                let id = next;
-                next += 1;
-                id
-            },
+            allocate,
         ));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
@@ -32434,6 +32555,8 @@ mod tests {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            attachments: crate::attachments::AttachmentsModule::default(),
+            extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             default_landing: DEFAULT_NPC_LANDING,
@@ -54285,8 +54408,11 @@ mod tests {
                 // own `llTakeControls`, never on an arrival, and reports no
                 // agent id: the packet's one DataBlock names the controls
                 // word and the two flags, which the controls tests read
-                // straight off the feed.
-                | AvatarPacket::ScriptControlChange(_) => None,
+                // straight off the feed. The light-share push (Q569d) falls
+                // on an environment refresh and names the method, not an
+                // agent id, in the packet's own `MethodData`.
+                | AvatarPacket::ScriptControlChange(_)
+                | AvatarPacket::GenericMessage(_) => None,
             })
             .collect()
     }
@@ -56200,6 +56326,8 @@ mod tests {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            attachments: crate::attachments::AttachmentsModule::default(),
+            extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             default_landing: DEFAULT_NPC_LANDING,
