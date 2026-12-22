@@ -519,6 +519,11 @@ struct Share {
     /// Viewer camera rays. Not [`REQUEST_QUEUE`]. Depth [`CAMERA_RAY_BACKLOG`].
     camera: SyncSender<PendingRay>,
     camera_budget_ms: f64,
+    /// `[Jolt] PhysicsSit` (`JoltConfig.cs`, parsed at `jolt_config.rs` 556),
+    /// which `JoltScene.SitAvatar` gates its dispatch on (2481–2490 at Pin10).
+    /// Read once at start and held here: the frame asks the handle, as it asks
+    /// [`Physics::supports_camera_ray`], rather than re-parsing the ini.
+    physics_sit: bool,
     wake: SyncSender<()>,
     stopping: Arc<AtomicBool>,
     heartbeat_seconds: f32,
@@ -681,6 +686,7 @@ impl Physics {
             heartbeats: heartbeats_tx,
             camera: camera_tx,
             camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
+            physics_sit: loaded.config.physics_sit,
             wake: wake_tx,
             stopping: Arc::clone(&stopping),
             heartbeat_seconds: loaded.heartbeat_seconds,
@@ -758,6 +764,16 @@ impl Physics {
     #[must_use]
     pub fn supports_camera_ray(&self) -> bool {
         crate::camera_ray::supports_ray(self.share.camera_budget_ms)
+    }
+
+    /// `[Jolt] PhysicsSit`, the gate `JoltScene.SitAvatar` reads before it
+    /// dispatches (`JoltScene.cs` 2481–2490 at Pin10: `if (!_joltConfig.PhysicsSit)
+    /// return 0;`). Absent is true, as [`crate::jolt_config::JoltConfig::default`]
+    /// sets it. The frame reads it once per sit through [`Self::sit_ray_post`]'s
+    /// caller rather than per heartbeat, so the handle holds the parsed value.
+    #[must_use]
+    pub fn physics_sit(&self) -> bool {
+        self.share.physics_sit
     }
 
     /// Read the post-step pose.
@@ -891,7 +907,9 @@ impl Physics {
     /// (`ScenePresence.cs` 3695 at Pin10). The answer is what
     /// `PhysicsSitResponse` receives: the status, the part's id, and the seat
     /// offset and orientation relative to the part. The `[Jolt] PhysicsSit`
-    /// gate and core's own seating are the sit rows' (P3.78, P3.79).
+    /// gate is the caller's to read, through [`Self::physics_sit`] (Q199a), and
+    /// core's own seating is the scene's: this call blocks its caller until the
+    /// worker answers, which is what [`Self::sit_ray_post`] does not do.
     pub fn sit_ray(
         &self,
         local: u32,
@@ -900,6 +918,29 @@ impl Physics {
         av_offset: [f32; 3],
     ) -> Result<crate::sit_ray::SitResponse, Refusal> {
         self.share.sit_ray(local, camera, offset, av_offset)
+    }
+
+    /// `JoltScene.SitAvatar`'s dispatch as the pin runs it (2481–2490 at Pin10):
+    /// `Util.FireAndForget(delegate { new JoltSitAvatar(this).Sit(...); });
+    /// return 1;` — the sit ray goes to the worker and the caller is answered at
+    /// once. This is [`Self::sit_ray`]'s queue post without the wait: it returns
+    /// the receiver the worker answers on, and the frame's completion pass reads
+    /// it on a later tick (Q199a, P3.79a).
+    ///
+    /// A post that does not reach the worker answers on the receiver at once
+    /// with its own [`Refusal`], so the caller never waits and never holds a
+    /// record whose answer cannot come: a full [`REQUEST_QUEUE`] reports through
+    /// `physics.request-queue` inside [`Self::try_post`] and answers
+    /// [`Refusal::Full`], and a stopped worker answers [`Refusal::Stopped`].
+    /// The gate is the caller's, through [`Self::physics_sit`].
+    pub fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        self.share.sit_ray_post(local, camera, offset, av_offset)
     }
 
     /// Both ray-cast budgets' counters, as `GetCapacityStats`' ray fields answer
@@ -2458,6 +2499,34 @@ impl Share {
             av_offset,
             reply,
         })
+    }
+
+    /// [`Physics::sit_ray_post`]'s half of `Share`: the queue post without the
+    /// wait. The sender is cloned before the job takes it, so a post that did
+    /// not land still answers on the receiver — the frame's record never holds a
+    /// job whose reply can never come.
+    fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        let (tx, rx) = mpsc::channel();
+        let job = Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply: tx.clone(),
+        };
+        match self.try_post(job) {
+            Ok(()) => rx,
+            Err(refusal) => {
+                let _ = tx.send(Err(refusal));
+                rx
+            }
+        }
     }
 
     fn ray_budget_report(&self) -> Result<crate::ray_budget::RayBudgetReport, Refusal> {

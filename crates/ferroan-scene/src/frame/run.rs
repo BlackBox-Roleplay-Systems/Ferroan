@@ -18,6 +18,7 @@
 //! the rest of the map are in
 //! [docs/found/Q795.md](../../../../docs/found/Q795.md).
 
+use super::physics_sit::submit_sit_rays;
 use super::scene_state::FrameBridge;
 use super::*;
 use ferroan_diag::SCRIPT_HTTP_RESPONSE_POST;
@@ -138,6 +139,11 @@ pub(super) fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
     submit_camera_rays(physics, scene);
     submit_scene_water(physics, scene);
     submit_inertia(physics, scene);
+    // Q199a: the sit queries the viewer's route queued, posted and the answers
+    // already landed run here too. The frame thread never waits for a sit ray —
+    // `sit_ray_post` is `JoltScene.SitAvatar`'s `FireAndForget` without the wait
+    // — so the pass posts and drains on this turn and nothing blocks.
+    submit_sit_rays(physics, scene);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -181,6 +187,11 @@ pub(super) fn run(
         return;
     };
     scene.camera_supported = physics.supports_camera_ray();
+    // `[Jolt] PhysicsSit` (Q199a), read from the config the worker was started
+    // with: `JoltScene.SitAvatar` gates its dispatch on it (2483-2484 at Pin10)
+    // and answers 0 when it is off, which is the base `PhysicsScene.SitAvatar`'s
+    // answer and the direct path's cue.
+    scene.physics_sit_gate = physics.physics_sit();
     // `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122): the region's
     // field and water are on the physics scene before the first request, so
     // the scene never steps without them. A map the worker refuses — not the

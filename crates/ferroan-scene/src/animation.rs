@@ -1290,6 +1290,19 @@ impl Animator {
         self.set_movement(Movement::Sit);
     }
 
+    /// `PhysicsSitResponse`'s pair (`ScenePresence.cs` 3785–3790 at Pin10): the
+    /// sit animation the status picks — `"SIT_GROUND"` against a wide top,
+    /// `"SIT"` otherwise — then `SetMovementAnimations("SIT")`, which plays the
+    /// presence's sit animation (`ScenePresenceAnimator.cs` 227–229). The
+    /// movement state is `"SIT"` on both, so this differs from
+    /// [`Self::sit_on_ground`] (3931–3936's `HandleAgentSitOnGround` pair, whose
+    /// state is `"SITGROUND"` and whose animation is the constrained one) in the
+    /// name alone.
+    pub fn sit_object_with(&mut self, animation: &'static str) {
+        self.sit_animation = animation;
+        self.set_movement(Movement::Sit);
+    }
+
     /// `SetMovementAnimations`.
     pub fn set_movement(&mut self, movement: Movement) -> bool {
         self.current = movement;
