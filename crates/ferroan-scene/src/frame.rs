@@ -102,29 +102,32 @@ use ferroan_scripting::scene_ids::{
     SCENE_DETECTED_TYPE, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_FIND_NOTECARD_TEXT_COUNT,
     SCENE_FIND_NOTECARD_TEXT_SYNC, SCENE_FIND_NOTECARD_TEXT_SYNC_LIST, SCENE_GET_ALPHA,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
-    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
-    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
-    SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
-    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LAST_OWNER,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_INVENTORY_DESC,
-    SCENE_GET_LINK_INVENTORY_LAST_OWNER, SCENE_GET_LINK_INVENTORY_NAME,
-    SCENE_GET_LINK_INVENTORY_NUMBER, SCENE_GET_LINK_INVENTORY_PERM_MASK,
-    SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_CREATOR,
+    SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK,
+    SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI,
+    SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_GROUND_TEXTURE,
+    SCENE_GET_INERTIA_DATA, SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR,
+    SCENE_GET_INVENTORY_DESC, SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME,
+    SCENE_GET_INVENTORY_NUMBER, SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE,
+    SCENE_GET_KEY, SCENE_GET_LAST_OWNER, SCENE_GET_LINK_GLTF_OVERRIDES,
+    SCENE_GET_LINK_INVENTORY_DESC, SCENE_GET_LINK_INVENTORY_LAST_OWNER,
+    SCENE_GET_LINK_INVENTORY_NAME, SCENE_GET_LINK_INVENTORY_NUMBER,
+    SCENE_GET_LINK_INVENTORY_PERM_MASK, SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_KEY,
+    SCENE_GET_LINK_NAME, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_GET_LINK_NUMBER, SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
     SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
     SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
     SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_LINE_SYNC,
-    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
-    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
+    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_PRIMS,
+    SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DESC,
+    SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_LINK_KEY, SCENE_GET_OBJECT_NAME,
+    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_OBJECT_PRIM_COUNT, SCENE_GET_OWNER, SCENE_GET_OWNER_KEY,
     SCENE_GET_PERMISSIONS_KEY, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
     SCENE_GET_POS, SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK,
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
     SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
-    SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
-    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TEXTURE, SCENE_GET_TEXTURE_OFFSET,
+    SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SCRIPT_NAME,
+    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TEXTURE, SCENE_GET_TEXTURE_OFFSET,
     SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
     SCENE_GET_UNIX_TIME, SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK, SCENE_GROUND,
     SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST,
@@ -132,8 +135,9 @@ use ferroan_scripting::scene_ids::{
     SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
     SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
     SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
-    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_NPC_GET_POS, SCENE_NPC_GET_ROT,
-    SCENE_NPC_MOVE_TO, SCENE_NPC_MOVE_TO_TARGET, SCENE_NPC_SET_ROT, SCENE_NPC_STOP_MOVE_TO_TARGET,
+    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_MESSAGE_LINKED, SCENE_MESSAGE_OBJECT,
+    SCENE_MODIFY_LAND, SCENE_NPC_GET_POS, SCENE_NPC_GET_ROT, SCENE_NPC_MOVE_TO,
+    SCENE_NPC_MOVE_TO_TARGET, SCENE_NPC_SET_ROT, SCENE_NPC_STOP_MOVE_TO_TARGET,
     SCENE_OFFSET_TEXTURE, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC,
     SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
     SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
@@ -146,12 +150,13 @@ use ferroan_scripting::scene_ids::{
     SCENE_ROTATE_TEXTURE, SCENE_SCALE_BY_FACTOR, SCENE_SCALE_TEXTURE, SCENE_SCRIPT_DANGER,
     SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC,
     SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
-    SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_LINK_TEXTURE, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR,
+    SCENE_SET_GROUND_TEXTURE, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES,
+    SCENE_SET_LINK_PRIMITIVE_PARAMS, SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE,
+    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_DESC, SCENE_SET_OBJECT_NAME,
     SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
     SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS,
     SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
@@ -298,13 +303,22 @@ mod scene_buy_parcel_pass;
 // this file is being split, as the split's busy-file rule carries.
 mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
+mod scene_link_object_message;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
 // handlers were never in this file — and it holds one `impl Scene` block. What
 // this file adds for the row is this line, the six-id `use` above and the six
 // dispatch arms in `Scene::scene_call`.
 mod scene_prim_media;
+// Q495's identity row, in its own child module as the Q795c split asks: the
+// fifteen names, keys and link numbers and the two setters are `impl Scene`
+// methods here and nowhere else, and this file carries only the one `mod` line
+// and the one dispatch arm below that reaches them.
+mod scene_identity_getters;
 mod scene_state;
+// Q458's own file, not a moved area: the ground textures and terrain edits
+// the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
+mod scene_ground_textures_modify_land;
 // Q618: the estate ban delta's frame half, in its own file per the row's
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
@@ -2858,6 +2872,18 @@ pub(crate) enum Request {
     #[cfg(test)]
     ScheduleRezFollow {
         reply: oneshot::Sender<()>,
+    },
+    /// The `llModifyLand` brush queue's cap, from the test side (Q458):
+    /// pushes `pushes` brushes through the handler's own cap path for
+    /// `owner`, at the probe's distinct places, and answers how many wait
+    /// and how many the cap refused. Test-only: the loop drains the queue
+    /// after every answered request and one call is in flight, so no
+    /// sequence of real calls can fill it.
+    #[cfg(test)]
+    ScriptBrushProbe {
+        owner: Uuid,
+        pushes: usize,
+        reply: Sender<(usize, usize)>,
     },
     /// Install the scene-chat sink (Q364), or remove it with `None`.
     ScriptChatSink {
@@ -7230,7 +7256,10 @@ impl TerrainFrame {
     /// let one oversized message be copied once per LSL item of the targeted
     /// prim and read as one refusal per item. The text itself is shared rather
     /// than owned by [`LinkMessagePost`], so the walk that does run copies the
-    /// items and not the buffer.
+    /// items and not the buffer. The `id`'s key text rides shared the same
+    /// way, bounded by `script.scene-key-bytes` — the cap the call's own
+    /// boundary enforced where the text crossed it, and the one the thread
+    /// refuses a longer post on.
     pub fn post_link_message(
         &self,
         part: Uuid,
@@ -9220,6 +9249,19 @@ fn answer(
             scene.rez_follow_hold = false;
             scene.schedule_rez_follow_ups(true);
             let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ScriptBrushProbe {
+            owner,
+            pushes,
+            reply,
+        } => {
+            // The cap's own boundary (Q458): `pushes` brushes through the
+            // handler's own cap path, and the answer is the queue's shape
+            // after — how many wait and how many the cap refused. The
+            // loop's drain below applies what waited, so the test reads
+            // the map the queued brushes painted next.
+            let _ = reply.send(scene.probe_script_brushes(owner, pushes));
         }
         Request::ScriptChatSink { sink, reply } => {
             scene.chat_sink = sink;
@@ -18464,6 +18506,12 @@ impl Scene {
                 }
             }
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
+            // Q371's two calls (P4.F3.7): the link-message call and the
+            // object-message call. The bodies live in
+            // `scene_link_object_message.rs`, beside the row; the 50 ms
+            // back-pressure the link call can raise is P4.23/Q275's.
+            SCENE_MESSAGE_LINKED => self.scene_message_linked(call),
+            SCENE_MESSAGE_OBJECT => self.scene_message_object(call),
             SCENE_DIALOG => self.scene_dialog(call),
             SCENE_TEXT_BOX => self.scene_text_box(call),
             SCENE_LOAD_URL => self.scene_load_url(call),
@@ -18580,6 +18628,9 @@ impl Scene {
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
             SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
             SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
+            SCENE_MODIFY_LAND => self.scene_modify_land(call),
+            SCENE_SET_GROUND_TEXTURE => self.scene_set_ground_texture(call),
+            SCENE_GET_GROUND_TEXTURE => self.scene_get_ground_texture(call),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -18604,6 +18655,29 @@ impl Scene {
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
             SCENE_SET_OBJECT_PERM_MASK => self.scene_set_object_perm_mask(call),
             SCENE_GET_OBJECT_DETAILS => self.scene_get_object_details(call),
+            // Q495's identity row — the fifteen scene bindings of P4.G12.1,
+            // `llGetOwner`'s being the one the row's text did not expect to
+            // bind: P4.12 shipped `ll_get_owner` for the permission session
+            // alone and an ordinary region script had no `llGetOwner`, so this
+            // row binds the pin's one body for the region as id 49514.
+            // One arm and one call: the bodies are the `impl Scene` methods in
+            // `frame/scene_identity_getters.rs`, which the Q795c split asks for
+            // instead of methods added here.
+            SCENE_GET_CREATOR
+            | SCENE_GET_KEY
+            | SCENE_GET_LINK_KEY
+            | SCENE_GET_LINK_NAME
+            | SCENE_GET_LINK_NUMBER
+            | SCENE_GET_NUMBER_OF_PRIMS
+            | SCENE_GET_OBJECT_DESC
+            | SCENE_GET_OBJECT_LINK_KEY
+            | SCENE_GET_OBJECT_NAME
+            | SCENE_GET_OBJECT_PRIM_COUNT
+            | SCENE_GET_OWNER
+            | SCENE_GET_OWNER_KEY
+            | SCENE_GET_SCRIPT_NAME
+            | SCENE_SET_OBJECT_DESC
+            | SCENE_SET_OBJECT_NAME => self.scene_identity_getters(call),
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -31177,6 +31251,7 @@ mod tests {
     mod estate_flag_write;
     mod gltf_replay;
     mod grid_info_replay;
+    mod ground_edits_replay;
     mod ground_replay;
     mod health_damage;
     mod http_flag_grammar;
@@ -31186,6 +31261,7 @@ mod tests {
     mod http_queue_pressure;
     mod http_refusal_pauses;
     mod http_throttle;
+    mod identity_getters_replay;
     mod inertia_replay;
     mod instant_message_replay;
     mod inventory_names_replay;
@@ -31194,6 +31270,7 @@ mod tests {
     mod iw_search_replay;
     mod keyframed_replay;
     mod link_inventory_getters_replay;
+    mod link_object_message_replay;
     mod link_replay;
     mod link_unlink_replay;
     mod lookat_replay;
@@ -31347,6 +31424,7 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
@@ -55116,6 +55194,7 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]

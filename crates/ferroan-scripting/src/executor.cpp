@@ -11757,7 +11757,16 @@ struct HeadEvent {
     int32_t lm_num = 0;
     const uint8_t *lm_text = nullptr;
     size_t lm_text_len = 0;
-    const uint8_t *lm_key = nullptr; // 16 bytes
+    // The key crosses as its text (Q371's fix): the pin builds the event from
+    // `id ?? UUID.Zero.ToString()` (LSLSystemAPI.cs 3082), only a null
+    // becoming the zero key, so the post carries the id's own text — a
+    // compressed key's canonical spelling, an LSL-mode key's raw text — and
+    // the push below is the engine's string-to-key cast, which compresses the
+    // canonical spelling and keeps every other text. The length is bounded
+    // where the post was taken (POST_KEY_BYTES, script.scene-key-bytes) and
+    // checked again at the boundary, as the str's is.
+    const uint8_t *lm_key = nullptr;
+    size_t lm_key_len = 0;
     // The `http_response` event's values (Q372): the request id's text, the
     // status and the body, as the module's pump posts every completed
     // request to the prim it belongs to (HttpRequest.cs 94-100 at Pin10).
@@ -11996,19 +12005,28 @@ void push_email_args(lua_State *handler, void *ctx) {
 // `{Integer, Integer, String, Key}`), and the engine's own declaration is the
 // same (`builtins.txt` 1640 at SLua a02d459a). The sender is the sender prim's
 // link number, not the link number the call targeted, and Phlox sends it as it
-// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817), a
-// divergence from the Phlox reference this row does not reproduce (D124). The
-// key is the caller's 16 bytes, pushed the way the listen handler's key is
-// (`luaSL_pushuuidbytes`), so the handler's own `(string)id` and `==` behave as
-// the pin's: the text formats back to the hyphenated UUID and the comparison
-// compares the interned userdata. The bounds are the caps
-// ferroan_executor_region_continue refuses a longer event at.
+// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817, and
+// only when `PrimCount == 1`), a divergence from the Phlox reference this row
+// does not reproduce (D124). The key is the caller's id text (Q371's fix):
+// the pin's body coalesces only a null (3082) and delivers the text, and the
+// engine converts the posted parameter to its declared Key through the
+// string-to-key cast `luaSL_pushuuidlstring` (llsl.cpp 1231-1253) — the same
+// push the remote_data head's keys ride — which strict-parses the text and
+// interns the canonical dashed spelling as the engine's compact key (NULL_KEY
+// among them, its zero text compressing back to the zero key) and keeps every
+// other text as the LSL-mode raw-text key, so the handler's own
+// `(string)id` gives the script's own text back, `id == NULL_KEY` compares the
+// interned userdata and a text the engine does not compress arrives as the
+// text the pin delivers. Substituting the zero key for a refused spelling
+// would lose the id. The bounds are the caps ferroan_executor_region_continue
+// refuses a longer event at.
 void push_link_message_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     luaSL_pushnativeinteger(handler, head->lm_sender);
     luaSL_pushnativeinteger(handler, head->lm_num);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->lm_text), head->lm_text_len);
-    luaSL_pushuuidbytes(handler, head->lm_key);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->lm_key),
+                          head->lm_key_len);
 }
 
 // The `object_rez()` handler's one argument — the rezzed root's key
@@ -14941,6 +14959,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_lm_text,
                                                 size_t head_lm_text_len,
                                                 const uint8_t *head_lm_key,
+                                                size_t head_lm_key_len,
                                                 const uint8_t *head_hr_key,
                                                 size_t head_hr_key_len,
                                                 int32_t head_hr_status,
@@ -15003,9 +15022,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under
     // script.chat-name / script.chat-bytes, a longer remote_data text under
-    // script.remote-data-post-bytes (Q443) and a longer link_message text
-    // under script.link-message-bytes (Q243); these are the same caps at the
-    // C boundary.
+    // script.remote-data-post-bytes (Q443), a longer link_message text under
+    // script.link-message-bytes (Q243) and a longer link_message key text
+    // under script.scene-key-bytes (Q371's fix); these are the same caps at
+    // the C boundary.
     HeadEvent head;
     head.kind = head_kind;
     head.channel = head_channel;
@@ -15041,6 +15061,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.lm_text = head_lm_text;
     head.lm_text_len = head_lm_text_len;
     head.lm_key = head_lm_key;
+    head.lm_key_len = head_lm_key_len;
     head.hr_key = head_hr_key;
     head.hr_key_len = head_hr_key_len;
     head.hr_status = head_hr_status;
@@ -15100,7 +15121,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
     if (head_kind == FERROAN_HEAD_LINK_MESSAGE &&
         (head_lm_text == nullptr || head_lm_key == nullptr ||
-         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES)) {
+         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES ||
+         head_lm_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES)) {
         write_cstr(err, err_cap, "posted link_message event is not valid");
         return 1;
     }
