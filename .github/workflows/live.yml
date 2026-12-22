@@ -248,6 +248,7 @@ jobs:
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
+          cargo xtask physics-sit verify
           cargo xtask remote-admin verify
           cargo xtask dynamic-texture verify
       - name: Upload live logs and diagnostic dumps
