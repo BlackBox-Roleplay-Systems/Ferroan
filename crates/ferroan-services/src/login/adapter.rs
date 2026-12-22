@@ -1132,7 +1132,10 @@ mod tests {
 
         async fn inventory_service(dir: &ferroan_testkit::TempDir) -> InventoryService {
             let pool = pool_for(dir, "XInventoryStore.db", "XInventoryStore").await;
-            InventoryService::new(InventoryStore::open(pool).expect("inventory store"), false)
+            InventoryService::new(
+                Arc::new(InventoryStore::open(pool).expect("inventory store")),
+                false,
+            )
         }
 
         /// The eight handles a served login mounts over fresh stores, and the

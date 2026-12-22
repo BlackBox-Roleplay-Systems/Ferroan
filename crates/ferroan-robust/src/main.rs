@@ -32,10 +32,11 @@
 //! PostgreSQL version 1. A friends database must already be a FriendsStore:
 //! SQLite version 2, MySQL version 4, or PostgreSQL version 3. A mute-list
 //! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
-//! or PostgreSQL version 2. An inventory database must already be a
-//! XInventoryStore: SQLite version 3, the only backend the inventory service
-//! reads have. An offline IM database must already be an IM_Store: SQLite
-//! version 1, MySQL version 5, or PostgreSQL version 3. This program does not
+//! or PostgreSQL version 2. An inventory database must already be an inventory
+//! store: XInventoryStore SQLite version 3, InventoryStore MySQL version 8, or
+//! InventoryStore PostgreSQL version 11. An offline IM database must already be
+//! an IM_Store: SQLite version 1, MySQL version 5, or PostgreSQL version 3.
+//! This program does not
 //! create or migrate those files. User aliases need a table the pin does not
 //! ship for SQLite; the process refuses to start that section until the table
 //! exists. Authorization does not open a database. The estate, Experience,

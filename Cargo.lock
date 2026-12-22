@@ -628,6 +628,7 @@ dependencies = [
  "ferroan-config",
  "ferroan-diag",
  "ferroan-testkit",
+ "reqwest",
  "serde_json",
  "thiserror",
  "tokio",

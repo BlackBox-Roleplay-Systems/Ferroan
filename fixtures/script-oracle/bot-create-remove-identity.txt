@@ -1,0 +1,373 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section empty
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds none
+script b9652f8310ae80de618f99f9ddb0911f056b23540193b21858ed5d598445bbeb
+asset 00000000-0000-0000-0000-000005490001
+item 00000000-0000-0000-0000-000005490c01
+said 0 616c6c3d
+said 0 6d793d
+said 0 69732d626f742d6e756c6c3d30
+said 0 69732d626f742d616273656e743d30
+said 0 6f776e65722d656d7074793d
+said 0 6f776e65722d656d7074792d6c656e3d30
+said 0 6f776e65722d6e756c6c3d
+said 0 6f776e65722d616273656e743d30303030303030302d303030302d303030302d303030302d303030303030303030303030
+said 0 706f732d6e756c6c3d3c2b302c2b302c2b303e
+said 0 706f732d616273656e743d3c2b302c2b302c2b303e
+said 0 6e616d652d6e756c6c3d
+said 0 6e616d652d616273656e743d
+said 0 646f6e65
+wake none
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 0
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+section module-off
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module no
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds none
+script 674329df6cfd64eaf0a43103c339a627f906422bd2921959f727f18c7be70631
+asset 00000000-0000-0000-0000-000005490002
+item 00000000-0000-0000-0000-000005490c02
+said 2147483647 536372697074206572726f723a204e5043206d6f64756c65206e6f7420617661696c61626c65
+said 0 637265617465643d7a65726f
+said 0 616c6c3d
+said 0 6d793d
+said 0 69732d626f742d6e756c6c3d30
+said 0 6f776e65722d656d7074793d
+said 0 706f732d6e756c6c3d3c2b302c2b302c2b303e
+said 0 6e616d652d6e756c6c3d
+said 0 646f6e65
+wake 2000
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 0
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+section create-plain
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds none
+script ccbfe371b8529d7572a3efb5463a0b80390e00594a6d88895587a22e7e34b9a2
+asset 00000000-0000-0000-0000-000005490003
+item 00000000-0000-0000-0000-000005490c03
+said 0 637265617465643d6e6f6e7a65726f
+said 0 69732d626f743d31
+said 0 6f776e65723d30303030303030302d303030302d303030302d303030302d303030303035343930623031
+said 0 6e616d653d5465737420426f74
+said 0 706f733d3c2b38343231333736702d31362c2b38343730353238702d31362c2b3135373238363430702d31393e
+said 0 616c6c2d636f756e743d31
+said 0 616c6c2d6861733d796573
+said 0 6d792d636f756e743d31
+said 0 6d792d6861733d796573
+said 0 646f6e65
+wake 2000
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 1
+created yes
+created-owner 00000000-0000-0000-0000-000005490b01
+created-script-item 00000000-0000-0000-0000-000005490c03
+created-path-scripts 1
+created-presence yes
+created-name Test Bot
+created-pos 128.5 129.25 30
+section create-outfit
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated 00000000-0000-0000-0000-000005490b01
+seeds none
+script 2af0aacad8fd7b20591228a7f8f1270086b2727594e94ac661eb5857111c0416
+asset 00000000-0000-0000-0000-000005490004
+item 00000000-0000-0000-0000-000005490c04
+said 0 637265617465643d6e6f6e7a65726f
+said 0 69732d626f743d31
+said 0 6f776e65723d30303030303030302d303030302d303030302d303030302d303030303035343930623031
+said 0 6e616d653d5465737420426f74
+said 0 706f733d3c2b38343231333736702d31362c2b38343730353238702d31362c2b3135373238363430702d31393e
+said 0 616c6c2d636f756e743d31
+said 0 616c6c2d6861733d796573
+said 0 6d792d636f756e743d31
+said 0 6d792d6861733d796573
+said 0 646f6e65
+wake 2000
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 1
+created yes
+created-owner 00000000-0000-0000-0000-000005490b01
+created-script-item 00000000-0000-0000-0000-000005490c04
+created-path-scripts 1
+created-presence yes
+created-name Test Bot
+created-pos 128.5 129.25 30
+outfits 00000000-0000-0000-0000-000005490b01 Worn
+outfit-key 37e76572-2dbf-b039-d08e-5b119d9443d2
+section create-refused
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds 00000000-0000-0000-0000-000005490a01
+script 009792d1e2610ca9d2ce96ff6f96c27b4c3c81326c1bd088bfeb2d23b2048d0b
+asset 00000000-0000-0000-0000-000005490005
+item 00000000-0000-0000-0000-000005490c05
+said 2147483647 536372697074206572726f723a204661696c656420746f20637265617465204e504320286d6178204e5043206c696d6974206d6179206265207265616368656429
+said 0 637265617465643d7a65726f
+said 0 69732d626f742d736565643d31
+said 0 6e616d652d736565643d5465737420426f74
+said 0 616c6c2d636f756e743d31
+said 0 646f6e65
+wake 2000
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 1
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+seed-presence 00000000-0000-0000-0000-000005490a01 yes
+section identity
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds 00000000-0000-0000-0000-000005490a01
+script a656c9bf6e12477be39d27ebe489f2ded5f93785989b3d74b9868769a385c2a2
+asset 00000000-0000-0000-0000-000005490006
+item 00000000-0000-0000-0000-000005490c06
+said 0 69732d626f743d31
+said 0 69732d626f742d616273656e743d30
+said 0 69732d626f742d6e756c6c3d30
+said 0 6f776e65723d30303030303030302d303030302d303030302d303030302d303030303035343930623031
+said 0 6f776e65722d616273656e743d30303030303030302d303030302d303030302d303030302d303030303030303030303030
+said 0 6f776e65722d656d7074793d
+said 0 6e616d653d5465737420426f74
+said 0 6e616d652d616273656e743d
+said 0 6e616d652d6e756c6c3d
+said 0 706f733d3c2b38343231333736702d31362c2b38343730353238702d31362c2b3135373238363430702d31393e
+said 0 706f732d616273656e743d3c2b302c2b302c2b303e
+said 0 706f732d6e756c6c3d3c2b302c2b302c2b303e
+said 0 646f6e65
+wake none
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 1
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+seed-presence 00000000-0000-0000-0000-000005490a01 yes
+section not-owner-identity
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b02
+seated none
+seeds 00000000-0000-0000-0000-000005490a01
+script 2337b57d3af56529bdb8899dd5174b3bd4569b8582219109b7960f12c49958fd
+asset 00000000-0000-0000-0000-000005490007
+item 00000000-0000-0000-0000-000005490c07
+said 0 69732d626f743d31
+said 0 6f776e65723d30303030303030302d303030302d303030302d303030302d303030303035343930623031
+said 0 6e616d653d5465737420426f74
+said 0 706f733d3c2b302c2b302c2b303e
+said 0 616c6c2d636f756e743d31
+said 0 6d792d636f756e743d30
+said 0 646f6e65
+wake none
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 1
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+seed-presence 00000000-0000-0000-0000-000005490a01 yes
+section remove-owner
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds 00000000-0000-0000-0000-000005490a01
+script 2faede5af4a32d06f3df5633c91c6ad025737a84aa68a512a53f53aef074e6e3
+asset 00000000-0000-0000-0000-000005490008
+item 00000000-0000-0000-0000-000005490c08
+said 0 6265666f72652d69732d626f743d31
+said 0 6265666f72652d6e616d653d5465737420426f74
+said 0 61667465722d69732d626f743d30
+said 0 61667465722d6e616d653d
+said 0 61667465722d6f776e65723d30303030303030302d303030302d303030302d303030302d303030303030303030303030
+said 0 61667465722d706f733d3c2b302c2b302c2b303e
+said 0 61667465722d616c6c3d
+said 0 61667465722d6d793d
+said 0 646f6e65
+wake 1000
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 0
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+seed-presence 00000000-0000-0000-0000-000005490a01 no
+section remove-other
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b02
+seated none
+seeds 00000000-0000-0000-0000-000005490a01
+script 2faede5af4a32d06f3df5633c91c6ad025737a84aa68a512a53f53aef074e6e3
+asset 00000000-0000-0000-0000-000005490009
+item 00000000-0000-0000-0000-000005490c09
+said 0 6265666f72652d69732d626f743d31
+said 0 6265666f72652d6e616d653d5465737420426f74
+said 0 61667465722d69732d626f743d31
+said 0 61667465722d6e616d653d5465737420426f74
+said 0 61667465722d6f776e65723d30303030303030302d303030302d303030302d303030302d303030303035343930623031
+said 0 61667465722d706f733d3c2b302c2b302c2b303e
+said 0 61667465722d616c6c3d30303030303030302d303030302d303030302d303030302d303030303035343930613031
+said 0 61667465722d6d793d
+said 0 646f6e65
+wake 1000
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 1
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+seed-presence 00000000-0000-0000-0000-000005490a01 yes
+section change-owner
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds 00000000-0000-0000-0000-000005490a01
+script 999757a786d92fcc43a4e2c9bc1c228d602a3ad269f492b7c9477922c2085170
+asset 00000000-0000-0000-0000-000005490010
+item 00000000-0000-0000-0000-000005490c10
+said 2147483647 536372697074206572726f723a20436f6d6d616e64206e6f7420696d706c656d656e7465643a20626f744368616e67654f776e6572
+said 0 6265666f72652d6f776e65723d30303030303030302d303030302d303030302d303030302d303030303035343930623031
+said 0 61667465722d6f776e65723d30303030303030302d303030302d303030302d303030302d303030303035343930623031
+said 0 61667465722d69732d626f743d31
+said 0 61667465722d6d792d636f756e743d31
+said 0 646f6e65
+wake none
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 1
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+seed-presence 00000000-0000-0000-0000-000005490a01 yes
+section lists
+engine InWorldz.Phlox
+chat-throttle off
+bot-manager yes
+npc-module yes
+prim-owner 00000000-0000-0000-0000-000005490b01
+seated none
+seeds 00000000-0000-0000-0000-000005490a01,00000000-0000-0000-0000-000005490a02,00000000-0000-0000-0000-000005490a03
+script 00a94a25ac760245882343100b7f77fb969f1576a356dc32386d76797e58b2dd
+asset 00000000-0000-0000-0000-000005490011
+item 00000000-0000-0000-0000-000005490c11
+said 0 616c6c3d30303030303030302d303030302d303030302d303030302d3030303030353439306130312c30303030303030302d303030302d303030302d303030302d3030303030353439306130322c30303030303030302d303030302d303030302d303030302d303030303035343930613033
+said 0 6d793d30303030303030302d303030302d303030302d303030302d3030303030353439306130312c30303030303030302d303030302d303030302d303030302d303030303035343930613032
+said 0 616c6c2d636f756e743d33
+said 0 6d792d636f756e743d32
+said 0 646f6e65
+wake none
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+session 3
+created no
+created-owner none
+created-script-item none
+created-path-scripts none
+created-presence none
+created-name none
+created-pos none
+seed-presence 00000000-0000-0000-0000-000005490a01 yes
+seed-presence 00000000-0000-0000-0000-000005490a02 yes
+seed-presence 00000000-0000-0000-0000-000005490a03 yes

@@ -484,13 +484,22 @@ fn the_bot_table_holds_the_full_names() {
 /// shout names the full name, the script goes on, and the call answers the
 /// return type's zero. A call imported from another table would not resolve to
 /// this entry, so the run would fault instead of answering.
+///
+/// Both witnesses are names no row has bound, and every row that binds one
+/// re-picks them. This pair was `botGetOwner` and `botGetBotTags` until Q549
+/// bound `botGetOwner`, one of the nine P4.G26.1 names, and the pin declares
+/// only two `bot*` names answering a `key` — `botCreateBot` and `botGetOwner`
+/// (`ossl-builtins.txt` 50 and 66) — so with both bound no unbound witness
+/// answers a key any more and the pair is an integer and a list. Q347 re-picked
+/// this file's sibling pair the same way when it bound `osMatchString`
+/// (`ossl_routing.rs`'s `os_and_iw_match_string_reach_their_own_tables`).
 #[test]
 fn a_bot_call_reaches_the_placeholder() {
     let source = b"default\n{\n    state_entry()\n    {\n\
         llSay(0, \"before\");\n\
-        key owner = botGetOwner(\"\");\n\
+        integer tagged = botHasTag(NULL_KEY, \"\");\n\
         list tags = botGetBotTags(NULL_KEY);\n\
-        llSay(0, \"after \" + (string)owner + \" \" + (string)llGetListLength(tags));\n\
+        llSay(0, \"after \" + (string)tagged + \" \" + (string)llGetListLength(tags));\n\
     }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     let (result, notes) = start(&worker, 0x5480_0001, Uuid::nil(), source, true);
@@ -499,9 +508,9 @@ fn a_bot_call_reaches_the_placeholder() {
         says(&notes),
         [
             said("before"),
-            shout("botGetOwner"),
+            shout("botHasTag"),
             shout("botGetBotTags"),
-            said("after 00000000-0000-0000-0000-000000000000 0"),
+            said("after 0 0"),
         ]
     );
     assert!(
@@ -538,11 +547,15 @@ fn a_bot_call_reaches_the_placeholder() {
 /// length of the list it returns instead of the placeholder's shout — the same
 /// repair Q347 made to this pair in `ossl_routing.rs`. The two entries are the
 /// group's value and its absolute index, one group of one match.
+///
+/// The `bot*` half is `botHasTag` for the reason the test above records: Q549
+/// bound `botGetOwner`, the witness this pair was written against, and no
+/// unbound `bot*` name answers a `key` any more.
 #[test]
 fn the_gate_does_not_stop_a_bot_call() {
     let source = b"default\n{\n    state_entry()\n    {\n\
-        key owner = botGetOwner(\"\");\n\
-        llSay(0, \"bot \" + (string)owner);\n\
+        integer tagged = botHasTag(NULL_KEY, \"\");\n\
+        llSay(0, \"bot \" + (string)tagged);\n\
         list l = osMatchString(\"a\", \"a\", 0);\n\
         llSay(0, \"os \" + (string)llGetListLength(l));\n\
     }\n}\n";
@@ -556,8 +569,8 @@ fn the_gate_does_not_stop_a_bot_call() {
     assert_eq!(
         says(&notes),
         [
-            shout("botGetOwner"),
-            said("bot 00000000-0000-0000-0000-000000000000"),
+            shout("botHasTag"),
+            said("bot 0"),
             HostSay {
                 channel: DEBUG_CHANNEL,
                 message: format!(
@@ -583,11 +596,7 @@ fn the_gate_does_not_stop_a_bot_call() {
     result.unwrap();
     assert_eq!(
         says(&notes),
-        [
-            shout("botGetOwner"),
-            said("bot 00000000-0000-0000-0000-000000000000"),
-            said("os 2"),
-        ]
+        [shout("botHasTag"), said("bot 0"), said("os 2"),]
     );
     worker.stop().unwrap();
 }
