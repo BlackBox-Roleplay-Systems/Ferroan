@@ -270,6 +270,7 @@ mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
 mod scene_link_object_message;
 mod scene_notecard_remote_script;
+mod scene_parcel_media_music;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
 // handlers were never in this file — and it holds one `impl Scene` block. What
@@ -329,6 +330,7 @@ mod scene_bot_nav;
 mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_getters;
+mod scene_link_inventory;
 mod scene_object_animation;
 mod scene_position;
 mod scene_region_identity;
@@ -18749,6 +18751,15 @@ impl Scene {
             SCENE_REGION_SAY => self.scene_region_say(call),
             SCENE_REGION_SAY_TO => self.scene_region_say_to(call),
             SCENE_OWNER_SAY => self.scene_owner_say(call),
+            // Q491's four parcel media and music calls, one arm over the row's
+            // own module: the walk, the gate and the two stored writes live in
+            // `scene_parcel_media_music`. Q795c's split has landed, so this file
+            // carries the row's import union, its module line beside
+            // `mod scene_state;`, this arm and the test module line, and no body.
+            SCENE_SET_PARCEL_MUSIC_URL
+            | SCENE_GET_PARCEL_MUSIC_URL
+            | SCENE_PARCEL_MEDIA_COMMAND_LIST
+            | SCENE_PARCEL_MEDIA_QUERY => self.scene_parcel_media_music(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
@@ -19186,6 +19197,27 @@ impl Scene {
             // autoreturn sweep use.
             SCENE_RETURN_OBJECTS_BY_OWNER => self.scene_return_objects_by_owner(call),
             SCENE_RETURN_OBJECTS_BY_ID => self.scene_return_objects_by_id(call),
+            // Q536's eight link inventory calls (P4.G19.2): the seven getters
+            // and the removal, each over the one part its link number selects
+            // and that part's stored task inventory. The bodies are
+            // `LSLSystemAPI.cs` 14268-14319 and 12177-12185 at Pin10, over
+            // `OsslSingleLinkPart` 12599-12605, `OsslFullPerm` 13949-13950 and
+            // `OsslItemByNameOrId` 13951-13955; the handlers are this row's own
+            // module, `frame/scene_link_inventory.rs`, and no body of one lives
+            // here. The removal is the row's one gated call and the pin's body
+            // opens with the bare `OsslCheck()` (11747), which the generated
+            // arm's master-switch test runs before the block is decoded; the
+            // seven getters carry `gate=none`, the pin gating none of them.
+            SCENE_OS_GET_LINK_INVENTORY_NAME => self.scene_os_get_link_inventory_name(call),
+            SCENE_OS_GET_LINK_INVENTORY_DESC => self.scene_os_get_link_inventory_desc(call),
+            SCENE_OS_GET_LINK_INVENTORY_KEY => self.scene_os_get_link_inventory_key(call),
+            SCENE_OS_GET_LINK_INVENTORY_KEYS => self.scene_os_get_link_inventory_keys(call),
+            SCENE_OS_GET_LINK_INVENTORY_ITEM_KEY => self.scene_os_get_link_inventory_item_key(call),
+            SCENE_OS_GET_LINK_INVENTORY_ITEM_KEYS => {
+                self.scene_os_get_link_inventory_item_keys(call)
+            }
+            SCENE_OS_GET_LINK_INVENTORY_NAMES => self.scene_os_get_link_inventory_names(call),
+            SCENE_OS_REMOVE_LINK_INVENTORY => self.scene_os_remove_link_inventory(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -32394,6 +32426,7 @@ mod tests {
     mod iw_search_replay;
     mod keyframed_replay;
     mod link_inventory_getters_replay;
+    mod link_inventory_replay;
     mod link_object_message_replay;
     mod link_replay;
     mod link_unlink_replay;
@@ -32413,6 +32446,7 @@ mod tests {
     mod ossl_terrain_replay;
     mod parcel_experience_entries;
     mod parcel_join;
+    mod parcel_media_music_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
