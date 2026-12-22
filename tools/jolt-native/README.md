@@ -63,7 +63,7 @@ the in-tree scratch guard out of the script, drives them under `bash` over a
 slice of the recorded `CMakeCache.txt` - the recorded cache itself has to pass,
 and seven perturbations of it have to refuse with their own messages - and over
 one synthetic `objdump -d` line per pattern the guard carries, and `cargo xtask
-check` runs it; ten wrong implementations of the four guards are required to
+check` runs it; eleven wrong implementations of the four guards are required to
 turn it red, each with the pin that names it. The symbol floor and the hash
 check at the end read the library itself, and the source-commit check reads two
 checkouts, so those three stay with the runs `PROVENANCE.txt` and

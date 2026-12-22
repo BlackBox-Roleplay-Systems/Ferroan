@@ -4,13 +4,16 @@
 //! The guards in the deterministic Jolt build recipe, probed from the
 //! committed text of the recipe itself.
 //!
-//! [`tools/jolt-native/linux-x64/build-deterministic.sh`](../tools/jolt-native/linux-x64/build-deterministic.sh)
+//! [`tools/jolt-native/linux-x64/build-deterministic.sh`](../../tools/jolt-native/linux-x64/build-deterministic.sh)
 //! is the only build recipe in the repository that is neither Rust nor a C#
 //! oracle, and it carries guards a wrong build can trip: the cache read-back,
 //! the option checks over it, the instruction floor and the in-tree scratch
-//! guard. Four of those guards were broken and found by hand between 18 and 22
-//! December 2026 ([docs/found/Q153.md](../docs/found/Q153.md)), which is the
-//! evidence that hand runs are not enough.
+//! guard. Four defects in three of them were found by hand between 18 and 22
+//! December 2026 ([docs/found/Q153.md](../../docs/found/Q153.md)) - the SSE2
+//! pipeline failing open under `pipefail`, the read-back matching on the key
+//! name alone and so accepting an `UNINITIALIZED` entry, a missing key ending
+//! the script with no message, and the scratch guard skipping itself quietly -
+//! which is the evidence that hand runs are not enough.
 //!
 //! This module is the probe. It slices `cache_option`, the option checks, the
 //! instruction guard and the in-tree scratch guard out of the committed script
@@ -23,7 +26,7 @@
 //! The shape is [`dotnet_ci.rs`]'s, which slices the live setup's retry helper
 //! out of `.github/actions/live-setup/action.yml` the same way and drives it
 //! with stub commands; `the_guard_probes_catch_the_wrong_implementations` is
-//! its `the_setup_pins_catch_the_wrong_implementations`, driving ten wrong
+//! its `the_setup_pins_catch_the_wrong_implementations`, driving eleven wrong
 //! implementations of the recipe's guards through the same probes and
 //! requiring each to turn one red with the pin that names it.
 //!
@@ -718,12 +721,16 @@ USE_TZCNT:BOOL=OFF
     }
 
     /// Every probe the recipe must pass, over the text it is given.
+    ///
+    /// The form pins read the sliced instruction guard and so does the
+    /// instruction probe below, so a recipe that has lost the guard's `DIS=`
+    /// anchor would be named twice; only the pins look here, and the probe's
+    /// own copy of that failure is the one that stands.
     fn probes(text: &str) -> Vec<String> {
         let mut failures = cache_probe(text);
         failures.extend(option_probe(text));
-        match instruction_guard(text) {
-            Ok(guard) => failures.extend(form_pins(&guard)),
-            Err(failure) => failures.push(failure),
+        if let Ok(guard) = instruction_guard(text) {
+            failures.extend(form_pins(&guard));
         }
         failures.extend(instruction_probe(text));
         failures.extend(scratch_probe(text));
@@ -745,13 +752,16 @@ USE_TZCNT:BOOL=OFF
     /// A probe suite that cannot go red is decoration. Each mutation below is
     /// a wrong implementation of one of the recipe's guards, and every one
     /// must turn a probe red with the pin that names it, so a probe that has
-    /// quietly stopped seeing its case cannot pass as a catch. The ten are the
+    /// quietly stopped seeing its case cannot pass as a catch. The eleven are the
     /// four guards this recipe's review history found broken between 18 and 22
     /// December 2026 - the SSE2 pipeline failing open under `pipefail`, the
     /// read-back matching on the key name alone and accepting an `UNINITIALIZED`
     /// entry, a missing key ending the script with no message, and the in-tree
     /// scratch guard skipping itself quietly - plus the ways each can break
-    /// again, and the two over-refusals the recipe's own comments warn against.
+    /// again, among them the one over-refusal the recipe's own comment above
+    /// the guard calls a worse defect than the message the guard would have
+    /// named: a deny-list entry that is really an SSE2 instruction, refusing a
+    /// legitimate build.
     #[test]
     fn the_guard_probes_catch_the_wrong_implementations() {
         let text = recipe();
@@ -914,7 +924,7 @@ run_case no-work-tree "" "$dir/outside"
         &'static str,
     );
 
-    /// The ten wrong implementations, each with the pin its own failure must
+    /// The eleven wrong implementations, each with the pin its own failure must
     /// carry.
     const MUTATIONS: &[Mutation] = &[
         (
@@ -960,6 +970,15 @@ run_case no-work-tree "" "$dir/outside"
                 "DOUBLE_PRECISION FLOATING_POINT_EXCEPTIONS_ENABLED",
             )],
             "options/wrong-bool:",
+        ),
+        (
+            "the read-back is extended to the key the recipe leaves to the source-commit check",
+            &[(
+                "build_type=$(cache_option CMAKE_BUILD_TYPE)",
+                "physics=$(cache_option JOLT_PHYSICS_ROOT)\nbuild_type=$(cache_option \
+                 CMAKE_BUILD_TYPE)",
+            )],
+            "options/recorded:",
         ),
         (
             "the guard reads a pipeline instead of the file",
