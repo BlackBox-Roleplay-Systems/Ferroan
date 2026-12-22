@@ -59,7 +59,7 @@
 //! revisit this, which `docs/found/Q28d.md` names.
 //!
 //! The pin loads its storage plugin from the provider's assembly path
-//! (`XInventoryService.cs` 101, `LoadPlugin<IXInventoryData>(dllName, …)`), and
+//! (`XInventoryService.cs` 99, `LoadPlugin<IXInventoryData>(dllName, …)`), and
 //! this opens one of the three implementations that interface has the same way:
 //! the configured `StorageProvider` names the backend, and
 //! [`InventoryData`](super::data::InventoryData) is what the service holds. A
@@ -67,7 +67,9 @@
 //! only store.
 //!
 //! This crate does not run the pin's migrations. A database must already be a
-//! Tranquillity `XInventoryStore`: SQLite version 3.
+//! Tranquillity inventory store: `XInventoryStore` SQLite version 3, or
+//! `InventoryStore` MySQL version 8 or PostgreSQL version 11, which is what
+//! `Pool::open` requires by the backend `backend_of` resolved.
 
 use std::sync::Arc;
 
@@ -391,7 +393,7 @@ mod tests {
     }
 
     /// The provider string the pin loads each of its three inventory plugins by
-    /// (`XInventoryService.cs` 101), the backend it resolves to and the
+    /// (`XInventoryService.cs` 99), the backend it resolves to and the
     /// migration store name `Pool::open` then requires. A mapping that sent
     /// MySQL to the SQLite store would open the wrong dialect and fail on the
     /// first statement, and one that mapped both SQL backends to
@@ -452,7 +454,7 @@ mod tests {
     /// A provider with no inventory plugin is refused, naming the three this
     /// build opens. The pin's `LoadPlugin` answers null for one it cannot load
     /// and the service then throws "Could not find a storage interface in the
-    /// given module" (`XInventoryService.cs` 103); this build refuses at the
+    /// given module" (`XInventoryService.cs` 102); this build refuses at the
     /// open instead, the same end for the same configuration.
     #[test]
     fn a_provider_with_no_inventory_plugin_is_refused() {

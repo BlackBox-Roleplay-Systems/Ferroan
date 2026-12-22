@@ -12,7 +12,7 @@
 //! which bind the schema's own types and quote the four column names the pin
 //! leaves unquoted (TB274, D164). `data.rs` is the trait over the two, the
 //! thirteen operations of `IXInventoryData.cs` 77–136 that
-//! `XInventoryService.cs` 101 loads a plugin for, so the service holds either
+//! `XInventoryService.cs` 99 loads a plugin for, so the service holds either
 //! backend and `open.rs` picks one from the configured `StorageProvider`.
 //! `service.rs` is `XInventoryService` over that trait — the eleven reads and
 //! the writes — and `http.rs` is the `POST /xinventory` connector that encodes

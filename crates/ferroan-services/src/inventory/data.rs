@@ -7,7 +7,7 @@
 //! (77–136) declares thirteen operations, and the pin loads one of three
 //! plugins that implement it — `SQLiteXInventoryData`, `MySQLXInventoryData`
 //! and `PGSQLXInventoryData` — through `LoadPlugin<IXInventoryData>`
-//! (`XInventoryService.cs` 101). Ferroan holds the same two implementations of
+//! (`XInventoryService.cs` 99). Ferroan holds the same two implementations of
 //! the same thirteen operations as two concrete types, [`InventoryStore`] for
 //! SQLite and MySQL (`store.rs`) and [`PostgresInventoryStore`] for PostgreSQL
 //! (`pgsql.rs`), because their statements, their bounds' measurements and their
@@ -31,9 +31,9 @@
 //!
 //! `pool_occupancy` and `closer` are not part of `IXInventoryData`. The
 //! connector reports the pool's occupancy and closes it after the service has
-//! moved into its router (`http.rs` 162 and 168, `docs/TESTING.md`), and both
-//! reads come off the pool either store holds, so they belong on the interface
-//! the HTTP layer reaches through.
+//! moved into its router (`http.rs` 162 and 169), and both reads come off the
+//! pool either store holds, so they belong on the interface the HTTP layer
+//! reaches through.
 
 use std::future::Future;
 use std::pin::Pin;
