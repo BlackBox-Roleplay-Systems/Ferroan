@@ -79,13 +79,14 @@ struct LinkArgs {
 impl LinkArgs {
     /// The post the pin's call builds from these four: `m_host.LinkNum`,
     /// `num`, `str`, `id` (`LSLSystemAPI.cs` 3081-3082). The key crosses as
-    /// its 16 bytes, the form the engine's key push takes.
+    /// its text — the recording's own id text, the form the pin's body
+    /// receives and the delivery's engine cast compresses (Q371's fix).
     fn post(&self) -> LinkMessagePost {
         LinkMessagePost {
             sender_link: self.sender_link,
             num: self.num,
             text: self.text.clone().into(),
-            key: uuid_key(&self.key),
+            key: Arc::from(self.key.clone().into_bytes()),
         }
     }
 
@@ -101,14 +102,6 @@ impl LinkArgs {
         )
         .into_bytes()
     }
-}
-
-/// The key's 16 bytes, in the order the engine's compact key holds them.
-fn uuid_key(text: &str) -> [u8; 16] {
-    let uuid = text
-        .parse::<Uuid>()
-        .unwrap_or_else(|error| panic!("the recording's key is not a UUID: {text}: {error}"));
-    *uuid.as_bytes()
 }
 
 fn link_sha256(bytes: &[u8]) -> String {
@@ -742,8 +735,8 @@ fn the_linkset_section_matches_the_p4_19e_recording() {
         "the recording's str is not replayed"
     );
     assert_eq!(
-        post.key,
-        uuid_key("42424242-4242-4242-4242-424242424242"),
+        post.key.as_ref(),
+        b"42424242-4242-4242-4242-424242424242".as_slice(),
         "the recording's id is not replayed"
     );
     let got = recorded.said_line("target");
@@ -1389,22 +1382,26 @@ fn a_part_the_scene_does_not_hold_offers_nothing() {
     }
 }
 
-/// The key's 16 bytes cross the boundary in string order, and the recording's
-/// own key cannot show it: every byte of `42424242-4242-4242-4242-424242424242`
-/// is `0x42`, so no permutation of them renders differently and a byte-order
-/// mistake would pass every compare above. This probe posts a key whose bytes
-/// are the strictly increasing `00` through `0f` and reads it back through the
-/// handler's own `(string)id`. The engine stores the bytes as given and formats
-/// them in that order (`push_uuid_common` pushes the 16 bytes as a string and
-/// interns them on it, `uuid_bytes_to_str` formats `uuid[0]` first,
-/// `llsl.cpp` 51-74 of the pinned engine at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`),
-/// and `luaSL_pushuuidbytes` takes them in string order — the order
+/// The key's text crosses the boundary whole, and the round trip through the
+/// engine's cast keeps the hex-pair order, and the recording's own key cannot
+/// show it: every byte of `42424242-4242-4242-4242-424242424242` is `0x42`,
+/// so no permutation of them renders differently and a byte-order mistake
+/// would pass every compare above. This probe posts the canonical text of a
+/// key whose bytes are the strictly increasing `00` through `0f` and reads it
+/// back through the handler's own `(string)id`. Q371's fix made the key cross
+/// as its text: the delivery's push is the engine's string-to-key cast
+/// (`luaSL_pushuuidlstring`), whose strict parse reads the canonical spelling
+/// in string order — the first hex pair into `uuid[0]` — and the engine stores
+/// the bytes as given and formats them in that order (`push_uuid_common`
+/// pushes the 16 bytes as a string and interns them on it,
+/// `uuid_bytes_to_str` formats `uuid[0]` first, `llsl.cpp` 51-74 of the
+/// pinned engine at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`) — the order
 /// `ll_generate_key`'s version and variant nibbles already rely on, byte 6
-/// carrying the version and byte 8 the variant. A reversed order would render
-/// `0f0e0d0c-0b0a-0908-0706-050403020100` and a mixed-endian one
-/// `04050607-0809-0607-0809-0a0b0c0d0e0f`; only string order renders what is
-/// asserted here, which is what pins the byte contract `LinkMessagePost.key`
-/// documents and that Q371's string-to-key conversion inherits.
+/// carrying the version and byte 8 the variant. A post whose text crossed
+/// reversed or reordered would render `0f0e0d0c-0b0a-0908-0706-050403020100`
+/// and a mixed-endian one `04050607-0809-0607-0809-0a0b0c0d0e0f`; only the
+/// text as it went in renders what is asserted here, which is what pins the
+/// key-text contract `LinkMessagePost.key` documents.
 const KEY_PROBE: &[u8] = b"default
 {
     state_entry()
@@ -1463,7 +1460,7 @@ fn the_key_crosses_the_boundary_in_string_order() {
                 sender_link: args.sender_link,
                 num: args.num,
                 text: args.text.clone().into(),
-                key: uuid_key(KEY_PROBE_UUID),
+                key: Arc::from(KEY_PROBE_UUID.as_bytes().to_vec()),
             },
         )
         .unwrap()

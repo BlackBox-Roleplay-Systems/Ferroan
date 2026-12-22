@@ -511,7 +511,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q239 | P4.5: Detect parameters | READY after Q234 and Q257 |
 | Q240 | P4.6: Timers | DONE (#581) |
 | Q241 | P4.7: Listens | READY after Q234, Q259 and Q233 |
-| Q242 | P4.8: Sensors | READY after Q239 and Q260 |
+| Q242 | P4.8: Sensors | READY after Q239, Q260 and Q493 |
 | Q243 | P4.9: Link messages | READY after Q234, Q239 and Q261 |
 | Q244 | P4.10: Minimum event delay | READY after Q234 and Q262 |
 | Q245 | P4.11: Reset and state change | READY after Q234, Q240, Q241 and Q263 |
@@ -710,7 +710,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q490 | P4.G10.4: Prim media | BLOCKED (waits on P5.70 (Q608) and P5.70a (Q609)); then READY after Q232, Q256 and Q432 |
 | Q491 | P4.G10.5: Parcel media and music | READY after Q232, Q256 and Q432 |
 | Q492 | P4.G10.6: Prim URL and particle bursts | READY after Q232, Q256, Q432 and Q65 |
-| Q493 | P4.G11.1: Detected identity | READY after Q232, Q256, Q432, Q239, Q242 and Q272 |
+| Q493 | P4.G11.1: Detected identity | READY after Q232, Q256, Q432, Q239 and Q272 |
 | Q494 | P4.G11.2: Detected pose and touch geometry | READY after Q232, Q256, Q432, Q239 and Q272 |
 | Q495 | P4.G12.1: Names, keys and link numbers | READY after Q232, Q256, Q432, Q53, Q208, Q74 and Q432c |
 | Q496 | P4.G12.2: Object details, permission masks and bounds (split 12 Dec 2026: codes 9, 11, 12 and 10001 to Q772; llSetObjectPermMask gated by D222) | READY after Q232, Q256, Q432, Q211 and Q432c |
