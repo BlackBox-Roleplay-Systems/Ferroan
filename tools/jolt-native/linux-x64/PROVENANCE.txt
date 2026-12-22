@@ -43,11 +43,12 @@ native (D157); nothing here changes either, and no bit-for-bit equality
 between the 5.6 and 5.7 generations is claimed or expected.
 
 Rebuild it with the build-deterministic.sh beside it. The script takes a
-scratch directory, which must sit outside this repository's working tree and
-which it refuses when it does not, and optional paths to the two checkouts
-above, which it only reads; it then fetches the two pinned commits at depth 1
-when no path is given and configures joltc with the Unix Makefiles generator,
-the same options the Pin9 deterministic 5.6 rebuild uses:
+scratch directory, which must sit outside this repository's working tree (the
+guard below is the in-tree case and says what a run from a copy prints instead),
+and optional paths to the two checkouts above, which it only reads; it then
+fetches the two pinned commits at depth 1 when no path is given and configures
+joltc with the Unix Makefiles generator, the same options the Pin9 deterministic
+5.6 rebuild uses:
 
   CMAKE_BUILD_TYPE=Release
   CMAKE_OSX_ARCHITECTURES empty. joltc caches "x86_64;arm64" by default. That value matches
@@ -76,6 +77,14 @@ shared library with strip and no extra flags, and writes the result to
 the repository holds no copy of it, and the script's last act is to compare
 the output's SHA-256 and size against the two numbers below and exit non-zero
 when either differs.
+
+The scratch guard is the in-tree case and this record qualifies it the way the
+README and D-Q153 do: a run from a work tree refuses a scratch directory inside
+it, ignored or not, compared on the resolved path because a worktree reached
+through a symlink is the same directory Git prints; a run whose own directory is
+not inside a resolvable work tree prints on stderr that the check was skipped
+and refuses nothing, because a copy unpacked outside any repository has no tree
+to compare against. Put the scratch directory on the build disk either way.
 
 Toolchain that produced the recorded bytes, as the script prints it on every
 run (measured 22 December 2026, on the ten rebuilds this record's SHA-256 was
