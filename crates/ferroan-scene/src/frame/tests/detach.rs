@@ -716,8 +716,10 @@ const DETACH_HEADER_KEYS: [&str; 7] = [
 
 /// The keys this replay compares. Every one of them must be carried by the
 /// fixture, so a key the oracle drops reddens here rather than turning the
-/// comparison vacuous.
-const DETACH_COMPARED: [&str; 20] = [
+/// comparison vacuous. The converse holds too: a key this side cannot observe
+/// belongs in [`DETACH_INPUTS`], not here, because a comparison whose answer
+/// is read back out of the fixture agrees with it under every mutation.
+const DETACH_COMPARED: [&str; 17] = [
     "write",
     "after position",
     "after rotation",
@@ -733,9 +735,6 @@ const DETACH_COMPARED: [&str; 20] = [
     "send",
     "deletes",
     "delete",
-    "invokes",
-    "presence-gone",
-    "entry-removed-by",
     "warning-witness",
     "save-deadline-seconds",
 ];
@@ -767,9 +766,18 @@ const DETACH_SKIPPED: [(&str, &str); 5] = [
     ),
 ];
 
-/// The keys that drive the scene rather than answer from it: the wear, the
-/// module's state, the caller and the ground the caller stands on.
-const DETACH_INPUTS: [&str; 12] = [
+/// The keys that name the scenario rather than answer from it: the wear, the
+/// module's state, the caller and the ground the caller stands on, and the
+/// three labels the oracle reads off the call — which queue method ran,
+/// whether the presence was already gone when it ran, and which path lifted
+/// the entry. This side drives the scene from `call` and `presence-gone`, and
+/// the labels restate what it does measure: the method that ran is the
+/// dispatch below, the lifted entry is `after save-queue`, and the gone
+/// presence is the setup the scene was built from. Comparing them would set
+/// the fixture against itself, so they are named here instead — the coverage
+/// assertion below reddens on a key the fixture carries that neither list
+/// accounts for.
+const DETACH_INPUTS: [&str; 15] = [
     "wear",
     "enabled",
     "attached",
@@ -782,6 +790,9 @@ const DETACH_INPUTS: [&str; 12] = [
     "drop-position",
     "drop-rotation",
     "rez-handler",
+    "invokes",
+    "presence-gone",
+    "entry-removed-by",
 ];
 
 /// Whether the fixture carries `key` and this replay has no answer for it.
@@ -1183,17 +1194,6 @@ fn the_detach_outcomes_match_the_detach_oracle() {
                     due.saturating_duration_since(now).as_secs().to_string()
                 }),
         ));
-        out.push(("invokes", detach_invokes(call).to_owned()));
-        out.push(("presence-gone", presence_gone.to_string()));
-        out.push((
-            "entry-removed-by",
-            if matches!(call, "flush-close" | "lost-close") {
-                "the-close"
-            } else {
-                "the-harness"
-            }
-            .to_owned(),
-        ));
         out.push((
             "warning-witness",
             detach_witness(&captured, &warnings, wearer),
@@ -1276,15 +1276,6 @@ fn detach_witness(captured: &str, warnings: &[(String, String)], agent: Uuid) ->
         }
     }
     "none".to_owned()
-}
-
-/// Which of the pin's two queue methods a case calls, as the fixture names it.
-fn detach_invokes(call: &str) -> &'static str {
-    match call {
-        "flush-close" | "lost-close" => "flush-appearance-save-on-close",
-        "save-appearance" => "save-appearance",
-        _ => "none",
-    }
 }
 
 /// One of the fixture's space-separated floats as a band, so a Ferroan answer
