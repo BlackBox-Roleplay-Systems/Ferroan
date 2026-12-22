@@ -1,0 +1,1 @@
+Q185 records three falling boxes under `LegacyBuoyancy` (`HalcyonBasicForces.cs` 100–104) and `ScriptGravityFactor` (`JoltPrim.cs` 1784–1819). The compare is `free_flight` in `falling.rs` against the Pin9 harness recording. The C# source is not copied. Water is not an input.

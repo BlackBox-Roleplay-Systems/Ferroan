@@ -1,0 +1,5 @@
+# `script.url-answer`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.url-answer` | 1,024 bytes | `crates/ferroan-scripting/src/executor.rs` | hard | no | The engine's answer buffers for one URL call (P4.F3.9): the key 48 bytes, the status word 32 and the event body 1,024, the caps `FERROAN_URL_CODE_BYTES`, `FERROAN_URL_STATUS_BYTES` and `FERROAN_URL_BODY_BYTES` in `ferroan_executor.h`. The pin has no failure path here — the key is a UUID, the status word is a literal, and the URL text is about 320 bytes under the module's 253-byte host cap — so only an over-long configured error string can reach the body cap. An answer that does not fit is refused, never cut: the call faults the script. The three buffers share this id, so, as `script.start-says` reports its two bounds, the readout reports the limit that reached it in the unit that crossed it: the configured value is the cap of the buffer that overflowed — 48 for the key, 32 for the status word, 1,024 for the body — and the observed value is the length that did not fit, terminator included. |

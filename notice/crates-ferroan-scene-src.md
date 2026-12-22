@@ -1,0 +1,1 @@
+`crates/ferroan-scene/src/objects.rs` follows `TaskInventoryItem.CreatorIdentification` and `DBGuid.FromDB` at `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`, beside the SQLite region load already named in that file. Both files carry the OpenSimulator BSD notice. The C# sources are not copied.

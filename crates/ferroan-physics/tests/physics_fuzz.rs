@@ -717,6 +717,7 @@ fn scene_prim(local: u32, position: [f32; 3], half: [f32; 3], rotation: [f32; 4]
         link_root: local,
         friction: 0.6,
         restitution: 0.5,
+        rotation_axis_locks: 0,
     }
 }
 

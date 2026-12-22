@@ -1,0 +1,1 @@
+The PostgreSQL Presence provider follows `Source/OpenSim.Data.PGSQL/PGSQLPresenceData.cs`, `PGSQLGenericTableHandler.cs`, `PGSQLManager.cs` and `Resources/Presence.migrations` at KanikaBreed/OpenSim-Tranquillity `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` (BSD-3-Clause, copyright OpenSimulator contributors).

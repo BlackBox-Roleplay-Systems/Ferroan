@@ -1,0 +1,37 @@
+# Parcel properties cap
+
+`cases.json` is the output of [the parcel-props-cap oracle](../../tools/parcel-props-cap-oracle/README.md) at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, under the en-US culture and the `TZ=UTC` zone the oracle pins. `digest.txt` is the SHA-256 of that file's UTF-8 bytes. `revision.txt` is the pin the observations ran at.
+
+The document has three sections.
+
+`registration` is the two caps `LandManagementModule.EventManagerOnRegisterCaps` (2083-2092) registers on every agent with no config gate: `RemoteParcelRequest` (Q701a) and `ParcelPropertiesUpdate`. Each row records whether the cap name landed, whether the handler's path is a random uuid and whether the listener holds that path. The literal path is never recorded: the pin mints it with `UUID.Random()` and no two runs agree.
+
+`conversions` is the thirty-one single-key-family bodies the pin's exact pipeline ran: `OSDParser.SerializeLLSDXmlString` writes the body, `OSDParser.DeserializeLLSDXml` reads it back and the generated `ParcelPropertiesUpdateMessage.Deserialize` runs over the map. Each row records the XML, every public field of the filled message by its own name, or the exception the parse threw. The families:
+
+- `empty-map`, `full-message` — the empty map's all-defaults message and a body carrying every key.
+- `int-strings`, `int-string-arms` — `AsInteger`'s string arm: the floors, and the .NET 10 runtime's saturating `double` casts (`"3000000000"` answers `int.MaxValue`, and the sbyte-backed `Category` field then answers `-1`).
+- `int-reals-ties`, `int-reals-clamps` — `Math.Round`'s half-to-even over reals and the same saturating casts at the range ends, a `NaN` real included.
+- `uint-strings`, `uint-string-arms`, `uint-reals` — `AsUInteger`'s arms: a negative floor answers 0 and an out-of-range floor saturates to `uint.MaxValue`.
+- `int-date`, `uint-date`, `date-arms` — the date arms' Unix seconds; the `date-arms` row records the uint-to-int cast wrapping rather than saturating (2040's seconds as `-2085978496`).
+- `string-specials`, `parse-policy` — the en-US parse policy the string arms run under: bare `NaN` reads, the ASCII infinity spellings and a hex float are refusals (en-US's positive-infinity symbol is `∞`, which reads as positive infinity).
+- `bool-strings`, `bool-numerics`, `bool-content`, `bool-content-ii` — `AsBoolean`'s arms: the content forms, a non-empty uuid, uri and binary reading true and a date reading false.
+- `triad-absent`, `triad-present`, `triad-partial` — the `see_avs` triad: absent sets all three true, present writes the three keys, partial writes the key present and answers the OSD default false for the other two.
+- `uuid-forms`, `uuid-osd-element` — `AsUUID`'s two string forms (the hyphenated 36 and the simple 32) and the `<uuid>` element; a string that is not a uuid reads the nil uuid.
+- `vector3-strings`, `vector3-trailing-space`, `vector3-array` — `Vector3.Parse`'s arms over strings and over the `<array>` of reals, the trailing-space form included.
+- `vector3-throw-four`, `vector3-throw-bound`, `vector-special` — the `FormatException`s the handler's first catch (2109-2121) turns into HTTP 400: four components, a component past the third's slice boundary, and a component the parse policy refuses (`"1,Infinity,3"`).
+- `float-string`, `strings` — the float arm over a string (`pass_hours`) and the six text strings with the XML escapes and a non-ASCII name.
+
+`requests` is the nineteen observations of the pin's real handler over a `SceneHelpers` scene, each with the body the pin's own encoder wrote, the acting agent, whether the agent sat in the scene's `ClientManager` and whether the row recorded the wrapper's walk sends, and each answering with the status, the content type, the response length and the full stored `LandData` before and after:
+
+- `get`, `head` — a method other than POST is 404 (2096-2100), read before the client lookup.
+- `absent-agent`, `absent-agent-bad-body` — the agent the scene does not hold is 410 (2102-2107), whatever the body.
+- `bad-xml`, `not-a-map`, `vector3-throw`, `vector3-throw-unknown-parcel` — the first catch's 400 (2109-2121), the last for a parcel the land list does not hold: the parse precedes the lookup.
+- `unknown-parcel`, `empty-map` — the land-list miss is 404 (2125-2136), for a local id the map does not hold and for the empty map's zero.
+- `triad-absent`, `triad-present-false`, `triad-partial` — the triad's three request shapes. The cap does not echo, so the `after` row carries the `LandUpdateArgs` defaults where the body omits a key: `name` answers the empty string when the body omits it.
+- `obscure-moap-true`, `obscure-moap-false`, `obscure-moap-absent` — the module-only `obscure_moap` key (2166-2167), which the message never reads: true stores `ObscureMedia`, and false and absent store false over it — the absent row's stored row starts `ObscureMedia` true, so the clearing is observable.
+- `stranger` — the agent the cover's owner is not: 200, and `before` equals `after`, because every `CanEditParcelProperties` gate fails and nothing stores. The handler checks no permission of its own.
+- `full-save`, `media-echo` — the whole body stores: every field the message carries, with the media details and the avatar settings (`WithoutMediaDetailsAndAvatarSettings` stays false, LandUpdateArgs.cs 61-66). The `media-echo` row records the one send the wrapper's walk made (1648-1680): a `land-properties` element at sequence 0, snapped, request result 0 (`LandChannel.LAND_RESULT_SINGLE`).
+
+`cargo xtask parcel-props-cap generate` regenerates, `cargo xtask parcel-props-cap verify` repeats the observations and checks the digest and the pin. The Rust side replays the file: `cargo test -p ferroan-scene parcels::cap_body` runs every conversion row's XML through `cap_args_from_body` and compares each field with the message the pin's own `Deserialize` filled, and `cargo test -p ferroan-region parcel_properties` drives every request row's recorded body through the cap handler and compares the status, the content type, the response length, the stored fields and — for the one row that seated a presence — its recorded walk send field by field. The registration rows' two names are what `crates/ferroan-region/src/caps_policy.rs` grants before the `[ClientStack.LindenCaps]` section check, unlike `EstateAccess` whose `Initialise` reads `Cap_EstateAccess`. [docs/found/Q660.md](../../docs/found/Q660.md) records the divergences the observations settle.
+
+The task clone the runner builds from has to be deepened past depth 1 for Nerdbank.GitVersioning to compute the version height. The shared `~/Git/reference` checkout is depth-1, and a task clone made from it fails the pin's build with MSB4018 and "Shallow clone lacks the objects required to calculate version height" — the reset commit `aaa519076af32f7de77e8ca2b61df0802e4ab24a` is missing from a shallow history — with no `error CS` lines and an early exit: a failed clone, not a compile failure. The repair this lane ran is `git fetch --unshallow ~/.cache/ferroan-oracle-src/OpenSim-Tranquillity` inside `.scratch/oracle-sources/OpenSim-Tranquillity`, deepening from the healthy full clone the lane host keeps in its cache rather than from GitHub; deepening from GitHub with the same command serves too. Afterwards `git rev-parse --is-shallow-repository` answers `false`, `git cat-file -e aaa519076af32f7de77e8ca2b61df0802e4ab24a` succeeds, HEAD is at the pin in `revision.txt` and the status is clean.

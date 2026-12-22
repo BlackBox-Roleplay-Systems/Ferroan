@@ -114,6 +114,44 @@ impl RunSpec {
     pub(crate) fn rust_avatar(&self) -> bool {
         self.rust_services.iter().any(|service| service == "avatar")
     }
+    /// True when this grid run serves the grid service from `ferroan-robust`.
+    ///
+    /// The C# services and regions that use the grid service then point at
+    /// the Rust process: Robust's `[GridService]` section carries
+    /// `GridServerURI` instead of the local module, and every region's
+    /// `GridCommon.ini` rewrite sends `GridServerURI` there too.
+    /// The caller lives in the Linux harness. Tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_grid(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "grid")
+    }
+
+    /// True when this grid run points the regions' `[Groups]
+    /// GroupsServerURI` at `ferroan-robust`.
+    ///
+    /// The run must already serve groups remotely — a scenario with a parcel
+    /// seed or `groups_always` — or the request fails instead of starting a
+    /// service nothing points at. The caller lives in the Linux harness;
+    /// tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_groups(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "groups")
+    }
+
+    /// True when this grid run points the regions' `[UserProfiles]
+    /// ProfileServiceURL` at `ferroan-robust`.
+    ///
+    /// The C# region's `UserProfileModule` reads that key at `Initialise`
+    /// (`UserProfileModule.cs` 290) and stays disabled without it; with it,
+    /// the region's profile, pick, classified and note handlers post to the
+    /// Rust service. The caller lives in the Linux harness; tests compile it
+    /// too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_profiles(&self) -> bool {
+        self.rust_services
+            .iter()
+            .any(|service| service == "profiles")
+    }
 }
 
 pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> {
@@ -125,9 +163,12 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "presence"
             && service != "agentprefs"
             && service != "avatar"
+            && service != "grid"
+            && service != "groups"
+            && service != "profiles"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs and avatar"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, grid, groups and profiles"
             ));
         }
     }
@@ -180,6 +221,7 @@ enum Fixture {
     ObjectCross,
     SeatedCross,
     SeatedSit,
+    ScriptTeleport,
     Caps,
     Login,
     RootArrival,
@@ -352,6 +394,24 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         };
         return crate::form_compare::compare_presence(db);
     }
+    if service == "grid" {
+        // The pin ships Null, MySQL and PostgreSQL RegionData and no SQLite
+        // one, and the Rust grid opener serves the Null and MySQL stores only
+        // (the PostgreSQL store Q29b added is not wired into it, recorded in
+        // docs/found/Q29c.md). The compare therefore needs the MySQL store:
+        // one seeded store, copied to each side.
+        return match db {
+            Database::Sqlite => live::finish(Err(
+                "live compare grid needs --db mysql: the pin ships no SQLite RegionData"
+                    .to_string(),
+            )),
+            Database::Mysql => crate::grid_compare::compare_mysql(),
+            Database::Pgsql => live::finish(Err(
+                "the Rust grid opener serves the Null and MySQL stores; the PostgreSQL regions store is refused (docs/found/Q29c.md)"
+                    .to_string(),
+            )),
+        };
+    }
     if let Err(error) = db.require_ready() {
         return live::finish(Err(error));
     }
@@ -362,8 +422,10 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "griduser" => crate::form_compare::compare_griduser(),
         "agentprefs" => crate::form_compare::compare_agentprefs(),
         "avatar" => crate::avatar_live::compare(),
+        "groups" => crate::form_compare::compare_groups(),
+        "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, presence, agentprefs and avatar; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups and profiles; {service} is not wired yet"
         ))),
     }
 }
@@ -376,6 +438,7 @@ fn fixture(kind: Fixture, path: &str) -> ExitCode {
         Fixture::ObjectCross => grid::object_cross_fixtures(path),
         Fixture::SeatedCross => grid::seated_cross_fixtures(path),
         Fixture::SeatedSit => grid::seeded_sit_fixtures(path),
+        Fixture::ScriptTeleport => grid::script_teleport_fixtures(path),
         Fixture::Caps => live::finish(crate::caps_fixtures::generate(path)),
         Fixture::Login => grid::login_fixtures(path),
         Fixture::RootArrival => grid::root_arrival_fixtures(path),
@@ -527,6 +590,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 backend: AssetBackend::Stock,
             })
         }
+        ["grid", rest @ ..] => compare_alias("grid", rest),
         ["griduser", rest @ ..] => compare_alias("griduser", rest),
         ["presence", rest @ ..] => compare_alias("presence", rest),
         ["agentprefs", rest @ ..] => compare_alias("agentprefs", rest),
@@ -797,6 +861,7 @@ fn fixture_kind(name: &str) -> Option<Fixture> {
         "object-cross-fixtures" => Fixture::ObjectCross,
         "seated-cross-fixtures" => Fixture::SeatedCross,
         "seeded-sit-fixtures" => Fixture::SeatedSit,
+        "script-teleport-fixtures" => Fixture::ScriptTeleport,
         "caps-fixtures" => Fixture::Caps,
         "login-fixtures" => Fixture::Login,
         "root-arrival-fixtures" => Fixture::RootArrival,
@@ -862,8 +927,78 @@ mod tests {
         assert!(avatar.rust_avatar());
         assert!(!avatar.rust_accounts());
         assert!(!avatar.rust_auth());
+        let groups = run(&["run", "login", "grid", "--rust", "groups"]);
+        assert!(groups.rust_groups());
+        assert!(!groups.rust_assets());
+        let avatar_groups = run(&["run", "login", "grid", "--rust", "avatar,groups"]);
+        assert!(avatar_groups.rust_avatar() && avatar_groups.rust_groups());
+        let profiles = run(&["run", "login", "grid", "--rust", "profiles"]);
+        assert!(profiles.rust_profiles());
+        assert!(!profiles.rust_groups());
+        let groups_profiles = run(&["run", "login", "grid", "--rust", "groups,profiles"]);
+        assert!(groups_profiles.rust_groups() && groups_profiles.rust_profiles());
         assert!(require_known_services(&griduser.rust_services).is_ok());
         assert!(require_known_services(&avatar.rust_services).is_ok());
+        assert!(require_known_services(&groups.rust_services).is_ok());
+        assert!(require_known_services(&avatar_groups.rust_services).is_ok());
+        assert!(require_known_services(&profiles.rust_services).is_ok());
+        assert!(require_known_services(&groups_profiles.rust_services).is_ok());
+    }
+
+    #[test]
+    fn rust_grid_parses_alone_and_beside_the_other_services() {
+        let grid = run(&["run", "login", "grid", "--rust", "grid"]);
+        assert!(grid.rust_grid());
+        assert!(!grid.rust_accounts());
+        assert!(!grid.rust_griduser());
+        assert!(!grid.ferroan_region);
+        assert!(require_known_services(&grid.rust_services).is_ok());
+        let both = run(&[
+            "run",
+            "login",
+            "grid",
+            "--region",
+            "ferroan",
+            "--rust",
+            "accounts,grid",
+        ]);
+        assert!(both.rust_accounts());
+        assert!(both.rust_grid());
+        assert!(both.ferroan_region);
+        assert!(require_known_services(&both.rust_services).is_ok());
+        // The refusal message ends on the list's last entry, profiles
+        // (Q34f), with groups (Q33f) the entry before it.
+        let error = require_known_services(&["neighbour".into()]).expect_err("unknown service");
+        assert!(error.contains("groups and profiles"));
+        assert!(error.starts_with("neighbour is not served"));
+    }
+
+    #[test]
+    fn compare_grid_parses_in_both_spellings_on_any_database() {
+        // The dispatch refuses sqlite and pgsql; parsing accepts them so the
+        // refusal names the store rather than the syntax.
+        for args in [
+            vec!["compare", "grid", "--db", "mysql"],
+            vec!["grid", "--db", "mysql"],
+            vec!["compare", "grid"],
+            vec!["grid"],
+        ] {
+            match parse(&args).unwrap() {
+                Command::Compare { service, db, .. } => {
+                    assert_eq!(service, "grid");
+                    if args.contains(&"--db") {
+                        assert_eq!(db, Database::Mysql);
+                    } else {
+                        assert_eq!(db, Database::Sqlite);
+                    }
+                }
+                other => panic!("expected compare, got {other:?}"),
+            }
+        }
+        assert!(matches!(
+            parse(&["grid", "--region", "ferroan"]),
+            Err(ParseFail::Usage)
+        ));
     }
 
     #[test]
@@ -1298,6 +1433,7 @@ mod tests {
             "chat",
             "build",
             "teleport",
+            "script-teleport",
             "texture",
             "inventory",
             "assets",

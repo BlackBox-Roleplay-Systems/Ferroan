@@ -2,16 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 //! The throwaway MySQL container `cargo xtask groups cross mysql` reads both
-//! directions over.
+//! directions over and replays the Q33f fixture through afterwards.
 //!
 //! The container is this task's own: its name and its published port carry the
 //! port base, so a run never shares a container with another lane and never
 //! touches the `ferroan-q20-mysql` schema server the other cross-reads use.
-//! The database starts empty and the pinned plugin's constructor runs the
-//! `os_groups_Store` migration, which is what puts the database at version 5.
-//! `Drop` removes the container, so a failed run leaves nothing behind.
+//! The database is loaded from `fixtures/db/mysql/schema.sql` — the file the
+//! Linux CI job loads into its service container — through the container's own
+//! `mysql` client, so no host client is needed and no host client's flavour is
+//! assumed. The schema carries `os_groups_Store` at version 5, `GridUserStore`
+//! at version 2 and every other table the services read; the pinned plugin's
+//! constructor then runs its migration as the no-op it is on an already
+//! migrated database, which the task still runs to prove the constructor
+//! accepts the loaded schema. `Drop` removes the container, so a failed run
+//! leaves nothing behind.
 
+use std::fs::File;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -61,6 +69,42 @@ impl Container {
             "Server=127.0.0.1;Port={};Database={DATABASE};User ID={USER};Password={PASSWORD};SslMode=None;Pooling=false",
             self.port
         )
+    }
+
+    /// Load a schema file into the container through the container's own
+    /// `mysql` client, the way the Linux CI job loads the same file through
+    /// the runner's client. The file's statements run on stdin, so a host
+    /// `mysql` is neither needed nor used — a host's client may be another
+    /// flavour's, and this repository's cross-reads must not care which.
+    pub fn load_schema(&self, schema: &Path) -> Result<(), String> {
+        let file = File::open(schema)
+            .map_err(|error| format!("could not open {}: {error}", schema.display()))?;
+        let child = Command::new("docker")
+            .args([
+                "exec",
+                "-i",
+                &self.name,
+                "mysql",
+                &format!("-u{USER}"),
+                &format!("-p{PASSWORD}"),
+                DATABASE,
+            ])
+            .stdin(Stdio::from(file))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("could not run docker exec: {error}"))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|error| format!("could not wait for the schema load: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(format!(
+            "the load of {} failed: {}",
+            schema.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
     }
 }
 

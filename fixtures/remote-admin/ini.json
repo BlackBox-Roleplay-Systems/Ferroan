@@ -1,0 +1,858 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "source": "RegionServerDefaults.ini",
+  "shipped": {
+    "section_present": true,
+    "enabled": {
+      "ok": true,
+      "value": "False"
+    },
+    "port": {
+      "ok": true,
+      "value": "0"
+    },
+    "access_password": {
+      "ok": true,
+      "value": "unknown"
+    },
+    "access_ip_addresses": {
+      "ok": true,
+      "value": ""
+    },
+    "bind_ip_address": {
+      "ok": true,
+      "value": ""
+    },
+    "enabled_methods": {
+      "ok": true,
+      "value": "all"
+    },
+    "create_region_enable_voice": {
+      "ok": true,
+      "value": "False"
+    },
+    "create_region_public": {
+      "ok": true,
+      "value": "False"
+    },
+    "region_file_template": {
+      "ok": true,
+      "value": "{0}x{1}-{2}.ini"
+    },
+    "region_limit": {
+      "ok": true,
+      "value": "0"
+    },
+    "keys": [
+      "enabled",
+      "port",
+      "access_password",
+      "create_region_enable_voice",
+      "create_region_public",
+      "region_file_template",
+      "enabled_methods"
+    ]
+  },
+  "boolean_probes": [
+    {
+      "ok": true,
+      "value": "True",
+      "text": "true",
+      "default_when_absent": false
+    },
+    {
+      "ok": true,
+      "value": "False",
+      "text": "false",
+      "default_when_absent": false
+    },
+    {
+      "ok": true,
+      "value": "True",
+      "text": "TRUE",
+      "default_when_absent": false
+    },
+    {
+      "ok": true,
+      "value": "False",
+      "text": "False",
+      "default_when_absent": false
+    },
+    {
+      "ok": true,
+      "value": "True",
+      "text": "True",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: 1. Add it to the Alias property.",
+      "text": "1",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: 0. Add it to the Alias property.",
+      "text": "0",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: yes. Add it to the Alias property.",
+      "text": "yes",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: no. Add it to the Alias property.",
+      "text": "no",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: on. Add it to the Alias property.",
+      "text": "on",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: off. Add it to the Alias property.",
+      "text": "off",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: . Add it to the Alias property.",
+      "text": "",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found: ture. Add it to the Alias property.",
+      "text": "ture",
+      "default_when_absent": false
+    },
+    {
+      "ok": false,
+      "error": "ArgumentException",
+      "message": "Alias value not found:  true . Add it to the Alias property.",
+      "text": " true ",
+      "default_when_absent": false
+    }
+  ],
+  "int_probes": [
+    {
+      "ok": true,
+      "value": "0",
+      "text": "0"
+    },
+    {
+      "ok": true,
+      "value": "8080",
+      "text": "8080"
+    },
+    {
+      "ok": true,
+      "value": "65535",
+      "text": "65535"
+    },
+    {
+      "ok": true,
+      "value": "65536",
+      "text": "65536"
+    },
+    {
+      "ok": true,
+      "value": "-1",
+      "text": "-1"
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u0027abc\u0027 was not in a correct format.",
+      "text": "abc"
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u0027\u0027 was not in a correct format.",
+      "text": ""
+    },
+    {
+      "ok": true,
+      "value": "9000",
+      "text": " 9000 "
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u00279000.0\u0027 was not in a correct format.",
+      "text": "9000.0"
+    },
+    {
+      "ok": true,
+      "value": "21",
+      "text": "21\u0000"
+    },
+    {
+      "ok": true,
+      "value": "5",
+      "text": "5 \u0000"
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u00275\u0000 \u0027 was not in a correct format.",
+      "text": "5\u0000 "
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u0027\u000021\u0027 was not in a correct format.",
+      "text": "\u000021"
+    }
+  ],
+  "string_probes": [
+    {
+      "ok": true,
+      "value": "",
+      "text": ""
+    },
+    {
+      "ok": true,
+      "value": "  spaced  ",
+      "text": "  spaced  "
+    },
+    {
+      "ok": true,
+      "value": "a,b , c",
+      "text": "a,b , c"
+    },
+    {
+      "ok": true,
+      "value": "unknown",
+      "text": "unknown"
+    }
+  ],
+  "address_list_probes": [
+    {
+      "text": "",
+      "split": [],
+      "entries": []
+    },
+    {
+      "text": "  spaced  ",
+      "split": [
+        "  spaced  "
+      ],
+      "entries": [
+        "spaced"
+      ]
+    },
+    {
+      "text": "a,b , c",
+      "split": [
+        "a",
+        "b ",
+        " c"
+      ],
+      "entries": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "text": "unknown",
+      "split": [
+        "unknown"
+      ],
+      "entries": [
+        "unknown"
+      ]
+    },
+    {
+      "text": " 127.0.0.1 , 192.0.2.7 ,",
+      "split": [
+        " 127.0.0.1 ",
+        " 192.0.2.7 ",
+        ""
+      ],
+      "entries": [
+        "127.0.0.1",
+        "192.0.2.7"
+      ]
+    },
+    {
+      "text": "192.0.2.7",
+      "split": [
+        "192.0.2.7"
+      ],
+      "entries": [
+        "192.0.2.7"
+      ]
+    },
+    {
+      "text": ",,",
+      "split": [
+        "",
+        "",
+        ""
+      ],
+      "entries": []
+    },
+    {
+      "text": " , , ",
+      "split": [
+        " ",
+        " ",
+        " "
+      ],
+      "entries": []
+    },
+    {
+      "text": "127.0.0.1,,127.0.0.1",
+      "split": [
+        "127.0.0.1",
+        "",
+        "127.0.0.1"
+      ],
+      "entries": [
+        "127.0.0.1",
+        "127.0.0.1"
+      ]
+    },
+    {
+      "text": "192.0.2.7 , 127.0.0.1",
+      "split": [
+        "192.0.2.7 ",
+        " 127.0.0.1"
+      ],
+      "entries": [
+        "192.0.2.7",
+        "127.0.0.1"
+      ]
+    }
+  ],
+  "ip_probes": [
+    {
+      "text": "127.0.0.5",
+      "ok": true,
+      "value": "127.0.0.5"
+    },
+    {
+      "text": "127.1",
+      "ok": true,
+      "value": "127.0.0.1"
+    },
+    {
+      "text": "1.2",
+      "ok": true,
+      "value": "1.0.0.2"
+    },
+    {
+      "text": "1.2.3",
+      "ok": true,
+      "value": "1.2.0.3"
+    },
+    {
+      "text": "10",
+      "ok": true,
+      "value": "0.0.0.10"
+    },
+    {
+      "text": "16777216",
+      "ok": true,
+      "value": "1.0.0.0"
+    },
+    {
+      "text": "4294967295",
+      "ok": true,
+      "value": "255.255.255.255"
+    },
+    {
+      "text": "077.1.1.1",
+      "ok": true,
+      "value": "63.1.1.1"
+    },
+    {
+      "text": "0x10.1.1.1",
+      "ok": true,
+      "value": "16.1.1.1"
+    },
+    {
+      "text": "0x1.2.3.4",
+      "ok": true,
+      "value": "1.2.3.4"
+    },
+    {
+      "text": "1.2.3.04",
+      "ok": true,
+      "value": "1.2.3.4"
+    },
+    {
+      "text": "1.300",
+      "ok": true,
+      "value": "1.0.1.44"
+    },
+    {
+      "text": "1.65536",
+      "ok": true,
+      "value": "1.1.0.0"
+    },
+    {
+      "text": "127.000.000.001",
+      "ok": true,
+      "value": "127.0.0.1"
+    },
+    {
+      "text": "0.0.0.0",
+      "ok": true,
+      "value": "0.0.0.0"
+    },
+    {
+      "text": "306.1.1.1",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "256.1.1.1",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "127.0.0.256",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1.16777216",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "4294967296",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1.2.3.4.5",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1..2",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "\u002B1.2.3.4",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "127.0.0.5 ",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "not-an-ip",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "1.2.3.4%x",
+      "ok": false,
+      "error": "FormatException",
+      "message": "An invalid IP address was specified."
+    },
+    {
+      "text": "::1",
+      "ok": true,
+      "value": "::1"
+    },
+    {
+      "text": "::",
+      "ok": true,
+      "value": "::"
+    },
+    {
+      "text": "fe80::1%nosuchif0",
+      "ok": true,
+      "value": "fe80::1"
+    },
+    {
+      "text": "::ffff:127.0.0.1",
+      "ok": true,
+      "value": "::ffff:127.0.0.1"
+    },
+    {
+      "text": "::ffff:1.2.3.4",
+      "ok": true,
+      "value": "::ffff:1.2.3.4"
+    }
+  ],
+  "uuid_probes": [
+    {
+      "text": "11111111-2222-4333-8444-555555555555",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "11111111-2222-4333-8444-5555555555555555",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": " 11111111-2222-4333-8444-555555555555 ",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "AABBCCDD-EEFF-4333-8444-555555555555",
+      "ok": true,
+      "value": "aabbccdd-eeff-4333-8444-555555555555"
+    },
+    {
+      "text": "11111111222243338444555555555555",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "11111111222243338444555555555555zz",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663-\u0663\u0663\u0663\u0663-\u0663\u0663\u0663\u0663-\u0664\u0664\u0664\u0664-\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665\u0665",
+      "ok": true,
+      "value": "cccccccc-cccc-cccc-dddd-eeeeeeeeeeee"
+    },
+    {
+      "text": "\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643-\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643\u0643",
+      "ok": true,
+      "value": "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    },
+    {
+      "text": "11111111-2222-4333-8444-555555555555zz",
+      "ok": true,
+      "value": "11111111-2222-4333-8444-555555555555"
+    },
+    {
+      "text": "1111111122224333844455555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "11111111-2222-4333-8444-55555555555x",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "\t11111111-2222-4333-8444-555555555555\n",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "--------",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "1111111122224333844455555555555-",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "1-11111112-2222-4333-8444-55555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "11111111-2222-4333-844455555555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "1111111-1222-2433-3844-4555555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663\u0663",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "11111111\u012D111111111111111111111111111",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    },
+    {
+      "text": "\u00A011111111-2222-4333-8444-555555555555",
+      "ok": false,
+      "error": "FormatException",
+      "message": "Invalid UUID"
+    }
+  ],
+  "double_probes": [
+    {
+      "text": "7.5",
+      "boxed": "Double = [7.5]"
+    },
+    {
+      "text": "0.5",
+      "boxed": "Double = [0.5]"
+    },
+    {
+      "text": "1.5",
+      "boxed": "Double = [1.5]"
+    },
+    {
+      "text": "1.000",
+      "boxed": "Double = [1]"
+    },
+    {
+      "text": ".5",
+      "boxed": "Double = [0.5]"
+    },
+    {
+      "text": "5.",
+      "boxed": "Double = [5]"
+    },
+    {
+      "text": "1.e2",
+      "boxed": "Double = [100]"
+    },
+    {
+      "text": "1.5e2",
+      "boxed": "Double = [150]"
+    },
+    {
+      "text": "-.5",
+      "boxed": "Double = [-0.5]"
+    },
+    {
+      "text": "\u002B7.5",
+      "boxed": "Double = [7.5]"
+    },
+    {
+      "text": "1,000.5",
+      "boxed": "Double = [1000.5]"
+    },
+    {
+      "text": "1,000",
+      "boxed": "Double = [1000]"
+    },
+    {
+      "text": "1,000,",
+      "boxed": "Double = [1000]"
+    },
+    {
+      "text": "1,,000",
+      "boxed": "Double = [1000]"
+    },
+    {
+      "text": "12,34,567",
+      "boxed": "Double = [1234567]"
+    },
+    {
+      "text": "1,000e2",
+      "boxed": "Double = [100000]"
+    },
+    {
+      "text": "1e999",
+      "boxed": "Double = [Infinity]"
+    },
+    {
+      "text": "-1e999",
+      "boxed": "Double = [-Infinity]"
+    },
+    {
+      "text": ",100",
+      "throw": "FormatException"
+    },
+    {
+      "text": "-,100",
+      "throw": "FormatException"
+    },
+    {
+      "text": "\u002B,100",
+      "throw": "FormatException"
+    },
+    {
+      "text": "1.000,5",
+      "throw": "FormatException"
+    },
+    {
+      "text": ".5,",
+      "throw": "FormatException"
+    },
+    {
+      "text": "1 ,000",
+      "throw": "FormatException"
+    },
+    {
+      "text": "1, 000",
+      "throw": "FormatException"
+    },
+    {
+      "text": "1_0.5",
+      "throw": "FormatException"
+    }
+  ],
+  "dateTime_probes": [
+    {
+      "text": "20261214T01:00:00",
+      "boxed": "DateTime = [2026-12-14T01:00:00.0000000]"
+    },
+    {
+      "text": "19980717T14:14:55",
+      "boxed": "DateTime = [1998-07-17T14:14:55.0000000]"
+    },
+    {
+      "text": "20240229T01:00:00",
+      "boxed": "DateTime = [2024-02-29T01:00:00.0000000]"
+    },
+    {
+      "text": "20261214T00:00:00",
+      "boxed": "DateTime = [2026-12-14T00:00:00.0000000]"
+    },
+    {
+      "text": "99991231T23:59:59",
+      "boxed": "DateTime = [9999-12-31T23:59:59.0000000]"
+    },
+    {
+      "text": "19000229T12:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20000229T12:00:00",
+      "boxed": "DateTime = [2000-02-29T12:00:00.0000000]"
+    },
+    {
+      "text": "00010101T00:00:00",
+      "boxed": "DateTime = [0001-01-01T00:00:00.0000000]"
+    },
+    {
+      "text": "2026-12-14T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T010000",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00:00.000",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00:00Z",
+      "throw": "FormatException"
+    },
+    {
+      "text": " 20261214T01:00:00 ",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214t01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "2026121T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "not a date",
+      "throw": "FormatException"
+    },
+    {
+      "text": "",
+      "throw": "ArgumentNullException"
+    },
+    {
+      "text": "20261214T01X00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00X00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "X0261214T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261314T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20260229T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T24:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:60:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00:60",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20260100T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "00000101T00:00:00",
+      "throw": "FormatException"
+    }
+  ]
+}

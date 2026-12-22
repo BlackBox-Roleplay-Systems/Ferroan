@@ -409,6 +409,10 @@ fn apply_part(
         "SoundGain" => part.sound_gain = need_f64(child)?,
         "SoundRadius" => part.sound_radius = need_f64(child)?,
         "SoundFlags" => part.sound_flags = need_i32(child)? as u8,
+        // `ProcessSoundQueueing` (`SceneObjectSerializer.cs` 897–900) reads it
+        // through `Util.ReadBoolean` (`Util.cs` 3829–3838), which answers true
+        // only for "true" or "1" after lowercasing — what `read_bool` does.
+        "SoundQueueing" => part.sound_queueing = read_bool(child),
         "SOPAnims" => {
             let text = child.text();
             // A blob shorter than a count is an empty animation list and is
@@ -426,10 +430,9 @@ fn apply_part(
         // Known elements the object model does not keep. The writer emits the
         // fixed defaults. Crossing targets stay for Q77 and Q78.
         "FolderID" | "RegionHandle" | "Category" | "OwnershipCost" | "Buoyancy" | "Force"
-        | "Torque" | "SoundQueueing" | "AllowUnsit" | "ScriptedSitOnly" | "CTMoveTarget"
-        | "CTMoveTau" | "CTHoverHeight" | "CTHoverType" | "CTHoverTau" | "CTHoverRepel"
-        | "CTLookTarget" | "CTLookStrength" | "CTLookDamping" | "CTDragAgent" | "CTDragAnchor"
-        | "CTDragTarget" => {}
+        | "Torque" | "AllowUnsit" | "ScriptedSitOnly" | "CTMoveTarget" | "CTMoveTau"
+        | "CTHoverHeight" | "CTHoverType" | "CTHoverTau" | "CTHoverRepel" | "CTLookTarget"
+        | "CTLookStrength" | "CTLookDamping" | "CTDragAgent" | "CTDragAnchor" | "CTDragTarget" => {}
         _ => {}
     }
     Some(())
@@ -960,7 +963,7 @@ fn blank_shape() -> ObjectShape {
     }
 }
 
-pub(crate) fn blank_item(now: u32) -> InventoryItem {
+pub fn blank_item(now: u32) -> InventoryItem {
     InventoryItem {
         item_id: Uuid::nil(),
         parent_part_id: Uuid::nil(),
@@ -1031,6 +1034,7 @@ pub fn blank_part() -> ObjectPart {
         sound_gain: 0.0,
         sound_radius: 0.0,
         sound_flags: 0,
+        sound_queueing: false,
         texture_animation: Vec::new(),
         particles: Vec::new(),
         camera_eye: [0.0; 3],
@@ -1043,6 +1047,7 @@ pub fn blank_part() -> ObjectPart {
         sale_type: 0,
         material: 3,
         collision_sound: Uuid::nil(),
+        collision_sound_type: 0,
         collision_sound_volume: 0.0,
         volume_detect: false,
         media_url: String::new(),
@@ -1171,6 +1176,66 @@ mod tests {
         assert!(!got2.contains("SculptData"));
         assert_eq!(got2, expected[0]["xml2"].as_str().unwrap());
         assert_eq!(got_original, expected[0]["original"].as_str().unwrap());
+    }
+
+    /// Q612 (docs/found/Q612.md F4): `SoundQueueing` round-trips in both XML
+    /// forms. The pin's serializer writes the element
+    /// (`SceneObjectSerializer.cs` 534 and 1817, the value as
+    /// `ToString().ToLower()`) and reads it back through `Util.ReadBoolean`
+    /// (897–900, `Util.cs` 3829–3838, true only for "true" or "1" after
+    /// lowercasing). Ferroan's reader had the element in its ignore list and
+    /// the writer emitted a fixed `false`, so an archive carrying `true` lost
+    /// the flag on the way in and `LoopSound`'s QUEUE bit (335–336, 357–358)
+    /// was unreachable however the part had been loaded. The frame tests build
+    /// their part with `blank_part()` and assign the field directly, so this is
+    /// the only check that walks the element through both directions: each
+    /// shape parses to the value the pin's reader answers and writes back as
+    /// the element the pin's writer emits — one element always, `false`
+    /// included — and the written form reads back to the same value, so the
+    /// pair is a round trip and not two one-way checks.
+    #[test]
+    fn sound_queueing_round_trips_in_both_xml_forms() {
+        let cases = [
+            ("<SoundQueueing>true</SoundQueueing>", true),
+            ("<SoundQueueing>1</SoundQueueing>", true),
+            ("<SoundQueueing>True</SoundQueueing>", true),
+            ("<SoundQueueing>false</SoundQueueing>", false),
+            ("<SoundQueueing></SoundQueueing>", false),
+            ("", false),
+        ];
+        for (element, expected) in cases {
+            for form in ["xml2", "original"] {
+                let xml = if form == "original" {
+                    format!(
+                        "<SceneObjectGroup><RootPart><SceneObjectPart>\
+                         <UUID>71234567-89ab-cdef-0123-456789abcdef</UUID>{element}\
+                         </SceneObjectPart></RootPart><OtherParts /></SceneObjectGroup>"
+                    )
+                } else {
+                    format!(
+                        "<SceneObjectGroup><SceneObjectPart>\
+                         <UUID>71234567-89ab-cdef-0123-456789abcdef</UUID>{element}\
+                         </SceneObjectPart></SceneObjectGroup>"
+                    )
+                };
+                let label = format!("{form} form, element {element:?}");
+                let group =
+                    read_form(form, &xml, None).unwrap_or_else(|| panic!("{label}: no group"));
+                assert_eq!(group.parts[0].sound_queueing, expected, "{label}: the read");
+                let written = write_form(form, &group);
+                let want = if expected { "true" } else { "false" };
+                assert!(
+                    written.contains(&format!("<SoundQueueing>{want}</SoundQueueing>")),
+                    "{label}: the writer dropped the value"
+                );
+                let again = read_form(form, &written, None)
+                    .unwrap_or_else(|| panic!("{label}: the written form parses"));
+                assert_eq!(
+                    again.parts[0].sound_queueing, expected,
+                    "{label}: the round trip"
+                );
+            }
+        }
     }
 
     /// The review probes. `refuse` drops the group even when the pin returned

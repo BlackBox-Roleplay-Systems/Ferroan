@@ -28,8 +28,11 @@
 // oracle reproduces both methods' shapes by hand — so what is recorded is the
 // pin's own output rather than a description of it.
 //
-// Two recordings come out: blocks.json, the rows, the datagrams and the grid
-// range envelope, and queue.json, the module's queue and block state.
+// Three recordings come out: blocks.json, the rows, the datagrams and the grid
+// range envelope; queue.json, the module's queue and block state; and
+// search.json, the map name search (SearchCases.cs) — the handler's datagrams
+// on both categories, its grid calls, its decode of the name field and the
+// get_regions_by_name envelope.
 
 using System.Globalization;
 using System.Net;
@@ -343,13 +346,20 @@ var recording = new
 var queue = QueueCases.Run();
 
 // The MapLayer capability, the four configuration keys and the two pieces of
-// OnHTTPGetMapImage this recording can reach are a third recording: they are
-// the module's HTTP and configuration surface rather than its grid rows.
+// OnHTTPGetMapImage this recording can reach are a recording of their own: they
+// are the module's HTTP and configuration surface rather than its grid rows.
 var layer = LayerCases.Run(revision);
+
+// The map name search runs the pin's own handler over a grid double and the
+// pin's own decode over the packet's name field; its recording is the
+// datagrams both categories carried, the calls the double took and the
+// get_regions_by_name envelope (SearchCases.cs).
+var search = SearchCases.Run();
 
 if (!Write(directory, action, "blocks", recording)
     || !Write(directory, action, "queue", queue)
-    || !Write(directory, action, "layer", layer))
+    || !Write(directory, action, "layer", layer)
+    || !Write(directory, action, "search", search))
     return 1;
 return 0;
 

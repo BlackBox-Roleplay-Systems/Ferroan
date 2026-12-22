@@ -98,7 +98,8 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! One loaded prim's LSL item at a fresh region start.
+//! One loaded prim's LSL item at a fresh start — the region start's, and
+//! the agent-inventory rez's (Q450b).
 //!
 //! `Scene.CreateScriptInstances` walks every stored group's parts and offers
 //! each `InventoryType.LSL` item to the engine
@@ -109,6 +110,15 @@
 //! item whose `ScriptRunning` flag is off is held, not started. A parcel
 //! that does not allow the script pauses it with those events queued
 //! (`EvaluateParcelRule` → `PauseForParcel`: "Pause, never stop or reset").
+//!
+//! The rez calls the same walk with the rez's own load facts
+//! (`InventoryAccessModule.cs` 1114, `CreateScriptInstances(0, true, …, 1)`):
+//! `state_entry`, then the `on_rez` post with the start parameter
+//! (`PhloxExecutionScheduler.cs` 542-549), then no changed —
+//! `ArrivalChange`'s default for a rez's state source is 0 (619-638). The
+//! instance keeps the parameter for `llGetStartParameter` (Q508); the pin
+//! does not persist it (SVC-2251). [`StartArrival`] carries the trio and
+//! [`crate::TerrainFrame::start_rez_script`] is the frame's door for it.
 //!
 //! This module holds the item's identity, the frame's answer for one item,
 //! and the decision the frame thread makes on the region's script thread.
@@ -124,7 +134,7 @@ use ferroan_scripting::{
 };
 use uuid::Uuid;
 
-use crate::objects::{InventoryItem, ObjectGroup};
+use crate::objects::{InventoryItem, ObjectPart};
 
 /// `InventoryType.LSL` (`OpenMetaverse.Types/Enums.cs`): the only item type
 /// a region start offers. The fixture `fixtures/region-start/start.txt`
@@ -145,40 +155,141 @@ pub struct RegionScriptItem {
     pub asset_id: Uuid,
 }
 
+/// What one agent-inventory rez answers (Q450b): whether
+/// `DoPostRezWhenFromItem` deletes the item, and the `on_rez` seeds the
+/// rezzed object carries — every LSL item of its task inventory, each with
+/// the part `uuid` the frame just inserted. The worker fetches each seed's
+/// asset and starts it through
+/// [`crate::TerrainFrame::start_rez_script`], and deletes a consumed item
+/// only after the seeds are under way, the pin's order:
+/// `CreateScriptInstances` runs at `InventoryAccessModule.cs` 1114, before
+/// the delete the consumed path makes. A refused or gone part seeds nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RezInventoryAnswer {
+    /// Whether the item is consumed (`DoPostRezWhenFromItem`'s delete).
+    pub consumed: bool,
+    /// The LSL items the rezzed object carries, in the object's inventory
+    /// order, each naming the part that holds it.
+    pub seeds: Vec<RegionScriptItem>,
+}
+
+/// What one start's load posts, the pin's `PhloxLoadRequest` trio reduced to
+/// its three facts (Q450b): `StartParam`, `PostOnRez` and the arrival change
+/// `ArrivalChange` reads off `StateSource` (`PhloxExecutionScheduler.cs`
+/// 619-638 at Pin10 `7dbaf74dd6`). The two doors this repository has:
+///
+/// - the fresh region start (`Scene.Inventory.cs` 75,
+///   `CreateScriptInstances(0, false, DefaultScriptEngine, 0)`): the
+///   `CHANGED_REGION_START` arrival change, no `on_rez`, no parameter —
+///   [`REGION_START_ARRIVAL`];
+/// - the agent-inventory rez (`InventoryAccessModule.cs` 1114,
+///   `CreateScriptInstances(0, true, m_Scene.DefaultScriptEngine, 1)`): no
+///   arrival change (`ArrivalChange`'s default for `NewRez` is 0, so the
+///   pin posts no changed even when the state has the handler), the `on_rez`
+///   post with the start parameter — which door passes 0, and the instance
+///   keeps it for `llGetStartParameter` (Q508's read) whatever door fills
+///   it.
+///
+/// The string parameter is not one of the facts: the agent-inventory rez
+/// nulls `RezStringParameter` before the call that starts the scripts
+/// (`InventoryAccessModule.cs` 1099; the call is 1114), and
+/// [`crate::inventory_rez`]'s `plan_rez` carries that null as
+/// `rez_parameter = None`. The one door that keeps a string is
+/// `llRezObjectWithParams` (`LSL_Api.cs` 3964, 3999), a later row's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartArrival {
+    /// The arrival change the load posts with: `changed` runs only when this
+    /// is non-zero and the state has `changed()` (the pin's gate at
+    /// `PhloxExecutionScheduler.cs` 562-566).
+    pub change: i32,
+    /// `PostOnRez`: the load posts `on_rez` with the start parameter after
+    /// `state_entry` and before the arrival changed (542-549), whether or
+    /// not the state has the handler — the delivery drops a post no handler
+    /// takes.
+    pub post_on_rez: bool,
+    /// `StartParam`: the integer `on_rez` carries and the instance keeps
+    /// (368) for `llGetStartParameter` (Q508). The pin does not persist it
+    /// across restarts or region change (SVC-2251, SVC-3258).
+    pub start_parameter: i32,
+}
+
+/// The fresh region start's arrival: `CHANGED_REGION_START`, no `on_rez`,
+/// no parameter — `CreateScriptInstances(0, false, engine, 0)` at
+/// `Scene.Inventory.cs` 75.
+pub(crate) const REGION_START_ARRIVAL: StartArrival = StartArrival {
+    change: CHANGED_REGION_START,
+    post_on_rez: false,
+    start_parameter: 0,
+};
+
+/// The agent-inventory rez's arrival shape with the door's start parameter:
+/// no arrival change (`ArrivalChange`'s default for `NewRez`), the `on_rez`
+/// post, and the parameter the door passes (`InventoryAccessModule.cs` 1114
+/// passes 0; the shape exists so Q450d's scripted door — which passes the
+/// call's parameter — fills the same fields through the same seam).
+pub(crate) const fn rez_arrival(start_parameter: i32) -> StartArrival {
+    StartArrival {
+        change: 0,
+        post_on_rez: true,
+        start_parameter,
+    }
+}
+
 /// What the frame answered for one item at the fresh region start.
 #[derive(Debug, PartialEq)]
 pub enum RegionScriptOutcome {
-    /// The item ran its region start on the script thread: `state_entry`
-    /// and, when the state has `changed()`, `changed(0x400)`. `says` are
+    /// The item ran its start on the script thread: `state_entry`, then
+    /// `on_rez` when the load posted one (Q450b — a rez's; a region start
+    /// never posts one), then `changed(0x400)` when the start brings an
+    /// arrival change and the state has `changed()`. `says` are
     /// the `llSay` calls the start's first drive made, in order, stopped
     /// after `ferroan_scripting::START_SAYS` says with `says_truncated`;
-    /// the sink the caller passed was handed the same says, and is handed
+    /// the first drive is bounded by interpreter work —
+    /// `ferroan_scripting::REGION_START_SLICES` slices of safepoint reads
+    /// on the engine's work clock, `script.region-start-slices` (Q630a) —
+    /// so how far it gets is a fact of the script's work and not of the
+    /// host's speed, on any host the drive reaches the same point. The
+    /// sink the caller passed was handed the same says, and is handed
     /// every later drive's. The instance stays held on the script thread by
     /// the item id, as the pin keeps the interpreter in `m_AllScripts`.
-    /// `sleep` is the seconds the engine holds the script for when a sleep
-    /// parked it, and `finished` says the start sequence ran to its end; a
-    /// start that is not finished is driven on by the script thread's own
-    /// scheduler loop.
+    /// `sleep` is the seconds the engine holds the script for when the
+    /// script's own sleep parked it, and `finished` says the start sequence
+    /// ran to its end; a start that is not finished is driven on by the
+    /// script thread's own scheduler loop.
     Started {
         ran_state_entry: bool,
         ran_changed: bool,
+        /// `on_rez` ran to completion (Q450b). False for a region start,
+        /// which never posts one; false with the load having posted one is
+        /// the pin's drop (no handler, or a state change took the post).
+        ran_on_rez: bool,
         says: Vec<HostSay>,
         says_truncated: bool,
         /// The seconds the engine holds the script for: a sleep the start
-        /// left parks it until the scheduler serves the wake. `0.0` is not
-        /// parked.
+        /// left parks it until the scheduler serves the wake. The sleep is
+        /// the script's own — one the host glue wrote (llSleep, a module
+        /// trampoline's pause) — and the engine's slowness punishment is
+        /// dropped where the drive reads the sleep, never reported or
+        /// served here (Q630a). `0.0` is not parked.
         sleep: f32,
-        /// The start sequence ran to its end.
+        /// The start sequence ran to its end. The first drive stops at its
+        /// work bound — `script.region-start-slices` slices of safepoint
+        /// reads, interpreter work and not wall time (Q630a) — so a start
+        /// unfinished here is unfinished independent of the host's speed,
+        /// and the scheduler's own loop drives it on.
         finished: bool,
     },
     /// The parcel does not allow the script here. The script is paused,
-    /// never stopped or reset, with those events queued: `queued_state_entry`
-    /// and, when the state has `changed()`, `queued_changed`. The instance
-    /// stays held with its queued events, so a later start has the session
-    /// to resume; delivery of the queued events is a later row.
+    /// never stopped or reset, with those events queued: `queued_state_entry`,
+    /// when the state has `changed()` and the start brings an arrival change,
+    /// `queued_changed`, and when the load posted one, `queued_on_rez`
+    /// (Q450b). The instance stays held with its queued events, so a later
+    /// start has the session to resume; delivery of the queued events is a
+    /// later row.
     Paused {
         queued_state_entry: bool,
         queued_changed: bool,
+        queued_on_rez: bool,
     },
     /// The item's `ScriptRunning` flag is off, or the item is no longer
     /// stored. The item is not started and no event is queued, as the pin
@@ -215,6 +326,7 @@ impl RegionScriptOutcome {
             RegionScriptOutcome::Started {
                 ran_state_entry: start.ran_state_entry,
                 ran_changed: start.ran_changed,
+                ran_on_rez: start.ran_on_rez,
                 says: start.says,
                 says_truncated: start.says_truncated,
                 sleep: start.sleep,
@@ -224,18 +336,20 @@ impl RegionScriptOutcome {
             RegionScriptOutcome::Paused {
                 queued_state_entry: start.queued_state_entry,
                 queued_changed: start.queued_changed,
+                queued_on_rez: start.queued_on_rez,
             }
         }
     }
 }
 
-/// Run one item's fresh region start on the region's script thread without
-/// waiting for it: `done` receives the outcome on the script thread when the
-/// start ran or was refused (Q432c). The change is `CHANGED_REGION_START`,
-/// and `parcel_allows` is the parcel's answer: false runs nothing, then or
-/// later, and keeps the events queued, as `PauseForParcel` does at the pin.
-/// `sink` takes every drive's says on the script thread; it must not wait on
-/// the frame.
+/// Run one item's fresh start on the region's script thread without waiting
+/// for it: `done` receives the outcome on the script thread when the start
+/// ran or was refused (Q432c). `arrival` is what the load posts — the region
+/// start's [`REGION_START_ARRIVAL`], or the agent-inventory rez's
+/// [`rez_arrival`] (Q450b) — and `parcel_allows` is the parcel's answer:
+/// false runs nothing, then or later, and keeps the events queued, as
+/// `PauseForParcel` does at the pin. `sink` takes every drive's says on the
+/// script thread; it must not wait on the frame.
 ///
 /// The frame answers its own request loop while a start runs, so a
 /// `state_entry` that makes a scene call is answered instead of the frame
@@ -252,10 +366,16 @@ impl RegionScriptOutcome {
 /// every other failure is [`RegionScriptOutcome::Refused`].
 ///
 /// `facts` are the OSSL gate's host and item facts for the session
-/// ([`gate_facts`], Q347), which the script thread holds for every drive.
-/// Nine arguments: the gate facts are the eighth, the completion callback
-/// the ninth, and every one of them names a different part of the frame's
-/// view of one item's start.
+/// ([`gate_facts_from`], Q347), which the script thread holds for every
+/// drive.
+/// Eleven arguments: the arrival is the fourth, the gate facts the ninth,
+/// the part local the tenth and the completion callback the eleventh, and
+/// every one of them names a different part of the frame's view of one
+/// item's start.
+///
+/// `local` is the part's local id the frame resolved at the admission
+/// (Q372's review FIX), which the session carries for its reset's HTTP
+/// release; `None` when the scene no longer holds the part.
 ///
 /// The URL module is `None` until the region opens one with the
 /// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
@@ -265,11 +385,13 @@ pub(crate) fn decide_async(
     thread: &ScriptThread,
     item: RegionScriptItem,
     source: &[u8],
+    arrival: StartArrival,
     parcel_allows: bool,
     sink: RegionSink,
     flags: u32,
     layout: EngineLayout,
     facts: Option<GateFacts>,
+    local: Option<u32>,
     done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
 ) -> Result<(), ScheduleError> {
     let routing = StartRouting {
@@ -281,11 +403,14 @@ pub(crate) fn decide_async(
         item.item_id,
         item.asset_id,
         source,
-        CHANGED_REGION_START,
+        arrival.change,
+        arrival.post_on_rez,
+        arrival.start_parameter,
         parcel_allows,
         sink,
         routing,
         facts,
+        local,
         None,
         Box::new(move |start| {
             let outcome = match start {
@@ -298,30 +423,10 @@ pub(crate) fn decide_async(
     )
 }
 
-/// The stored item, as the frame sees it now: `Some` when the part and the
-/// item are still stored, `None` when either is gone. A fresh start does
-/// not start an item whose `ScriptRunning` flag is off, and it reads the
-/// item's flags for the engine routing.
-pub(crate) fn stored_item(
-    groups: &[ObjectGroup],
-    part_id: Uuid,
-    item_id: Uuid,
-) -> Option<&InventoryItem> {
-    for group in groups {
-        for part in &group.parts {
-            if part.uuid != part_id {
-                continue;
-            }
-            return part.items.iter().find(|item| item.item_id == item_id);
-        }
-    }
-    None
-}
-
-/// The OSSL gate's host and item facts for one stored item (Q347). The pin
-/// reads them at the call, off the script's host and its inventory row
-/// (`LSLSystemAPI.cs` 11746-11749): `m_host` is the `SceneObjectPart` the
-/// item sits in, so the host owner is the part's `OwnerID` (what
+/// The OSSL gate's host and item facts for one stored item (Q347, Q450b).
+/// The pin reads them at the call, off the script's host and its inventory
+/// row (`LSLSystemAPI.cs` 11746-11749): `m_host` is the `SceneObjectPart`
+/// the item sits in, so the host owner is the part's `OwnerID` (what
 /// `llGetOwner` answers, 1793) and the host position is the part's
 /// `AbsolutePosition` — its world pose through the group's root, the one
 /// [`crate::obb::world_pose`] gives. The item facts are the stored row's
@@ -329,43 +434,37 @@ pub(crate) fn stored_item(
 /// `CreatorIdentification` text the pin's `TaskInventoryItem.CreatorID`
 /// carries), group and current permissions.
 ///
-/// `None` when the part or the group's root is gone: the caller does not
-/// start those items anyway, and a session that somehow runs without its
-/// part drives with the nil host and no item, which refuses the grants the
-/// part would have answered.
-pub(crate) fn gate_facts(
-    groups: &[ObjectGroup],
-    part_id: Uuid,
+/// The caller hands over the part that holds the item and the live part
+/// that is the group's root (from [`StoredScene::live_item`], Q450b), so a
+/// rezzed object's item reads the same facts as an admitted group's. A
+/// linkset member whose root no layer holds has no gate facts: the caller
+/// drives the session with `None`, the nil host and no item, which refuses
+/// the grants the part would have answered — as the pin's rootless group
+/// refuses them.
+pub(crate) fn gate_facts_from(
+    part: &ObjectPart,
+    root: &ObjectPart,
     item: &InventoryItem,
-) -> Option<GateFacts> {
-    for group in groups {
-        let Some(part) = group.parts.iter().find(|part| part.uuid == part_id) else {
-            continue;
-        };
-        let Some(root) = group.parts.iter().find(|part| part.parent_id == 0) else {
-            continue;
-        };
-        let pose = crate::obb::world_pose(
-            part.group_position,
-            part.rotation,
-            part.offset,
-            part.shape.scale,
-            part.parent_id,
-            root.group_position,
-            root.rotation,
-        );
-        return Some(GateFacts {
-            host_owner: part.owner_id,
-            host_position: pose.position,
-            item: Some(ItemFacts {
-                owner_id: item.owner_id,
-                creator_id: crate::object_properties::creator_uuid(&item.creator_id),
-                group_id: item.group_id,
-                current_permissions: item.current_permissions,
-            }),
-        });
+) -> GateFacts {
+    let pose = crate::obb::world_pose(
+        part.group_position,
+        part.rotation,
+        part.offset,
+        part.shape.scale,
+        part.parent_id,
+        root.group_position,
+        root.rotation,
+    );
+    GateFacts {
+        host_owner: part.owner_id,
+        host_position: pose.position,
+        item: Some(ItemFacts {
+            owner_id: item.owner_id,
+            creator_id: crate::object_properties::creator_uuid(&item.creator_id),
+            group_id: item.group_id,
+            current_permissions: item.current_permissions,
+        }),
     }
-    None
 }
 
 #[cfg(test)]
@@ -393,8 +492,10 @@ mod tests {
         let start = RegionStart {
             queued_state_entry: true,
             queued_changed: true,
+            queued_on_rez: true,
             ran_state_entry: false,
             ran_changed: false,
+            ran_on_rez: false,
             says: Vec::new(),
             says_truncated: false,
             sleep: 0.0,
@@ -402,6 +503,9 @@ mod tests {
             paused: true,
             lane_parked: false,
             ran: Vec::new(),
+            reset: false,
+            timer_carried: false,
+            listens: 0,
             head_outcome: ferroan_scripting::HeadOutcome::Stays,
             timer_request: None,
         };
@@ -410,58 +514,36 @@ mod tests {
             RegionScriptOutcome::Paused {
                 queued_state_entry: true,
                 queued_changed: true,
+                queued_on_rez: true,
             }
         );
     }
 
-    #[test]
-    fn an_item_lookup_needs_the_part_and_the_item() {
-        let mut part = crate::xml::blank_part();
-        part.uuid = Uuid::from_u128(5);
-        let mut item = crate::xml::blank_item(1);
-        item.item_id = Uuid::from_u128(9);
-        item.inv_type = INV_TYPE_LSL;
-        part.items.push(item);
-        let groups = [ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![part],
-        }];
-        let part_id = groups[0].parts[0].uuid;
-        let item_id = groups[0].parts[0].items[0].item_id;
-        let found = stored_item(&groups, part_id, item_id).map(|item| item.item_id);
-        assert_eq!(found, Some(item_id));
-        assert!(stored_item(&groups, part_id, item_id).unwrap().running);
-        assert!(stored_item(&groups, Uuid::nil(), item_id).is_none());
-        assert!(stored_item(&groups, part_id, Uuid::nil()).is_none());
-    }
-
     /// The gate's facts are read off the part and its group's root together
-    /// (Q347): the host owner is the part's own and not the root's, and the
-    /// host position is the part's world pose — the root's position with the
-    /// part's offset under the root's rotation — while the part's own group
-    /// position plays no part in it. The item carries its own owner, creator,
-    /// group and permissions. A part no group holds, and a group whose root is
-    /// gone, answer `None`, which drives the session with the nil host and
-    /// refuses the owner and creator grants those reads would have answered.
+    /// (Q347, Q450b): the host owner is the part's own and not the root's,
+    /// and the host position is the part's world pose — the root's position
+    /// with the part's offset under the root's rotation — while the part's
+    /// own group position plays no part in it. The item carries its own
+    /// owner, creator, group and permissions. The gone-part and rootless
+    /// cases no longer answer here: the frame reads the live layers through
+    /// `StoredScene::live_item` (`the_live_item_reads_the_rezzed_part_and_
+    /// its_root`), which carries `None` as the root for a child whose root
+    /// is gone, and the frame then drives the session without facts — the
+    /// nil host refuses the owner and creator grants those reads answered.
     #[test]
     fn the_gate_facts_come_off_the_part_and_its_root() {
-        let root_id = Uuid::from_u128(11);
-        let child_id = Uuid::from_u128(12);
         let root_owner = Uuid::from_u128(31);
         let child_owner = Uuid::from_u128(21);
         let item_owner = Uuid::from_u128(22);
         let item_group = Uuid::from_u128(23);
 
         let mut root = crate::xml::blank_part();
-        root.uuid = root_id;
         root.parent_id = 0;
         root.owner_id = root_owner;
         root.group_position = [100.0, 200.0, 300.0];
         root.rotation = [0.0, 0.0, 0.0, 1.0];
 
         let mut child = crate::xml::blank_part();
-        child.uuid = child_id;
         child.parent_id = 1;
         child.owner_id = child_owner;
         // A group position of its own, so a read that took the part's position
@@ -472,19 +554,12 @@ mod tests {
         child.shape.scale = [2.0, 3.0, 4.0];
 
         let mut item = crate::xml::blank_item(1);
-        item.item_id = Uuid::from_u128(41);
         item.owner_id = item_owner;
         item.creator_id = "00010203-0405-0607-0809-0a0b0c0d0e0f;the text after".to_owned();
         item.group_id = item_group;
         item.current_permissions = 0x0000_0005;
 
-        let groups = [ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![root, child],
-        }];
-
-        let facts = gate_facts(&groups, child_id, &item).expect("the part and its root are held");
+        let facts = gate_facts_from(&child, &root, &item);
         assert_eq!(
             facts.host_owner, child_owner,
             "the part's own owner, not the root's"
@@ -504,39 +579,21 @@ mod tests {
         assert_eq!(held.group_id, item_group);
         assert_eq!(held.current_permissions, 0x0000_0005);
 
-        // The part asked for is the one whose facts are read: the root of this
-        // group answers its own position and its own owner.
-        let as_root = gate_facts(&groups, root_id, &item).expect("the root is held");
+        // The part asked for is the one whose facts are read: the root of
+        // this group answers its own position and its own owner.
+        let as_root = gate_facts_from(&root, &root, &item);
         assert_eq!(as_root.host_owner, root_owner);
         assert_eq!(as_root.host_position, [100.0, 200.0, 300.0]);
-
-        // A part no group holds, and a group whose root is gone: its only part
-        // is a child, so nothing in it answers `parent_id == 0`.
-        assert!(gate_facts(&groups, Uuid::nil(), &item).is_none());
-        let mut no_root_part = crate::xml::blank_part();
-        no_root_part.uuid = Uuid::from_u128(51);
-        no_root_part.parent_id = 1;
-        let rootless = [ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![no_root_part],
-        }];
-        assert!(gate_facts(&rootless, Uuid::from_u128(51), &item).is_none());
-        let empty = [ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: Vec::new(),
-        }];
-        assert!(gate_facts(&empty, Uuid::from_u128(51), &item).is_none());
     }
 
-    /// The frame's wiring end to end: [`gate_facts`] off a stored part and
-    /// item, [`decide_async`] into a script thread holding the region's gate, and the
-    /// gated call reading the owner those facts carry. The gate allows
-    /// `osRegexIsMatch` to one owner and no one else, so the answer is 1 with
-    /// the facts and the gate's denial without them. That is the difference the
-    /// region frame's one call makes, and the one a hand-built `GateFacts` in
-    /// `crates/ferroan-scripting/tests/regex_calls.rs` cannot show.
+    /// The frame's wiring end to end: [`gate_facts_from`] off a stored part
+    /// and item, [`decide_async`] into a script thread holding the region's
+    /// gate, and the gated call reading the owner those facts carry. The
+    /// gate allows `osRegexIsMatch` to one owner and no one else, so the
+    /// answer is 1 with the facts and the gate's denial without them. That
+    /// is the difference the region frame's one call makes, and the one a
+    /// hand-built `GateFacts` in `crates/ferroan-scripting/tests/regex_calls.rs`
+    /// cannot show.
     #[test]
     fn the_frame_wiring_carries_the_owner_the_gate_grants() {
         let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000347").unwrap();
@@ -550,13 +607,8 @@ mod tests {
         row.inv_type = INV_TYPE_LSL;
         row.owner_id = owner;
         part.items.push(row);
-        let groups = [ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![part],
-        }];
-        let stored = &groups[0].parts[0].items[0];
-        let facts = gate_facts(&groups, part_id, stored).expect("the part and its root");
+        let stored = &part.items[0];
+        let facts = gate_facts_from(&part, &part, stored);
 
         let mut thread = ScriptThread::start().unwrap();
         let gate = ferroan_scripting::OsslGate::new(
@@ -588,11 +640,13 @@ mod tests {
             &thread,
             item(item_id),
             source,
+            REGION_START_ARRIVAL,
             true,
             sink(),
             0,
             layout(),
             Some(facts),
+            None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
             }),
@@ -618,10 +672,12 @@ mod tests {
             &thread,
             item(Uuid::from_u128(63)),
             source,
+            REGION_START_ARRIVAL,
             true,
             sink(),
             0,
             layout(),
+            None,
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
