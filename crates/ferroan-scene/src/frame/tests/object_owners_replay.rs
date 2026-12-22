@@ -26,14 +26,21 @@
 //! parts, two objects summed onto one owner, a `TemporaryOnRez` root the
 //! recount keeps where `PrimCountModule.AddObject` (167-172) drops it, an
 //! attachment the recount's `!IsAttachment` drops, an object off the region
-//! `GetLandObject(x, y, true)` (972-975, 1029-1055) answers null for, and the
-//! three shapes of the reply's `IsGroupOwned` bit.
+//! `GetLandObject(x, y, true)` (972-975, 1029-1055) answers null for, an object
+//! a delete took out of the scene — the recount's `!IsDeleted` (1205) over
+//! `UnlinkSceneObject` (`Scene.cs` 2992-3015), which leaves the entities the
+//! walk reads and marks the group, and whose removal event has already dropped
+//! it from every parcel's record (1146-1154) — and the three shapes of the
+//! reply's `IsGroupOwned` bit.
 //!
 //! Every case rebuilds the world the oracle recorded — the parcels by
 //! rectangle, the objects by part count and position, the memberships and the
 //! two `[Startup]` keys — and then asks the frame the question the packet
 //! asks, through `TerrainFrame::parcel_object_owners`, the entry the region's
-//! `SceneCall::ParcelObjectOwners` reaches. The reply's blocks are compared
+//! `SceneCall::ParcelObjectOwners` reaches. A row the recording marks
+//! `deleted` is deleted first, through `TerrainFrame::derez_delete`, the door
+//! the region's `DeRezObject` arm reaches, and the replay asserts the group
+//! left and carries the mark before it asks. The reply's blocks are compared
 //! field by field, in order, against what the pin's circuit was sent; the
 //! land list is compared as a whole so a recount that dropped or invented a
 //! parcel fails. The category the pin writes the packet on is not observable
@@ -52,7 +59,7 @@ const OWNERS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// The case count the fixture holds. The digest below already pins the file,
 /// and this is the guard against a fixture that parses to nothing: the loop
 /// over an empty array would pass without asking the frame once.
-const OWNERS_CASES: usize = 19;
+const OWNERS_CASES: usize = 21;
 
 /// `0x2000_0000`, `PrimFlags.TemporaryOnRez`, the flag the recount keeps and
 /// `PrimCountModule` drops.
@@ -283,7 +290,46 @@ fn replay_case(case: &serde_json::Value) {
         rights.groups.insert(group, powers);
     }
     frame.set_delete_rights(caller, rights).unwrap();
-    // The login traffic is not this case's subject.
+    // The case's deletes, in the table's order, through the door the region's
+    // `DeRezObject` arm reaches. Trash off, so the group is removed at once and
+    // not queued for the copy worker (`Scene.m_useTrashOnDelete`, `Scene.cs`
+    // 1069, which the region reads once at startup); every deleted object of
+    // these cases is the caller's own, which is what `CanDeleteObject`'s owner
+    // rule admits. The pin's own delete is `Scene.DeleteSceneObject`
+    // (2923-2983), whose `UnlinkSceneObject` (2992-3015) leaves the scene graph
+    // and sets `IsDeleted` (3009) — the state `StoredScene::remove_group` marks
+    // here and the recount's `!IsDeleted` (1205) reads.
+    let deleted: Vec<&serde_json::Value> = world["objects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name}: the world's objects"))
+        .iter()
+        .filter(|row| row["deleted"].as_bool().unwrap_or(false))
+        .collect();
+    if !deleted.is_empty() {
+        frame.set_use_trash_on_delete(false).unwrap();
+        wait_frames(&frame, 3);
+        for row in &deleted {
+            let object = row["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: an object name"));
+            let local = *root_local
+                .get(object)
+                .unwrap_or_else(|| panic!("{name}: {object} was not admitted"));
+            frame
+                .derez_delete(caller, Uuid::nil(), vec![local])
+                .unwrap();
+            wait_frames(&frame, 3);
+            assert!(
+                frame.objects.view(local).is_none(),
+                "{name}: the delete left {object} in the scene"
+            );
+            assert!(
+                frame.objects.is_removed(local),
+                "{name}: {object} carries no IsDeleted mark"
+            );
+        }
+    }
+    // The login's and the deletes' own traffic is not this case's subject.
     let _ = feed.take_avatar_packets(usize::MAX);
 
     let local_id = case["requested_local_id"]

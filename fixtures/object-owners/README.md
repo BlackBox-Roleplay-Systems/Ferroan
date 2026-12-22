@@ -69,6 +69,23 @@ reader can tell what the gate was asked under.
   the cell read. `only-the-asked-parcel` puts an object over `east` while the
   request asks for `west`: the recount fills every parcel's list, and the
   reply carries the one asked for.
+- The recount's `!IsDeleted` (1205) has two cases, because a delete can leave a
+  parcel occupied or empty. `deleted-object-leaves-the-tally` builds three
+  objects over `west` — the caller's own two-part `a`, the caller's one-part
+  `b` and `resident`'s one-part `c` — deletes `a` through
+  `Scene.DeleteSceneObject` (`Scene.cs` 2923-2983) and asks: the reply holds
+  `resident`'s row and the caller's at one prim, so a recount that kept the
+  deleted group answers the caller at three. `deleted-object-leaves-an-empty-parcel`
+  deletes the parcel's only object and records the packet with no blocks
+  (6999-7003), the shape an empty parcel has always had: the recount refills
+  `primsOverMe` from the scene, so a parcel whose object is gone is empty and
+  not refused. The pin's delete is the one the deRez and return paths end at —
+  `UnlinkSceneObject` (2992-3015) leaves the scene graph the walk at 1202 reads
+  and sets `IsDeleted` at 3009, and `TriggerObjectBeingRemovedFromScene`
+  (2971-2974) drops the group from every parcel's record
+  (1146-1154) — so both halves of the pin's exclusion are exercised, and a
+  `deleted` row is the only flag the world table carries that the object does
+  not still hold when the request runs.
 - `IsGroupOwned` (6993) has one case per half of its rule.
   `deeded-object-sets-the-group-bit` deeds an object to its own owner, so the
   owner id joins `groups` (1828-1829) and the bit is true while the parcel's

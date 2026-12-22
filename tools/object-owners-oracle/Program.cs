@@ -14,11 +14,13 @@
 //      12895-12902 and 12928-12971 OutPacket)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
 //     (1711-1727 ClientOnParcelObjectOwnerRequest, the gate at 1722 and the
-//      trigger at 1725; 1195-1211 EventManagerOnParcelPrimCountUpdate;
-//      1125-1133 ResetOverMeRecords; 1136-1144
-//      EventManagerOnParcelPrimCountAdd; 1157-1192 FinalizeLandPrimCountUpdate;
-//      739-828 AddLandObject; 972-975 and 1029-1055 GetLandObject;
-//      327-333 AllParcels)
+//      trigger at 1725; 1195-1211 EventManagerOnParcelPrimCountUpdate, whose
+//      1205 test is `IsDeleted` and `IsAttachment` and whose 1202 walk reads
+//      m_scene.Entities; 1125-1133 ResetOverMeRecords; 1136-1144
+//      EventManagerOnParcelPrimCountAdd; 1146-1154
+//      EventManagerOnObjectBeingRemovedFromScene; 1157-1192
+//      FinalizeLandPrimCountUpdate; 739-828 AddLandObject; 972-975 and
+//      1029-1055 GetLandObject; 327-333 AllParcels)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs
 //     (1792-1840 SendLandObjectOwners, the second gate at 1794, the tally at
 //      1811-1822 and the group rule at 1828-1829; 1993-2014 the over-me record; 323-376 the two
@@ -34,6 +36,11 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (620-624 PrimCount; 688-693 and 2062-2067 GroupID and OwnerID over the
 //      root part; 931-934 AbsolutePosition; 319-331 IsAttachment)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//     (2923-2983 DeleteSceneObject, the two-arg overload at 2923 forwarding to
+//      the three-arg one at 2934 and the removal trigger at 2971-2974;
+//      2992-3015 UnlinkSceneObject, which leaves the scene graph and sets
+//      IsDeleted at 3009 — the mark 1205 re-tests)
 //   Source/OpenSim.Framework/EstateSettings.cs (362-369 AddEstateManager,
 //     376-379 IsEstateManagerOrOwner)
 //   Source/OpenSim.Framework/Constants.cs (46 RegionSize, 56 LandUnit)
@@ -60,6 +67,9 @@
 // What the recording holds, per case:
 //   world   the parcels and objects the case built, and the memberships the
 //           groups proxy answers, so a reader can see what the tally walked.
+//           An object row carries `deleted` when the case deleted it after the
+//           build, which is how the two cases below reach the recount's
+//           `!IsDeleted` (LandManagementModule.cs 1205).
 //   observed.parcels
 //           every parcel the land channel holds after the build, with the local
 //           id AddLandObject assigned and the owner, group id and group-owned
@@ -266,7 +276,7 @@ static class Program
 
     static JsonObject Obj(
         string name, string owner, string group, int parts, int x, int y,
-        bool attachment = false, bool temporary = false)
+        bool attachment = false, bool temporary = false, bool deleted = false)
     {
         var row = new JsonObject
         {
@@ -280,6 +290,8 @@ static class Program
             row["attachment"] = true;
         if (temporary)
             row["temporary"] = true;
+        if (deleted)
+            row["deleted"] = true;
         return row;
     }
 
@@ -467,6 +479,34 @@ static class Program
                 Obj("c", "outsider", null, 3, -1, 64),
             })));
 
+        // ---- the recount's `!IsDeleted` (LandManagementModule.cs 1205) -------
+
+        // A delete takes the group out of the recount, and the caller deletes
+        // one of their own two: the pin's walk reads m_scene.Entities (1202),
+        // where UnlinkSceneObject (Scene.cs 2992-3015) has taken the group out
+        // and marked it IsDeleted (3009), and TriggerObjectBeingRemovedFromScene
+        // (2971-2974) has already dropped it from every parcel's primsOverMe
+        // (LandManagementModule.cs 1146-1154); 1205 re-tests the mark. The
+        // survivor's row holds one prim and not three and the stranger's row is
+        // untouched, so a recount that kept the deleted group answers three.
+        cases.Add(Case("deleted-object-leaves-the-tally", "parcel_owner", "west",
+            Spec(new JsonArray
+            {
+                Obj("a", "parcel_owner", null, 2, 64, 64, deleted: true),
+                Obj("b", "parcel_owner", null, 1, 32, 96),
+                Obj("c", "resident", null, 1, 96, 32),
+            })));
+
+        // The delete of the parcel's only object leaves the admitted caller the
+        // packet with no blocks (6999-7003), the shape a parcel that was never
+        // occupied has always had: the recount refills primsOverMe from the
+        // scene, so a parcel whose object is gone is empty and not refused.
+        cases.Add(Case("deleted-object-leaves-an-empty-parcel", "parcel_owner", "west",
+            Spec(new JsonArray
+            {
+                Obj("a", "parcel_owner", null, 1, 64, 64, deleted: true),
+            })));
+
         // ---- IsGroupOwned (LLClientView.cs 6993) -----------------------------
 
         // An object deeded to its own owner: the owner id joins groups
@@ -513,6 +553,12 @@ static class Program
             built.AddParcel(row!.AsObject());
         foreach (var row in objects)
             built.AddObject(row!.AsObject());
+        // The deletes run after every add of the case, in the table's order, and
+        // what they send to the circuit is not this case's subject: the sent
+        // packets are cleared again here, as the constructor cleared them before
+        // the build.
+        built.DeleteFlagged(objects);
+        built.ClearSent();
 
         int localId = parcel is string byName
             ? built.LocalId(byName)
@@ -551,6 +597,7 @@ static class Program
         readonly Dictionary<string, ulong> memberships = new(StringComparer.Ordinal);
         readonly List<string> stray = new();
         readonly Dictionary<string, int> localIds = new(StringComparer.Ordinal);
+        readonly Dictionary<string, SceneObjectGroup> added = new(StringComparer.Ordinal);
 
         public World(string caller, JsonArray members)
         {
@@ -661,9 +708,18 @@ static class Program
             (Client, callerSession) = ClientFor(caller);
             // The circuit's own sends and the login's own groups queries are
             // not this case's subject.
+            ClearSent();
+            stray.Clear();
+        }
+
+        /// <summary>
+        /// Drop what the circuit was sent. The login's own packets and a case's
+        /// own build and delete both send, and neither is what a case records.
+        /// </summary>
+        public void ClearSent()
+        {
             server.PacketsSent.Clear();
             server.CategoriesSent.Clear();
-            stray.Clear();
         }
 
         public int LocalId(string name) =>
@@ -743,6 +799,39 @@ static class Program
                 group.IsAttachment = true;
             if (!Scene.AddNewSceneObject(group, false))
                 throw new InvalidOperationException("the scene refused object " + name);
+            added[name] = group;
+        }
+
+        /// <summary>
+        /// Delete every object of the case's table that carries `deleted`, in
+        /// the table's order, after every object of the case is in the scene.
+        /// </summary>
+        public void DeleteFlagged(JsonArray objects)
+        {
+            foreach (var row in objects)
+            {
+                var spec = row!.AsObject();
+                if (Boolean(spec, "deleted"))
+                    DeleteObject(spec["name"]!.GetValue<string>());
+            }
+        }
+
+        /// <summary>
+        /// The viewer's delete of one added object, after every object of the
+        /// case is in the scene: <c>Scene.DeleteSceneObject</c> (Scene.cs
+        /// 2923-2983), which is what the deRez and return paths end at. It runs
+        /// <c>UnlinkSceneObject</c> (2992-3015), so the group leaves the scene
+        /// graph the recount walks (LandManagementModule.cs 1202) and is marked
+        /// <c>IsDeleted</c> (3009), and <c>TriggerObjectBeingRemovedFromScene</c>
+        /// (2971-2974), whose handler drops it from every parcel's
+        /// <c>primsOverMe</c> (1146-1154). The packets it sends are the circuit's
+        /// own and <c>Case</c> clears them before the request.
+        /// </summary>
+        public void DeleteObject(string name)
+        {
+            if (!added.TryGetValue(name, out SceneObjectGroup? group))
+                throw new InvalidOperationException("the world holds no object " + name);
+            Scene.DeleteSceneObject(group, true);
         }
 
         /// <summary>
