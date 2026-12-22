@@ -931,4 +931,684 @@ mod tests {
         assert!(list_bytes("login skeleton", LIST_BYTE_CAP).is_ok());
         assert!(list_bytes("login skeleton", LIST_BYTE_CAP + 1).is_err());
     }
+
+    /// The method battery: the seam methods driven on a `ServiceStores` over
+    /// real stores, the way the mount opens them — fresh SQLite files whose
+    /// schema `open_sqlite_file` creates (the committed fixtures carry the
+    /// same schema and no rows), Null grid and presence data, and the friends
+    /// service over its own store. Every test here reddens on a mutation in
+    /// the method it drives: a dropped bound call, a mis-mapped field, a lost
+    /// read-back. The methods it does not drive are the region reads the
+    /// decision exempts from the bound, the inventory state and the presence
+    /// and avatar passes, all of which ride the same `map_err(|_| Failure)`
+    /// shape the driven methods prove.
+    mod methods {
+        use super::*;
+        use crate::account::{AccountService, AccountStore, SystemClock as AccountSystemClock};
+        use crate::auth::hash::md5_text;
+        use crate::auth::{AuthKind, AuthService, AuthStore};
+        use crate::avatar::{AvatarService, AvatarStore};
+        use crate::friends::{FriendsService, FriendsStore};
+        use crate::grid::{GridService, GridSettings, SystemClock as GridSystemClock};
+        use crate::griduser::{GridUserService, GridUserStore, SystemClock as GridUserSystemClock};
+        use crate::inventory::{InventoryService, InventoryStore};
+        use crate::regions::{NullRegionData, RegionStore};
+        use ferroan_config::Config;
+        use std::sync::Arc;
+
+        /// One store file's pool, opened by name: the committed fixture's
+        /// schema copied to the fresh temp path first, the way every store
+        /// test in the crate opens, because the opener does not create a
+        /// missing file. A second pool to a path is the inventory tests'
+        /// second connection, for the rows one store's own write path will
+        /// not carry — and the copy runs once, the first pool to create the
+        /// file.
+        async fn pool_for(
+            dir: &ferroan_testkit::TempDir,
+            file: &str,
+            store: &str,
+        ) -> ferroan_db::Pool {
+            let path = dir.path().join(file);
+            if !path.exists() {
+                let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/db/sqlite")
+                    .join(file);
+                std::fs::copy(&source, &path).expect("copy the fixture");
+            }
+            ferroan_db::open_sqlite_file(&path, &[store])
+                .await
+                .expect("open sqlite")
+        }
+
+        async fn account_service(dir: &ferroan_testkit::TempDir) -> AccountService {
+            let store = AccountStore::new(
+                pool_for(dir, "UserAccount.db", "UserAccount").await,
+                "UserAccounts",
+            )
+            .expect("account store");
+            AccountService::open(store, Arc::new(AccountSystemClock))
+                .await
+                .expect("account service")
+        }
+
+        async fn auth_service(dir: &ferroan_testkit::TempDir) -> AuthService {
+            let pool = pool_for(dir, "AuthStore.db", "AuthStore").await;
+            AuthService::new(
+                AuthStore::new(pool, "auth").expect("auth store"),
+                AuthKind::Password,
+            )
+        }
+
+        async fn grid_user_service(
+            dir: &ferroan_testkit::TempDir,
+        ) -> GridUserService<GridUserStore, GridUserSystemClock> {
+            let pool = pool_for(dir, "GridUserStore.db", "GridUserStore").await;
+            GridUserService::new(
+                GridUserStore::open(pool).expect("grid user store"),
+                GridUserSystemClock,
+            )
+        }
+
+        async fn friends_service(dir: &ferroan_testkit::TempDir) -> FriendsService {
+            let pool = pool_for(dir, "FriendsStore.db", "FriendsStore").await;
+            FriendsService::new(FriendsStore::new(pool, "Friends").expect("friends store"))
+        }
+
+        async fn inventory_service(dir: &ferroan_testkit::TempDir) -> InventoryService {
+            let pool = pool_for(dir, "XInventoryStore.db", "XInventoryStore").await;
+            InventoryService::new(InventoryStore::open(pool).expect("inventory store"), false)
+        }
+
+        /// The eight handles a served login mounts over fresh stores, and the
+        /// seeding handles beside them: second service instances over second
+        /// pools to the same files, because the seam's handles are moved into
+        /// `ServiceStores`. The folder guard is declared last so it drops
+        /// last and the pools close before the folder goes.
+        struct MethodHarness {
+            stores: ServiceStores,
+            account: AccountService,
+            auth: AuthService,
+            grid_user: GridUserService<GridUserStore, GridUserSystemClock>,
+            friends: FriendsService,
+            inventory: InventoryService,
+            /// A raw connection to the inventory file, for the folder row the
+            /// store's write path would cut.
+            raw_inventory: sqlx::sqlite::SqlitePool,
+            _dir: ferroan_testkit::TempDir,
+        }
+
+        impl MethodHarness {
+            async fn new() -> Self {
+                let dir = ferroan_testkit::TempDir::new("ferroan-login-methods");
+
+                let account_handle = account_service(&dir).await;
+                let account = account_service(&dir).await;
+                let auth_handle = auth_service(&dir).await;
+                let auth = auth_service(&dir).await;
+                let grid_user_handle = grid_user_service(&dir).await;
+                let grid_user = grid_user_service(&dir).await;
+                let friends_handle = friends_service(&dir).await;
+                let friends = friends_service(&dir).await;
+                let inventory_handle = inventory_service(&dir).await;
+                let inventory = inventory_service(&dir).await;
+                let raw_inventory = pool_for(&dir, "XInventoryStore.db", "XInventoryStore")
+                    .await
+                    .sqlite()
+                    .cloned()
+                    .expect("a sqlite pool");
+
+                let grid_service = GridService::<dyn RegionStore, GridSystemClock>::new(
+                    Arc::new(NullRegionData::local()),
+                    Arc::new(GridSystemClock),
+                    GridSettings::default(),
+                    Vec::new(),
+                );
+                let presence_config = Config::parse(
+                    "[PresenceService]\n\
+                     LocalServiceModule = OpenSim.Services.PresenceService.dll:PresenceService\n\
+                     StorageProvider = OpenSim.Data.Null.dll\n",
+                )
+                .expect("parse the presence config");
+                let presence = PresenceHttp::open(&presence_config)
+                    .await
+                    .expect("open the presence service");
+
+                let stores = ServiceStores::new(
+                    AccountHttp::new(account_handle, false, false, false),
+                    AuthHttp::new(auth_handle, false, false, false, false),
+                    GridUserHttp::new(grid_user_handle, false),
+                    GridHttp::new(Arc::new(grid_service), false),
+                    presence,
+                    AvatarHttp::new(
+                        AvatarService::new(
+                            AvatarStore::open(pool_for(&dir, "Avatar.db", "Avatar").await)
+                                .expect("avatar store"),
+                        ),
+                        false,
+                    ),
+                    InventoryHttp::new(inventory_handle, false),
+                    Some(FriendsHttp::new(friends_handle, false)),
+                );
+
+                Self {
+                    stores,
+                    account,
+                    auth,
+                    grid_user,
+                    friends,
+                    inventory,
+                    raw_inventory,
+                    _dir: dir,
+                }
+            }
+        }
+
+        /// The friends method answers the rows the service holds with their
+        /// fields as held, and a list past any bound answers the seam's
+        /// `Failure`: on this route the store's own stricter bound is the
+        /// first to fire — its cumulative text measurement counts the
+        /// 36-byte principal text the adapter's fixed 24 does not — and the
+        /// login bound stands behind it as the second layer `D-Q36g1`
+        /// records.
+        #[tokio::test]
+        async fn the_friends_method_answers_the_rows_and_refuses_past_any_bound() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x40);
+            for (name, flags) in [("friend-a", 5), ("friend-b", 3)] {
+                harness
+                    .friends
+                    .store_friend(&principal.to_string(), name, flags)
+                    .await
+                    .expect("store the friend");
+            }
+            let rows = harness
+                .stores
+                .friends(principal)
+                .await
+                .expect("the friends answer")
+                .expect("the rows are some");
+            assert_eq!(rows.len(), 2);
+            for row in &rows {
+                assert_eq!(row.principal_id, principal);
+            }
+            let names: Vec<&str> = rows.iter().map(|row| row.friend.as_str()).collect();
+            assert!(names.contains(&"friend-a") && names.contains(&"friend-b"));
+            let flags: Vec<i32> = rows.iter().map(|row| row.my_flags).collect();
+            assert!(flags.contains(&5) && flags.contains(&3));
+
+            // Two 600 KiB names: each row under the store's per-row text
+            // bound and the pair past its cumulative one, so the read refuses
+            // and the seam answers the failure.
+            let crowded = uuid_of(0x41);
+            let first = "x".repeat(600 * 1024);
+            let second = "y".repeat(600 * 1024);
+            harness
+                .friends
+                .store_friend(&crowded.to_string(), &first, 0)
+                .await
+                .expect("store the first");
+            harness
+                .friends
+                .store_friend(&crowded.to_string(), &second, 0)
+                .await
+                .expect("store the second");
+            assert!(harness.stores.friends(crowded).await.is_err());
+        }
+
+        /// A gesture item whole: the store's filter reads `assetType` 21 and
+        /// `flags` 1 — `GESTURE_ASSET_TYPE` and `ACTIVE_GESTURE_FLAGS` at
+        /// `inventory/store.rs` 221 and 224 — and the reply's gesture section
+        /// reads the row back whole.
+        fn gesture_item(
+            asset_id: Uuid,
+            id: Uuid,
+            owner: Uuid,
+            folder: Uuid,
+            name: &str,
+            creator_id: &str,
+        ) -> ItemBase {
+            ItemBase {
+                asset_id,
+                asset_type: 21,
+                name: name.to_string(),
+                owner,
+                id,
+                inv_type: 0,
+                folder,
+                creator_id: creator_id.to_string(),
+                creator_data: String::new(),
+                description: String::new(),
+                next_permissions: 0,
+                current_permissions: 0,
+                base_permissions: 0,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                group_id: Uuid::nil(),
+                group_owned: false,
+                sale_price: 0,
+                sale_type: 0,
+                flags: 1,
+                creation_date: 0,
+                experience_id: Uuid::nil(),
+            }
+        }
+
+        /// The gestures method refuses a list past the login bound through
+        /// the method itself — the trip the bound exists for, which dropping
+        /// the `list_bytes` call would leave green — and answers a stored
+        /// gesture's row whole under it. The trip row's text rides
+        /// `creatorID`, the one item column the store does not cut
+        /// (`inventory/store.rs` 67-68).
+        #[tokio::test]
+        async fn the_gestures_method_refuses_past_the_bound_and_maps_one_under_it() {
+            let harness = MethodHarness::new().await;
+            let loud = uuid_of(0x50);
+            harness
+                .inventory
+                .create_user_inventory(loud)
+                .await
+                .expect("create the inventory");
+            let root = harness
+                .inventory
+                .get_root_folder(loud)
+                .await
+                .expect("the root")
+                .expect("the root exists");
+            harness
+                .inventory
+                .add_item(&gesture_item(
+                    uuid_of(0x51),
+                    uuid_of(0x52),
+                    loud,
+                    root.id,
+                    "big gesture",
+                    &"x".repeat(1024 * 1024),
+                ))
+                .await
+                .expect("store the big item");
+            assert!(harness.stores.active_gestures(loud).await.is_err());
+
+            let quiet = uuid_of(0x53);
+            harness
+                .inventory
+                .create_user_inventory(quiet)
+                .await
+                .expect("create the inventory");
+            let quiet_root = harness
+                .inventory
+                .get_root_folder(quiet)
+                .await
+                .expect("the root")
+                .expect("the root exists");
+            harness
+                .inventory
+                .add_item(&gesture_item(
+                    uuid_of(0x54),
+                    uuid_of(0x55),
+                    quiet,
+                    quiet_root.id,
+                    "small gesture",
+                    "creator",
+                ))
+                .await
+                .expect("store the small item");
+            let rows = harness
+                .stores
+                .active_gestures(quiet)
+                .await
+                .expect("the gestures answer")
+                .expect("the rows are some");
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.asset_id, uuid_of(0x54));
+            assert_eq!(row.id, uuid_of(0x55));
+            assert_eq!(row.asset_type, 21);
+            assert_eq!(row.name, "small gesture");
+            assert_eq!(row.owner, quiet);
+            assert_eq!(row.folder, quiet_root.id);
+            assert_eq!(row.creator_id, "creator");
+            assert_eq!(row.flags, 1);
+            assert!(!row.group_owned);
+        }
+
+        /// The skeleton method refuses a list past the login bound through
+        /// the method — the bound the self-review round added — answers the
+        /// folders `CreateUserInventory` creates under it, and `None` for the
+        /// principal the store holds nothing for. The trip folder's name goes
+        /// in through the raw connection: the store's write path cuts a folder
+        /// name to 64 UTF-16 units and the read does not cut.
+        #[tokio::test]
+        async fn the_skeleton_method_refuses_past_the_bound_and_answers_none_for_nothing() {
+            let harness = MethodHarness::new().await;
+            let full = uuid_of(0x60);
+            sqlx::query(
+                "INSERT INTO inventoryfolders (folderName, type, version, folderID, agentID, \
+                 parentFolderID) VALUES (?, -1, 1, ?, ?, ?)",
+            )
+            .bind("x".repeat(1024 * 1024))
+            .bind(uuid_of(0x61).to_string())
+            .bind(full.to_string())
+            .bind(Uuid::nil().to_string())
+            .execute(&harness.raw_inventory)
+            .await
+            .expect("seed the folder");
+            assert!(harness.stores.inventory_skeleton(full).await.is_err());
+
+            let created = uuid_of(0x62);
+            harness
+                .inventory
+                .create_user_inventory(created)
+                .await
+                .expect("create the inventory");
+            let folders = harness
+                .stores
+                .inventory_skeleton(created)
+                .await
+                .expect("the skeleton answers")
+                .expect("the folders are some");
+            assert!(!folders.is_empty());
+            assert!(folders.iter().all(|folder| folder.owner == created));
+
+            let empty = uuid_of(0x63);
+            assert!(
+                harness
+                    .stores
+                    .inventory_skeleton(empty)
+                    .await
+                    .expect("the skeleton answers")
+                    .is_none()
+            );
+        }
+
+        /// The grid-user info method maps the record as held — the region ids
+        /// parsed to uuids, the positions and looks the wire's own text —
+        /// answers the wire's zero for the text that is not a uuid, and
+        /// `None` for the principal the store holds no record for.
+        #[tokio::test]
+        async fn the_grid_user_info_method_maps_the_record() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x70);
+            let home = uuid_of(0x71);
+            let last = uuid_of(0x72);
+            harness
+                .grid_user
+                .set_home(
+                    &principal.to_string(),
+                    &home.to_string(),
+                    Vec3 {
+                        x: 128.0,
+                        y: 128.0,
+                        z: 0.0,
+                    },
+                    Vec3 {
+                        x: 0.0,
+                        y: 1.0,
+                        z: 0.0,
+                    },
+                )
+                .await
+                .expect("set the home");
+            harness
+                .grid_user
+                .set_last_position(
+                    &principal.to_string(),
+                    &last.to_string(),
+                    Vec3 {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    },
+                    Vec3::ZERO,
+                )
+                .await
+                .expect("set the last");
+            let row = harness
+                .stores
+                .grid_user_info(&principal.to_string())
+                .await
+                .expect("the info answers")
+                .expect("the record is some");
+            assert!(!row.online);
+            assert_eq!(row.home_region, home);
+            assert_eq!(row.last_region, last);
+            // The positions ride as the wire's text: the seam's row and the
+            // service's own reading of the record are the same text.
+            let info = harness
+                .grid_user
+                .get_info(&principal.to_string())
+                .await
+                .expect("the info")
+                .expect("the record is some");
+            assert_eq!(row.home_position, info.home_position);
+            assert_eq!(row.home_look, info.home_look);
+            assert_eq!(row.last_position, info.last_position);
+            assert_eq!(row.last_look, info.last_look);
+
+            // The text that is not a uuid answers the wire's zero, and the
+            // principal with no record answers none.
+            let mangled = uuid_of(0x73);
+            harness
+                .grid_user
+                .set_home(&mangled.to_string(), "not-a-uuid", Vec3::ZERO, Vec3::ZERO)
+                .await
+                .expect("set the home");
+            let row = harness
+                .stores
+                .grid_user_info(&mangled.to_string())
+                .await
+                .expect("the info answers")
+                .expect("the record is some");
+            assert_eq!(row.home_region, Uuid::nil());
+            let unknown = uuid_of(0x74);
+            assert!(
+                harness
+                    .stores
+                    .grid_user_info(&unknown.to_string())
+                    .await
+                    .expect("the info answers")
+                    .is_none()
+            );
+        }
+
+        /// The grid-user logged-in method marks the record online and answers
+        /// the updated info — the pin's read-create-store-cache-answer at
+        /// 654 — with the record's own home region as held. The stored write
+        /// is the service's own, proved by its suite: a read-back through the
+        /// seeding instance would answer from that instance's cache, which
+        /// predates the marker.
+        #[tokio::test]
+        async fn the_grid_user_logged_in_method_marks_the_record_online() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x75);
+            let home = uuid_of(0x76);
+            harness
+                .grid_user
+                .set_home(
+                    &principal.to_string(),
+                    &home.to_string(),
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                )
+                .await
+                .expect("set the home");
+            let row = harness
+                .stores
+                .grid_user_logged_in(&principal.to_string())
+                .await
+                .expect("the login answers");
+            assert!(row.online);
+            assert_eq!(row.home_region, home);
+        }
+
+        /// The store-user-account method reads the record back, replaces its
+        /// service URLs and stores — the seam's shape over the pin's
+        /// field-by-field `SetServiceURLs` — and the principal the store holds
+        /// no account for is the seam's failure.
+        #[tokio::test]
+        async fn the_store_user_account_method_replaces_the_urls_and_stores() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x80);
+            let scope = uuid_of(0x81);
+            let account = Account {
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                email: "fixture@example.test".to_string(),
+                principal_id: principal,
+                scope_id: scope,
+                user_level: 0,
+                user_flags: 0,
+                user_title: None,
+                user_country: None,
+                local_to_grid: true,
+                service_urls: vec![(
+                    "LoginURI".to_string(),
+                    "http://login.example.test/".to_string(),
+                )],
+                created: 0,
+                display_name: None,
+                name_changed: 0,
+            };
+            harness
+                .account
+                .store_user(&account)
+                .await
+                .expect("store the account");
+
+            let row = AccountRow {
+                principal_id: principal,
+                scope_id: scope,
+                user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            };
+            let urls = vec![
+                (
+                    "LoginURI".to_string(),
+                    "http://new.example.test/".to_string(),
+                ),
+                ("AddURI".to_string(), "http://add.example.test/".to_string()),
+            ];
+            assert!(
+                harness
+                    .stores
+                    .store_user_account(&row, &urls)
+                    .await
+                    .expect("the store answers")
+            );
+            let stored = harness
+                .account
+                .get_by_principal(scope, principal)
+                .await
+                .expect("the read-back")
+                .expect("the record is some");
+            assert_eq!(stored.service_urls, urls);
+            assert_eq!(stored.first_name, "Fixture");
+            assert_eq!(stored.last_name, "Resident");
+
+            let mut missing = row;
+            missing.principal_id = uuid_of(0x82);
+            assert!(
+                harness
+                    .stores
+                    .store_user_account(&missing, &urls)
+                    .await
+                    .is_err()
+            );
+        }
+
+        /// The user-account method maps the stored record — the principal, the
+        /// names, the level and the service URLs the column's encoded pairs
+        /// round-trip — and answers none for the name the store holds no
+        /// account for.
+        #[tokio::test]
+        async fn the_user_account_method_maps_the_stored_record() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x85);
+            let scope = uuid_of(0x86);
+            let account = Account {
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                email: "fixture@example.test".to_string(),
+                principal_id: principal,
+                scope_id: scope,
+                user_level: 3,
+                user_flags: 0,
+                user_title: None,
+                user_country: None,
+                local_to_grid: true,
+                service_urls: vec![(
+                    "LoginURI".to_string(),
+                    "http://login.example.test/".to_string(),
+                )],
+                created: 0,
+                display_name: None,
+                name_changed: 0,
+            };
+            harness
+                .account
+                .store_user(&account)
+                .await
+                .expect("store the account");
+            let row = harness
+                .stores
+                .user_account(scope, "Fixture", "Resident")
+                .await
+                .expect("the account answers")
+                .expect("the record is some");
+            assert_eq!(row.principal_id, principal);
+            assert_eq!(row.scope_id, scope);
+            assert_eq!(row.user_level, 3);
+            assert_eq!(row.first_name, "Fixture");
+            assert_eq!(row.last_name, "Resident");
+            assert_eq!(
+                row.service_urls,
+                Some(vec![(
+                    "LoginURI".to_string(),
+                    "http://login.example.test/".to_string()
+                )])
+            );
+            assert!(
+                harness
+                    .stores
+                    .user_account(scope, "Nobody", "Here")
+                    .await
+                    .expect("the account answers")
+                    .is_none()
+            );
+        }
+
+        /// The authenticate method answers the issued token with the nil uuid
+        /// as `real_id` — the re-measurement's answer, which every login this
+        /// process can serve carries — and the empty token the service answers
+        /// on a wrong password rides through as the token, which the
+        /// admission's own test at 489–495 refuses. The password rides as the
+        /// viewer presents it: the login MD5 text, which the service's
+        /// presented hash matches the stored hash of the secret only for.
+        #[tokio::test]
+        async fn the_authenticate_method_answers_the_token_with_the_nil_real_id() {
+            let harness = MethodHarness::new().await;
+            let principal = uuid_of(0x90);
+            harness
+                .auth
+                .set_password(principal, "harness-secret")
+                .await
+                .expect("set the password");
+            let token = harness
+                .stores
+                .authenticate(principal, &md5_text("harness-secret"), 30)
+                .await
+                .expect("the token answers");
+            assert_eq!(token.real_id, Uuid::nil());
+            assert!(!token.token.is_empty());
+            assert!(Uuid::parse_str(&token.token).is_ok());
+            let wrong = harness
+                .stores
+                .authenticate(principal, &md5_text("wrong"), 30)
+                .await
+                .expect("the token answers");
+            assert_eq!(wrong.real_id, Uuid::nil());
+            assert!(wrong.token.is_empty());
+        }
+    }
 }
