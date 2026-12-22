@@ -7267,8 +7267,8 @@ pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), five integers, three floats,
-/// two vectors, two rotations and two lists, in call order within each kind. A
+/// between them, a key crossing as its text), five integers, four floats, two
+/// vectors, two rotations and two lists, in call order within each kind. A
 /// list argument is the flat preorder the engine's own type numbers mark;
 /// the pointers it carries are the shim's for the duration of the call.
 #[repr(C)]
@@ -7278,7 +7278,7 @@ pub(crate) struct FerroanSceneArgs {
     pub text_count: c_int,
     pub ints: [c_int; 5],
     pub int_count: c_int,
-    pub floats: [f32; 3],
+    pub floats: [f32; 4],
     pub float_count: c_int,
     pub vectors: [[f32; 3]; 2],
     pub vector_count: c_int,
@@ -13354,7 +13354,7 @@ seen = 1
             text_count: 0,
             ints: [0; 5],
             int_count: 0,
-            floats: [0.0; 3],
+            floats: [0.0; 4],
             float_count: 0,
             vectors: [[0.0; 3]; 2],
             vector_count: 0,
