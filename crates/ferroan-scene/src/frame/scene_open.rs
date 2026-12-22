@@ -300,6 +300,7 @@ impl TerrainFrame {
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
@@ -317,6 +318,7 @@ impl TerrainFrame {
             region_info: crate::region_info::RegionInfoModel::default(),
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -330,6 +332,8 @@ impl TerrainFrame {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            attachments: crate::attachments::AttachmentsModule::default(),
+            extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             default_landing: DEFAULT_NPC_LANDING,
@@ -442,6 +446,7 @@ impl TerrainFrame {
             sale_seam: None,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
+            return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());

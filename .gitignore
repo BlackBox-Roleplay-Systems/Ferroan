@@ -77,6 +77,8 @@ tools/profiles-oracle/bin/
 tools/profiles-oracle/obj/
 tools/npc-oracle/bin/
 tools/npc-oracle/obj/
+tools/attachments-oracle/bin/
+tools/attachments-oracle/obj/
 tools/linkset-data-oracle/bin/
 tools/linkset-data-oracle/obj/
 tools/parcel-id-oracle/bin/

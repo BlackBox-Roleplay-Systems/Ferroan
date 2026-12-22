@@ -42,7 +42,7 @@
 //   bound and the struct mirrors having moved together. A scene marker
 //   takes `s` text, `i` integer, `k` key, `f` float, `v` vector, `r`
 //   rotation and `l` list arguments (at most four `s` and `k` between them,
-//   five `i`, three `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
+//   five `i`, four `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
 //   holds that many), and the counts are the tuple the generated arm
 //   checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
@@ -123,9 +123,12 @@ const MAX_SCENE_TEXT_ARGS: usize = 4;
 const MAX_SCENE_INT_ARGS: usize = 5;
 
 // The most float slots `FerroanSceneArgs` holds. Q530's
-// `osSetInertiaAsCylinder` takes three (mass, radius, length), so the block
-// holds three; the cap stayed at two until that row named the first consumer.
-const MAX_SCENE_FLOAT_ARGS: usize = 3;
+// `osSetInertiaAsCylinder` takes three (mass, radius, length) and Q469's
+// `llSetPhysicsMaterial` takes four (mask, gravity multiplier, restitution,
+// friction, density of which the four floats are the last), so the block
+// holds four; the cap stayed at two until the first row named a consumer, and
+// at three until Q469 named the next.
+const MAX_SCENE_FLOAT_ARGS: usize = 4;
 
 // The most vector slots `FerroanSceneArgs` holds.
 const MAX_SCENE_VECTOR_ARGS: usize = 2;

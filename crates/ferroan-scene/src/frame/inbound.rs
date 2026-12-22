@@ -29,6 +29,21 @@ pub(super) enum Inbound {
         agent: Uuid,
         child: bool,
     },
+    /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
+    /// `AttachmentsModule.OnScriptStarted` (290–295). The pin's handler takes
+    /// the item id beside the local id and never reads it, and the trigger
+    /// sites — `SetScriptRunning`, `llSetScriptState` and
+    /// `StopScriptInstance`'s companion starts — are later rows; the local id
+    /// is the whole of the event here.
+    ScriptStarted {
+        local_id: u32,
+    },
+    /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// `AttachmentsModule.OnScriptStopped` (297–309), behind the wearer's
+    /// active-client check.
+    ScriptStopped {
+        local_id: u32,
+    },
     Agent {
         agent: Uuid,
         update: MotionUpdate,
@@ -472,6 +487,55 @@ pub(super) enum Inbound {
     RequestRegionInfo {
         agent: Uuid,
     },
+    /// `IXfer.Initialise` (Q735): the region opens the download machine's
+    /// two clocks, as the pin's module load does (`XferModule.cs` 68-72).
+    /// The handler reads the scene's own clock, so no reading rides the post.
+    XferInitialise,
+    /// `IXfer.AddNewFile` (`XferModule.cs` 155, Q735): a producer registered
+    /// a file for viewer download. The pin's callers are the terrain download
+    /// (P5.18e), the mute list and the task inventory; this is the producer
+    /// seam those rows call. A Ferroan bound refusal answers through the
+    /// diagnostics, as the module's doc records.
+    XferAddFile {
+        file_name: String,
+        data: Vec<u8>,
+    },
+    /// `RequestXfer` (`XferModule.cs` 258, Q735): the viewer asked for a
+    /// registered file by name. `task_throttle` and `ping_ms` are the
+    /// circuit's readings at arrival — `GetAgentThrottleSilent(Task)` and
+    /// `PingTimeMS` (269-270), which the frame thread cannot read — and the
+    /// chunks the request started ride the agent's viewer feed.
+    XferRequest {
+        agent: Uuid,
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    },
+    /// `ConfirmXferPacket` (`XferModule.cs` 290, Q735): the viewer acked a
+    /// packet. `packet` still carries the high bit when the ack was for the
+    /// last one, as `AckPacket` (441) masks it. The chunks the ack sent ride
+    /// the feed of the transfer's own agent, not the acker's: the pin's
+    /// handler ignores which client acked ([docs/found/Q735.md](../../../../docs/found/Q735.md)
+    /// records it).
+    XferConfirm {
+        xfer_id: u64,
+        packet: u32,
+    },
+    /// `AbortXfer` (`XferModule.cs` 302, Q735): the viewer ended a transfer.
+    XferAbort {
+        xfer_id: u64,
+    },
+    /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
+    /// the module forward, so a short test reaches the frame loop's own resend
+    /// instead of waiting out the pin's wall-clock waits — the 30.75 s first
+    /// tick (70), the 750 ms gate (119) and the resend's two seconds
+    /// (403, 457-486). The gate math is the module's; this only moves its
+    /// reading.
+    #[cfg(test)]
+    XferClockShift {
+        ms: i64,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -561,6 +625,17 @@ impl AttachmentList {
         let mut list = self.lock();
         std::mem::take(&mut *list)
     }
+
+    /// Whether the list carries `root`: the wearer lookup
+    /// `OnScriptStopped`'s attached-avatar read stands in for (Q571b). The
+    /// pin's `RemoveAttachment` keeps at most one entry per root
+    /// (`AttachmentsModule.cs` 681–691's duplicate refusal), so the first
+    /// match is the whole answer.
+    pub(super) fn holds(&self, root: u32) -> bool {
+        self.lock()
+            .iter()
+            .any(|attachment| attachment.root_local_id == root)
+    }
 }
 
 pub(super) struct Avatar {
@@ -608,6 +683,34 @@ pub(super) struct Avatar {
     pub(super) parcel_hide: bool,
     /// `ScenePresence.posLastMove`. Starts at the pose this avatar was built with.
     pub(super) last_move: [f32; 3],
+    /// `ScenePresence.posLastSignificantMove` (506), the 16 m squared
+    /// significant-movement anchor `CheckForSignificantMovement` (4747-4751)
+    /// reads beside `posLastMove`. Starts with the constructor's three
+    /// position writes (1226), at the pose this avatar was built with. Q653.
+    pub(super) pos_last_significant_move: [f32; 3],
+    /// `ScenePresence.lastKnownAllowedPosition` (308), the position the ban
+    /// enforcement's forced branch reads and writes
+    /// (`LandManagementModule.cs` 366, 390, 408-423, 442). The field carries
+    /// no initialiser and the constructor's chain (1226) does not reach it,
+    /// so a fresh presence starts at the zero position, as the pin's does.
+    /// Q653.
+    pub(super) last_known_allowed: [f32; 3],
+    /// `LandManagementModule.forcedPosition`'s (104) membership for this
+    /// avatar: the pin's module-level `HashSet<UUID>` read at 387 and 397
+    /// and written at 365, 389, 414, 428 and 446. A per-presence flag leaves
+    /// with the presence; the pin's set outlives it and would answer on a
+    /// relogin's fresh presence, the divergence docs/found/Q653.md records. Q653.
+    pub(super) forced: bool,
+    /// The position the ban enforcement moved this avatar from, the pin's
+    /// `pos` — [`CheckForSignificantMovement`]'s one read at 4738, which
+    /// 4743 writes to `posLastMove` *ahead of* the trigger that may force the
+    /// avatar. `note_parcel_crossings` runs after the ban pass and would
+    /// otherwise write the post-force pose into [`Self::last_move`], closing
+    /// the next frame's 0.5 m gate on an avatar standing still where the
+    /// pin's opens and re-enters `EnforceBans`. The crossing pass takes this
+    /// and drops it, so the anchor stays the pre-force position across the
+    /// tick; `None` while no enforcement has moved the avatar. Q653.
+    pub(super) forced_from: Option<[f32; 3]>,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -651,6 +754,37 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             }
             if child && let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.initial.made_child();
+            }
+        }
+        Inbound::ScriptStarted { local_id } => {
+            // `AttachmentsModule.OnScriptStarted` (290–295): the group the
+            // prim belongs to, marked when it is worn. The handler carries no
+            // enabled check — `AddRegion` subscribes it only while registered
+            // (87–89), and the gate (116–118) and `RemoveRegion` (101–103)
+            // unsubscribe —
+            // so the module's registered state is this check. The mark is the
+            // `HasGroupChanged` P2.13d's `UpdateKnownItem` (1030) gates on.
+            if scene.attachments.registered() && scene.objects.is_attachment(local_id) {
+                scene.objects.mark_changed(local_id);
+            }
+        }
+        Inbound::ScriptStopped { local_id } => {
+            // `AttachmentsModule.OnScriptStopped` (297–309): the same mark,
+            // behind the wearer's presence and its client's active flag
+            // (305–307). The pin reads the group's `AttachedAvatar` field;
+            // Ferroan resolves the wearer from the presence-side list, the
+            // group-side registry carrying none (Q571a). The FIXME the pin
+            // carries above the lookup (301–303) notes the stop's cause — a
+            // manual stop or the detach path's own — is tangled at the pin
+            // too, and the mark does not read the cause.
+            if scene.attachments.registered()
+                && let Some(root) = scene.objects.root_local(local_id)
+                && scene.objects.is_attachment(root)
+                && scene
+                    .wearer_of(root)
+                    .is_some_and(|wearer| scene.wearer_active(wearer))
+            {
+                scene.objects.mark_changed(root);
             }
         }
         Inbound::HandshakeReply { agent, flags } => {
@@ -974,6 +1108,53 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             offset,
         } => scene.sit_request(agent, target, offset),
         Inbound::AgentSit { agent } => scene.agent_sit(agent),
+        // Q735's Xfer machine: the posts below are the pin's event handlers
+        // (`NewClient` 199-204 wires the three viewer events, and the frame
+        // tick stands in for `OnRegionHeartbeatEnd` 79). Every chunk the
+        // module answers with rides the feed of the transfer's own agent.
+        Inbound::XferInitialise => scene.xfer.initialise(scene_now_ms()),
+        Inbound::XferAddFile { file_name, data } => {
+            // 159: the pin reads its own clock inside `AddNewFile`.
+            let now = scene_now_ms();
+            scene.xfer.add_new_file(&file_name, data, now);
+        }
+        Inbound::XferRequest {
+            agent,
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        } => {
+            let now = scene_now_ms();
+            if let crate::xfer::RequestOutcome::Started { chunks } =
+                scene
+                    .xfer
+                    .request_xfer(agent, xfer_id, &file_name, task_throttle, ping_ms, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferConfirm { xfer_id, packet } => {
+            let now = scene_now_ms();
+            if let crate::xfer::AckOutcome::Sent { chunks } =
+                scene.xfer.ack_packet(xfer_id, packet, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferAbort { xfer_id } => {
+            scene.xfer.abort_xfer(xfer_id);
+        }
+        #[cfg(test)]
+        Inbound::XferClockShift { ms } => {
+            // The first tick waits 30 s past the open (70), the gate is
+            // 750 ms (119), and a stalled transfer's resend waits out its own
+            // deadline against the stamp `SendBurst` left in real time (403,
+            // 457-486): shifting the tick's reading forward opens all three on
+            // the next frame. The expiry sweep's gate stays shut for a shift
+            // under its 330 s (71 plus the 120 s gate, 184).
+            scene.xfer.shift_tick_clock(ms);
+        }
     }
 }
 
@@ -1002,6 +1183,13 @@ impl Avatar {
             parcel: None,
             parcel_hide: false,
             last_move: pose.position,
+            // 1226: `AbsolutePosition = posLastMove = posLastSignificantMove =
+            // CameraPosition =` the spawn pose. `lastKnownAllowedPosition`
+            // (308) is not in that chain and keeps its zero.
+            pos_last_significant_move: pose.position,
+            last_known_allowed: [0.0; 3],
+            forced: false,
+            forced_from: None,
             interest,
             owner: Uuid::nil(),
             seat: None,
