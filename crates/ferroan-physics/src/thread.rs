@@ -1321,6 +1321,13 @@ impl Physics {
     /// outside the region is not clamped. Ferroan ports no actor object, so this
     /// is the pass a host runs once per frame, after the heartbeat and before it
     /// reads the state.
+    ///
+    /// No frame path calls it yet. Ferroan's region frame has no per-frame
+    /// character pass — every caller of this and of `scene_character_states` is
+    /// inside `mod tests` in `crates/ferroan-physics/src/native.rs` — and a
+    /// running region clamps nothing because it puts no avatar on a Jolt
+    /// character, so avatars stay on the walking stand-in (P3.76). P3.15c
+    /// (Q153c) is the row that wires the character to the production frame.
     pub fn scene_character_drain(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
         self.with_scene(|scene| scene.drain_characters())
     }
@@ -1331,6 +1338,10 @@ impl Physics {
     /// (`JoltCharacter.cs` 378-389) is the pin's one caller. A non-finite
     /// velocity is counted and refused, as the pin's non-finite guard counts
     /// it; the stored carry stays.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is the actor, which Ferroan
+    /// has not ported. P3.15c (Q153c) is the row that wires the character to
+    /// the production frame.
     pub fn set_scene_character_carry(
         &self,
         handle: u32,
@@ -1345,6 +1356,10 @@ impl Physics {
     /// 466-472) is the pin's caller, dividing the force by the avatar's mass
     /// first. A non-finite change is counted and refused; a zero-length one and
     /// no allowance left are no-ops, as they are there.
+    ///
+    /// Ferroan has no caller yet, for the same reason as
+    /// `set_scene_character_carry`: P3.15c (Q153c) wires the character to the
+    /// production frame.
     pub fn add_scene_character_impulse(
         &self,
         handle: u32,
@@ -1368,6 +1383,11 @@ impl Physics {
     /// `JoltCharacter.AllowOutsideRegion` (`JoltCharacter.cs` 97): an avatar
     /// allowed outside the region is not clamped by the drain. An ordinary
     /// avatar stays `0.01` m inside it.
+    ///
+    /// Ferroan has no writer yet, so every character carries the flag's default
+    /// `false` — the pin's own constructor default, `allowOutsideRegion = false`
+    /// (`JoltCharacter.cs` 94) — and the drain clamps it. P3.15c (Q153c) is the
+    /// row that wires the writer.
     pub fn set_scene_character_allow_outside(
         &self,
         handle: u32,
