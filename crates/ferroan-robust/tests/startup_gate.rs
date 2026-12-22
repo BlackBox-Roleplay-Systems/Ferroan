@@ -188,7 +188,9 @@ fn a_login_library_key_without_a_library_is_refused() {
     ));
     assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
     assert!(
-        stderr.contains("ferroan-robust: the login section names a library service and the library at"),
+        stderr.contains(
+            "ferroan-robust: the login section names a library service and the library at"
+        ),
         "the refusal main wrote: {stderr}"
     );
 }

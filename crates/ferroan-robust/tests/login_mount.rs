@@ -104,9 +104,7 @@ fn call(method: &str, members: &str) -> String {
 }
 
 fn member(name: &str, value: &str) -> String {
-    format!(
-        "<member><name>{name}</name><value><string>{value}</string></value></member>"
-    )
+    format!("<member><name>{name}</name><value><string>{value}</string></value></member>")
 }
 
 /// One POST of `body` to the root, and the reply's head and body.
@@ -267,7 +265,8 @@ fn the_mount_answers_login_and_set_login_level_through_the_wire() {
         "the set-level reply is not the 200 the route answers: {head:?}, body: {reply:?}"
     );
     assert!(
-        reply.contains("<member><name>success</name><value><string>false</string></value></member>"),
+        reply
+            .contains("<member><name>success</name><value><string>false</string></value></member>"),
         "the set-level reply is not the gate's answer: {reply:?}"
     );
 }
