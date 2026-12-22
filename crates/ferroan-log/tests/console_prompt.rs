@@ -16,13 +16,16 @@
 //! reads only its own lines. `crates/ferroan-region/tests/estate_console_dispatch.rs`
 //! is the same shape for the same reason.
 //!
-//! What this file cannot show is the pin's other three ends — a session that
-//! closes or expires with a question open, a wait nobody ends, and the server
-//! stopping. The pin leaves all three waiting (`RemoteConsole.cs` 281 has no
-//! deadline and `HandleHttpCloseSession` 464–509 touches no console state), so
-//! there is nothing to record against; `crates/ferroan-log/src/console.rs`'s own
-//! tests carry them, and the close case below is the one line where the two cannot
-//! agree and says so.
+//! What this file cannot show is the two ends the pin leaves waiting and never
+//! answers: a wait nobody ends, and the server stopping. `RemoteConsole.cs` 281
+//! has no deadline, and a stopping server has no counterpart because the process
+//! simply ends, so there is no pin behaviour to record against;
+//! `crates/ferroan-log/src/console.rs`'s own tests carry both, under
+//! `console.prompt-wait` and the `Guard`'s drop. The close is the other case and
+//! it is recorded: the pin's `HandleHttpCloseSession` 464–509 touches no console
+//! state, so the question stays open and the closed session's own post is refused,
+//! and the case below drives Ferroan's release of that question and says where the
+//! two cannot agree.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -168,10 +171,11 @@ async fn second_session(console: &Console, case: &Value, answer: &str) -> Vec<Li
     compare(console, case, &collected)
 }
 
-/// The case with no pin counterpart to compare a wait against: the asking session
-/// closes, its own post is refused, and the question is still open with only its
-/// own line on the console. Ferroan releases the wait instead of leaving it, so
-/// the handler's line is there beside the pin's and says which end it hit.
+/// The case where the recording holds the pin's half and Ferroan's half has no
+/// counterpart in it: the asking session closes, its own post is refused, and the
+/// question is still open with only its own line on the console. Ferroan releases
+/// the wait instead of leaving it, so the handler's line is there beside the pin's
+/// and says which end it hit, and the window is one line longer than the recording's.
 async fn closed_session(console: &Console, case: &Value) {
     let asker = console.session().await;
     // The session that reads the scrollback after the asker is gone. Drained here,
