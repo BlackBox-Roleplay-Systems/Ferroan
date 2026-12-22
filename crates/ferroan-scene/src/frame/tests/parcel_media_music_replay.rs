@@ -2142,6 +2142,188 @@ fn the_named_agent_leg_refuses_a_child_and_admits_the_same_agent_as_a_root() {
     );
 }
 
+/// The text bytes of a stored element, for the hex comparisons of the test
+/// below. A closure cannot return the reference, so this is a function.
+fn pmm_stored_text(item: &ListValue) -> &[u8] {
+    match item {
+        ListValue::Text(bytes) => bytes,
+        other => panic!("a stored field answered a non-text element: {other:?}"),
+    }
+}
+
+/// The update branch's named-agent leg, which no recorded case carries: every
+/// `cmd-agent-*` case pairs its key with `STOP`, which sets no update
+/// (11046-11049), so the recording never reaches 11036-11052 with a resolved
+/// agent, and the child/root test above drives `STOP` cases alone. The drive
+/// is synthetic, the shape the float rows use: the six stored elements read
+/// through the query's own arms must be the same bytes before and after the
+/// drive, because the pin writes nothing with a named agent — the guard at
+/// 11038 stores the seven fields, 11040-11046, only when `presence == null` —
+/// and the one `sent update` line must ride to that agent carrying the drive's
+/// own URL argument beside the stored fields the walk started from
+/// (11049-11051 sends it over the receivers 11028-11031 answers with one).
+/// A port that wrote the land unconditionally reddens the before/after
+/// comparison — the mutation this test is the witness for, measured surviving
+/// all seventeen module tests at the merge tip and recorded in
+/// docs/found/Q491.md.
+#[test]
+fn the_named_agent_update_leg_writes_no_land_and_sends_the_arguments() {
+    let recording = pmm_recording();
+    let section = recording.section("owned-commands");
+    let (frame, viewers) = pmm_frame(section);
+    let viewer = viewers.first().expect("the section seats an agent");
+    let agent = viewer.agent;
+    // Drain whatever the seating left, so every read below is the drives' alone.
+    for seated in &viewers {
+        let _ = pmm_sent_lines(seated.agent, &seated.feed);
+    }
+
+    // The stored elements before the drive, through the query's own arms:
+    // URL, TEXTURE, TYPE, DESC and SIZE's two.
+    let stored_elements = |frame: &TerrainFrame| {
+        let answer = pmm_answer(
+            frame,
+            pmm_query_call(vec![
+                ListValue::Int(5),
+                ListValue::Int(4),
+                ListValue::Int(10),
+                ListValue::Int(12),
+                ListValue::Int(11),
+            ]),
+        );
+        match answer {
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::List(items),
+                ..
+            } => items,
+            other => panic!("the query answered {other:?}"),
+        }
+    };
+    let before = stored_elements(&frame);
+    assert_eq!(
+        before.len(),
+        6,
+        "URL, TEXTURE, TYPE, DESC and SIZE's two elements"
+    );
+    let int_of = |item: &ListValue| -> String {
+        match item {
+            ListValue::Int(value) => value.to_string(),
+            other => panic!("a stored field answered a non-int element: {other:?}"),
+        }
+    };
+
+    // AGENT's key resolving to the seated root, then the URL argument that
+    // sets the update — and no command code, so the drive is the update
+    // branch's named-agent leg and nothing else. The key rides as the pin's
+    // own text form, the spelling the recording's `cmd-agent-*` cases carry
+    // (`s:` the hyphenated uuid's bytes): `inventory_key` is the pin's
+    // `UUID.TryParse` over UTF-8 text, and the raw 16 bytes are not it —
+    // the first draft of this test drove those and the walk answered the
+    // no-agent leg, writing the land, which is the very red the test exists
+    // to catch and not its witness.
+    let argument: &[u8] = b"http://oracle.invalid/agent-leg";
+    pmm_answer(
+        &frame,
+        pmm_command_call(vec![
+            ListValue::Int(7),
+            ListValue::Text(agent.to_string().into_bytes()),
+            ListValue::Int(5),
+            ListValue::Text(argument.to_vec()),
+        ]),
+    );
+
+    // The one update rides to the named agent: the drive's own URL argument
+    // beside the stored fields the walk started from, in the recording's own
+    // field order and hex shape.
+    let sent = pmm_sent_lines(agent, &viewer.feed);
+    assert_eq!(
+        sent.len(),
+        1,
+        "the update branch's named-agent leg sent {sent:?}; 11049-11051 answers \
+         the walk's receivers and no other line belongs to this drive"
+    );
+    let words: Vec<&str> = sent[0].split(' ').collect();
+    assert_eq!(
+        words.len(),
+        11,
+        "the line is not the two words plus the eight fields: {}",
+        sent[0]
+    );
+    assert_eq!(
+        words[1], "update",
+        "the drive's line is not an update: {}",
+        sent[0]
+    );
+    assert_eq!(
+        words[2],
+        agent.to_string(),
+        "the update's receiver is not the drive's named agent: {}",
+        sent[0]
+    );
+    assert_eq!(
+        words[3],
+        pmm_hex_text(argument),
+        "the update's URL field is not the drive's own argument"
+    );
+    assert_eq!(
+        words[4],
+        String::from_utf8_lossy(pmm_stored_text(&before[1])),
+        "the update's media id is not the stored one the walk started from"
+    );
+    assert_eq!(
+        words[6],
+        pmm_hex_text(pmm_stored_text(&before[2])),
+        "the update's type is not the stored one's hex"
+    );
+    assert_eq!(
+        words[7],
+        pmm_hex_text(pmm_stored_text(&before[3])),
+        "the update's description is not the stored one's hex"
+    );
+    assert_eq!(
+        words[8],
+        int_of(&before[4]),
+        "the update's width is not the stored one"
+    );
+    assert_eq!(
+        words[9],
+        int_of(&before[5]),
+        "the update's height is not the stored one"
+    );
+    // The eighth field is the walk's own `loop` local, which 11012 starts at 0
+    // and only the Loop (11043) or Play (11045) arms set; the drive carries
+    // neither, so the line's last field is 0 whether or not the land was
+    // written — which is why the before/after comparison below and not this
+    // field is the mutation's witness.
+    assert_eq!(
+        words[10], "0",
+        "the drive carries no Loop or Play element, so 11012's local is still 0: {}",
+        sent[0]
+    );
+    for seated in &viewers {
+        if seated.agent == agent {
+            continue;
+        }
+        let heard = pmm_sent_lines(seated.agent, &seated.feed);
+        assert!(
+            heard.is_empty(),
+            "11028-11031 answers the named agent alone, but {} heard {heard:?}",
+            seated.agent
+        );
+    }
+
+    // The land is untouched: with a resolved agent the guard at 11038 stores
+    // nothing, so the query's six elements are the bytes they were before the
+    // drive.
+    let after = stored_elements(&frame);
+    assert_eq!(
+        before, after,
+        "the named-agent leg wrote the land: the guard at 11038 stores the seven \
+         fields only when `presence == null`, so a query after the drive must \
+         answer the same six elements — this comparison is the mutation's witness"
+    );
+}
+
 /// No agent seated: the receiver filter answers nobody, the walk still writes
 /// the land, and every `sent` line is absent while every `stored` line moves.
 #[test]
