@@ -5320,6 +5320,70 @@ impl StoredScene {
         self.stamp_changed(&mut runtime, root, window);
     }
 
+    /// Drop one task-inventory item from a part's inventory: the half of
+    /// `SceneObjectPartInventory.RemoveInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1472-1502 at Pin10) that a script's
+    /// OSSL remove writes (Q536, `osRemoveLinkInventory`). The removal rides
+    /// the same edit path a move, rotation or scale rides — `gather_edit`
+    /// collects the part, `store_edit` writes it back with its block
+    /// revised, which is also where the pin's `HasGroupChanged` stamp and
+    /// its `ScheduleFullUpdate` revision step come from
+    /// (`SceneObjectPart.cs` 3399-3412) — so the part every read returns,
+    /// the runtime part, the posed part or the snapshot, carries the
+    /// removal. The inventory serial steps with the removal, as the pin's
+    /// `m_inventorySerial++` does.
+    ///
+    /// `false` leaves the part alone: a gone or hidden part, or one holding
+    /// no item with this id — the pin answers -1 and changes nothing then.
+    ///
+    /// The pin's script bookkeeping is not here: the `m_scripts` removal,
+    /// the `Scripted` flag, `TriggerRemoveScript` and the changed event all
+    /// hang on the removed item being a script. What the row's *recording*
+    /// removes is notecards — the remove section's `child-items` after the
+    /// removal is `cfg,gesture1,script1`, the script surviving it — but the
+    /// reachable input is not, because the same child holds `script1` at
+    /// `type 10` (recording line 12) and a script can name it. What happens
+    /// then is the registered divergence and not a measurement: the item is
+    /// removed, the serial steps and no script session is stopped, because
+    /// the stored scene models none and the path from this edit into the
+    /// scripting thread is outside this row's eight functions and its id
+    /// block. Refusing a script item instead would be a divergence the pin
+    /// does not have: `osRemoveLinkInventory` (`LSLSystemAPI.cs`
+    /// 12177-12185) has no script branch, resolving the part, finding the
+    /// item by name and calling `RemoveInventoryItem(item.ItemID)` whatever
+    /// it is (docs/found/Q536.md).
+    pub(crate) fn remove_inventory_item(&self, local_id: u32, item_id: Uuid) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some((links, mut back)) = self.gather_edit(local_id) else {
+            return false;
+        };
+        // An inventory change paints no geometry: the gathered link views
+        // stay as the gather found them.
+        let _ = links;
+        let Some(target) = back.part_mut(local_id) else {
+            return false;
+        };
+        let before = target.items.len();
+        target.items.retain(|item| item.item_id != item_id);
+        if target.items.len() == before {
+            // No such item on this part: nothing removed, nothing stored.
+            return false;
+        }
+        // The pin's `m_inventorySerial++`, inside the branch that removed an
+        // item and unconditional within it (`SceneObjectPartInventory.cs`
+        // 1477-1490), so an emptied part still steps. The step is the one the
+        // link and owner paths take — the field's own value, 0 when the store
+        // load left it unset, wrapping at the type's maximum as the pin's
+        // unchecked `uint` `++` does (Q71, `crates/ferroan-scene/src/link.rs`)
+        // — and not the object XML writer's spelled default, which is what
+        // goes on the wire when the field is unset and not a counter.
+        target.inventory_serial = Some(target.inventory_serial.unwrap_or(0).wrapping_add(1));
+        self.store_edit(back);
+        true
+    }
+
     /// Texture, shape, extra parameters, click action or material.
     /// A denied size and a texture that did not change leave the part alone.
     /// A child shape edit stamps the root rez clock.
