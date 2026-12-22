@@ -345,10 +345,36 @@ fn a_ground_drop_rezzes_the_worn_group_and_answers_the_viewer() {
         .expect("the script item");
     assert_eq!(item.perms_mask & (4 | 2048), 0);
     assert_eq!(item.perms_granter, Uuid::nil());
-    // 901–903: the root's full update and the child's terse one.
-    let kinds = update_kinds(&feed);
-    assert!(kinds.contains(&"full"), "the root's full update: {kinds:?}");
-    assert!(kinds.contains(&"terse"), "the child's terse: {kinds:?}");
+    // 901–903: the root's full update and the child's terse one, each naming
+    // the part it is for. Two `contains` over the kinds alone survive a swap
+    // that offers the root terse and the child full, which is the one thing
+    // these two schedules claim and the oracle records no scheduled updates for
+    // the replay to compare against, so the part each offer names is the whole
+    // of the witness. The terse block leads with the part's local id
+    // (`prim_block`'s first four bytes).
+    let mut full = Vec::new();
+    let mut terse = Vec::new();
+    while let Some(update) = feed.take_update() {
+        match update {
+            ViewerUpdate::Full { part, .. } => full.push(part.local_id),
+            ViewerUpdate::PrimTerse { block, .. } => terse.push(u32::from_le_bytes(
+                block[0..4]
+                    .try_into()
+                    .expect("the block's leading local id"),
+            )),
+            ViewerUpdate::Probe { local_id, .. } => {
+                panic!("901–903 raise no probe, but one was offered for {local_id}")
+            }
+            ViewerUpdate::Kill { local_id } => {
+                panic!("901–903 raise no kill, but one was offered for {local_id}")
+            }
+            ViewerUpdate::Terse(_) => {
+                panic!("901–903 offer a part's terse block, not an avatar's")
+            }
+        }
+    }
+    assert_eq!(full, [1], "902's full update is the root's alone");
+    assert_eq!(terse, [2], "903's terse update is the child's alone");
     // 861's deadline: the row write reaches the channel at five seconds.
     scene.appearance_due(Instant::now() + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
     let save = save_rx.try_recv().expect("the row write");
@@ -590,8 +616,8 @@ fn a_pending_save_at_the_stop_is_reported_and_dropped() {
 /// `SaveAppearance` resolves no presence and reports its own line (897–899).
 /// Ferroan answers the same leg at [`Scene::queue_save`]'s presence check, and
 /// the row makes the drop a reported one. The entry is already gone by then —
-/// [`Scene::appearance_due`]'s retain (14541–14542) takes it when neither half
-/// is pending — so nothing is kept for a second close to find.
+/// [`Scene::appearance_due`]'s retain takes it when neither half is pending —
+/// so nothing is kept for a second close to find.
 #[test]
 fn the_save_queue_firing_with_no_presence_reports_the_loss() {
     let (mut scene, agent, _feed, mut save_rx, _delete_rx) = detach_scene();
