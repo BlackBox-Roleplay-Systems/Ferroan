@@ -3459,6 +3459,187 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
 // OUT_DIR whenever the scan's inputs change.
 #include "ferroan_bindings.inc"
 
+// The F1.1 math family (Q335). Phlox at Pin10 declares every call in
+// LSLSystemAPI.cs 1365-1383 as (float)Math.X of float arguments: the
+// argument narrows to float first, the math call runs on the widened double,
+// and the result narrows back to float. The engine's own builtins
+// (VM/src/lll.cpp) differ from that in five places: Sin, Cos and Tan pass
+// the raw double through without the float narrowing; Log and Log10 return 0
+// for a non-positive argument instead of -Infinity and NaN; Atan2 maps every
+// infinity pair to NaN and a -0 result to +0; Pow maps a base of -1 with an
+// infinite exponent to NaN and a -0 result to +0; and Fabs keeps the sign of
+// -0 where Math.Abs(float) returns +0. These replacements follow Phlox, and
+// each is the plain platform call, which is what .NET's Math.X runs. .NET 10
+// and the platform libm agree bit for bit on every case the recordings in
+// fixtures/script-oracle name, except the sign of llLog(-1)'s NaN, which is
+// the .NET build's (ll_log below; docs/found/Q335.md).
+// luaSL_pushfloat narrows the double result to float before the push
+// (llsl.h 111), which is the (float) cast of the C# line. The argument is
+// narrowed with (float)luaL_checknumber, the same narrowing the engine's own
+// Atan2, Sqrt, Pow, Log, Log10, Acos, Asin and Fabs builtins apply.
+
+int ll_sin(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::sin((double)f));
+    return 1;
+}
+
+int ll_cos(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::cos((double)f));
+    return 1;
+}
+
+int ll_tan(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::tan((double)f));
+    return 1;
+}
+
+int ll_atan2(lua_State *L) {
+    // Phlox: (float)Math.Atan2(y, x). A NaN argument is NaN, an infinity
+    // pair keeps the libm quadrant (atan2(+inf, +inf) is +pi/4), and
+    // atan2(-0, -0) stays -pi; .NET 10 and the platform libm agree on all
+    // three, so no special case is written here.
+    float y = (float)luaL_checknumber(L, 1);
+    float x = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::atan2((double)y, (double)x));
+    return 1;
+}
+
+int ll_sqrt(lua_State *L) {
+    // Phlox: (float)Math.Sqrt(f). A negative argument is NaN and NaN stays
+    // NaN. The call is not substituted with a quiet NaN: .NET's Math.Sqrt
+    // runs the hardware sqrt with no domain check, and the platform call
+    // runs the same hardware, so the two return the same NaN bits on every
+    // platform — the sign-set one on Linux x86-64 (float32 0xffc00000, the
+    // bits the pinned llSqrt(-1) returns, measured against the built pin's
+    // LSLSystemAPI on .NET 10.0.114; docs/found/Q335.md) and the positive
+    // default NaN on ARM64. A substituted positive NaN would differ from
+    // the pin on x86-64.
+    //
+    // The direct call has one side effect the pin's managed call does not
+    // expose: glibc's sqrt raises the masked FE_INVALID flag and leaves
+    // errno = EDOM on a negative argument (measured on this platform). The
+    // flag is masked by default, changes no computation, and the pin's own
+    // hardware sqrt on the same platform raises the same flag — the equal
+    // bits are the proof. errno is thread-local to this one script thread,
+    // and nothing on it — neither the pinned engine nor Ferroan's Rust host
+    // — reads errno except after a failing libc call, so the residue cannot
+    // change an observable result. A per-architecture NaN constant table
+    // that avoided the flag would restate the hardware's behaviour and be
+    // wrong wherever the two parts disagree; the call is the port.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::sqrt((double)f));
+    return 1;
+}
+
+int ll_pow(lua_State *L) {
+    // Phlox: (float)Math.Pow(b, e). pow(0, 0) is 1, pow(0, -1) is
+    // +Infinity, a negative base with a fractional exponent is NaN, and
+    // pow(-1, +-inf) is 1; .NET 10 follows the C99 rules the platform libm
+    // follows, so the plain call is the port.
+    float b = (float)luaL_checknumber(L, 1);
+    float e = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::pow((double)b, (double)e));
+    return 1;
+}
+
+int ll_acos(lua_State *L) {
+    // Phlox: (float)Math.Acos(f). Outside [-1, 1] the result is NaN and a
+    // NaN argument stays NaN. Math.Acos calls the platform acos, so the
+    // plain call is the port, NaN bits included (docs/found/Q335.md).
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::acos((double)f));
+    return 1;
+}
+
+int ll_asin(lua_State *L) {
+    // Phlox: (float)Math.Asin(f). The same domain rules as Acos, and the
+    // plain call for the same reason.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::asin((double)f));
+    return 1;
+}
+
+int ll_log(lua_State *L) {
+    // Phlox: (float)Math.Log(f). log(0) is -Infinity, a negative argument
+    // is NaN, and a NaN argument keeps its sign. Math.Log calls the
+    // platform log, so the plain call is the port. The sign of the NaN for
+    // a negative argument is not the pin's to give: on Linux it is the
+    // .NET build's. Microsoft's builds bind log@GLIBC_2.2.5, the compat
+    // wrapper, which answers the positive NaN (float32 0x7fc00000); a
+    // runtime built against a current glibc binds log@GLIBC_2.29, which
+    // answers the sign-set NaN (0xffc00000), as this call does. Both were
+    // measured with the same glibc, CPU and pin (docs/found/Q335.md). A
+    // substituted constant would follow one build and also lose a NaN
+    // argument's sign, which both builds keep.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::log((double)f));
+    return 1;
+}
+
+int ll_log10(lua_State *L) {
+    // Phlox: (float)Math.Log10(f). The same domain rules as Log. glibc has
+    // one log10 symbol, so .NET and this call bind the same function.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::log10((double)f));
+    return 1;
+}
+
+int ll_fabs(lua_State *L) {
+    // Phlox: Math.Abs(f) on the float. Math.Abs(-0.0f) is +0.0f on .NET 10,
+    // which is what fabs gives; fabs(NaN) is NaN.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::fabs((double)f));
+    return 1;
+}
+
+int ll_abs(lua_State *L) {
+    // Phlox: i == int.MinValue ? i : Math.Abs(i) (LSLSystemAPI.cs 1371).
+    // The engine's own Abs builtin already does this; the replacement keeps
+    // the one contract in one place. luaL_checkinteger returns an int, the
+    // LSL integer width, as the engine's builtin reads it.
+    int val = luaL_checkinteger(L, 1);
+    if (val == std::numeric_limits<int>::min()) {
+        luaSL_pushnativeinteger(L, val);
+        return 1;
+    }
+    luaSL_pushnativeinteger(L, val < 0 ? -val : val);
+    return 1;
+}
+
+void register_math(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_sin, "Sin");
+        lua_rawsetfield(L, -2, "Sin");
+        lua_pushcfunction(L, ll_cos, "Cos");
+        lua_rawsetfield(L, -2, "Cos");
+        lua_pushcfunction(L, ll_tan, "Tan");
+        lua_rawsetfield(L, -2, "Tan");
+        lua_pushcfunction(L, ll_atan2, "Atan2");
+        lua_rawsetfield(L, -2, "Atan2");
+        lua_pushcfunction(L, ll_sqrt, "Sqrt");
+        lua_rawsetfield(L, -2, "Sqrt");
+        lua_pushcfunction(L, ll_pow, "Pow");
+        lua_rawsetfield(L, -2, "Pow");
+        lua_pushcfunction(L, ll_acos, "Acos");
+        lua_rawsetfield(L, -2, "Acos");
+        lua_pushcfunction(L, ll_asin, "Asin");
+        lua_rawsetfield(L, -2, "Asin");
+        lua_pushcfunction(L, ll_log, "Log");
+        lua_rawsetfield(L, -2, "Log");
+        lua_pushcfunction(L, ll_log10, "Log10");
+        lua_rawsetfield(L, -2, "Log10");
+        lua_pushcfunction(L, ll_fabs, "Fabs");
+        lua_rawsetfield(L, -2, "Fabs");
+        lua_pushcfunction(L, ll_abs, "Abs");
+        lua_rawsetfield(L, -2, "Abs");
+    }
+    lua_pop(L, 1);
+}
+
 // The F1.2 integer conversion and modular power family (Q336). Phlox at
 // Pin10 7dbaf74dd6 declares the four at LSLSystemAPI.cs 1377-1379 and
 // 1518-1527. `llFloor` and `llCeil` pass `Math.Floor` and `Math.Ceiling`
@@ -4950,6 +5131,15 @@ void register_formatstrings(lua_State *L) {
     pure_set(L, "FormatString", format_iw_string);
     pure_set(L, "iwFormatString", format_iw_string);
     lua_pop(L, 1);
+}
+
+// The F1.1 math family installs into both builtin tables from this one
+// setup (Q335), at the same three sites the F1.2 family does: the
+// default-script run, the region start and the quanta sessions, so a
+// scheduled script and a default script resolve the twelve the same way.
+void populate_math(IEnvironment &, lua_State *L) {
+    register_math(L, "ll");
+    register_math(L, "llcompat");
 }
 
 // The F1.2 family installs into both builtin tables from this one setup
@@ -9738,7 +9928,7 @@ void register_list_text(lua_State *L, const char *table) {
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and
+// P4.F1.7, the F1.1, F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and
 // search families, the five JSON functions of P4.F2.6 and P4.F2.7 (Q360,
 // Q361), the list statistics and randomize of P4.F2.4b (Q358), the three
 // list sorts of P4.F2.4 (Q357), the list text of P4.F2.5 (Q359), the list
@@ -9760,6 +9950,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_scene(L, "ll");
     register_iw(L);
     register_scene(L, "iw");
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
@@ -11464,7 +11655,7 @@ void register_start_reset(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the minimum
 // event delay binding, the memory functions, the region clock pair, the
-// P4.F1.7 string bindings, the F1.2,
+// P4.F1.7 string bindings, the F1.1, F1.2,
 // F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five JSON functions of P4.F2.6 and
 // P4.F2.7, the list accessors of P4.F2.1 (Q354), the scene-call
 // bindings of Q432c and the four URL calls (P4.F3.9,
@@ -11537,6 +11728,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_start_timer(L, "llcompat");
     register_start_reset(L, "ll");
     register_start_reset(L, "llcompat");
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
@@ -16701,7 +16893,7 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
+// A quanta script sees the memory functions, the F1.1, F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
 // structural list and search families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8, the three list sorts of P4.F2.4 (Q357) and the five JSON functions of
 // P4.F2.6 and P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
@@ -16722,6 +16914,7 @@ int capture_print(lua_State *L) {
 // `llcompat`, the compat table.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
+    populate_math(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_listaccess(environment, L);

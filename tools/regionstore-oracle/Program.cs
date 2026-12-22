@@ -19,6 +19,9 @@ using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.Framework.Scenes.Serialization;
 using OpenSim.Region.PhysicsModules.SharedBase;
+// Aliased because `System.Globalization` also carries a `RegionInfo` that
+// would make the pin's unqualified `RegionInfo` uses ambiguous.
+using CultureInfo = System.Globalization.CultureInfo;
 
 const string Region = "11111111-1111-1111-1111-111111111111";
 const string OtherRegion = "22222222-2222-2222-2222-222222222222";
@@ -48,9 +51,29 @@ const string RewriteGroup = "88888888-8888-8888-8888-888888888880";
 const string RewriteRoot = "88888888-8888-8888-8888-888888888881";
 const string RewriteChild = "88888888-8888-8888-8888-888888888882";
 
+// The Q75 object-write swap (P2.9b). The xtask mirrors these ids and the
+// two regions: the pin's own store path writes region A, Ferroan's writers
+// write region B, and the raw cells of the two must agree. The parcel, owner
+// and claim date repeat the persist oracle's, whose LandData defaults
+// Ferroan's default-parcel writer reproduces cell for cell.
+const string SwapParcel = "00000000-0000-0000-0000-0000000000c1";
+const string SwapOwner = "00000000-0000-0000-0000-000000000210";
+const string SwapRoot = "00000000-0000-0000-0000-00000000075a";
+const string SwapChild = "00000000-0000-0000-0000-00000000075b";
+const string SwapItem = "00000000-0000-0000-0000-00000000075c";
+const string SwapAsset = "00000000-0000-0000-0000-00000000075d";
+const string SwapSound = "00000000-0000-0000-0000-00000000075e";
+const string SwapRootTexture = "00000000-0000-0000-0000-00000000075f";
+const string SwapChildTexture = "00000000-0000-0000-0000-000000000760";
+const string SwapAnimation = "00000000-0000-0000-0000-000000000761";
+const string SwapLastOwner = "00000000-0000-0000-0000-000000000762";
+const string SwapItemGroup = "00000000-0000-0000-0000-000000000763";
+const string SwapExperience = "00000000-0000-0000-0000-000000000764";
+const int SwapClaim = 1700000000;
+
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
     return 2;
 }
 
@@ -75,6 +98,18 @@ try
             return 0;
         case "mysql-load" when args.Length == 4:
             LoadMysql(args[1], args[2], args[3]);
+            return 0;
+        case "mysql-schema" when args.Length == 2:
+            SchemaMysql(args[1]);
+            return 0;
+        case "mysql-object-store" when args.Length == 3:
+            StoreObjectMysql(args[1], args[2]);
+            return 0;
+        case "mysql-object-remove" when args.Length == 3:
+            RemoveObjectMysql(args[1], args[2]);
+            return 0;
+        case "mysql-raw-dump" when args.Length == 4:
+            RawDumpMysql(args[1], args[2], args[3]);
             return 0;
         case "postgres-seed" when args.Length == 2:
             SeedPostgres(args[1]);
@@ -199,7 +234,7 @@ try
             RotationCrossCheck.Run(args[1]);
             return 0;
         default:
-            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
             return 2;
     }
 }
@@ -1547,6 +1582,268 @@ static void WriteDump(
     Console.Out.Write(JsonSerializer.Serialize(root, options));
     Console.Out.Write('\n');
 }
+
+// The Q75 object-write swap (P2.9b): the pin's own MySQL store path writes
+// the fixture below into one region, and the xtask's Ferroan side writes a
+// second region from what the pin-shaped load returns. Every comparison in
+// the swap reads the two regions back through this oracle.
+
+static SceneObjectGroup SwapGroup()
+{
+    PrimitiveBaseShape box = PrimitiveBaseShape.Default;
+    box.Textures = new Primitive.TextureEntry(new UUID(SwapRootTexture));
+    // The root's group position carries Y one metre off X, and its rotation
+    // is (1,2,3,4) over root 30 — four distinct components — so no two
+    // columns of either vector family share a value and a swapped bind pair
+    // reddens the comparison.
+    var root = new SceneObjectPart(new UUID(SwapOwner), box, new Vector3(128, 129, 25), new Quaternion(0.18257419f, 0.36514837f, 0.54772256f, 0.73029674f), Vector3.Zero)
+    {
+        UUID = new UUID(SwapRoot),
+        Name = "swap root",
+        Description = "swap parent",
+        Text = "written by the oracle",
+        CreationDate = SwapClaim,
+        PseudoCRC = 7501,
+        Color = 0xd04080ff,
+        // Five distinct masks and a distinct attached position: the pin
+        // writes each from its own field, and no two columns of the family
+        // share a value.
+        BaseMask = 555,
+        OwnerMask = 111,
+        GroupMask = 333,
+        EveryoneMask = 444,
+        NextOwnerMask = 222,
+        AttachedPos = new Vector3(0.5f, 1.5f, -2.5f),
+        // The pin casts these two through sbyte; 200 and 201 store as -56
+        // and -55 and load back as 200 and 201 through both readers.
+        ClickAction = 200,
+        ObjectSaleType = 201,
+        Material = (byte)Material.Glass,
+        Friction = 0.7f,
+        Density = 1001f,
+        GravityModifier = 1.25f,
+        Restitution = 0.25f,
+        PayPrice = new[] { 10, 20, 30, 40, 50 },
+        // MySQL stores these two as raw blobs where SQLite base64-encodes.
+        TextureAnimation = new byte[] { 0xde, 0xad, 0xbe, 0xef },
+        ParticleSystem = new byte[] { 0x01, 0x02, 0x03 },
+        AllowUnsit = false,
+        ScriptedSitOnly = true,
+        // Unflagged: the pin writes the zero id and 0.0 gain, not the sound.
+        Sound = new UUID(SwapSound),
+        SoundFlags = 0,
+        SitActiveRange = 2.5f,
+        StandOffset = new Vector3(1.5f, -2.5f, 0.75f),
+        Velocity = new Vector3(0.125f, -0.25f, 0.5f),
+    };
+    // An explicit sit target the derived flags do not imply: the column is 1.
+    root.SetSitTarget(true, Vector3.Zero, Quaternion.Identity);
+    var group = new SceneObjectGroup(root);
+    // The root part's StartStr; the child's stays NULL.
+    group.RezStringParameter = "swap start string";
+    PrimitiveBaseShape childShape = PrimitiveBaseShape.Default;
+    childShape.Textures = new Primitive.TextureEntry(new UUID(SwapChildTexture));
+    childShape.SetScale(0.75f);
+    var child = new SceneObjectPart(
+        new UUID(SwapOwner), childShape, new Vector3(128, 128, 25), Quaternion.Identity, new Vector3(1, 2, 0.5f))
+    {
+        UUID = new UUID(SwapChild),
+        Name = "swap child",
+        Description = "swap child part",
+        CreationDate = SwapClaim,
+        PseudoCRC = 7502,
+        PhysicsShapeType = 2,
+        // Flagged: the pin writes the sound id and this gain.
+        Sound = new UUID(SwapSound),
+        SoundFlags = 1,
+        SoundGain = 0.375f,
+        AllowUnsit = true,
+        ScriptedSitOnly = false,
+        Velocity = new Vector3(1, 2, 3),
+        AngularVelocity = new Vector3(0.5f, 0.5f, 0.5f),
+        Acceleration = new Vector3(0.25f, 0, 0),
+    };
+    // One named animation: a non-null sopanims blob both writers must
+    // reproduce byte for byte.
+    child.Animations = new Dictionary<UUID, int> { { new UUID(SwapAnimation), 0 } };
+    child.AnimationsNames = new Dictionary<UUID, string> { { new UUID(SwapAnimation), "swap animation" } };
+    group.AddPart(child);
+    var item = new TaskInventoryItem
+    {
+        ItemID = new UUID(SwapItem),
+        AssetID = new UUID(SwapAsset),
+        Name = "swap-note",
+        Description = "from the child",
+        InvType = (int)InventoryType.Notecard,
+        Type = (int)AssetType.Notecard,
+        OwnerID = new UUID(SwapOwner),
+        CreatorID = new UUID(SwapOwner),
+        LastOwnerID = new UUID(SwapLastOwner),
+        // AddInventoryItem overwrites the item's GroupID with the part's —
+        // the pin's rule — so this value never reaches the cell and the
+        // dump records the part's zero.
+        GroupID = new UUID(SwapItemGroup),
+        ExperienceID = new UUID(SwapExperience),
+        CreationDate = SwapClaim,
+        CurrentPermissions = 0x00000177,
+        NextPermissions = 0x0000017f,
+        BasePermissions = 0x00000037,
+        EveryonePermissions = 0x00000057,
+        GroupPermissions = 0x000000d7,
+        Flags = 1,
+    };
+    child.Inventory.AddInventoryItem(item, false);
+    return group;
+}
+
+static FixtureLand SwapParcelLand(UUID region)
+{
+    var data = new LandData
+    {
+        GlobalID = new UUID(SwapParcel),
+        LocalID = 1,
+        OwnerID = new UUID(SwapOwner),
+        ClaimDate = SwapClaim,
+        Area = 65536,
+        Bitmap = Enumerable.Repeat((byte)0xFF, 512).ToArray(),
+    };
+    return new FixtureLand(data, region);
+}
+
+// The Q75 swap gives region B its own database on the same container: the
+// schema keys `prims`, `primshapes` and `land` on the object UUID alone, so
+// one database cannot hold two regions of the fixture ids without the second
+// write replacing the first's rows. This command migrates that database and
+// checks its version, and stores nothing.
+static void SchemaMysql(string ado)
+{
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+
+    using MySqlConnection db = new MySqlConnection(ado);
+    db.Open();
+    using MySqlCommand version = db.CreateCommand();
+    version.CommandText = "SELECT version FROM migrations WHERE name = 'RegionStore'";
+    object found = version.ExecuteScalar();
+    if (found == null || Convert.ToInt32(found) != 71)
+        throw new InvalidOperationException("RegionStore version is " + found);
+}
+
+static void StoreObjectMysql(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID region))
+        throw new ArgumentException("region id is not a UUID");
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        SceneObjectGroup group = SwapGroup();
+        store.StoreObject(group, region);
+        SceneObjectPart child = null;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            if (part.UUID == new UUID(SwapChild))
+                child = part;
+        }
+        if (child == null)
+            throw new InvalidDataException("swap linkset has no child");
+        var inventory = (SceneObjectPartInventory)child.Inventory;
+        store.StorePrimInventory(child.UUID, inventory.GetInventoryItems());
+        store.StoreLandObject(SwapParcelLand(region));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RemoveObjectMysql(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        store.RemoveObject(new UUID(SwapRoot), new UUID(regionText));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RawDumpMysql(string ado, string regionText, string pin)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    Console.WriteLine("# pin " + pin);
+    using MySqlConnection db = new MySqlConnection(ado);
+    db.Open();
+    DumpTable(db, "prims", "SELECT * FROM prims WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
+    // The two child tables key on the parts rather than on the region's
+    // prims: once the prims rows are deleted, a child row a broken removal
+    // left standing would be invisible to a prims-scoped subquery, and the
+    // removals comparison could never see the orphan. The fixture names
+    // both parts in every store it writes, the way the access list names
+    // its parcel.
+    DumpTable(db, "primshapes", "SELECT * FROM primshapes WHERE UUID IN (@root, @child) ORDER BY UUID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "primitems", "SELECT * FROM primitems WHERE primID IN (@root, @child) ORDER BY itemID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "land", "SELECT * FROM land WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
+    // The access list keys on the parcel, which the fixture names in both
+    // regions; an empty list must leave no rows in either.
+    DumpTable(db, "landaccesslist", "SELECT * FROM landaccesslist WHERE LandUUID = @parcel ORDER BY AccessUUID, Flags", ("@parcel", SwapParcel));
+}
+
+static void DumpTable(MySqlConnection db, string table, string sql, params (string Name, string Value)[] parameters)
+{
+    using MySqlCommand command = db.CreateCommand();
+    command.CommandText = sql;
+    foreach ((string name, string value) in parameters)
+        command.Parameters.AddWithValue(name, value);
+    using MySqlDataReader reader = command.ExecuteReader();
+    string[] columns = new string[reader.FieldCount];
+    for (int index = 0; index < columns.Length; index++)
+        columns[index] = reader.GetName(index);
+    List<string> rows = new List<string>();
+    while (reader.Read())
+    {
+        string[] cells = new string[reader.FieldCount];
+        for (int index = 0; index < cells.Length; index++)
+            cells[index] = Cell(reader.GetValue(index));
+        rows.Add(string.Join("|", cells));
+    }
+    Console.WriteLine("# {0} columns: {1}", table, string.Join(", ", columns));
+    Console.WriteLine("# {0} rows: {1}", table, rows.Count);
+    foreach (string row in rows)
+        Console.WriteLine(row);
+}
+
+static string Cell(object value) => value switch
+{
+    null => "NULL",
+    DBNull => "NULL",
+    byte[] bytes => Convert.ToHexString(bytes).ToLowerInvariant(),
+    bool flag => flag ? "true" : "false",
+    string text => EscapeCell(text),
+    DateTime stamp => stamp.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+    IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
+    _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL",
+};
+
+static string EscapeCell(string text) => text
+    .Replace("\\", "\\\\")
+    .Replace("|", "\\|")
+    .Replace("\n", "\\n")
+    .Replace("\r", "\\r")
+    .Replace("\t", "\\t");
 
 static Dictionary<string, RawPrim> ReadPrimRaw(string path)
 {
