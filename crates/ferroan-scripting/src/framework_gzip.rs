@@ -848,9 +848,9 @@ const STATIC_DISTANCE_TREE_TABLE: [i32; 32] = [
 
 /// `Inflater` (550-1097): the state machine. Every field keeps the C#'s name
 /// and default; `literal_length_tree` and `distance_tree` are `Option`
-/// because the C# declares them nullable (565-566) and assigns them at 670,
-/// 877, 936-937 -- the `None` answers below are the unreachable arms the C#'s
-/// null references would fault on.
+/// because the C# declares them nullable (565-566) and assigns them at
+/// 670-671 and 936-937 -- the `None` answers below are the unreachable arms
+/// the C#'s null references would fault on.
 struct Inflater {
     output: OutputWindow,
     input: InputBuffer,
@@ -1032,8 +1032,19 @@ impl Inflater {
             if self.block_type == BLOCK_DYNAMIC {
                 self.state = READING_NUM_LIT_CODES;
             } else if self.block_type == BLOCK_STATIC {
-                // 670-671: the C# assigns the two static trees here; this
-                // inflater holds them from `new`.
+                // 670-671: the C# assigns the two static trees here, so a
+                // static block that follows a dynamic block decodes its
+                // literals through the static tree and not the previous
+                // block's dynamic one -- the dynamic header overwrites the
+                // same two fields at 936-937. The lengths are hardcoded and
+                // the tables they build cannot throw (both are complete
+                // canonical codes), so the `?` never fires.
+                self.literal_length_tree = Some(HuffmanTree::new(
+                    &HuffmanTree::static_literal_tree_lengths(),
+                )?);
+                self.distance_tree = Some(HuffmanTree::new(
+                    &HuffmanTree::static_distance_tree_lengths(),
+                )?);
                 self.state = DECODE_TOP;
             } else if self.block_type == BLOCK_UNCOMPRESSED {
                 self.state = UNCOMPRESSED_ALIGNING;
@@ -1742,6 +1753,43 @@ mod tests {
                 "round trip for {text:?}"
             );
         }
+    }
+
+    /// A gzip stream whose first block is dynamic and whose second, final block
+    /// is static -- crafted to pin the per-block re-assignment of the literal
+    /// tree. The C# assigns the two static trees in the static arm
+    /// (`FrameworkGzip.cs` 670-671, `literalLengthTree =
+    /// HuffmanTree.StaticLiteralLengthTree;` and `distanceTree =
+    /// HuffmanTree.StaticDistanceTree;`) before `DecodeBlock` reads
+    /// `literalLengthTree` at 760, and the dynamic header overwrites the same
+    /// two fields at 936-937; an inflater that seeds the statics once at `new`
+    /// and does not re-assign them in the static arm decodes a static block that
+    /// follows a dynamic block through the previous block's dynamic tree.
+    ///
+    /// The stream: the Framework fixed header, a dynamic block (HLIT 257, HDIST
+    /// 1, HCLEN 14, a two-symbol one-bit literal tree -- 'A'(65) to code 0, EOB
+    /// (256) to code 1) encoding 'A', then a static final block encoding
+    /// "World!" through the RFC 1951 fixed codes and the EOB, then the CRC and
+    /// the length, little-endian. It is hand-built at the bit level -- the two
+    /// block headers and their payloads exactly as described -- and Python's
+    /// zlib validates it (`zlib.decompress` gives `b"AWorld!"`); the committed
+    /// const is the artifact, so the test runs no generator.
+    ///
+    /// The expected answer is the compiled pin's own: `FrameworkGzip.cs` and
+    /// `ZlibDeflate.cs` copied verbatim from `OpenSim-Tranquillity @
+    /// 7dbaf74dd6d4c520d31875b7e37a31fade29323a`, built as a net10.0 console and
+    /// run on this stream, answer `ok`, 7 bytes, `41576f726c6421` ("AWorld!"),
+    /// sha256 `aaebe1733a382faa2b9df9c996bc8659ba77b0e9a2373528811ff9e148bedcf5`
+    /// -- the same digest `sha256` gives the seven bytes. `halcyon::
+    /// gzip_decompress` reaches this same `decompress` (`halcyon.rs` 1743), so
+    /// the arm carries the fix unchanged.
+    const STATIC_AFTER_DYNAMIC_GZIP: &str = "1f8b080000000000040004c00104000000001000000000000000000100000000000000000000000000000000000000000000805c787e514e8a2200ce9dfab807000000";
+
+    #[test]
+    fn the_static_block_after_a_dynamic_block_decodes_through_the_static_tree() {
+        let out = decompress(&unhex(STATIC_AFTER_DYNAMIC_GZIP), 1 << 32)
+            .expect("the pin's C# decompresses this stream to AWorld!");
+        assert_eq!(out, b"AWorld!".to_vec());
     }
 
     /// The pin's golden gzip encode vectors: `id input_hex ret_hex` lines, the
