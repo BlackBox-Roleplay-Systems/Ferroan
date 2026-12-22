@@ -288,6 +288,12 @@ mod scene_parcel_join;
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
 mod scene_npc_movement;
+// Q456's return-object bindings. Not a Q795c move: no banner group left this
+// file for it, and the row added no method here — the two `impl Scene`
+// handlers and the region's return charge are all in the child, and this file
+// carries only the declaration, the two `scene_ids` names the dispatch below
+// matches on and the two arms themselves.
+mod scene_return_objects;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -18880,6 +18886,13 @@ impl Scene {
             SCENE_GET_LINK_MEDIA => self.scene_get_link_media(call),
             SCENE_CLEAR_PRIM_MEDIA => self.scene_clear_prim_media(call),
             SCENE_CLEAR_LINK_MEDIA => self.scene_clear_link_media(call),
+            // Q456's two returns. They are `&mut self` and their bodies live in
+            // `scene_return_objects.rs`: the selection, the grant and the
+            // region's hourly charge are all there, and the return itself rides
+            // `return_objects`, the derez-copy door Q657's parcel return and the
+            // autoreturn sweep use.
+            SCENE_RETURN_OBJECTS_BY_OWNER => self.scene_return_objects_by_owner(call),
+            SCENE_RETURN_OBJECTS_BY_ID => self.scene_return_objects_by_id(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -31681,6 +31694,7 @@ mod tests {
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
+    mod return_objects_replay;
     mod save_appearance_replay;
     mod scale_replay;
     mod script_accounting_replay;
@@ -31898,6 +31912,7 @@ mod tests {
             // section. (Q613)
             sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
+            return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
         }
     }
 
@@ -55670,6 +55685,7 @@ mod tests {
             // section. (Q613)
             sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
+            return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
         }
     }
 

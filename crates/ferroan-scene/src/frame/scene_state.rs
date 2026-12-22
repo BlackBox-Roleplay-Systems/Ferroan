@@ -780,6 +780,16 @@ pub(super) struct Scene {
     /// owner, so a past-the-bound session clears the state rather than let
     /// retired sessions accumulate.
     pub(super) cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+    /// The region's rolling-hour return charge (Q456): the pin's
+    /// `ReturnThrottle`, which `ConditionalWeakTable<Scene, ReturnThrottle>`
+    /// keys by the scene (`LSLSystemAPI.cs` 14662-14668, 14687 at Pin10), so
+    /// it lives and dies with this region exactly as the pin's does. The two
+    /// scripted returns charge it through
+    /// [`crate::frame::scene_return_objects::Scene::return_groups_to_owners`];
+    /// nothing else reads it, and the parcel return and the autoreturn sweep
+    /// Q657 and Q707 built do not charge it — the pin's throttle is the
+    /// Phlox API's own, reached only from these two bodies.
+    pub(super) return_throttle: Mutex<crate::frame::scene_return_objects::ReturnThrottle>,
 }
 
 /// One agent's deferred appearance broadcast and row write
