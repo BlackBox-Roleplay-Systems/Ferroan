@@ -359,6 +359,24 @@ pub(super) fn run(
         ) {
             break;
         }
+        // Q458: the `llModifyLand` brushes the answered call posted to the
+        // scene, applied here with the map this loop owns and before the
+        // loop answers anything else — the script's later call sees the
+        // brush the pin's synchronous `client_OnModifyTerrain` lets it see
+        // (frame/scene_ground_textures_modify_land.rs).
+        scene.drain_script_brushes(map.as_mut());
+        // The heightmap mutation the answered scene call queued (Q519):
+        // `osSetTerrainHeight`'s cell write or `osTerrainFlush`'s taint. The
+        // reply already reached the script thread inside `answer`, and this
+        // drain runs before the next request is received, so a script's next
+        // call reads what this one wrote — the pin's synchronous write and
+        // this one-iteration-later write answer every script observation
+        // alike (D39: the frame owns the scene state).
+        if let Some(mutation) = scene.pending_height_mutation.take()
+            && let Some(map) = map.as_mut()
+        {
+            mutation.apply(map);
+        }
         // An edit, rez or delete the request made reaches the worker now.
         hand_to_physics(&physics, &mut scene);
         // A local teleport stands a sitter up (`StandUp`), which sends.

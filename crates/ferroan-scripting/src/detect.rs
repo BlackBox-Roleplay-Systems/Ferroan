@@ -106,18 +106,27 @@
 //! (`Helpers.cs` 203). The touch position is `TouchPos`, stored from
 //! `DetectParams.TouchPos` (`PhloxEngine.cs` 2499, `Helpers.cs` 161): the
 //! position the grab's surface data carried, zero when it carried none. The
-//! other `DetectParams` fields (name, rotation, velocity, grab, normal,
-//! binormal, type and damage) come with the rows that exercise them
-//! (P4.8, P4.20, stage 2); the five `Type` flag constants are here, but the
-//! `Type` field and the `llDetectedType` that reads it are not.
+//! The `DetectParams` fields the other rows exercise — rotation, velocity,
+//! grab, normal and binormal (P4.8, P4.20, stage 2) — are here with the
+//! record, and the three the damage post carries (`Damage`, `DamageType` and
+//! `OriginalDamage`, copied at `PhloxEngine.cs` 2502–2504) are not: Ferroan
+//! posts neither `on_damage` nor `final_damage`, so no record it builds
+//! carries one and [`DetectRecord`] holds no damage field. Q493's
+//! `llDetectedDamage` reads that gap and answers the pin's empty list, which
+//! is what the pin answers inside every event Ferroan can post. The five
+//! `Type` flag constants are here with the `Type` field and the getter that
+//! reads it, both of which Q493's `llDetectedType` binds.
 //!
 //! The getters follow `GetDetect` (`LSLSystemAPI.cs` 5196–5211): an index
 //! outside `0 <= n < len` answers the invalid record — touch face −1 and
 //! touch ST and UV (−1, −1, 0), nil keys, link number 0 — which is what the
 //! script read of the link message's empty array in the recording. The
-//! script-visible `llDetected*` functions are stage 2; this is the data and
-//! the read rule under them. The index comes from a script, so it is checked
-//! before it is used, and no read panics.
+//! script-visible `llDetected*` functions read through these: Q494's ten pose
+//! and touch-surface reads and Q493's eight identity reads, the last of them
+//! (`llDetectedGroup`, `llDetectedRezzer` and `llDetectedDamage`) reaching
+//! past the record into the scene and the running event's own kind, which the
+//! frame's handlers carry and this file does not. The index comes from a
+//! script, so it is checked before it is used, and no read panics.
 //!
 //! The tests match the recording, and in both the expected values are the
 //! recording, not the cited lines:
@@ -211,7 +220,9 @@ pub const TOUCH_INVALID_TEXCOORD: [f32; 3] = [-1.0, -1.0, 0.0];
 pub const DETECT_ZERO_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 
 /// `DetectParams.Type` flags (`Helpers.cs` 97–101). `llDetectedType` reads
-/// them; the field and that getter come with the rows that exercise them.
+/// them through [`DetectVars::kind`], which Q493 binds; the flags themselves
+/// are named here because the recording's type line is one of their sums and
+/// not because any Ferroan code tests a single one.
 pub const DETECT_TYPE_AGENT: i32 = 1;
 /// `DetectParams.Type`, the prim is active.
 pub const DETECT_TYPE_ACTIVE: i32 = 2;
@@ -420,6 +431,27 @@ impl DetectVars {
     /// [`NIL_KEY`] out of range.
     pub fn owner(&self, n: i32) -> &str {
         self.get(n).map_or(NIL_KEY, |record| record.owner.as_str())
+    }
+
+    /// `llDetectedName` (`LSLSystemAPI.cs` 5214): the record's name, or the
+    /// empty string out of range. The pin's body is
+    /// `GetDetect(n).Name ?? string.Empty`, and an out-of-range read answers
+    /// `InvalidDetect()`, which names no name and leaves
+    /// `DetectVariables.Name` (`DetectVariables.cs` 56) the null a `string`
+    /// field with no initializer holds — so the empty string is the pin's
+    /// answer there and not a refusal.
+    pub fn name(&self, n: i32) -> &str {
+        self.get(n).map_or("", |record| record.name.as_str())
+    }
+
+    /// `llDetectedType` (`LSLSystemAPI.cs` 5217): the record's type flags, or
+    /// 0 out of range. The pin's body is the bare `GetDetect(n).Type`, with no
+    /// fallback of its own, so the out-of-range answer is
+    /// `DetectVariables.Type`'s own default (`DetectVariables.cs` 104, an
+    /// `int` field with no initializer) and not one of the five
+    /// [`DETECT_TYPE_AGENT`] and friends.
+    pub fn kind(&self, n: i32) -> i32 {
+        self.get(n).map_or(0, |record| record.kind)
     }
 
     /// `llDetectedLinkNumber` (`LSLSystemAPI.cs` 5247): the record's link

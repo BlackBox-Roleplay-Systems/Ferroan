@@ -10,12 +10,17 @@
 // ordinal order of its name. No list here names them. A set called <name>
 // writes <name>.txt (the recording), the input files it lists (its script, a
 // case list), and <name>.sha256, the SHA-256 of <name>.txt alone, so two sets
-// never share a digest line. Each set's file says what its run records.
+// never share a digest line. Each set's file says what its run records. A set
+// whose recording names the platform it was taken on (`PlatformRecorded`) is
+// kept as committed and not compared on any other host, generate and verify
+// alike (Q335's bits recording).
 //
 // The runs execute under the server's culture, en-US (Culture.cs 84), which
 // llToUpper and llToLower read. --yengine stands YEngine up first, as a region
 // running both engines does; the files must not change. verify also fails on a
 // file in the directory that no set writes, other than README.md.
+
+using System.Runtime.InteropServices;
 
 namespace Ferroan.ScriptOracle;
 
@@ -68,15 +73,36 @@ internal static partial class Program
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         List<RecordingSet> sets;
         var files = new List<(string Name, byte[] Bytes)>();
+        var kept = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             sets = RecordingSet.Discover();
             foreach (RecordingSet set in sets)
             {
+                string stem = set.Name;
+                // A recording that names its platform belongs to that host: on any
+                // other one the committed pair stays as it is for both actions, and
+                // the stray check below must not report it.
+                string recorded = set.PlatformRecorded
+                    ? RecordedPlatform(Path.Combine(directory, stem + ".txt")) ?? ""
+                    : "";
+                if (recorded.Length != 0 && recorded != HostPlatform())
+                {
+                    Console.WriteLine(action == "generate"
+                        ? $"script oracle: {stem}.txt was recorded on {recorded}; this host is {HostPlatform()} — keeping the committed file"
+                        : $"script oracle: {stem}.txt was recorded on {recorded}; this host is {HostPlatform()} — skipping the bits comparison");
+                    kept.Add(stem + ".txt");
+                    kept.Add(stem + ".sha256");
+                    // The set's own input files are kept with it: on this host
+                    // the set is skipped whole, so nothing else lists them and
+                    // the stray check below would report every one.
+                    foreach (var (name, _) in set.Inputs) kept.Add(name);
+                    continue;
+                }
                 byte[] recording = utf8.GetBytes(set.Record(revision, yengine));
-                files.Add((set.Name + ".txt", recording));
+                files.Add((stem + ".txt", recording));
                 foreach (var (name, text) in set.Inputs) files.Add((name, utf8.GetBytes(text)));
-                files.Add((set.Name + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
+                files.Add((stem + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
             }
         }
         catch (Exception e)
@@ -85,6 +111,7 @@ internal static partial class Program
             return 1;
         }
         var written = new HashSet<string>(StringComparer.Ordinal) { "README.md" };
+        foreach (string name in kept) written.Add(name);
         foreach (var (name, _) in files)
         {
             if (!RecordingSet.IsFileName(name) || !written.Add(name))
@@ -254,6 +281,86 @@ internal static partial class Program
     private static string F(float f) => f.ToString("R", CultureInfo.InvariantCulture);
 
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+
+    // ── The platform a recording names (Q335) ────────────────────────────────
+
+    /// <summary>
+    /// This host in the form a platform-recording names it. The hardware sqrt's
+    /// NaN sign is the platform's — .NET's Math.Sqrt is the hardware sqrt with no
+    /// domain check — so `expr-bits.txt` records where it was taken and the tool
+    /// guards that file on any other platform.
+    /// </summary>
+    private static string HostPlatform()
+    {
+        string os = RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
+            ? "linux"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "osx"
+                : RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                    ? "windows"
+                    : RuntimeInformation.OSDescription;
+        string arch = RuntimeInformation.OSArchitecture switch
+        {
+            Architecture.X64 => "x86_64",
+            Architecture.Arm64 => "aarch64",
+            _ => RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant(),
+        };
+        return os + "-" + arch;
+    }
+
+    /// <summary>
+    /// How much of a recording the platform probe reads. The probe needs the first
+    /// two lines, which the tool writes itself and which together run to a few tens
+    /// of bytes, so the bound is headroom rather than a guess at the size. It is
+    /// what keeps this read bounded the way <see cref="SameBytes"/> bounds the
+    /// compare: the probe runs before the compare, on the one file the tool branches
+    /// on, and an unbounded read here would let an oversized file be buffered whole
+    /// after both READMEs and <c>docs/TESTING.md</c> said it is not.
+    /// </summary>
+    private const int PlatformProbeBytes = 4096;
+
+    /// <summary>
+    /// The platform the recording already on disk at <paramref name="path"/> names
+    /// on its second line, or null when the file is missing, carries no platform
+    /// line, or holds neither line inside its first <see cref="PlatformProbeBytes"/>
+    /// bytes. That last case is an oversized file: it answers null, the set is not
+    /// skipped, and the bounded compare reports the file as a mismatch, which is the
+    /// behaviour the bound exists for.
+    /// </summary>
+    private static string RecordedPlatform(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] head = new byte[PlatformProbeBytes];
+            int filled = 0;
+            while (filled < head.Length)
+            {
+                int n = file.Read(head, filled, head.Length - filled);
+                if (n == 0) break;
+                filled += n;
+            }
+            // The same reader the probe used before, over the bounded head instead of
+            // the whole file: BOM detection and ReadLine's line endings both survive,
+            // so a recording taken on any host reads the same as it did.
+            using var reader = new StreamReader(
+                new MemoryStream(head, 0, filled, writable: false), Encoding.UTF8,
+                detectEncodingFromByteOrderMarks: true);
+            string pin = reader.ReadLine();
+            string platform = reader.ReadLine();
+            if (pin != null && pin.StartsWith("pin ") && platform != null && platform.StartsWith("platform "))
+            {
+                return platform.Substring("platform ".Length);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
 
     // ── Exact float text (P4.F1.3 onward) ─────────────────────────────────────
 
