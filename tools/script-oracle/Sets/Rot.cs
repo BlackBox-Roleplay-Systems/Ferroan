@@ -37,7 +37,7 @@ internal static partial class Program
     // guard answers 0 and an unguarded acos answers NaN), an input whose
     // angle differs by an ulp when its squares are taken in float
     // (rot2angle_double_squares), and NaN and infinite components. Every input is a literal or
-    // made at run time like the vector cases (TB253, the constant pool's one
+    // made at run time like the vector cases (TB310, the constant pool's one
     // zero sign); no case calls a function this row does not deliver, so the
     // Rust compare can replay each one.
     private const string Tiny = "<0.005,0.0,0.0,0.9999875>";
