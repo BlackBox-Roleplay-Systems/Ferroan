@@ -127,19 +127,19 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
     SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
     SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SCRIPT_NAME,
-    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TEXTURE, SCENE_GET_TEXTURE_OFFSET,
-    SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
-    SCENE_GET_UNIX_TIME, SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK, SCENE_GROUND,
-    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST,
-    SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
-    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
-    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
-    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_MESSAGE_LINKED, SCENE_MESSAGE_OBJECT,
-    SCENE_MODIFY_LAND, SCENE_NPC_GET_POS, SCENE_NPC_GET_ROT, SCENE_NPC_MOVE_TO,
-    SCENE_NPC_MOVE_TO_TARGET, SCENE_NPC_SET_ROT, SCENE_NPC_STOP_MOVE_TO_TARGET,
-    SCENE_OFFSET_TEXTURE, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC,
-    SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
+    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TERRAIN_HEIGHT, SCENE_GET_TEXTURE,
+    SCENE_GET_TEXTURE_OFFSET, SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME,
+    SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK,
+    SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
+    SCENE_HTTP_REQUEST, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
+    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
+    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
+    SCENE_MESSAGE_LINKED, SCENE_MESSAGE_OBJECT, SCENE_MODIFY_LAND, SCENE_NPC_GET_POS,
+    SCENE_NPC_GET_ROT, SCENE_NPC_MOVE_TO, SCENE_NPC_MOVE_TO_TARGET, SCENE_NPC_SET_ROT,
+    SCENE_NPC_STOP_MOVE_TO_TARGET, SCENE_OFFSET_TEXTURE, SCENE_OPEN_REMOTE_DATA_CHANNEL,
+    SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
     SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
     SCENE_OS_GET_NOTECARD, SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES,
     SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
@@ -160,12 +160,15 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
     SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS,
     SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TEXTURE, SCENE_SET_TEXTURE_ANIM,
-    SCENE_SET_TOUCH_TEXT, SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM,
-    SCENE_SET_VEHICLE_ROTATION_PARAM, SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM,
-    SCENE_SHOUT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_LOOK_AT, SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA,
-    SCENE_TEXT_BOX, SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TERRAIN_HEIGHT, SCENE_SET_TERRAIN_TEXTURE,
+    SCENE_SET_TERRAIN_TEXTURE_HEIGHT, SCENE_SET_TERRAIN_TEXTURES, SCENE_SET_TEXT,
+    SCENE_SET_TEXTURE, SCENE_SET_TEXTURE_ANIM, SCENE_SET_TOUCH_TEXT, SCENE_SET_VEHICLE_FLAGS,
+    SCENE_SET_VEHICLE_FLOAT_PARAM, SCENE_SET_VEHICLE_ROTATION_PARAM, SCENE_SET_VEHICLE_TYPE,
+    SCENE_SET_VEHICLE_VECTOR_PARAM, SCENE_SHOUT, SCENE_START_ANIMATION,
+    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA, SCENE_TERRAIN_FLUSH,
+    SCENE_TERRAIN_GET_HEIGHT, SCENE_TERRAIN_SET_HEIGHT, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT,
+    SCENE_WATER, SCENE_WHISPER,
 };
 // Q490's six prim media ids (P4.G10.4), in a statement of their own rather than
 // added to the block above: Q795c is splitting this file, and six more names in
@@ -298,6 +301,7 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_buy_parcel_pass;
+mod scene_os_terrain_height;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -18650,6 +18654,31 @@ impl Scene {
             SCENE_SET_INERTIA_AS_SPHERE => self.scene_set_inertia_as_sphere(call),
             SCENE_SET_INERTIA_AS_CYLINDER => self.scene_set_inertia_as_cylinder(call),
             SCENE_CLEAR_INERTIA => self.scene_clear_inertia(call),
+            // The eight `os*` terrain calls of P4.G15.3 (Q519). The bodies
+            // are the Phlox faces in `LSLSystemAPI.cs` 13449-13494 and
+            // 13757-13799, ported in `scene_os_terrain_height.rs`; the two
+            // setter names and the two getter names share one handler each
+            // under their own gate and bounds-shout name, as the pin's two
+            // body pairs do. `map` rides the arms that read it or answer for
+            // its absence; the cell write and the flush's taint ride the
+            // scene's pending mutation, which the frame loop applies after
+            // the answer and before the next request is answered.
+            SCENE_SET_TERRAIN_HEIGHT => {
+                self.scene_os_set_terrain_height(call, map, "osSetTerrainHeight")
+            }
+            SCENE_TERRAIN_SET_HEIGHT => {
+                self.scene_os_set_terrain_height(call, map, "osTerrainSetHeight")
+            }
+            SCENE_GET_TERRAIN_HEIGHT => {
+                self.scene_os_get_terrain_height(call, map, "osGetTerrainHeight")
+            }
+            SCENE_TERRAIN_GET_HEIGHT => {
+                self.scene_os_get_terrain_height(call, map, "osTerrainGetHeight")
+            }
+            SCENE_TERRAIN_FLUSH => self.scene_os_terrain_flush(call),
+            SCENE_SET_TERRAIN_TEXTURE => self.scene_os_set_terrain_texture(call),
+            SCENE_SET_TERRAIN_TEXTURES => self.scene_os_set_terrain_textures(call),
+            SCENE_SET_TERRAIN_TEXTURE_HEIGHT => self.scene_os_set_terrain_texture_height(call),
             SCENE_GET_GEOMETRIC_CENTER => self.scene_get_geometric_center(call),
             SCENE_GET_BOUNDING_BOX => self.scene_get_bounding_box(call),
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
@@ -31286,6 +31315,7 @@ mod tests {
     mod object_rez_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod ossl_terrain_replay;
     mod parcel_experience_entries;
     mod parcel_join;
     mod position_replay;
@@ -31477,6 +31507,8 @@ mod tests {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
@@ -55247,6 +55279,8 @@ mod tests {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
