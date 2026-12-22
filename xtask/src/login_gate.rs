@@ -23,9 +23,9 @@ pub(crate) fn check(root: &Path) -> bool {
                             .to_string(),
                     ),
                 }
-                if !enter.contains(".record(") {
+                if !enter.contains(".record(account.principal_id, response.session_id)") {
                     problems.push(
-                        "tools/bot/src/scenario.rs enter_prepared must record the login session into the harness ledger"
+                        "tools/bot/src/scenario.rs enter_prepared must record the login reply's session for the logging-in principal"
                             .to_string(),
                     );
                 }
