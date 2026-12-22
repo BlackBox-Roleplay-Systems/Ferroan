@@ -51934,7 +51934,9 @@ mod tests {
                 .parse()
                 .expect("the sleep time"),
             active_at_end: airplane_figure(&summary, "active_at_end") == "1",
-            steps: airplane_figure(&summary, "steps").parse().expect("the steps"),
+            steps: airplane_figure(&summary, "steps")
+                .parse()
+                .expect("the steps"),
             non_finite: airplane_figure(&summary, "non_finite")
                 .parse()
                 .expect("non-finite"),
@@ -52260,9 +52262,7 @@ mod tests {
             .collect();
         let horizontals: Vec<f32> = samples
             .iter()
-            .map(|sample| {
-                crate::vehicle_math::len([sample.velocity[0], sample.velocity[1], 0.0])
-            })
+            .map(|sample| crate::vehicle_math::len([sample.velocity[0], sample.velocity[1], 0.0]))
             .collect();
         let top_speed = speeds.iter().copied().fold(0.0f32, f32::max);
         // The steady window, on the recorded times: the harness reads `s.T`
@@ -52320,9 +52320,8 @@ mod tests {
         let split = ((release_at / beat).round() as usize)
             .saturating_sub(1)
             .min(samples.len().saturating_sub(1));
-        let horizontal = |a: [f32; 3], b: [f32; 3]| {
-            crate::vehicle_math::len([a[0] - b[0], a[1] - b[1], 0.0])
-        };
+        let horizontal =
+            |a: [f32; 3], b: [f32; 3]| crate::vehicle_math::len([a[0] - b[0], a[1] - b[1], 0.0]);
         let last = *samples.last().expect("a sample");
         // Sleeping: from which sample on nothing is awake (2157-2162).
         let mut asleep_from = samples.len();
@@ -52529,7 +52528,9 @@ mod tests {
                 // never rests - `HoldsAtRest` needs a contact and there is
                 // none - and the recording carries it awake at every sample,
                 // so a rested heartbeat is a divergence.
-                let status = scene.vehicle_status(local).expect("the airplane is a vehicle");
+                let status = scene
+                    .vehicle_status(local)
+                    .expect("the airplane is a vehicle");
                 assert!(
                     status.attached,
                     "heartbeat {index}: the provider is attached to its body"
@@ -52574,12 +52575,7 @@ mod tests {
             );
         };
         within(trace.top_speed, run.top_speed, 0.02, "top speed");
-        within(
-            trace.steady_speed,
-            run.steady_speed,
-            0.02,
-            "steady speed",
-        );
+        within(trace.steady_speed, run.steady_speed, 0.02, "steady speed");
         within(
             trace.steady_horizontal,
             run.steady_horizontal,
@@ -52752,11 +52748,7 @@ mod tests {
             // merely inside its band.
             let figures = [
                 ("the top speed", trace.top_speed, run.top_speed),
-                (
-                    "the steady speed",
-                    trace.steady_speed,
-                    run.steady_speed,
-                ),
+                ("the steady speed", trace.steady_speed, run.steady_speed),
                 (
                     "the steady horizontal speed",
                     trace.steady_horizontal,
@@ -52778,11 +52770,7 @@ mod tests {
                     run.distance_after_release,
                 ),
                 ("the largest tilt", trace.max_tilt, run.turn_max_tilt),
-                (
-                    "the peak height",
-                    trace.peak_height,
-                    run.turn_peak_height,
-                ),
+                ("the peak height", trace.peak_height, run.turn_peak_height),
             ];
             for (what, got, want) in figures {
                 assert!(
