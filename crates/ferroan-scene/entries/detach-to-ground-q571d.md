@@ -31,10 +31,17 @@ deadline, and the two close outcomes — the flushed write and the reported loss
 both reporting through a `tracing::warn!` carrying the agent id and the reason
 with no limit id, the rule the row gives both of its drops. The item delete is a
 worker `ferroan-region` spawns over HTTP, because the pin's `DeleteItems` is a
-synchronous call on the frame thread; a no-worker, full or closed channel is a
-third logged loss on the same rule. `frame.rs` keeps the smallest hooks: the
-`mod` line, the delete channel and its inbox, the `object_drop` post and the two
-presence checks. [`fixtures/attachments/`](../../../fixtures/attachments/README.md)
+synchronous call on the frame thread, and its queue's depth is a bound that
+reports as one, with its own row:
+[`region.item-delete-jobs`](../../../docs/limits/region.item-delete-jobs.md),
+64 jobs, filled by a viewer's `ObjectDrop`, the job past it dropped and
+reported through `ferroan-diag` with the agent whose delete was lost. A
+no-worker scene and a closed channel are not that bound and no queue depth
+was measured for them, so those two stay the logged losses they were,
+carrying the item and the reason instead of borrowing the id and an invented
+observed value. `frame.rs` keeps the smallest hooks: the `mod` line, the
+delete channel and its inbox, the `object_drop` post and the two presence
+checks. [`fixtures/attachments/`](../../../fixtures/attachments/README.md)
 carries the detach family the oracle records over a real pinned scene, matched
 case for case by `frame::tests::detach` and `stored_scene::detach_tests`; the
 model's own eleven cases are in `scene_detach.rs`. The inventory form (packets
