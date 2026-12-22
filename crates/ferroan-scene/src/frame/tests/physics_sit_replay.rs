@@ -391,7 +391,10 @@ fn a_child_seat_composes_its_own_rotation_and_offset() {
         .objects
         .local_of_uuid(Uuid::from_u128(CHILD))
         .expect("the child is admitted");
-    assert_ne!(child, root, "the seat under test is the child, not the root");
+    assert_ne!(
+        child, root,
+        "the seat under test is the child, not the root"
+    );
     scene.physics_sit_response(agent, seated_answer(child));
     let packets = feed.take_avatar_packets(usize::MAX);
 
@@ -808,7 +811,7 @@ fn the_recorded_alert_bytes_are_the_pins_own() {
 
     // 3579–3583: the manual sit a scripted-sit-only part refuses, the same words
     // with no leading space on the non-modal agent-alert packet (3232–3243),
-    // which is `NO_SUITABLE_SURFACE` at frame.rs 1466. The bytes are the text the
+    // which is `NO_SUITABLE_SURFACE` at frame.rs 1519. The bytes are the text the
     // sit code handed the sender; the "/" that sender prepends before the same
     // builder is `fixtures/alert-bytes`'s rule and not this row's.
     let agent = recorded("request-scripted-sit-only");

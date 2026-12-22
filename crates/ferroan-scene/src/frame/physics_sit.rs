@@ -66,11 +66,11 @@
 //! The pin's two trailing script-side effects are not here, and both are
 //! deferrals this module continues rather than starts.
 //! `TriggerScriptChangedEvent(Changed.LINK)` (3791) does have a Ferroan door —
-//! `Scene::post_part_changed` (`frame.rs` 19557, Q507's channel, with
-//! `CHANGED_LINK` = 32 at 19515) — and the deferral is not an absent door but
+//! `Scene::post_part_changed` (`frame.rs` 19890, Q507's channel, with
+//! `CHANGED_LINK` = 32 at 19848) — and the deferral is not an absent door but
 //! the one [docs/found/Q629.md](../../../../docs/found/Q629.md) already records for
-//! a sit's script side, which `frame.rs` 13067–13070 carries for `HandleAgentSit`'s
-//! copy (3938–3939) and 30840–30842 for `StandUp`'s (3424–3427). The pin fires
+//! a sit's script side, which `frame.rs` 13386–13389 carries for `HandleAgentSit`'s
+//! copy (3938–3939) and 31905–31906 for `StandUp`'s (3424–3427). The pin fires
 //! the same pair from all three and has a fourth copy commented out at
 //! 3565–3566, and Ferroan's direct seat fires neither, so posting it here and
 //! nowhere else would make the engine seat and the fallback seat differ where
@@ -225,9 +225,10 @@ impl Scene {
         // 3678–3679: no physics scene answers false and the direct path runs.
         // A region always has one.
         // 3681–3692: the part's actor. Ferroan's part holds an actor when the
-        // worker placed a body for it, which is the test `sync_prim_bodies`
-        // makes before it places one (`stored_scene.rs` 381–397: "A part that
-        // gets no actor has no body").
+        // worker placed a body for it, which is the test `scene_prim` makes
+        // before it answers one (`stored_scene.rs` 381–383: "A part that gets
+        // no actor has no body"), and `physics_prims` (7447) is what collects
+        // those answers into the worker's prim list.
         if !self.part_has_actor(part, root) {
             if part.physics_shape_type == PHYS_NONE {
                 // 3683–3685: a `none` shape with no actor is refused with the
@@ -413,7 +414,7 @@ impl Scene {
         let body_rotation = if is_root {
             orientation
         } else {
-            orientation
+            crate::obb::quat_mul(part.rotation, orientation)
         };
         let values = crate::sit::sit_response_values(&part, &root, false, offset, orientation);
         Some(SeatGeometry {
