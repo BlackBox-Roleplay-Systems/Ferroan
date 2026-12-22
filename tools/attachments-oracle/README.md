@@ -42,8 +42,11 @@ the table layout the report rows are printed by — and embeds the pin's shipped
 gate's warning line, the four registrations' strings, the three refusal texts,
 the four interpolated success outputs' templates and every text the report
 assembly writes run from the pin's own bytes and not from transcriptions. The
-`RequireFerroanRef` target fails the build when the root
-lacks `AttachmentsModule.cs`, and `xtask` still checks that the root's
+`RequireFerroanRef` target rejects a relative
+root and fails the build when the root lacks `AttachmentsModule.cs` — a
+relative value would resolve against the msbuild process directory rather than
+this project's, so the build could read a checkout `xtask` never validated —
+and `xtask` still checks that the root's
 `OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and is clean before
 it runs, and the program takes the 40-hex revision as an argument and rejects
 anything else. The console list, the two inis and the module source stay under

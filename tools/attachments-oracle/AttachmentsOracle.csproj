@@ -28,6 +28,16 @@
   </PropertyGroup>
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <!-- The reference root must be absolute. A relative `FERROAN_REF` or
+         `-p:FerroanRef` resolves against the msbuild process directory rather
+         than this project's, so the `Compile` and `EmbeddedResource` items
+         below could read a checkout the xtask's revision check never
+         validated — the two-directories failure the object-say oracle's
+         guard records. The xtask passes an absolute path (its task clone under
+         `.scratch/oracle-sources`), so this fires only on a hand-run that
+         leaves the value relative. -->
+    <Error Condition="'$(FerroanRef)' != '' AND !$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="FerroanRef ('$(FerroanRef)') is not an absolute path: set FERROAN_REF to the absolute reference checkouts root." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs." />
   </Target>
