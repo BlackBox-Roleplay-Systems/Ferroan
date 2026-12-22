@@ -5184,7 +5184,13 @@ impl TerrainFrame {
     /// Tests only (Q735): re-seed the module's clocks so the frame loop's own
     /// tick reaches its resend instead of waiting out the pin's 30.75 s first
     /// tick. The gate math is the module's; this only moves its reading back
-    /// by 31 s, which opens the 750 ms gate (119) and the expiry gate with it.
+    /// by 31 s, which opens the 750 ms gate (119) and not the sweep's:
+    /// `initialise` puts that one 210 s out, so 31 s back leaves it 179 s ahead
+    /// and `expired_due` shut for the run. Nothing is lost by it, because the
+    /// sweep is the pin's dead branch — its zero-reference condition is
+    /// unreachable through the module's own API — and
+    /// `expire_files_gates_at_120_seconds_and_no_reference_reaches_zero` and the
+    /// fixture's `expiry_sweep_refs_survive` cover the gate as it stands.
     #[cfg(test)]
     pub fn xfer_gate_to(&self, now_ms: i64) -> Result<(), TerrainError> {
         self.push(Inbound::XferGateTo { now_ms })

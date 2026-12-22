@@ -1062,7 +1062,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::XferGateTo { now_ms } => {
             // The first tick waits 30 s past the open (70) and the gate is
             // 750 ms (119): seeding the clocks 31 s back opens both for the
-            // next frame, and the expiry gate with them.
+            // next frame. It does not open the sweep's gate — `initialise` puts
+            // that 210 s out (71), so 31 s back leaves it 179 s ahead — and the
+            // sweep would remove nothing anyway, its zero-reference condition
+            // being unreachable through the pin's own API.
             scene.xfer.initialise(now_ms.saturating_sub(31_000));
         }
     }
