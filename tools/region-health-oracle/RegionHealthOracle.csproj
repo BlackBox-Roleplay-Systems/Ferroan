@@ -17,10 +17,20 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <!-- One root for the build and the readings, the same variables Program.cs
-         reads and in the same order, so a hand run cannot build one checkout
-         and lift the name table from another. -->
-    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REGION_HEALTH_REF)' != ''">$(FERROAN_REGION_HEALTH_REF)</FerroanRef>
+    <!-- One root for the build and the readings, and the variables below are
+         exactly the ones Program.cs reads, in the order it reads them:
+         FERROAN_REF, then the home directory's Git/reference. There is no
+         tool-specific variable here on purpose. A first cut of this file added
+         FERROAN_REGION_HEALTH_REF ahead of FERROAN_REF, and the build then
+         resolved a root Program.cs never reads: a build with that variable and
+         a run without FERROAN_REF compiled one checkout while the pin and
+         dirty-tree checks ran against another, and the comment claiming the two
+         halves agreed was false. The residual the comment cannot close is the
+         one every other oracle in tools/ shares and Program.cs is what answers:
+         a build passed -p:FerroanRef with no FERROAN_REF at run time reads the
+         home default, and the program refuses that root unless its
+         OpenSim-Tranquillity is a clean checkout at the revision
+         tools/oracle-pins/ReferencePins.cs names. -->
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
@@ -28,9 +38,9 @@
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <Error Condition="'$(FerroanRef)' != '' AND !$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
-           Text="The region-health reference root must be an absolute path; pass -p:FerroanRef=/abs/path or set FERROAN_REGION_HEALTH_REF or FERROAN_REF. Got $(FerroanRef)." />
+           Text="The region-health reference root must be an absolute path; pass -p:FerroanRef=/abs/path or set FERROAN_REF. Got $(FerroanRef)." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/OpenSim.Region.Framework.csproj')"
-           Text="Set FerroanRef (or FERROAN_REGION_HEALTH_REF / FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Region.Framework." />
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Region.Framework." />
   </Target>
 
   <ItemGroup>
