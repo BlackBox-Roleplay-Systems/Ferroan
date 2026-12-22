@@ -63,13 +63,16 @@ pub fn spawn_backup_writer(
 /// Whether a region with this object store queues and writes prim backups.
 /// All three do: SQLite has always written, MySQL since Q75 and PostgreSQL
 /// since Q75b, the two halves of P2.9b. The startup gate in `main.rs` reads the
-/// same predicate, and the list is exhaustive, so a store kind added without a
-/// store path behind it reddens the test below rather than dropping batches.
+/// same predicate.
+///
+/// The match has no wildcard arm on purpose. A `matches!` over the same three
+/// variants compiles when a fourth is added, answers `false` for it, and so
+/// drops that store's batches while the test below stays green; an exhaustive
+/// match refuses to compile until the new kind states its policy here.
 pub fn writes_object_backup(kind: ObjectStoreKind) -> bool {
-    matches!(
-        kind,
-        ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql | ObjectStoreKind::Postgres
-    )
+    match kind {
+        ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql | ObjectStoreKind::Postgres => true,
+    }
 }
 
 /// The pool driver for an object store, as `StorageProvider` names it.
@@ -170,7 +173,9 @@ mod tests {
     /// All three stores write their backup: SQLite always, MySQL since Q75 and
     /// PostgreSQL since Q75b, the two halves of P2.9b. The startup gate in
     /// `main.rs` reads this same predicate, so a flip here reddens this test
-    /// rather than silently dropping batches.
+    /// rather than silently dropping batches. A *fourth* kind cannot reach this
+    /// test unnoticed: `writes_object_backup`'s match has no wildcard arm, so
+    /// adding a variant fails the build until its policy is stated.
     #[test]
     fn every_object_store_kind_writes_its_backup() {
         assert!(writes_object_backup(ObjectStoreKind::Sqlite));
