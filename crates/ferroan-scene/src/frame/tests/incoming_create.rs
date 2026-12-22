@@ -418,6 +418,16 @@ fn an_arriving_group_past_the_region_bound_is_refused_and_commits_nothing() {
 
     // The bound is strict: the group goes in when the kept prims plus its
     // part list land on the cap, and comes out when they would pass it.
+    //
+    // The counter is process-global, so the window holds the crate's limits
+    // lock — the convention every other test that can move `region.objects`
+    // follows (`frame.rs`'s rez, inventory-rez and duplicate bound tests, and
+    // `regionstore_limits_refuse_a_smaller_cap`) — and the delta read inside
+    // it is this refusal's alone. That makes the assertion exact rather than
+    // "went up": a cross-in path that stopped reporting the bound leaves the
+    // count where it was and turns this test red, which the weaker form did
+    // not, because any other test's refusal satisfied it.
+    let _limits = crate::parcels::limits_lock();
     frame.objects.set_object_cap(2);
     let before = hits();
     assert_eq!(
@@ -439,10 +449,8 @@ fn an_arriving_group_past_the_region_bound_is_refused_and_commits_nothing() {
         ),
         IncomingCreateOutcome::Refused
     );
-    // The refusal counter is process-global and another test's bound refusal
-    // can land between the two reads, so this asserts "went up", as the
-    // duplicate bound test does; the exact behaviour is asserted below.
-    assert!(hits() > before, "the refusal reports the bound");
+    // One refusal, one report: the bound spent once for the whole part list.
+    assert_eq!(hits(), before + 1, "the refusal reports the bound once");
     let mut runtime = frame.objects.runtime_ids();
     runtime.sort_unstable();
     assert_eq!(runtime, landed, "the refused group commits nothing");
