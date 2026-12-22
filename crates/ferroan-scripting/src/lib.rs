@@ -127,6 +127,7 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_gzip;
 mod framework_text;
 mod functions;
 mod halcyon;
@@ -158,6 +159,7 @@ mod touchcollision;
 mod wallclock;
 mod write;
 mod xstate;
+mod zlib_deflate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
@@ -186,9 +188,10 @@ pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
     HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
-    QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
-    STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len, admit_memory_grow, admit_source_len,
-    admit_state_len,
+    QuantaRun, RanEvent, RegionStart, RotationArithmetic, SAY_LIST_BYTES, SAY_LIST_COUNT,
+    START_SAY_BYTES, START_SAYS, STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len,
+    admit_memory_grow, admit_source_len, admit_state_len, force_rotation_arithmetic,
+    rotation_arithmetic,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};

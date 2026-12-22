@@ -370,6 +370,7 @@ fn start(
             login_only: true,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
