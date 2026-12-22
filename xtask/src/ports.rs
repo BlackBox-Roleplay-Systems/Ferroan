@@ -401,6 +401,14 @@ pub(crate) fn alloc_slots(slots: &[Slot]) -> Result<Vec<u16>, String> {
     Ok(ports)
 }
 
+/// The dynamic floor once the second grid's slots are taken: never below
+/// [`DYNAMIC_AFTER_SECOND_GRID`], and never pulling a counter that already sits
+/// above it back. Pure, so a test drives the raise without the process-wide
+/// allocator state (`alloc_second_grid` is the only caller).
+fn raise_dynamic_floor(next: u8) -> u8 {
+    next.max(DYNAMIC_AFTER_SECOND_GRID)
+}
+
 /// The second grid's three slots (Q37a1a), allocated together under `--hg`.
 /// Taking them moves the dynamic floor past them, so a dynamic port can never
 /// share an offset with a fixed slot. A run that does not start the second grid
@@ -412,7 +420,7 @@ pub(crate) fn alloc_second_grid() -> Result<Vec<u16>, String> {
     let mut next = DYNAMIC_NEXT
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    *next = (*next).max(DYNAMIC_AFTER_SECOND_GRID);
+    *next = raise_dynamic_floor(*next);
     Ok(ports)
 }
 
@@ -887,6 +895,34 @@ mod tests {
         }
         assert_eq!(handed, 11);
         assert_eq!(taken, SPAN as u8);
+    }
+
+    /// Q37a1a: the floor raise `alloc_second_grid` applies is pure, and it is
+    /// the only thing keeping a taken slot from a dynamic port sharing an offset
+    /// under `--hg`. Driven directly, so altering or deleting the raise reddens
+    /// here: a counter at the free-tail floor moves past the second grid's
+    /// slots, one at or above that floor is left alone (the max, not an
+    /// assignment), and the raised floor clears the last HG slot.
+    #[test]
+    fn taking_the_second_grid_raises_the_dynamic_floor_past_its_slots() {
+        // A run that has not allocated dynamically sits at the free-tail floor;
+        // taking the slots moves it past them.
+        assert_eq!(
+            raise_dynamic_floor(DYNAMIC_FREE_TAIL),
+            DYNAMIC_AFTER_SECOND_GRID
+        );
+        // The raised floor clears the second grid's last slot, and is the offset
+        // the widest-command test drives the taken tail from.
+        assert!(raise_dynamic_floor(DYNAMIC_FREE_TAIL) > Slot::HGRegion as u8);
+        // Already at the floor: unchanged.
+        assert_eq!(
+            raise_dynamic_floor(DYNAMIC_AFTER_SECOND_GRID),
+            DYNAMIC_AFTER_SECOND_GRID
+        );
+        // A counter the allocator has already pushed above the floor is never
+        // pulled back (the max, not an assignment).
+        let above = DYNAMIC_AFTER_SECOND_GRID + 1;
+        assert_eq!(raise_dynamic_floor(above), above);
     }
 
     #[test]
