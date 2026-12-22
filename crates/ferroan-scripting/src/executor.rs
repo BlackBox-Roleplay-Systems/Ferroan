@@ -2480,6 +2480,7 @@ fn region_continue_inner(
         head_lm_text,
         head_lm_text_len,
         head_lm_key,
+        head_lm_key_len,
         head_change,
         head_ctrl_agent,
         head_ctrl_held,
@@ -2520,6 +2521,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2559,6 +2561,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2598,6 +2601,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2640,6 +2644,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2683,6 +2688,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2720,7 +2726,18 @@ fn region_continue_inner(
             head_lm_num = link.num;
             head_lm_text = link.text.as_ptr();
             head_lm_text_len = link.text.len();
+            // The key crosses as its text (Q371's fix): the pin builds the
+            // event from `id ?? UUID.Zero.ToString()` (LSLSystemAPI.cs 3082),
+            // only a null becoming the zero key, and the text the scene
+            // boundary carried — canonical spelling for a compressed key, the
+            // script's own text for an LSL-mode key — crosses whole. The
+            // engine's string-to-key cast at the push compresses the canonical
+            // spelling and keeps every other text, as the pin's own delivery
+            // makes. The length is the post's own, bounded where the post was
+            // taken (POST_KEY_BYTES, `script.scene-key-bytes`) and bounded
+            // again at the boundary.
             head_lm_key = link.key.as_ptr();
+            head_lm_key_len = link.key.len();
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
@@ -2776,6 +2793,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
         }
         Some(crate::events::PostRef::Control(control)) => {
             // The agent's key and the two flag words (Q475): the key rides
@@ -2813,6 +2831,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2862,6 +2881,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = http.request_id.as_ptr();
             head_hr_key_len = http.request_id.len();
             head_hr_status = http.status;
@@ -2911,6 +2931,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2951,6 +2972,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2990,6 +3012,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -3062,10 +3085,11 @@ fn region_continue_inner(
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
-    // for a link message's text, Q243, `POST_KEY_BYTES` and
-    // `POST_HTTP_BODY_BYTES` for an http_response, Q372), checked when the
-    // event was posted, and at `EMAIL_POST_BYTES` plus its twenty bytes of
-    // headers for an email, Q273a, checked when the event was posted and
+    // for a link message's text, Q243, `POST_KEY_BYTES` for its key text,
+    // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372),
+    // checked when the event was posted, and at `EMAIL_POST_BYTES` plus its
+    // twenty bytes of headers for an email, Q273a, checked when the event was
+    // posted and
     // again at the boundary. An object head's `head_count` is the detect
     // record count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
     // `head_event` is one the shim checks against the engine's
@@ -3128,6 +3152,7 @@ fn region_continue_inner(
             head_lm_text,
             head_lm_text_len,
             head_lm_key,
+            head_lm_key_len,
             head_hr_key,
             head_hr_key_len,
             head_hr_status,
@@ -5632,6 +5657,7 @@ unsafe extern "C" {
         head_lm_text: *const u8,
         head_lm_text_len: usize,
         head_lm_key: *const u8,
+        head_lm_key_len: usize,
         head_hr_key: *const u8,
         head_hr_key_len: usize,
         head_hr_status: i32,
@@ -7196,8 +7222,8 @@ pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), five integers, three floats,
-/// two vectors, two rotations and two lists, in call order within each kind. A
+/// between them, a key crossing as its text), five integers, four floats, two
+/// vectors, two rotations and two lists, in call order within each kind. A
 /// list argument is the flat preorder the engine's own type numbers mark;
 /// the pointers it carries are the shim's for the duration of the call.
 #[repr(C)]
@@ -7207,7 +7233,7 @@ pub(crate) struct FerroanSceneArgs {
     pub text_count: c_int,
     pub ints: [c_int; 5],
     pub int_count: c_int,
-    pub floats: [f32; 3],
+    pub floats: [f32; 4],
     pub float_count: c_int,
     pub vectors: [[f32; 3]; 2],
     pub vector_count: c_int,
@@ -13283,7 +13309,7 @@ seen = 1
             text_count: 0,
             ints: [0; 5],
             int_count: 0,
-            floats: [0.0; 3],
+            floats: [0.0; 4],
             float_count: 0,
             vectors: [[0.0; 3]; 2],
             vector_count: 0,

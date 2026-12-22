@@ -133,12 +133,29 @@
 // its motor and angular motor held for the hold and released, the angular
 // motor's integrated ramp and decay, and the pin's own summary figures
 // (CarTurnOracle.cs).
+// It also writes car.txt (Q165, P3.22a): the harness car scenario at physics
+// rate 0 with the shipped [Jolt] section - the same configured InWorldz car
+// without the turn key, its release speed and displacement, and at every
+// heartbeat the ground branch's own two words, the contact flag the provider
+// was armed with and the gravity share the controller wrote to the body,
+// beside the section's own VehicleGroundGravityFactor read off the run's scene
+// (CarOracle.cs).
 // It also writes attract-roll.txt and attract-pitch.txt (Q164, P3.21b): the
 // harness attract scenarios at physics rate 0 with the shipped [Jolt] section
 // - the stock InWorldz balloon rolled, then pitched, 30 degrees at the
 // release, the vertical attractor's integrated return over the scenario's own
 // 30 s, the run's effective vehicle parameters as the exact corrective
 // commands, and the pin's own summary figures (AttractOracle.cs).
+// It also writes airplane.txt (Q167, P3.23a): the harness airplane scenario at
+// physics rate 0 with the shipped [Jolt] section, held up by buoyancy 1 the way
+// the harness's own airborne airplane scenarios hold it (SetupBankingAirplane,
+// Harness.cs 1632-1644) - the preset's own buoyancy 0 and the level nose's
+// deflection lift leave a level airplane sinking to the ground inside the run
+// (VehicleGroundTests.cs 37, VehicleLiftAndSwitchTests.cs 10-14), and the row
+// does not accept a ground trace for its airborne one - with the motor <15,0,0>
+// held for 8 s and then released, the thrust's ramp and the release's glide,
+// the run's effective vehicle parameters as the exact corrective commands, and
+// the pin's own summary figures (AirplaneOracle.cs).
 // It also writes cast-ray-terrain.txt: the cast-ray recording's scene and ray -
 // the flat 20 m map and the vertical ray the recording's default case casts -
 // answered by the pin's own five-argument RaycastWorld, the three terrain-hit
@@ -367,11 +384,18 @@ static partial class RecordOracle
         // Q162 (P3.20c): the carturn recording — the angular motor and banking's
         // integrated channel, shared with P3.22a (Q165).
         manifest.Append("carturn").Append('\n');
+        // Q165 (P3.22a): the car recording — the same configured car without the
+        // turn key, carrying the ground branch's contact state and the gravity
+        // share the controller wrote at every heartbeat.
+        manifest.Append("car").Append('\n');
         // Q164 (P3.21b): the attract recordings — the roll, then the pitch,
         // perturbation of a buoyant balloon under the stock InWorldz vertical
         // attractor, and its integrated return.
         manifest.Append("attract-roll").Append('\n');
         manifest.Append("attract-pitch").Append('\n');
+        // Q167 (P3.23a): the airplane recording — the thrust's ramp and the
+        // release's glide of an airborne airplane, held up by buoyancy 1.
+        manifest.Append("airplane").Append('\n');
         manifest.Append("cast-ray-terrain").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -630,6 +654,12 @@ static partial class RecordOracle
         string carturn = CarTurnText();
         RejectMachinePaths(carturn, reference);
         File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
+        // Q165 (P3.22a): the car channel, the ground branch's integrated run —
+        // the same configured car without the turn key, carrying the contact
+        // state and the gravity share the controller wrote at every heartbeat.
+        string car = CarDriveText();
+        RejectMachinePaths(car, reference);
+        File.WriteAllText(Path.Combine(directory, "car.txt"), car);
         // Q164 (P3.21b): the attract channels, the vertical attractor's
         // integrated return under the two perturbations the row names.
         string attractRoll = AttractRollText();
@@ -638,6 +668,13 @@ static partial class RecordOracle
         string attractPitch = AttractPitchText();
         RejectMachinePaths(attractPitch, reference);
         File.WriteAllText(Path.Combine(directory, "attract-pitch.txt"), attractPitch);
+        // Q167 (P3.23a): the airplane channel, the airborne thrust trace — the
+        // motor held for the channel's hold and then released, under buoyancy 1
+        // so the run never meets the ground the preset's own buoyancy would
+        // drop it onto.
+        string airplane = AirplaneText();
+        RejectMachinePaths(airplane, reference);
+        File.WriteAllText(Path.Combine(directory, "airplane.txt"), airplane);
         string castRayTerrain = CastRayTerrainText();
         RejectMachinePaths(castRayTerrain, reference);
         File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
