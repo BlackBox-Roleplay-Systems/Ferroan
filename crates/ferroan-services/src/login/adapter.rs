@@ -786,8 +786,9 @@ mod tests {
     }
 
     /// The row conversion: the raw URI and the name the null cell leaves
-    /// empty, the identity and the sizes and location the clamp reads, and
-    /// the three the endpoint and the `ServerURI` getter read.
+    /// empty, the identity and the sizes and location the clamp reads, the
+    /// three the endpoint and the `ServerURI` getter read, and the getter's
+    /// non-zero port arm no recording reaches.
     #[test]
     fn the_region_row_carries_the_raw_uri_and_the_getters_inputs() {
         let region = grid_region(Some("192.0.2.20"), Some(9001));
@@ -817,6 +818,21 @@ mod tests {
         assert_eq!(row.server_uri, "");
         assert_eq!(row.region_name, "");
         assert_eq!(row.resolved_server_uri(), "http:///");
+
+        // The getter's non-zero port arm (IGridService.cs 158–159): a row
+        // with no raw URI and a non-zero `HttpPort` resolves to the
+        // generated `http://<host>:<port>/`. No recording reaches this arm:
+        // the flow oracle's renderer emits the `http_port` key only when it
+        // is non-zero (FlowOracle.cs 3852–3853) and no case configures one,
+        // and the login oracle's two `HttpPort = 9000` rows carry the stored
+        // URI the getter returns first (Program.cs 633 and 1209) — so the
+        // arm is pinned from the getter's own source, the treatment the
+        // absent-port corner's record uses for a corner no recording reaches.
+        let mut with_port = grid_region(Some("region.example.com"), Some(9001));
+        with_port.server_uri = None;
+        with_port.http_port = 9000;
+        let row = region_row(&with_port);
+        assert_eq!(row.resolved_server_uri(), "http://region.example.com:9000/");
     }
 
     /// The account row: the five fields the admission reads and the URLs the
