@@ -547,14 +547,26 @@ internal static partial class Program
     }
 
     private static object Gate(PhloxListenManager listen)
-        => typeof(PhloxListenManager)
-            .GetField("m_Lock", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .GetValue(listen)!;
+        => ReflectField("m_Lock").GetValue(listen)!;
 
     private static Dictionary<UUID, Dictionary<int, ListenEntry>> ByItem(PhloxListenManager listen)
-        => (Dictionary<UUID, Dictionary<int, ListenEntry>>)typeof(PhloxListenManager)
-            .GetField("m_ByItem", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .GetValue(listen)!;
+        => (Dictionary<UUID, Dictionary<int, ListenEntry>>)ReflectField("m_ByItem").GetValue(listen)!;
+
+    /// <summary>
+    /// One non-public instance field of the listen manager, looked up by name
+    /// and refused with it. <c>GetField</c> answers <c>null</c> for a member
+    /// the engine renamed or dropped, and the null-forgiving operator these two
+    /// reads carried turned that into a <c>NullReferenceException</c> out of
+    /// <c>GetValue</c> naming nothing — the silence the rest of this file's
+    /// reads refuse with a name, as <see cref="HeldOf"/> does. The helper is
+    /// called <c>ReflectField</c> and not <c>Field</c> because every
+    /// <c>Sets/*.cs</c> compiles into one <c>partial class Program</c> and
+    /// <c>Inventory.cs</c> already declares a local function of that name.
+    /// </summary>
+    private static FieldInfo ReflectField(string name)
+        => typeof(PhloxListenManager)
+               .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+           ?? throw new InvalidOperationException("PhloxListenManager has no " + name);
 
     /// <summary>A text field as this file writes it: lowercase hex, or `-`.</summary>
     private static string HexText(string value)
