@@ -652,7 +652,7 @@ const DETACH_HEADER_KEYS: [&str; 7] = [
 /// The keys this replay compares. Every one of them must be carried by the
 /// fixture, so a key the oracle drops reddens here rather than turning the
 /// comparison vacuous.
-const DETACH_COMPARED: [&str; 19] = [
+const DETACH_COMPARED: [&str; 20] = [
     "write",
     "after position",
     "after rotation",
@@ -663,6 +663,7 @@ const DETACH_COMPARED: [&str; 19] = [
     "after perms-mask",
     "after perms-granter",
     "after save-queue",
+    "rezzed",
     "sends",
     "send",
     "deletes",
@@ -678,7 +679,7 @@ const DETACH_COMPARED: [&str; 19] = [
 /// reason it cannot be read. The list is the row's divergences in one place;
 /// a key the oracle adds that neither list names reddens the coverage
 /// assertion below instead of being skipped silently.
-const DETACH_SKIPPED: [(&str, &str); 6] = [
+const DETACH_SKIPPED: [(&str, &str); 5] = [
     (
         "after attached-avatar",
         "Ferroan's group side carries no wearer (Q571a), so the field the pin compares at 839 and clears at 868 does not exist here",
@@ -698,10 +699,6 @@ const DETACH_SKIPPED: [(&str, &str); 6] = [
     (
         "after last-attach-point",
         "Ferroan's wear writes no LastAttachPoint, so a refusal's unchanged value is 0 where the pin's is the worn point; the 863 write the detach makes is read by `a_ground_drop_rezzes_the_worn_group_and_answers_the_viewer`, and the gap is in docs/found/Q571d.md",
-    ),
-    (
-        "rezzed",
-        "Ferroan stamps RootPart.Rezzed through StoredScene::stamp_rezzed, whose ticks map is private to stored_scene.rs and no read reaches it from the frame's test surface, so this replay would compare a value it cannot see. The fixture's own stamped/not-stamped split is the evidence: the three ground cases stamp and the six refusals do not, because the gates refuse before the unconditional write at 884",
     ),
 ];
 
@@ -1032,6 +1029,17 @@ fn the_detach_outcomes_match_the_detach_oracle() {
                 "absent"
             }
             .to_owned(),
+        ));
+        // 884's `Rezzed` stamp, as the oracle's own split reads it: the pin
+        // answers `stamped` when `RootPart.Rezzed` is above a fixed tick, and
+        // Ferroan's stamp is the presence of an entry in the ticks map, which
+        // `rezzed_for_test` reads and zero means the group carries none. The
+        // stamp is the caller's and not `detach_to_ground`'s, so the read is
+        // here, on the frame's side of the door.
+        let stamped = scene.objects.rezzed_for_test(1) > 0;
+        out.push((
+            "rezzed",
+            if stamped { "stamped" } else { "not-stamped" }.to_owned(),
         ));
         out.push(("sends", packets.len().to_string()));
         out.push((
