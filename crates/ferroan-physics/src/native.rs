@@ -52303,19 +52303,22 @@ mod tests {
     /// give, the peak and its time, the first sample inside the hover law's
     /// dead band, the first from which the run stays inside it, the end, the
     /// offsets and the overshoot each leave, and the last five seconds' worst
-    /// offset, range and vertical speed. `hover_height` is the run's own
-    /// effective param and `butter` the band the recorder read out of the pin,
-    /// so both sides compute the same figures from the same two words.
+    /// offset, range and vertical speed. `hover_height` and `efficiency` are the
+    /// run's own effective params, and the dead band is computed here from the
+    /// ported law's own tolerance rather than taken from the recording, so the
+    /// band the two sides use is the port's and the recording's word for it is
+    /// evidence the replay can refuse.
     fn balloon_lift(
         terrain: f32,
         hover_height: f32,
         start_z: f32,
-        butter: f32,
+        efficiency: f32,
         duration: f64,
         beat: f64,
         samples: &[BalloonSample],
     ) -> BalloonLift {
         let target = terrain + hover_height;
+        let butter = crate::vehicle_laws::AT_HOVER_HEIGHT_TOLERANCE * efficiency;
         let lift = target - start_z;
         let tail_from = duration - BALLOON_TAIL_SECONDS;
         let mut peak = f32::MIN;
@@ -52550,11 +52553,17 @@ mod tests {
             .find(|(name, _)| name == "HoverHeight")
             .map(|(_, value)| *value)
             .expect("the recording's hover height");
+        let efficiency = run
+            .floats
+            .iter()
+            .find(|(name, _)| name == "HoverEfficiency")
+            .map(|(_, value)| *value)
+            .expect("the recording's hover efficiency");
         let trace = balloon_lift(
             run.terrain_level,
             hover_height,
             run.box_position[2],
-            run.lift.butter,
+            efficiency,
             f64::from(run.duration),
             beat,
             &samples,
@@ -52566,6 +52575,7 @@ mod tests {
             ("the end's offset", trace.offset_end, run.lift.offset_end),
             ("the peak's offset", trace.offset_peak, run.lift.offset_peak),
             ("the overshoot", trace.overshoot, run.lift.overshoot),
+            ("the hover law's dead band", trace.butter, run.lift.butter),
             (
                 "the tail's worst offset",
                 trace.tail_max_offset,
@@ -52802,11 +52812,18 @@ mod tests {
                 want.tilt,
                 0.02 * max_tilt + 0.01
             );
-            let height = got.position[2] - run.terrain_level;
+            // The harness's own height read against the recording's word. This is
+            // the only place the ground the replay reads under the actor is
+            // pinned: the position band above holds a box 25 m off the course's
+            // ground just as well, so a wrong ground has to redden here on the
+            // first sample instead of passing as the position does.
             assert!(
-                (height - want.height).abs() <= room,
-                "sample {index}: the height was {height} recorded {} (the band allows {room:.3})",
-                want.height
+                (got.height - want.height).abs() <= room,
+                "sample {index}: the height was {} recorded {} (the band allows {room:.3}), over \
+                 the ground {} the replay reads under the actor",
+                got.height,
+                want.height,
+                run.terrain_level
             );
             assert_eq!(
                 got.awake, want.awake,
