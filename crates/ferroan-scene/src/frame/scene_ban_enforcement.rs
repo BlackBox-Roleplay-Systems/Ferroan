@@ -487,7 +487,7 @@ impl Scene {
     /// gets [`Scene::enforce_bans`], and when the parcel changed or the stamp
     /// disagrees with it, the entry leg's enforcement (449-465). The entry's
     /// `SendLandUpdate` and its stamp are `note_parcel_crossings'`
-    /// (`deliver_notify`, 13529-13535, and the stamp at 27152-27153), which
+    /// (`deliver_notify`, 15119-15125, and the stamp at 30889-30890), which
     /// runs after this pass and compares the same unstamped value, so the two
     /// legs fire together.
     /// `EventManagerOnClientMovement` (536-554). Its own read of
@@ -548,7 +548,7 @@ impl Scene {
     }
 
     /// `ScenePresence.posLastMove`'s read for the gate. The tick's
-    /// `note_parcel_crossings` owns the write (frame.rs 29209); this pass runs
+    /// `note_parcel_crossings` owns the write (frame.rs 30884); this pass runs
     /// before it and reads the same seam.
     fn last_move_of(&self, agent: Uuid) -> [f32; 3] {
         self.presences
@@ -593,7 +593,7 @@ impl Scene {
     /// `LandManagementModule.EnforceBans` (358-432), the row's centre.
     ///
     /// The height gate (361-368) reads `GetGroundHeight` off the region's
-    /// heightmap the way the frame's own steps do (27177), plus
+    /// heightmap the way the frame's own steps do (30914), plus
     /// [`BanLines::safe_height`]. An avatar above it is cleared and not
     /// enforced.
     ///
@@ -832,7 +832,7 @@ impl Scene {
     /// every other land send's does.
     ///
     /// The pin's `Invulnerable` write beside the send (492-495) is not here:
-    /// no land walk writes it in Ferroan, as frame.rs 14475-14488 records,
+    /// no land walk writes it in Ferroan, as frame.rs 15405-15418 records,
     /// and this row opens no gap of its own.
     fn send_ban_line_properties(&mut self, agent: Uuid, local_id: i32, status: i32) {
         let sequence = self.land_sequence(local_id, status, false);
@@ -1027,7 +1027,7 @@ impl Scene {
 
     /// The region's metre extent from the loaded land grid, for the edge
     /// walk. A region with no land answers the frame's default extent, the
-    /// same stand-in `step_avatars` makes (27172-27175).
+    /// same stand-in `step_avatars` makes (30909-30912).
     fn region_metres(&self) -> (f32, f32) {
         match self.parcels.as_ref() {
             Some(parcels) => {
@@ -1329,7 +1329,7 @@ pub(super) fn march_to_held_cell(
 }
 
 /// The 0.25 m squared leg's gate, the shape
-/// `significant_move` (frame.rs 29152-29157) makes: the squared length of the
+/// `significant_move` (frame.rs 30827-30832) makes: the squared length of the
 /// difference, a NaN difference not passing. `ScenePresence.MOVEMENT` (190)
 /// and the `posLastMove` write (4743).
 fn significant_move_ban(from: [f32; 3], to: [f32; 3]) -> bool {
@@ -1350,7 +1350,7 @@ fn squared_over(from: [f32; 3], to: [f32; 3], bound: f32) -> bool {
 }
 
 /// `Scene.GetGroundHeight` (6128-6131) over the region's heightmap, the same
-/// read `step_avatars` makes (27177): the cell of the position, no map
+/// read `step_avatars` makes (30914): the cell of the position, no map
 /// answering zero.
 fn ground_height(map: Option<&Heightmap>, position: [f32; 3]) -> f32 {
     match map {
