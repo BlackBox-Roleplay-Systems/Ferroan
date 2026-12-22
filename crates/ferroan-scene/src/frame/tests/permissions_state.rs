@@ -12,7 +12,8 @@
 //! leaves: the question's five fields on the granter's feed, the
 //! request-time revoke of the take-controls bit for another avatar, the
 //! absent granter's end-everything plus the pin's 200 ms pause, the zero
-//! mask's end-everything with no question, the answer's AND against the
+//! mask's and the zero agent key's two legs of the same branch, the answer's
+//! AND against the
 //! requested mask, an answer from another agent writing nothing, an answer
 //! naming another part writing nothing, a "no" leaving the answering agent as
 //! the granter with a zero mask, a second request replacing the mask an answer
@@ -345,6 +346,44 @@ fn a_zero_mask_request_ends_every_permission_and_sends_no_question() {
     assert!(
         questions_of(&feed).is_empty(),
         "the zero branch posts and returns before the question"
+    );
+}
+
+/// The zero agent on its own leg. The pin tests `agent == UUID.Zero ||
+/// perm == 0` at 3345 and either leg takes the same branch (3345-3352), and
+/// the case above reaches it through both legs at once, so it cannot tell the
+/// two apart: drop the agent's test and that case still passes, because the
+/// mask is zero too. This one asks a live mask with a zero agent key and a
+/// granter logged in and present, which is what a script's
+/// `llRequestPermissions(ZERO, mask)` sends, so a wrong implementation that
+/// drops the agent's test falls through to the presence check at 3362, finds
+/// no presence for the nil agent and answers with the pin's `ScriptSleep(200)`
+/// pause instead of the silent return. The two answers are different enum
+/// variants, so the case reddens on the answer alone.
+#[test]
+fn a_zero_agent_key_with_a_live_mask_ends_every_permission_and_sends_no_question() {
+    let frame = perm_frame(granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    let feed = rooted(&frame, granter_uuid());
+    let answer = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(Uuid::nil(), PERM_TAKE | PERM_TRIGGER),
+        ),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the pin's silent return at 3352, not the absent granter's pause at 3366"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "EndPermissions(ALL_PERMISSIONS) zeroes both words"
+    );
+    assert!(
+        questions_of(&feed).is_empty(),
+        "the zero-agent leg returns before the presence check at 3362"
     );
 }
 
