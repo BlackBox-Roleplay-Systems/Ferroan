@@ -157,7 +157,7 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
     });
 
     // The seed answers a name only when the client asked for it, with the URL
-    // the registry allocated for it (`caps.rs` 807-823).
+    // the registry allocated for it (`caps.rs` 835-860).
     let http = client();
     let seed = http
         .post(format!("{base}/CAPS/q646test0000/"))

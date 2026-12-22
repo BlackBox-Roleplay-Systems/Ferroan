@@ -247,7 +247,7 @@ impl Default for WorldMapSettings {
 /// `WorldMapModule.OnRegisterCaps` (272) registers this name on every agent's
 /// cap set, at the path the pin gives as `"/" + UUID.Random()`. A
 /// [`CapTarget::Local`](ferroan_client::CapTarget::Local) grant allocates that
-/// path the same way (`crates/ferroan-client/src/caps.rs` 277–284).
+/// path the same way (`crates/ferroan-client/src/caps.rs` 307–314).
 pub const MAP_LAYER_CAP: &str = "MapLayer";
 
 /// `GetOSDMapLayerResponse` (301–311) answers one layer and nothing else. The
