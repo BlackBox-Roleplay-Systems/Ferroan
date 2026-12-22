@@ -229,10 +229,27 @@ pub(super) fn run(
             // and reads the region's live facts through the frame's own
             // request channel — the clone above — because the frame thread
             // owns the scene state (D39) and a worker must not hold it.
-            let lane = crate::simulator_data::registration(facts_tx);
+            let lane = crate::simulator_data::registration(facts_tx.clone());
             if let Err(error) = thread.lane_register("llRequestSimulatorData", lane) {
                 log::error!(
                     "ferroan-scene: the simulator-data lane body did not reach the script thread: {error}"
+                );
+            }
+            // The part-facts seat the email family's lane bodies ask through
+            // (Q370), on the Q460 pattern and over the same clone of the
+            // frame's own request channel: a `Defer` or `RunAsync` body runs on
+            // a lane worker, which the scene-call bridge's one-call-in-flight
+            // rule cannot carry, so the nine prim facts a send resolves cross
+            // here as owned data instead (D39, and
+            // `docs/decisions/D-Q370-service-lane-prim-facts-request.md`).
+            // Installed before the first request as the gate, the bridge and
+            // that body are: a start before it boxes the email bodies with no
+            // ask, which answers the pin's `World == null` and still sleeps.
+            let ask: Arc<dyn ferroan_scripting::PartFactsAsk> =
+                Arc::new(FramePartFacts { tx: facts_tx });
+            if let Err(error) = thread.set_part_facts_ask(ask) {
+                log::error!(
+                    "ferroan-scene: the part-facts seat did not reach the script thread: {error}"
                 );
             }
             let thread = Arc::new(thread);
@@ -358,6 +375,24 @@ pub(super) fn run(
             Some(&physics),
         ) {
             break;
+        }
+        // Q458: the `llModifyLand` brushes the answered call posted to the
+        // scene, applied here with the map this loop owns and before the
+        // loop answers anything else — the script's later call sees the
+        // brush the pin's synchronous `client_OnModifyTerrain` lets it see
+        // (frame/scene_ground_textures_modify_land.rs).
+        scene.drain_script_brushes(map.as_mut());
+        // The heightmap mutation the answered scene call queued (Q519):
+        // `osSetTerrainHeight`'s cell write or `osTerrainFlush`'s taint. The
+        // reply already reached the script thread inside `answer`, and this
+        // drain runs before the next request is received, so a script's next
+        // call reads what this one wrote — the pin's synchronous write and
+        // this one-iteration-later write answer every script observation
+        // alike (D39: the frame owns the scene state).
+        if let Some(mutation) = scene.pending_height_mutation.take()
+            && let Some(map) = map.as_mut()
+        {
+            mutation.apply(map);
         }
         // An edit, rez or delete the request made reaches the worker now.
         hand_to_physics(&physics, &mut scene);

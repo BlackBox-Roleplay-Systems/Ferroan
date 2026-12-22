@@ -346,6 +346,7 @@ impl TerrainFrame {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
@@ -392,6 +393,8 @@ impl TerrainFrame {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
             terrain_tx,
             _terrain_hold: None,
@@ -435,6 +438,7 @@ impl TerrainFrame {
             sale_seam: None,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
+            return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());

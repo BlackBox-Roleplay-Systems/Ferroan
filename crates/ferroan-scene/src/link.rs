@@ -291,6 +291,21 @@ impl Sched {
     }
 }
 
+/// The schedule one arriving group takes (Q78): `SceneGraph.AddSceneObject`
+/// with `sendClientUpdates` true ends with
+/// `ScheduleGroupForUpdate(PrimUpdateFlags.FullUpdatewithAnimMatOvr)` on the
+/// group (`SceneGraph.cs` 523–524 at Pin10), which is [`Sched::schedule_group_update`].
+/// `clients` stands in for `GetNumberOfClients()`: the whole group skips while
+/// no client is connected, so nothing is offered and no CRC steps.
+pub fn plan_arrival(parts: &[ObjectPart], clients: bool) -> Vec<PartPlan> {
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    sched.schedule_group_update(parts);
+    sched.plans(parts)
+}
+
 /// Link the child groups into the parent, as `Scene.Inventory.LinkObjects`
 /// runs `SceneGraph.LinkObjects` after its gates. The frame resolves the
 /// parts, checks the permissions and the owners; `capacity` is the configured
@@ -2269,6 +2284,34 @@ mod tests {
         assert_eq!(parent.entries.as_ref().map(Vec::len), Some(1));
         assert_eq!(parent.bytes_used, 8);
         assert!(child.as_ref().expect("child").entries.is_none());
+    }
+
+    /// The arrival schedule (Q78): `SceneGraph.AddSceneObject` with
+    /// `sendClientUpdates` true ends with `ScheduleGroupForUpdate`, which
+    /// skips the whole group while no client is connected. With one, every
+    /// part takes the full-update word stepped once; a blank part carries no
+    /// animations and no materials, so the word keeps `FULL` alone.
+    #[test]
+    fn plan_arrival_skips_the_whole_group_without_clients() {
+        let parts = group(&[1, 2], owner());
+
+        let idle = plan_arrival(&parts, false);
+        assert_eq!(idle.len(), 2);
+        for plan in &idle {
+            assert!(!plan.sent, "no client: the group's update is skipped whole");
+            assert!(!plan.anim);
+            assert_eq!(plan.steps, 0, "a skipped group steps no CRC");
+        }
+
+        let scheduled = plan_arrival(&parts, true);
+        assert_eq!(scheduled.len(), 2);
+        assert_eq!(scheduled[0].local_id, 1);
+        assert_eq!(scheduled[1].local_id, 2);
+        for plan in &scheduled {
+            assert!(plan.sent);
+            assert!(!plan.anim, "a blank part carries no animations");
+            assert!(plan.steps > 0, "the group's update steps its CRC");
+        }
     }
 
     // ── Q507's script-side link and unlink plans ───────────────────────────

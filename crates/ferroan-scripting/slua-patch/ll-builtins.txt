@@ -24,6 +24,25 @@
 // Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
 void llCloseFloater( string name )
 integer llGetVehicleFlags(  )
+//
+// Q370 (P4.F3.6): the four-argument `llTargetedEmail`, which the pin's Phlox
+// compiler declares and the pinned engine's `builtins.txt` does not. The engine
+// declares only the three-argument form (its `builtins.txt` 502,
+// `void llTargetedEmail( integer target, string subject, string msg )`, the
+// wiki's signature); the four-argument one is Phlox's own, at
+// `Source/InWorldz.Phlox/Types/Defaults.cs` 4617-4622 (table index 653, the
+// comment at 4836-4838 naming it as Phlox's and keeping it), and its shim is
+// `Shim_llTargetedEmail` (`Source/InWorldz.Phlox/Glue/SyscallShim.cs`
+// 7148-7155). Without this line a script calling the four-argument form does
+// not compile here while the pin compiles it, which is the gap Q481's
+// `llCloseFloater` closed for one name. The table this file is appended to
+// already carries two declarations of one name at 23 places — every one of them
+// an `os*` name `ossl-builtins.txt` appends that the engine's own
+// `builtins.txt` declares too, `osMakeNotecard`'s text and list forms among
+// them, and the engine's table on its own carries none — and the compiler picks
+// the form by the call's argument count (D167's overload rule), so appending
+// this leaves the three-argument form's resolution unchanged.
+void llTargetedEmail( integer target_type, string address, string subject, string message )
 // Q367 (P4.F3.4): the agent form of `llMapBeacon`, which the pinned engine
 // does not declare — its table carries only the list form
 // (`string region_name, vector pos, list options`, the engine's builtins.txt
@@ -36,6 +55,21 @@ integer llGetVehicleFlags(  )
 // src/bindings/map_beacon.cpp tells them apart at run time as the compiler
 // does.
 void llMapBeacon( string agent, string text, vector color )
+// Q458 (P4.G7.6): the ground-texture pair. The pinned engine declares no
+// `llGetGroundTexture` at all, and its `llSetGroundTexture` (line 424) is a
+// declaration-only `integer llSetGroundTexture( list changes )` the engine's
+// sources never implement and the pin's table never carries — the pin's
+// Phlox compiler table declares the row's two forms instead
+// (Source/InWorldz.Phlox/Types/Defaults.cs 4610-4616, TableIndex 652, and
+// 4695-4701, TableIndex 664; Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1082
+// and 1104), so an LSL script calling them does not compile here while the
+// pin compiles it. The declarations restore the pin's compile surface for
+// the two names Q458 binds; the engine's dead list-form declaration stays
+// apart by D167's overload rule — the forms' signatures differ — and no
+// script the pin runs calls it. The row's `llModifyLand` the engine already
+// declares, so no third line enters.
+void llSetGroundTexture( string texture, integer corner )
+string llGetGroundTexture( integer corner )
 
 // Q376: the engine's own table declares the list form of
 // `llFindNotecardTextSync` alone (`builtins.txt` 82 in the pinned tree, five
