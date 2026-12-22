@@ -1234,10 +1234,7 @@ impl RemoteAdmin {
     /// so the answer is bounded before it is built. That is the answer to the
     /// row's open question about a reply cap: no cap of its own, and the
     /// region's own avatar limit is the bound.
-    async fn get_agents(
-        &self,
-        members: &[(String, Value)],
-    ) -> Result<Vec<(String, Value)>, Throw> {
+    async fn get_agents(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
         // 2150–2153: `includeChildren` starts false. A member named
         // `include_children` is cast to a string and `bool.TryParse`d, and a
         // text that does not parse leaves it false — `TryParse` writes false to
@@ -1280,9 +1277,18 @@ impl RemoteAdmin {
                     "current_parcel_id".to_owned(),
                     Value::String(row.parcel.unwrap_or_else(Uuid::nil).to_string()),
                 ),
-                ("pos_x".to_owned(), Value::String(float_text(row.position[0]))),
-                ("pos_y".to_owned(), Value::String(float_text(row.position[1]))),
-                ("pos_z".to_owned(), Value::String(float_text(row.position[2]))),
+                (
+                    "pos_x".to_owned(),
+                    Value::String(float_text(row.position[0])),
+                ),
+                (
+                    "pos_y".to_owned(),
+                    Value::String(float_text(row.position[1])),
+                ),
+                (
+                    "pos_z".to_owned(),
+                    Value::String(float_text(row.position[2])),
+                ),
                 (
                     "lookat_x".to_owned(),
                     Value::String(float_text(row.look_at[0])),
@@ -1506,11 +1512,14 @@ impl RemoteAdmin {
             // rows, and the lookup has already answered.
             return Err(Throw::new(SCENE_NOT_RUNNING));
         };
-        match frame.server_teleport(row.uuid, ServerTeleport::WithinRegion {
-            position,
-            look_at,
-            flags: TELEPORT_FLAG_VIA_LOCATION,
-        }) {
+        match frame.server_teleport(
+            row.uuid,
+            ServerTeleport::WithinRegion {
+                position,
+                look_at,
+                flags: TELEPORT_FLAG_VIA_LOCATION,
+            },
+        ) {
             Ok(pending) => match pending.wait().await {
                 // The door's refusal is the pin's silent return: a null or
                 // deleted presence answers nothing (`Scene.cs` 5391–5393), and
@@ -3827,7 +3836,9 @@ mod p576_rules {
         let mut rest = reply;
         while let Some(at) = rest.find(OPEN) {
             rest = &rest[at + OPEN.len()..];
-            let end = rest.find("</name>").unwrap_or_else(|| panic!("a closing name: {reply}"));
+            let end = rest
+                .find("</name>")
+                .unwrap_or_else(|| panic!("a closing name: {reply}"));
             names.push(rest[..end].to_owned());
             rest = &rest[end..];
         }
@@ -4027,7 +4038,10 @@ mod p576_rules {
             })
             .expect("a listener");
             let body = admin_request(method, &string_member("region_name", REGION_NAME));
-            let Reply::Xml { body, .. } = denied.handle(&body, "127.0.0.1".parse().expect("a caller"), false).await else {
+            let Reply::Xml { body, .. } = denied
+                .handle(&body, "127.0.0.1".parse().expect("a caller"), false)
+                .await
+            else {
                 panic!("a reply body");
             };
             let reply = String::from_utf8(body).expect("utf-8");
@@ -4063,14 +4077,14 @@ mod p576_rules {
         want.extend_from_slice(&["id", "name", "success"]);
         assert_eq!(member_order(&reply), want, "{reply}");
         assert!(
-            reply.contains(&format!(
-                "<name>id</name><value><string>{}</string>",
-                root
-            )),
+            reply.contains(&format!("<name>id</name><value><string>{}</string>", root)),
             "{reply}"
         );
         assert!(
-            reply.contains(&format!("<name>name</name><value><string>{} Resident</string>", root.as_u128())),
+            reply.contains(&format!(
+                "<name>name</name><value><string>{} Resident</string>",
+                root.as_u128()
+            )),
             "{reply}"
         );
         assert!(
@@ -4112,7 +4126,10 @@ mod p576_rules {
             let child_at = reply
                 .find(&child.to_string())
                 .unwrap_or_else(|| panic!("the child: {reply}"));
-            assert!(root_at < child_at, "{face}: the rows are not sorted by uuid");
+            assert!(
+                root_at < child_at,
+                "{face}: the rows are not sorted by uuid"
+            );
         }
 
         // A text that does not parse is the default, not a failure (2153):
@@ -4188,7 +4205,9 @@ mod p576_rules {
         );
         let text = call(&admin, &bad).await;
         assert!(
-            text.contains("<string>agent_id not-a-uuid does not have the correct id format</string>"),
+            text.contains(
+                "<string>agent_id not-a-uuid does not have the correct id format</string>"
+            ),
             "{text}"
         );
     }
@@ -4207,10 +4226,7 @@ mod p576_rules {
         let recorder = Arc::clone(&seen);
         frame
             .set_server_teleport_sender(Arc::new(move |agent, spec| {
-                recorder
-                    .lock()
-                    .expect("the sink")
-                    .push((agent, spec));
+                recorder.lock().expect("the sink").push((agent, spec));
                 true
             }))
             .expect("the install posts")
@@ -4281,7 +4297,11 @@ mod p576_rules {
             reply.contains("<name>success</name><value><boolean>1</boolean>"),
             "{reply}"
         );
-        assert_eq!(seen.lock().expect("the sink").len(), 1, "a foreign name queued");
+        assert_eq!(
+            seen.lock().expect("the sink").len(),
+            1,
+            "a foreign name queued"
+        );
 
         // The absent and the empty name: the pin's name resolution throws and
         // the catch at 232–239 writes the null-reference text with `success`
@@ -4290,7 +4310,10 @@ mod p576_rules {
         for extra in [String::new(), string_member("region_name", "")] {
             let reply = call(
                 &admin,
-                &admin_request(ADMIN_TELEPORT_AGENT, &format!("{}{}", string_member("agent_id", &root.to_string()), extra)),
+                &admin_request(
+                    ADMIN_TELEPORT_AGENT,
+                    &format!("{}{}", string_member("agent_id", &root.to_string()), extra),
+                ),
             )
             .await;
             assert!(
@@ -4326,7 +4349,11 @@ mod p576_rules {
             )),
             "{reply}"
         );
-        assert_eq!(seen.lock().expect("the sink").len(), 1, "a child was queued");
+        assert_eq!(
+            seen.lock().expect("the sink").len(),
+            1,
+            "a child was queued"
+        );
     }
 
     fn members(pairs: &[(&str, Value)]) -> Vec<(String, Value)> {
