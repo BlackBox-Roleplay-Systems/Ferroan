@@ -5,8 +5,8 @@
 //! (Q805).
 //!
 //! The process stops a region today in two stages of `serve` — `stage_circuits`
-//! (`crates/ferroan-region/src/startup.rs` 1789–1861) flips the circuit watch and
-//! drains the dispatch, and `stage_shutdown` (1863–2019) aborts the workers,
+//! (`crates/ferroan-region/src/startup.rs` 1823–1890) flips the circuit watch and
+//! drains the dispatch, and `stage_shutdown` (1897–2053) aborts the workers,
 //! deregisters, joins the three servers, closes the chat route and runs the
 //! shutdown save. That order is a *process* order: it takes the pieces `serve`
 //! owns as arguments and ends the process. This module is the region-scoped
@@ -35,31 +35,32 @@
 //! stop runs them in that order:
 //!
 //! 1. **agents** — `SimulationState::stop_accepting`, the admission the process
-//!    shutdown closes at `startup.rs` 1834; then the circuit watch flip (1835),
+//!    shutdown closes at `startup.rs` 1868; then the circuit watch flip (1869),
 //!    which is what makes every connected viewer's dispatch task send
 //!    `CircuitStop::Shutdown` (`circuit_dispatch.rs` 646 and 651): a reliable
 //!    `KickUser` carrying the pin's own text `The simulator is going down.`
-//!    (`crates/ferroan-client/src/circuit.rs` 2704–2717) and then
-//!    `DisableSimulator` (2696–2703), the two packets `Scene.Close`'s kick loop
+//!    (`crates/ferroan-client/src/circuit.rs` 2757–2770) and then
+//!    `DisableSimulator` (2749–2756), the two packets `Scene.Close`'s kick loop
 //!    and `SendShutdownConnectionNotice` send (`Scene.cs` 1596 and 1598,
 //!    `LLClientView.cs` 698–714 and 6113–6116). Then the admissions the drive
 //!    spawned are aborted and every staged close taken
-//!    (`startup.rs` 1896–1897), the Robust-side `CloseAgent` leg.
+//!    (`startup.rs` 1930–1931), the Robust-side `CloseAgent` leg.
 //! 2. **listeners** — the region's chat route, `StartChat::close`
-//!    (`startup.rs` 2012–2016, `region_scripts.rs` 361–374). The three servers
+//!    (`startup.rs` 2046–2050, `region_scripts.rs` 361–374). The three servers
 //!    are not the region's; see "What this path leaves out".
-//! 3. **saves** — [`finish_object_backup`], the same call `startup.rs` 2017
+//! 3. **saves** — [`finish_object_backup`], the same call `startup.rs` 2051
 //!    makes, which is `Backup(true)` (`Scene.cs` 1616) and the pin's synchronous
 //!    persist of every dirty object.
 //! 4. **the frame** — the scene release and the frame's told-to-stop inside that
 //!    same call, then [`TerrainFrame::stop`], the request the frame's own `Drop`
-//!    sends (`crates/ferroan-scene/src/frame.rs` 8023–8032). **The handle keeps
+//!    sends (`crates/ferroan-scene/src/frame.rs` 8279–8291). **The handle keeps
 //!    the frame.** [`finish_object_backup`] releases the simulation's clone and
 //!    drops its own, but [`RegionStop`] holds one [`Arc`] for as long as the
 //!    caller does, so `TerrainFrame::drop` — which sends this request and then
 //!    *joins* the thread — runs when the last handle goes, not inside the stop.
-//!    That is deliberate: joining is an unbounded wait, and this path bounds only
-//!    the waits whose crossing leaves the work owned ("The bounds" below). The
+//!    That is deliberate: joining is an unbounded wait, and this path
+//!    bounds the waits whose crossing leaves the work owned and names the
+//!    one it does not ("The bounds" below). The
 //!    pin does not free its scene
 //!    in `Close()` either, and it does not join its heartbeat thread:
 //!    `Scene.Close()` never names `m_heartbeatThread` (`Scene.cs` 455, written
@@ -111,54 +112,85 @@
 //! task this stop started still holds the region's object store. `chat-route`
 //! holds its handle in [`Parts::chat_join`]: `StartChat::close` runs on a
 //! `spawn_blocking` task whose handle `abort()` does not cancel, so a crossing
-//! there leaves that task running inside the join and holding the route's mutex,
-//! and the slot is what keeps an owner for it and lets the retry an abandoned stop
-//! invites wait on the task the earlier stop left instead of starting a second one
-//! to block on the same mutex.
+//! there leaves that task running inside the join and holding the route's
+//! mutex, and the slot is what keeps an owner for it and lets the retry an
+//! abandoned stop invites wait on the task the earlier stop left instead of
+//! starting a second one to block on the same mutex.
+//!
+//! `staged-closes` is the one bounded leg that rule does not cover, and the
+//! exception is named here rather than left to contradict it.
+//! `child_drive::close_staged_after_stop` drains the book before it sends
+//! anything (`crates/ferroan-region/src/child_drive.rs` 102–119 over
+//! `children.rs` 417–436), so a crossing — or a caller abandoned inside the leg
+//! — loses the decided closes not yet sent and a retry finds an empty book.
+//! Unbounding it the way the admission aborts are unbounded would trade that
+//! bounded loss for an unbounded wait, and would not repair the half a caller
+//! abandoned inside the leg loses either, since such a caller drops the unsent
+//! closes from the same local the bound drops them from. The wait is not cheap
+//! to give up: each staged close is one `DELETE` bounded at `CLOSE_TIMEOUT`, ten
+//! seconds (`crates/ferroan-region/src/simulation_client.rs` 75, set at 685),
+//! longer than `STOP_BOUND` on its own, so one slow region end is enough to
+//! cross this bound and a region with a full book is enough to hold this path's
+//! caller — a request handler — for ten seconds per close. Taking the closes
+//! into an owner
+//! held in `Parts` across the crossing is the repair that would, and it means
+//! re-staging what the leg did not reach: a change to a function origin/main's
+//! `stage_shutdown` calls, and to the child book another row owns. So the leg
+//! stays bounded, the crossing reports with `staged-closes` as its route, and the
+//! loss stays recorded in [docs/found/Q805.md](../../../docs/found/Q805.md).
 //!
 //! Two waits sit outside every bound, each for a reason it records where it sits.
 //! The admission aborts are unbounded because
 //! [`SimulationState::abort_every_admission`] drains the map of handles *before*
-//! it aborts and awaits them (`crates/ferroan-region/src/simulation.rs` 788–802),
+//! it aborts and awaits them (`crates/ferroan-region/src/simulation.rs` 791–805),
 //! so a crossing would drop that future together with the only handles to the
 //! admissions still running and detach them — and the leg after it takes only a
 //! close that no admission task still owns
 //! (`crates/ferroan-region/src/children.rs` 415–436), so the closes those tasks
 //! owned would be left in a book this stop is about to drain, with no retry able
 //! to recover them. `stage_shutdown` runs the same call unbounded and to
-//! completion (`crates/ferroan-region/src/startup.rs` 1896), and the pin's own
+//! completion (`crates/ferroan-region/src/startup.rs` 1930), and the pin's own
 //! close is unbounded, so this leg does what both do. The frame's own thread join
 //! is the other: `TerrainFrame` exposes no handle to join, [`Drop`] joins inside
 //! itself, and this path does not drop the last [`Arc`] (above). A caller that
 //! wants the join pays for it when the handle goes.
 //!
 //! The bound is the five seconds the existing order already gives each of the
-//! three servers (`startup.rs` 1976, 1988 and 1997).
+//! three servers (`startup.rs` 2010, 2022 and 2031).
 //!
 //! # What this path leaves out
 //!
-//! Three groups of the process order are not the region's, and one is not
+//! Four groups of the process order are not the region's, and one is not
 //! reachable from here. Each is recorded rather than dropped silently, and each
 //! is a question for the row that wires the listener (Q690) or for the
 //! shutdown-and-restart row (Q692):
 //!
-//! - **The deregistration and the presence removal** (`startup.rs` 1968–1970).
+//! - **The deregistration and the presence removal** (`startup.rs` 2002–2004).
 //!   The pin deregisters inside `Scene.Close()` (`Scene.cs` 1581–1582), before
 //!   the kick, and warns on a failure (1582). Ferroan's two steps are
 //!   process-shutdown steps: the presence call is a free function of the region
-//!   binary (`crates/ferroan-region/src/main.rs` 1116) and the grid client is
+//!   binary (`crates/ferroan-region/src/main.rs` 1198) and the grid client is
 //!   built from the region config, so neither has a library-side counterpart to
 //!   reuse. A runtime close here leaves the region registered.
 //! - **The three servers** (metrics, remote-admin and HTTP, `startup.rs`
-//!   1971–2002). They outlive one region: the remote-admin listener is what
+//!   2005–2036). They outlive one region: the remote-admin listener is what
 //!   answers the call that stops it, so stopping it from inside would drop the
 //!   reply. The pin's `CloseRegion` does not touch its HTTP server either
 //!   (`OpenSimBase.cs` 757–769).
 //! - **The region's drive tasks** (the copy, buy, appearance, terrain, notecard,
 //!   crossing, rez, script-rez, region-write, remote-load and notecard-fetch
-//!   workers, `startup.rs` 1891–1966). `serve` spawns them and holds them as
+//!   workers, `startup.rs` 1925–2000). `serve` spawns them and holds them as
 //!   locals (67–85); no handle carries them today, so this path leaves them
 //!   running and the process shutdown aborts them.
+//! - **The dispatch drain** `stage_circuits` runs after the flip
+//!   (`startup.rs` 1869, drained at 1870–1888 under a 275 s bound that aborts the
+//!   task when it fires). `Parts::kick` holds the sender, so this path flips the
+//!   watch and nothing drains: the drain task is spawned inside `stage_circuits`
+//!   and awaited there as a local (1838, 1873), as the drive workers' are, so no
+//!   handle carries it to a stop and a stop answers `Stopped` while the region's
+//!   dispatch tasks are still sending `CircuitStop::Shutdown` and finishing.
+//!   Q690, which wires the sender in, is the row that can decide whether a runtime
+//!   stop waits for the drain.
 //! - **The heartbeat restart** `GetHealth` can trigger through `CheckHeartbeat`
 //!   (`Scene.cs` 6062 and 6134–6141) is not ported; see
 //!   [`ferroan_scene::frame_health`]'s module doc. Q692 owns a restart.
@@ -181,7 +213,7 @@ use crate::simulation::SimulationState;
 /// The pin has no bound here at all — see the module doc — so this is a Ferroan
 /// number, taken from the one already in the order it reuses: the five seconds
 /// `stage_shutdown` gives each of the three servers before it aborts them
-/// (`startup.rs` 1976, 1988 and 1997). The pin's own waits are shorter and
+/// (`startup.rs` 2010, 2022 and 2031). The pin's own waits are shorter and
 /// fixed: 500 ms at `Scene.cs` 1607 and 500 ms per root agent inside `Kick`
 /// (`LLClientView.cs` 711–712).
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
@@ -189,7 +221,7 @@ pub const STOP_BOUND: Duration = Duration::from_secs(5);
 /// The region's shutdown save: the backup writer's queue and its task.
 ///
 /// `main.rs` builds one per region that writes its object store
-/// (`start_object_backup`, `crates/ferroan-region/src/main.rs` 612–648) and this
+/// (`start_object_backup`, `crates/ferroan-region/src/main.rs` 612–647) and this
 /// module drains it, so the process shutdown and a runtime stop write through one
 /// writer in one order. Q805 moved it here from `main.rs` for that reason and
 /// the bodies are unchanged apart from the bound parameter.
@@ -210,7 +242,7 @@ impl LiveBackup {
     }
 
     /// A clone of the writer's queue. The region's take worker posts the copies
-    /// it finished through the same writer (`startup.rs` 804).
+    /// it finished through the same writer (`startup.rs` 834).
     #[must_use]
     pub fn sender(&self) -> tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup> {
         self.tx.clone()
@@ -436,7 +468,7 @@ struct Parts {
     frame: Option<Arc<TerrainFrame>>,
     simulation: Mutex<SimulationState>,
     /// The circuit dispatch's stop watch, the sender `stage_circuits` creates
-    /// (`startup.rs` 1801) and flips at 1835. `None` for a region whose dispatch
+    /// (`startup.rs` 1835) and flips at 1869. `None` for a region whose dispatch
     /// was never spawned, which is what a frame built without one has.
     kick: Option<watch::Sender<bool>>,
     chat: Option<Arc<std::sync::Mutex<StartChat>>>,
@@ -482,8 +514,8 @@ struct Parts {
 /// makes an abandoned stop recoverable. A retry is safe rather than merely
 /// possible because every step is idempotent when it runs to its end:
 /// [`SimulationState::stop_accepting`] stores `false`
-/// (`crates/ferroan-region/src/simulation.rs` 938–940), `abort_every_admission`
-/// drains the map it aborts (788–802), `release_scene` assigns `None` (895–897),
+/// (`crates/ferroan-region/src/simulation.rs` 960–962), `abort_every_admission`
+/// drains the map it aborts (791–805), `release_scene` assigns `None` (898–900),
 /// [`TerrainFrame::stop`] sends a request the run loop answers once and refuses
 /// the next, and `StartChat::close` takes the route out of `self.route` before
 /// it touches it (`crates/ferroan-region/src/region_scripts.rs` 358–374, whose
@@ -511,13 +543,13 @@ struct Parts {
 ///
 /// The admissions were a second route to that loss and are no longer one. This
 /// module used to bound the leg, and `abort_every_admission` drains the map of
-/// handles *before* it aborts and awaits them (788–802), so a bound that fired
+/// handles *before* it aborts and awaits them (791–805), so a bound that fired
 /// dropped the future together with the only handles to the admissions still
 /// running, and `take_ready` — which takes only a close that no admission task
 /// still owns (`children.rs` 415–436, whose own doc says an in-flight DELETE stays
 /// with its task) — left their closes in the book this module was about to drain,
 /// with no retry able to recover them. The leg now waits unbounded, as
-/// `stage_shutdown` waits it (`crates/ferroan-region/src/startup.rs` 1896). What
+/// `stage_shutdown` waits it (`crates/ferroan-region/src/startup.rs` 1930). What
 /// is left is narrow and recorded rather than fixed: a caller abandoned *inside*
 /// that wait drops the handles the same way, so a retry's `staged-closes` leg can
 /// still meet an in-flight close whose task has been asked to cancel but has not
@@ -650,18 +682,18 @@ impl RegionStop {
         let mut simulation = self.parts.simulation.lock().await;
         let mut save = self.parts.save.lock().await;
         // 1. agents. The admission closes and the watch flips, in the order
-        // `stage_circuits` runs them (startup.rs 1834–1835).
+        // `stage_circuits` runs them (startup.rs 1868–1869).
         simulation.stop_accepting();
         if let Some(kick) = &self.parts.kick {
             let _ = kick.send(true);
         }
         // The admissions the drive spawned outlive the drive task, so they are
-        // aborted and their staged closes taken (startup.rs 1896–1897).
+        // aborted and their staged closes taken (startup.rs 1930–1931).
         //
         // This is the one wait in the order that carries no bound, and it is
         // unbounded on purpose rather than by omission. `abort_every_admission`
         // drains the map of handles *before* it aborts and awaits them
-        // (`crates/ferroan-region/src/simulation.rs` 788–802), so a bound that
+        // (`crates/ferroan-region/src/simulation.rs` 791–805), so a bound that
         // fired here would drop that future together with the only handles to the
         // admissions still running, and dropping a `JoinHandle` detaches its task:
         // the stop would answer `Stopped` with admissions live, and the leg after
@@ -671,12 +703,14 @@ impl RegionStop {
         // would sit in a book this stop is about to drain and no retry could
         // recover them. A bound is worth having only where a crossing leaves the
         // work owned — which is what `save-join` arranges with `WriterGuard`, and
-        // what the chat leg arranges with `Parts::chat_join` below. Here it could
-        // not: the handles belong to a function this module does not own, and
-        // making them outlive the crossing would mean changing
-        // `stage_shutdown`'s own call. So this leg waits as `stage_shutdown`
-        // waits it (1896), unbounded and to completion, which is also what the pin
-        // does — `Scene.Close()` runs to its last step on the RPC worker thread.
+        // what the chat leg arranges with `Parts::chat_join` below. The leg
+        // after this one is bounded anyway, and is the one exception the module
+        // doc names. Here it could not: the handles belong to a function this
+        // module does not own, and making them outlive the crossing would mean
+        // changing `stage_shutdown`'s own call. So this leg waits as
+        // `stage_shutdown` waits it (1930), unbounded and to completion, which
+        // is also what the pin does — `Scene.Close()` runs to its last step on
+        // the RPC worker thread.
         simulation.abort_every_admission().await;
         if within(
             Some(self.bound),
@@ -691,7 +725,7 @@ impl RegionStop {
             );
         }
         // 2. listeners. The chat route, joined after the admissions as
-        // `stage_shutdown` joins it (startup.rs 2012–2016). The join runs off the
+        // `stage_shutdown` joins it (startup.rs 2046–2050). The join runs off the
         // worker on a blocking task, because `StartChat::close` blocks on the
         // delivery thread and this caller is a request handler. The bound stays,
         // and what makes a crossing of it safe is that the task's handle is owned
@@ -699,7 +733,7 @@ impl RegionStop {
         if let Some(chat) = self.parts.chat.clone() {
             // INFALLIBLE: the lock is taken on the blocking thread, off the
             // worker, and the route's own mutex is the one `stage_listeners`
-            // built (`startup.rs` 364); a poisoned guard still holds the route.
+            // built (`startup.rs` 394); a poisoned guard still holds the route.
             let mut pending = self.parts.chat_join.lock().await;
             // A close an earlier stop started may still be running on this task.
             // The slot is consulted before spawning, so the retry that follows an
@@ -945,7 +979,7 @@ mod tests {
             "the stopped region's frame still answers requests"
         );
         // The circuit watch, flipped in the order `stage_circuits` runs it
-        // (`startup.rs` 1834–1835): this is the step that makes every connected
+        // (`startup.rs` 1868–1869): this is the step that makes every connected
         // viewer's dispatch send `CircuitStop::Shutdown`.
         assert!(
             *kicked.borrow(),
