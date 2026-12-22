@@ -21,7 +21,8 @@ given, and an item already worn with an asset at the same stripped point
 refused — over a sorted map where the pin's dictionary walks insertion order, a
 divergence `docs/found/Q571d.md` records with what does not read it. The four
 scene doors are in `stored_scene.rs`: `detach_to_ground` (the three root writes,
-the state clear and the tree skip, and the physics mark), `clear_from_item` (the
+the root's state byte 478 clears above the tree skip, the every-part clear 489
+makes under it, and the physics mark), `clear_from_item` (the
 runtime metadata only, an admitted group's row being immutable),
 `remove_scripts_permissions` and `clear_script_perms` (the mask clear, the
 granter with a mask that reaches zero, the LSL filter and the persist stamp, in

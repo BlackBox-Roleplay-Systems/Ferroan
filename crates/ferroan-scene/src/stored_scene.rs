@@ -7640,10 +7640,12 @@ impl StoredScene {
         self.revise_attachment_blocks(root);
     }
 
-    /// `SceneObjectGroup.ClearPartAttachmentData`'s every-part half (476–490)
-    /// together with the three writes the ground detach makes to the group
-    /// around it (`AttachmentsModule.cs` 863, 874 and 880) — one edit pass
-    /// over those four, which land inside one lock with no read between them.
+    /// `SceneObjectGroup.ClearPartAttachmentData` (476–490) whole — 478's
+    /// `AttachmentPoint = 0` leg over the root, and 488–489's every-part clear
+    /// behind the tree skip at 480–484 — together with the three writes the
+    /// ground detach makes to the group around it (`AttachmentsModule.cs` 863,
+    /// 874 and 880): one edit pass over those four, which land inside one lock
+    /// with no read between them.
     /// The 882 dirty mark the door raises after the pass is not one of the
     /// four; the caller's account of the door counts it, and so counts five.
     ///
@@ -7679,8 +7681,10 @@ impl StoredScene {
         let Some((_links, mut back)) = self.gather_edit(root) else {
             return false;
         };
-        // "Don't zap trees" (480–484): the state zeroing skips a tree group
-        // and the three writes above it land either way.
+        // "Don't zap trees" (480–484) skips the every-part clear alone: 478's
+        // `AttachmentPoint = 0` runs above it, so a tree's root loses its byte
+        // while its children keep theirs, and the three writes the ground
+        // detach makes land either way.
         let tree = back.root_part_mut().is_some_and(|part| {
             part.shape.pcode == crate::rez::PCODE_TREE
                 || part.shape.pcode == crate::rez::PCODE_NEW_TREE
@@ -7688,19 +7692,23 @@ impl StoredScene {
         match &mut back {
             EditBack::Runtime { part, .. } => {
                 ground_root_writes(part, point, pos);
-                // 489's every-part clear over the one part a runtime solo
-                // holds, so a rezzed attachment loses its state byte here too.
-                if !tree {
-                    part.shape.state = 0;
-                }
+                // 478's leg over the one part a runtime solo holds, which is
+                // also 489's every-part clear: one byte, one write, and the
+                // tree skip below spares neither.
+                part.shape.state = 0;
             }
             EditBack::Stored { parts, .. } | EditBack::Linkset { parts, .. } => {
                 if let Some(part) = parts.first_mut() {
                     ground_root_writes(part, point, pos);
+                    // 478: `AttachmentPoint = 0` writes `m_rootPart.Shape.State`
+                    // (450–457), and it is above the skip at 480–484, so the
+                    // root's byte goes for a tree as it does for any other
+                    // group. (Q571d)
+                    part.shape.state = 0;
                 }
                 // `foreach (SceneObjectPart part in Parts) part.Shape.State = 0`
-                // (488–489): every part, the root included — the lift above already
-                // took the root's, and a child of a group that was never an
+                // (488–489): every part, the root included, and this is the leg
+                // the tree skip returns at. A child of a group that was never an
                 // attachment in Ferroan carries none.
                 if !tree {
                     for part in parts.iter_mut() {
@@ -13319,13 +13327,19 @@ mod detach_tests {
         // oracle's `stamped`/`not-stamped` split on all nine group cases.
     }
 
-    /// "Don't zap trees" (480–484): a tree group keeps its state byte, which
-    /// names its species, and the three root writes above the skip land anyway.
+    /// "Don't zap trees" (480–484) skips the every-part clear alone. 478's
+    /// `AttachmentPoint = 0` writes `m_rootPart.Shape.State` (450–457) above
+    /// it, so a tree's root loses its byte while the children keep the ones
+    /// that name their species, and the three root writes land anyway.
     #[test]
-    fn the_ground_detach_keeps_a_tree_state_byte() {
+    fn the_ground_detach_zaps_a_tree_root_and_keeps_its_children() {
         let (scene, root_id, child_id) = worn_group(crate::rez::PCODE_TREE);
         assert!(scene.detach_to_ground(root_id, 4, [1.0, 2.0, 3.0]));
-        assert_eq!(part(&scene, root_id).shape.state, 4, "the tree keeps it");
+        assert_eq!(
+            part(&scene, root_id).shape.state,
+            0,
+            "478 zeroes the root above the skip"
+        );
         assert_eq!(part(&scene, child_id).shape.state, 4, "the child keeps it");
         assert_eq!(part(&scene, root_id).group_position, [1.0, 2.0, 3.0]);
         assert_eq!(part(&scene, root_id).shape.last_attach_point, 4);
@@ -13359,6 +13373,33 @@ mod detach_tests {
         // The stored row stays the admitted seed: the runtime layer holds the
         // write, as every other runtime edit does.
         assert!(scene.take_physics_dirty().contains(&root_id));
+    }
+
+    /// The runtime arm over a tree. The root is the group's only part there, so
+    /// 478's leg and 489's every-part clear are one byte and the skip at
+    /// 480–484 spares neither; without this the arm's tree case has no witness,
+    /// because the tree test above takes the stored arm.
+    #[test]
+    fn the_ground_detach_zaps_a_runtime_tree_root_too() {
+        let (scene, root_id, _child_id) = worn_group(crate::rez::PCODE_TREE);
+        let view = scene.view(root_id).expect("the live view");
+        let mut live = (*view.part).clone();
+        live.shape.state = 4;
+        let update = Arc::clone(&view.update);
+        scene.runtime().parts.insert(
+            root_id,
+            RuntimePrim {
+                part: live,
+                update,
+                flags: FULL_UPDATE,
+                selected: false,
+            },
+        );
+        assert!(scene.detach_to_ground(root_id, 4, [3.0, 2.0, 1.0]));
+        let root = part(&scene, root_id);
+        assert_eq!(root.shape.state, 0, "478 zeroes the root above the skip");
+        assert_eq!(root.group_position, [3.0, 2.0, 1.0]);
+        assert_eq!(root.shape.last_attach_point, 4);
     }
 
     /// A hidden root refuses and writes nothing, and so does an unknown one.
