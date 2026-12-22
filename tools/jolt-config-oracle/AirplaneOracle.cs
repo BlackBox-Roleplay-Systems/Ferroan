@@ -147,11 +147,19 @@ static partial class RecordOracle
     }
 
     // The documented float params, in the order VehicleProperties.cs 83-104
-    // declares them - the enum the row's family cites. The six stubbed InWorldz
-    // members after them are not here: no scenario or preset sets one, and a
-    // read of a stub would record a default that proves nothing. The same set
-    // `AttractOracle.cs` records, for the same reason: the replay holds its own
-    // controller to every word on this line.
+    // declares them - the enum the row's family cites. The six after them are
+    // not recorded, and not because the pin's enum calls them stubs: the
+    // controller reads four of them. This run reaches none of the six with an
+    // effect. The mouselook pair needs a steering or banking flag the run's own
+    // recorded word `00020002` does not carry (VehicleController.cs
+    // 3495-3498, the reads at 3502 and 3507); the banking pair scales a roll a
+    // level run never asks for (2695, the zero return at 2708-2709) or an
+    // inverted airplane (2713-2714); and the motor-height pair is read every
+    // step (3070, 3113) but switched off by the buoyancy 1 this channel holds
+    // the airplane up with (3071-3077). The same set `AttractOracle.cs`
+    // records, for the same reason; `record-verify` pins every word on this
+    // line against a fresh run of the pin, and the replay reaches the set
+    // through the two calls the harness made rather than by re-issuing it.
     static readonly (string Name, VehFloatParam Key)[] AirplaneFloats =
     {
         ("AngularDeflectionEfficiency", VehFloatParam.AngularDeflectionEfficiency),
