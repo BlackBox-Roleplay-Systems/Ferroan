@@ -92,6 +92,7 @@ avatar-position
 boat
 script-force
 carturn
+car
 attract-roll
 attract-pitch
 airplane
