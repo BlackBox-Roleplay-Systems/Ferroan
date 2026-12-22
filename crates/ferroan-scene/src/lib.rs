@@ -86,6 +86,7 @@
 
 pub mod animation;
 pub mod arrival;
+pub mod attachments;
 pub mod avatars;
 mod bits;
 pub mod bot;

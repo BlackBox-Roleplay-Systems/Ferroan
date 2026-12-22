@@ -1066,6 +1066,19 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Attachments]` module (Q571b): the same install point, as the pin's
+    // module loader runs `AttachmentsModule.Initialise` before the first
+    // client and `AddRegion`/`RegionLoaded` — with the inventory-access gate
+    // (111–121) — before the region advertises. The gate's input is the
+    // resolved `[Modules] InventoryAccessModule` verdict; the answer, the
+    // module's active state, the startup reads back for the console
+    // registrations and the gate's warning.
+    frame
+        .set_attachments_config(config.attachments.clone(), config.inventory_access)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,
@@ -1103,6 +1116,75 @@ fn wire_dynamic_assets(fetch: &FetchCaps, terrain: &Option<Arc<TerrainFrame>>) {
     if let Some(terrain) = terrain {
         fetch.bind_dynamic_assets(terrain.dynamic_assets());
     }
+}
+
+/// The four console commands `AttachmentsModule.RegionLoaded` (123–150)
+/// registers while the module is active (Q571b), in the pin's registration
+/// order. Ferroan's remote console is the only console surface, so the region
+/// console's `set auto_grant_attach_perms` lands here too — without the
+/// invoker UUID `RegionConsoleModule.RunCommand` (125–126) appends, the
+/// remote console having no invoker (`docs/found/Q571b.md` records the
+/// mapping). Each handler runs on the console's blocking thread and waits on
+/// the frame for the command's output; a stopped frame answers its error text
+/// as the console line.
+fn register_attachments_console(frame: Arc<TerrainFrame>, log_guard: &ferroan_log::Guard) {
+    use ferroan_scene::attachments;
+
+    log_guard.register_console_command(
+        &["set", "auto_grant_attach_perms"],
+        attachments::HELP_SET_AUTO_GRANT_ATTACH_PERMS,
+        {
+            let frame = Arc::clone(&frame);
+            move |args: &[&str]| {
+                let args: Vec<String> = args.iter().map(|word| word.to_string()).collect();
+                frame
+                    .set_auto_grant_attach_perms(args)
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
+    log_guard.register_console_command(
+        &["debug", "attachments", "log"],
+        attachments::HELP_DEBUG_ATTACHMENTS_LOG,
+        {
+            let frame = Arc::clone(&frame);
+            move |args: &[&str]| {
+                let args: Vec<String> = args.iter().map(|word| word.to_string()).collect();
+                frame
+                    .debug_attachments_log(args)
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
+    log_guard.register_console_command(
+        &["debug", "attachments", "status"],
+        attachments::HELP_DEBUG_ATTACHMENTS_STATUS,
+        {
+            let frame = Arc::clone(&frame);
+            move |_args: &[&str]| {
+                frame
+                    .debug_attachments_status()
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
+    log_guard.register_console_command(
+        &["attachments", "show"],
+        attachments::HELP_SHOW_ATTACHMENTS,
+        {
+            let frame = Arc::clone(&frame);
+            move |args: &[&str]| {
+                let names: Vec<String> = args.iter().map(|word| word.to_string()).collect();
+                frame
+                    .show_attachments(names)
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
 }
 
 /// Ferroan's lines for the cases `Scene.LoadWorldMap` logs.
@@ -6518,6 +6600,151 @@ mod tests {
             config.root_reprioritization_distance,
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
+
+    /// The attachments wiring (Q571b), both halves: `load_terrain` installs
+    /// the resolved section and the gate's input — the frame's own door
+    /// reads the active state back, on with the gate open and dark with it
+    /// closed — and `stage_config`'s branch and the registration's content
+    /// hold the pin's shape: the four commands register only while the
+    /// module is
+    /// active, the pin's warning logs only when the section is on and the
+    /// gate says no, and the four register in the pin's order, each with its
+    /// ported help constant and its own frame door. The console registry exports
+    /// no enumerator, so
+    /// the branch and the registration are the source's, as the
+    /// reprioritization test's source half is; the install is the frame's
+    /// real answer.
+    #[tokio::test]
+    async fn the_attachments_wiring_installs_the_section_and_gates_the_console() {
+        let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n";
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        async fn active_of(
+            server: &ferroan_config::Config,
+            regions: &ferroan_config::Config,
+        ) -> bool {
+            let config = RegionConfig::from_configs(server, regions).unwrap();
+            let frame = load_terrain(&config).await.unwrap().unwrap();
+            frame
+                .attachments_active()
+                .map_err(|error| error.to_string())
+                .unwrap()
+                .wait()
+                .await
+                .map_err(|error| error.to_string())
+                .unwrap()
+        }
+
+        // The gate open and the section on: the frame answers active.
+        let open = ferroan_config::Config::parse(&format!(
+            "{base}[Attachments]\nEnabled=true\n\
+             [Modules]\nInventoryAccessModule=BasicInventoryAccessModule\n"
+        ))
+        .unwrap();
+        assert!(
+            active_of(&open, &regions).await,
+            "the installed module reads back active"
+        );
+        // The section on but the gate's input absent: the frame answers dark.
+        let dark =
+            ferroan_config::Config::parse(&format!("{base}[Attachments]\nEnabled=true\n")).unwrap();
+        assert!(
+            !active_of(&dark, &regions).await,
+            "the gate's input darkens the install"
+        );
+
+        // The startup stage's branch: the readback feeds `if active`, the
+        // registration sits inside it, and the warning sits behind the
+        // section's own verdict in the else-if. Q795d moved `serve`'s body
+        // into one function per stage, so the slice reads the stage the
+        // driver calls — the stage's own text, and the driver's call of it —
+        // in the form `serve_installs_the_region_reprioritization` uses, and
+        // narrower than the whole of `startup.rs`: a marker that leaves the
+        // startup path reddens the test.
+        let source = include_str!("main.rs");
+        let startup = include_str!("startup.rs");
+        let (driver, stages) = startup
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close");
+        assert!(
+            driver.contains("stage_config("),
+            "the driver calls the stage the attachments wiring lives in"
+        );
+        let body = stages
+            .split_once("async fn stage_config(")
+            .expect("stage_config")
+            .1
+            .split_once("\n}\n")
+            .expect("the stage's close")
+            .0;
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("stage_config lost {needle}"))
+        };
+        assert!(at("let active = frame") < at("if active {"));
+        assert!(at("if active {") < at("register_attachments_console("));
+        assert!(at("register_attachments_console(") < at("} else if config.attachments.enabled {"));
+        assert!(
+            at("} else if config.attachments.enabled {")
+                < at("tracing::warn!(\"{}\", ferroan_scene::attachments::GATE_WARNING)")
+        );
+
+        // The registration: four commands, and each registration's own piece
+        // holds its own words, its own help constant and its own frame door —
+        // and none of the other three doors, so a closure's body cannot sit
+        // behind another's words.
+        let reg = source
+            .split_once("fn register_attachments_console(")
+            .expect("register_attachments_console")
+            .1
+            .split_once("\n}\n")
+            .expect("the registration ends at its own brace")
+            .0;
+        let doors = [
+            ".set_auto_grant_attach_perms(",
+            ".debug_attachments_log(",
+            ".debug_attachments_status(",
+            ".show_attachments(",
+        ];
+        let pieces: Vec<&str> = reg.split("register_console_command(").skip(1).collect();
+        assert_eq!(pieces.len(), 4, "the four commands register once each");
+        for (index, piece) in pieces.iter().enumerate() {
+            let words = match index {
+                0 => "&[\"set\", \"auto_grant_attach_perms\"]",
+                1 => "&[\"debug\", \"attachments\", \"log\"]",
+                2 => "&[\"debug\", \"attachments\", \"status\"]",
+                _ => "&[\"attachments\", \"show\"]",
+            };
+            let help = match index {
+                0 => "attachments::HELP_SET_AUTO_GRANT_ATTACH_PERMS",
+                1 => "attachments::HELP_DEBUG_ATTACHMENTS_LOG",
+                2 => "attachments::HELP_DEBUG_ATTACHMENTS_STATUS",
+                _ => "attachments::HELP_SHOW_ATTACHMENTS",
+            };
+            assert!(piece.contains(words), "registration {index} lost its words");
+            assert!(piece.contains(help), "registration {index} lost its help");
+            for (door_index, door) in doors.iter().enumerate() {
+                assert_eq!(
+                    piece.contains(door),
+                    door_index == index,
+                    "registration {index} carries {door} behind the wrong words"
+                );
+            }
+        }
     }
 
     /// `serve` installs the stored terrain row on the frame and the region's own

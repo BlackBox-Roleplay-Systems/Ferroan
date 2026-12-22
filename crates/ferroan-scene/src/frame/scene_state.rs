@@ -260,6 +260,21 @@ pub(super) struct Scene {
     /// then run the pin's null-module case (`NPCModule.cs` 132–133,
     /// 142–143; `ScenePresence.cs` 2531–2546).
     pub(super) npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    /// The region's attachments module (`AttachmentsModule`), installed from
+    /// the resolved `[Attachments]` section and the gate's input before logins
+    /// (Q571b). The default is the region with no module: `Initialise` has
+    /// not run, so nothing is enabled or registered and the script rows'
+    /// null-module cases hold.
+    pub(super) attachments: crate::attachments::AttachmentsModule,
+    /// `Scene.m_extraSettings` (Scene.cs 359, 896): the region's extra
+    /// settings, by name (Q571b). The pin loads the dictionary from
+    /// `simDataService.GetExtra` at construction and persists each store
+    /// through `SaveExtra` (6789); Ferroan's store is in-memory and starts
+    /// empty, and the region-extra write and the change trigger — which has
+    /// no subscribers at this pin — are deferred (docs/found/Q571b.md). The
+    /// one writer at this part is `set auto_grant_attach_perms`; the pin's
+    /// one reader is `LSL_Api.cs` 4780, a phase 4 row.
+    pub(super) extra_settings: HashMap<String, String>,
     /// The region's bot session (`BotManager.m_bots` and the two outfit maps,
     /// `BotManager.cs` 144–151), by bot id (Q631). A bot is an NPC plus this
     /// record: the seat each record describes rides the presence's

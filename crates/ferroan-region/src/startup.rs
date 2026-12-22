@@ -241,6 +241,28 @@ async fn stage_config(
     // ports.
     config.resolve_experience().await?;
     let terrain = load_terrain(&config).await?;
+    // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
+    // commands register only past the gate (111–121 returns before the
+    // registrations at 123–150), and the gate's warning is the pin's text,
+    // typo included (119). The remote console is Ferroan's only console
+    // surface, so all four land there — including the one the pin puts on the
+    // region console (`docs/found/Q571b.md` records the mapping); the console
+    // exists only with `[Network] ConsoleUser`, and
+    // `register_console_command` is a no-op without it, as the pin's
+    // `m_regionConsole?.AddCommand` is without a region console.
+    if let Some(frame) = &terrain {
+        let active = frame
+            .attachments_active()
+            .map_err(|error| RunError::Terrain(error.to_string()))?
+            .wait()
+            .await
+            .map_err(|error| RunError::Terrain(error.to_string()))?;
+        if active {
+            register_attachments_console(Arc::clone(frame), &log_guard);
+        } else if config.attachments.enabled {
+            tracing::warn!("{}", ferroan_scene::attachments::GATE_WARNING);
+        }
+    }
     // The stored region settings are read before the script walk: the
     // pin's `CreateScriptInstance` returns before starting an item when
     // `RegionSettings.DisableScripts` is on
