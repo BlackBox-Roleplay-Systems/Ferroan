@@ -97,8 +97,9 @@ What the grid pins that the frame's own tests cannot:
   that carried the status alone could not tell them apart.
 
 The consuming tests are `the_recorded_alert_bytes_are_the_pins_own`,
-`each_status_composes_what_the_pin_composes` and
-`a_child_seat_composes_its_own_rotation_and_offset` in
+`each_status_composes_what_the_pin_composes`,
+`a_child_seat_composes_its_own_rotation_and_offset` and
+`the_returned_column_is_the_bool_the_route_answers` in
 `crates/ferroan-scene/src/frame/tests/physics_sit_replay.rs`. The first decodes
 the four alert rows' fields — three on the modal packet and one on the
 agent-alert — and holds them against the two constants Ferroan sends, so a text
@@ -108,4 +109,8 @@ offset, sit animation, seat rotation, body rotation and world position against
 the recording's own columns, so the composition is compared against the pin's
 readback and not against a transcription of it. The third does the same for the
 seated child row over a two-part linkset, and bounds the turned offset's
-direction instead of its decimals.
+direction instead of its decimals. The fourth holds the `returned` column —
+the bool only the kind-2 rows carry — against `Scene::physics_sit_seat`'s own
+answer through the door the route runs, for both halves of the no-actor
+refusal; the kind-1 and kind-3 rows' 0 is the void call's, and not that
+column's claim.
