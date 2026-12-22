@@ -5067,9 +5067,20 @@ impl StoredScene {
     ///
     /// The pin's script bookkeeping is not here: the `m_scripts` removal,
     /// the `Scripted` flag, `TriggerRemoveScript` and the changed event all
-    /// hang on the removed item being a script, and this row's removals are
-    /// notecards. A script item's removal is the engine's to answer, and
-    /// the row does not record one (docs/found/Q536.md).
+    /// hang on the removed item being a script. What the row's *recording*
+    /// removes is notecards — the remove section's `child-items` after the
+    /// removal is `cfg,gesture1,script1`, the script surviving it — but the
+    /// reachable input is not, because the same child holds `script1` at
+    /// `type 10` (recording line 12) and a script can name it. What happens
+    /// then is the registered divergence and not a measurement: the item is
+    /// removed, the serial steps and no script session is stopped, because
+    /// the stored scene models none and the path from this edit into the
+    /// scripting thread is outside this row's eight functions and its id
+    /// block. Refusing a script item instead would be a divergence the pin
+    /// does not have: `osRemoveLinkInventory` (`LSLSystemAPI.cs`
+    /// 12177-12185) has no script branch, resolving the part, finding the
+    /// item by name and calling `RemoveInventoryItem(item.ItemID)` whatever
+    /// it is (docs/found/Q536.md).
     pub(crate) fn remove_inventory_item(&self, local_id: u32, item_id: Uuid) -> bool {
         if self.hidden(local_id) {
             return false;
