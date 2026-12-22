@@ -610,23 +610,23 @@ struct LiveBackup {
     task: tokio::task::JoinHandle<()>,
 }
 
-/// SQLite regions queue prim backup on the frame and write it here.
-/// Another store logs once and does not write. `PeriodicBackup` stays the
-/// scene default, true.
+/// SQLite and MySQL regions queue prim backup on the frame and write it here
+/// (Q75, P2.9b). Another store logs once and does not write. `PeriodicBackup`
+/// stays the scene default, true.
 async fn start_object_backup(
     frame: Option<&Arc<TerrainFrame>>,
     config: &RegionConfig,
 ) -> Option<LiveBackup> {
     let frame = frame?;
     let mut policy = config.backup.clone();
-    let sqlite = matches!(
-        config.object_store.as_ref().map(|store| store.kind),
-        Some(ferroan_scene::ObjectStoreKind::Sqlite)
-    );
-    if !sqlite {
+    let writes = config
+        .object_store
+        .as_ref()
+        .is_some_and(|store| ferroan_region::objects::writes_object_backup(store.kind));
+    if !writes {
         if config.object_store.is_some() {
             tracing::info!(
-                "ferroan-region: object backup writes SQLite only; this store is not written"
+                "ferroan-region: object backup does not write this store; batches are dropped"
             );
         }
         policy.use_backup = false;
