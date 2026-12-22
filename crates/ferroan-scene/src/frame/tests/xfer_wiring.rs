@@ -272,33 +272,33 @@ fn the_frame_tick_resends_a_stalled_transfer_through_the_feed() {
     let resent = xfer_chunks(&feed);
     assert!(!resent.is_empty(), "the frame tick never drove the resend");
 
-    // The resend's invariant, not an exact chunk list read out of a window:
-    // the walk starts at `lastAckPacket + 1` (397), and nothing has acked,
-    // so packet 0 goes out first, carrying the total length. `StartSend`
-    // leaves both walk counters at -1 (386-387), so `checkTime` re-bases the
-    // burst to the one un-acked packet (476-477) and `SendBurst` (395-404)
-    // sends packets 0 and 1. A second sweep cannot join the drain — its gate
-    // needs 750 ms of frames and its deadline another second — but every
-    // check holds on any prefix of one walk, so the list is cut at a
-    // restarted packet 0 rather than guessed at.
-    let restart = resent[1..]
+    // The seam makes the resend deterministic, so the frame path pins the
+    // exact chunk list the pin's `checkTime`/`SendBurst` produce instead of a
+    // floor a longer walk would also clear: `StartSend` leaves both walk
+    // counters at -1 (386-387) and the request's burst is one packet, so
+    // nothing has acked; `checkTime` re-bases the burst to the un-acked span
+    // (476-477) and `SendBurst` (395-404) walks from `lastAckPacket + 1`
+    // (397) — packet 0 first, carrying the total length, then packet 1. The
+    // second `settle` frame adds nothing: a second sweep needs the 750 ms tick
+    // gate (119) and the transfer's own deadline (403's slack plus the clamped
+    // five-ping timeout, 464-468) to pass between the two frames, and the
+    // frame interval is far shorter than either, so one sweep is the drain.
+    let packets: Vec<(u32, usize)> = resent
         .iter()
-        .position(|chunk| (chunk.packet & !LAST_PACKET_BIT) == 0)
-        .map_or(resent.len(), |at| at + 1);
+        .map(|chunk| (chunk.packet & !LAST_PACKET_BIT, chunk.offset))
+        .collect();
+    assert_eq!(
+        packets,
+        vec![(0, 0), (1, 1_000)],
+        "the frame tick's resend is exactly the un-acked span, packets 0 and 1"
+    );
+
+    // Every chunk rides the transfer's own id and agent and carries the file's
+    // bytes at its offset, packet 0 prefixed with the total length.
     let bytes = file_bytes(2_500);
-    let mut offset = 0;
-    for chunk in &resent[..restart] {
+    for chunk in &resent {
         assert_eq!(chunk.xfer_id, 120, "the resend rides the transfer's own id");
         assert_eq!(chunk.agent, AGENT);
-        assert_eq!(
-            chunk.packet & !LAST_PACKET_BIT,
-            (offset / 1_000) as u32,
-            "the walk runs packet by packet from 0"
-        );
-        assert_eq!(
-            chunk.offset, offset,
-            "the walk's offsets follow its packets"
-        );
         let expected = if chunk.offset == 0 {
             [&2_500_u32.to_le_bytes(), &bytes[0..chunk.len]].concat()
         } else {
@@ -307,14 +307,9 @@ fn the_frame_tick_resends_a_stalled_transfer_through_the_feed() {
         assert_eq!(
             chunk.payload(),
             expected,
-            "the resend carries the file's bytes at the walk's offset"
+            "the resend carries the file's bytes at the chunk's offset"
         );
-        offset += chunk.len;
     }
-    assert!(
-        offset >= 2_000,
-        "the first resend re-sends the un-acked span, packets 0 and 1"
-    );
 }
 
 #[test]
