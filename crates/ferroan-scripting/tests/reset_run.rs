@@ -1465,7 +1465,11 @@ fn a_reset_and_a_state_change_drop_what_the_fresh_state_does_not_rearm() {
         "the setup did not arm two registrations from 1: {:?}",
         run.said
     );
-    assert_eq!(run.state().listens, 2, "the start armed neither registration");
+    assert_eq!(
+        run.state().listens,
+        2,
+        "the start armed neither registration"
+    );
 
     // A third registration the fresh state does not repeat, held inside the
     // same state as the other two.

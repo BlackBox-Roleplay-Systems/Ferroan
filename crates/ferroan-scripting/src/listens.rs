@@ -3191,7 +3191,10 @@ could be what refuses it and the name check would show nothing"
         // The other item holds a channel of its own, so a delivery on 5 or 6
         // can only be one of the released item's.
         let theirs = manager.add(other, host, 7, "", key, "hello");
-        assert!(mine > 0 && also_mine > 0 && theirs > 0, "a registration was refused");
+        assert!(
+            mine > 0 && also_mine > 0 && theirs > 0,
+            "a registration was refused"
+        );
         assert_eq!(manager.listen_count(), 3);
 
         manager.remove_all(item);
@@ -3249,7 +3252,11 @@ could be what refuses it and the name check would show nothing"
         // An item that holds nothing releases nothing, as the pin's empty-map
         // guard is.
         manager.remove_all(Uuid::from_u128(0xCFF));
-        assert_eq!(manager.listen_count(), 2, "releasing an absent item changed the count");
+        assert_eq!(
+            manager.listen_count(),
+            2,
+            "releasing an absent item changed the count"
+        );
     }
 
     /// `Forget` is `Remove(UUID)` plus the item's listen-rate record
@@ -3300,14 +3307,22 @@ could be what refuses it and the name check would show nothing"
                 1,
                 "the one-per-second cap let two deliveries through"
             );
-            assert_eq!(manager.dropped_listen_events(), 1, "the cap dropped nothing");
+            assert_eq!(
+                manager.dropped_listen_events(),
+                1,
+                "the cap dropped nothing"
+            );
 
             if end {
                 manager.forget(item);
             } else {
                 manager.remove_all(item);
             }
-            assert_eq!(manager.listen_count(), 0, "the end left a registration behind");
+            assert_eq!(
+                manager.listen_count(),
+                0,
+                "the end left a registration behind"
+            );
             assert_eq!(
                 manager.add(item, host, 5, "", Uuid::nil(), ""),
                 1,
