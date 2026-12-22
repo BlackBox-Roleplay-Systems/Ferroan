@@ -267,13 +267,19 @@ fn the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing() {
     sit(&mut scene, &feed, agent);
     assert_eq!(scene.sit_out.len(), 1);
     let physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
-    for attempt in 0..2000 {
+    // The frame's own pass never blocks, so this spin is the test's and not the
+    // frame's: `submit_sit_rays` is called until the worker's answer lands, one
+    // yield per turn, under a wall-clock deadline. A fixed attempt count is what
+    // made this red in `--release` and green in debug — the release test body
+    // runs fast enough that 2000 turns and their 31 yields pass before the
+    // worker thread is scheduled back, so the loop ran out of turns with the
+    // query still in flight. Wall clock is the same in both profiles.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !(scene.sit_out.is_empty() && scene.sit_waiting.is_empty()) {
         submit_sit_rays(&physics, &mut scene);
-        if scene.sit_out.is_empty() && scene.sit_waiting.is_empty() {
+        std::thread::yield_now();
+        if std::time::Instant::now() >= deadline {
             break;
-        }
-        if attempt % 64 == 0 {
-            std::thread::yield_now();
         }
     }
     let packets = feed.take_avatar_packets(usize::MAX);
@@ -284,7 +290,9 @@ fn the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing() {
     );
     assert!(
         scene.sit_waiting.is_empty(),
-        "the query was answered or dropped"
+        "the query was answered or dropped, and the deadline passed with {} \
+         still in the record",
+        scene.sit_waiting.len()
     );
     assert!(
         scene.presences[&agent].seat.is_none(),
