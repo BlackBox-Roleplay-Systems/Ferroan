@@ -889,6 +889,22 @@ mod tests {
 
     /// The `region.stop-bound` drop count, read from the diagnostics' own metrics
     /// text, so the bound is witnessed as reporting and not only as returning.
+    ///
+    /// What the number is and is not. `ferroan_diag`'s metrics text is
+    /// `ferroan_limit_hits_total{limit="<id>",action="<action>"} <count>`
+    /// (`crates/ferroan-diag/src/lib.rs` 336) and its counters are keyed by
+    /// `(limit, action)` alone (474–477), so every route of one id sums into
+    /// one number and no reading of that line can separate them. The route is
+    /// in the log line instead (202), and `take_log` gives that line one slot
+    /// per limit id per `RATE_INTERVAL`, sixty seconds (27 and 487–494),
+    /// counting the rest as suppressed — so a test that crosses an id three
+    /// times sees one route in the ring and two suppressed. A delta below
+    /// therefore witnesses how many crossings of the id happened, and each
+    /// test asserting an exact delta says what the order and the parked
+    /// writer make those crossings be rather than claiming the counter
+    /// measured them. A counter keyed by route would need ferroan-diag to
+    /// carry the route as a dimension, which is a change to the
+    /// diagnostics' surface and another row's; `docs/found/Q805.md` records it.
     fn stop_bound_drops() -> u64 {
         let mut total = 0;
         for line in ferroan_diag::metrics().lines() {
@@ -1299,14 +1315,18 @@ mod tests {
             elapsed >= bound,
             "the stop did not wait out its {bound:?} bound: {elapsed:?}"
         );
-        // Exactly two: the writer took both batches and answered neither, so the
-        // two `save-finish` waits crossed and nothing else did. The writer's exit
-        // did not, because dropping the sender closed the queue and the writer's
-        // loop ended — the case the next test pins.
+        // Exactly two, and the two are the `save-finish` waits: the writer took
+        // both batches and answered neither, both sends fitted the queue, and the
+        // writer's exit did not cross because dropping the sender closed the
+        // queue and its loop ended — the case the next test pins. The count is
+        // the crossings of the id and not their routes, which ferroan-diag does
+        // not carry, so the attribution is this order and what the parked
+        // writer does and does not take and not the counter. The helper's doc
+        // names the two lines of ferroan-diag that settle it.
         assert_eq!(
             stop_bound_drops() - before,
             2,
-            "both save answers crossed the bound and each must report it"
+            "both waits on the answers that never came must report a crossing"
         );
         // The order still ran to the frame: a dropped wait does not abandon the
         // steps after it.
@@ -1320,6 +1340,13 @@ mod tests {
     /// writer never exits. Each of the three must report, and the stop must
     /// still answer `Stopped` — a bound that fires is a report, not an
     /// abandonment.
+    ///
+    /// The three are named by the order and by what the parked writer does and
+    /// does not take, and not by the counter: a delta counts crossings of the
+    /// id and ferroan-diag carries no route dimension, which the helper's doc
+    /// names. Of the three, `save-join`'s is the one with a witness of its
+    /// own — the writer's drop, asserted below — because dropping its handle
+    /// would detach the task and the witness would still be set.
     ///
     /// And the writer must be *gone* when it answers. `save-join`'s bound drops
     /// its wait, and dropping a `JoinHandle` detaches the task behind it, so a
@@ -1361,7 +1388,7 @@ mod tests {
         assert_eq!(
             stop_bound_drops() - before,
             3,
-            "save-finish, save-queue and save-join each crossed and must report"
+            "the answer, the queue and the join each crossed and must report"
         );
         assert!(door_closed(&region).await);
         assert!(
