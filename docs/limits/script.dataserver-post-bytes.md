@@ -1,0 +1,5 @@
+# `script.dataserver-post-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.dataserver-post-bytes` | 1,048,576-byte data | `crates/ferroan-scene/src/frame.rs`, `crates/ferroan-scripting/src/thread.rs`, `crates/ferroan-scripting/src/events.rs` | hard | no | The pin's `PostDataserverToPrim` posts the answer's text whole (`PhloxEngine.cs` 2137-2163 at Pin10); the text's own bound is the notecard the answer came from — a line answer cut to `NotecardLineReadCharsMax` (65,535 at the most), a count, an EOF marker. Ferroan's notecard fan-out checks the bound before it copies the answer for each script — one over-bound answer reports once, not once per script — and `post_dataserver` refuses a longer one before the command queues as the API's backstop: 1 MiB is above sixteen times the largest line answer, so every line, count and EOF answer rides through, and only a segment of a card whose single line runs past the bound is refused where the pin would carry it whole. The readout's observed value is the byte length that would have been copied. |

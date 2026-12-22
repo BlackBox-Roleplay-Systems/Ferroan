@@ -810,7 +810,12 @@ pub(crate) fn dotnet_bool(text: &str) -> Option<bool> {
 /// after unit 35, or 32 hex digits with only spaces after unit 31; every hex
 /// position one of `0-9`, `a-f`, `A-F`. Indices are UTF-16 code units, as
 /// `char*` is in the pin; a surrogate pair counts as two.
-fn parse_openmetaverse_uuid(text: &str) -> Option<Uuid> {
+///
+/// The gate reads an owner list with it, and the scene's inventory lookups
+/// read the pin's `UUID.TryParse` with it too (Q535's `osGetInventoryName`
+/// and `OsslItemByNameOrId`, `LSLSystemAPI.cs` 13951-13955 and 14242-14246),
+/// so the two share this one port rather than a second copy of the rule.
+pub fn parse_openmetaverse_uuid(text: &str) -> Option<Uuid> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut start = 0;
     while start < units.len() && units[start] == u16::from(b' ') {

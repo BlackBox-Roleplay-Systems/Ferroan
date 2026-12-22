@@ -109,14 +109,22 @@ static class Store
         }
         // GetClassifiedInfo fills the caller's instance in place and always
         // answers true, so the baseline it starts from is part of the answer.
-        // Two ads: one whose price fits an i16 and fills completely, and one
-        // past it, where the fill stops at the conversion and the model keeps
-        // the field initialisers for everything after.
-        foreach (string key in new[] { "classified_info", "classified_info_two" })
+        // One ad per key, and the fill stops at the first value the pin cannot
+        // convert, leaving the field initialisers for everything after it: an
+        // ad whose price fits an i16 fills completely, and one past it does not.
+        // The keys are read off the body rather than listed here, because a
+        // fixed list silently stops answering for an ad a caller adds later and
+        // the read then compares nothing at all while still answering true.
+        if (body is JsonObject bodyObject)
         {
-            string info = Text(body, key);
-            if (info.Length > 0)
-                row[key] = ClassifiedInfo(plugin, info);
+            foreach (var entry in bodyObject)
+            {
+                if (!entry.Key.StartsWith("classified_info", StringComparison.Ordinal))
+                    continue;
+                string info = Text(body, entry.Key);
+                if (info.Length > 0)
+                    row[entry.Key] = ClassifiedInfo(plugin, info);
+            }
         }
         return row;
     }

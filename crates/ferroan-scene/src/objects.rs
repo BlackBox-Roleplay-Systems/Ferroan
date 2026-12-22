@@ -212,6 +212,17 @@ pub struct ObjectPart {
     /// restored part is 0. XML2 keeps the element.
     pub sound_radius: f64,
     pub sound_flags: u8,
+    /// `SceneObjectPart.SoundQueueing` (`SceneObjectPart.cs` 278): whether
+    /// sounds played from this prim queue. The object XML carries it
+    /// (`SceneObjectSerializer.cs` 534, 897–900 and 1817, read through
+    /// `Util.ReadBoolean` at `Util.cs` 3829–3838), no database column does, and
+    /// `SoundModule.LoopSound` (335–336, 357–358) reads it to set the `QUEUE`
+    /// flag bit. Its only writer in the pin is `SetSoundQueueing`
+    /// (`SoundModule.cs` 456–460), which Q613 ports as
+    /// `TerrainFrame::set_sound_queueing`; until a script row (`llSetSoundQueueing`,
+    /// P4.S10) calls the door every part answers the value its archive carried,
+    /// false for one with no element.
+    pub sound_queueing: bool,
     pub texture_animation: Vec<u8>,
     pub particles: Vec<u8>,
     pub camera_eye: [f32; 3],
@@ -224,6 +235,14 @@ pub struct ObjectPart {
     pub sale_type: u8,
     pub material: u8,
     pub collision_sound: Uuid,
+    /// `CollisionSoundType` (SceneObjectPart.cs 1671-1691): 0 the default
+    /// sounds, 1 the selected sound, 2 the script's volume with the default
+    /// sounds, -1 disabled, and any other value the pin's default arm. The
+    /// `CollisionSound` setter derives it from the uuid (1693-1712): the
+    /// invalid uuid answers -1, the zero uuid 0, any other 1. Runtime-only,
+    /// as the pin's is: `[XmlIgnore]` with "runtime thing.. do not persist"
+    /// (1668-1670), no store column, and the field initialiser 0 (424).
+    pub collision_sound_type: i8,
     pub collision_sound_volume: f32,
     pub volume_detect: bool,
     /// Empty when the stored cell is null.
@@ -1004,6 +1023,10 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         sound_gain: f64::from(required_f32(row, "LoopedSoundGain")?),
         sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
+        // No column carries it, as none carries `SoundRadius`: the pin's own
+        // note at `SceneObjectPart.cs` 260–262 says the sound fields are not
+        // persisted, and only the object XML keeps `SoundQueueing`.
+        sound_queueing: false,
         texture_animation: base64_cell(row, "TextureAnimation")?,
         particles: base64_cell(row, "ParticleSystem")?,
         camera_eye: vec3(
@@ -1021,6 +1044,9 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         sale_type: required_u8(row, "SaleType")?,
         material: required_u8(row, "Material")?,
         collision_sound: required_uuid(row, "CollisionSound")?,
+        // Runtime-only, `[XmlIgnore]` in the pin: a restored part carries the
+        // field initialiser, 0 (SceneObjectPart.cs 424).
+        collision_sound_type: 0,
         collision_sound_volume: required_f32(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: optional_text(row, "MediaURL").unwrap_or_default(),
@@ -1199,13 +1225,21 @@ fn parse_uuid(text: &str) -> Option<Uuid> {
 /// OpenMetaverse `UUID.TryParse`: dashed or compact hex, with ASCII space
 /// padding. A tab, braces and `urn:uuid:` fail, and the result is nil.
 pub fn omv_uuid(text: &str) -> Uuid {
+    omv_uuid_parsed(text).unwrap_or(Uuid::nil())
+}
+
+/// [`omv_uuid`]'s parse split from its nil collapse: `Some` carries the parsed
+/// id — the zero key parses to the nil value, as `UUID.TryParse` parses it —
+/// and `None` is the failure the pin's `TryParse` returns false for. A caller
+/// that must tell an unparseable key from an explicit zero answers them
+/// differently (Q452's `llRemoteLoadScriptPin` shouts the first and looks the
+/// second up as the part no scene holds).
+pub fn omv_uuid_parsed(text: &str) -> Option<Uuid> {
     let text = text.trim_matches(' ');
-    if matches!(text.len(), 32 | 36)
-        && let Ok(id) = Uuid::parse_str(text)
-    {
-        return id;
+    if matches!(text.len(), 32 | 36) {
+        return Uuid::parse_str(text).ok();
     }
-    Uuid::nil()
+    None
 }
 
 fn required_f32(row: &SqliteRow, name: &str) -> Result<f32, ()> {
@@ -1897,6 +1931,10 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         sound_gain: f64::from(mysql_f32(row, "LoopedSoundGain", 0.0)?),
         sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
+        // No column carries it, as none carries `SoundRadius`: the pin's own
+        // note at `SceneObjectPart.cs` 260–262 says the sound fields are not
+        // persisted, and only the object XML keeps `SoundQueueing`.
+        sound_queueing: false,
         texture_animation: mysql_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: mysql_blob(row, "ParticleSystem")?.unwrap_or_default(),
         camera_eye: mysql_vec3(
@@ -1921,6 +1959,7 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         sale_type: mysql_i64(row, "SaleType").ok_or(())? as u8,
         material: mysql_i64(row, "Material").ok_or(())? as u8,
         collision_sound: mysql_uuid(row, "CollisionSound").ok_or(())?,
+        collision_sound_type: 0,
         collision_sound_volume: mysql_f32_required(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: mysql_text(row, "MediaURL").unwrap_or_default(),
@@ -2644,6 +2683,10 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         sound_gain: f64::from(pg_f32_req(row, "LoopedSoundGain")?),
         sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
+        // No column carries it, as none carries `SoundRadius`: the pin's own
+        // note at `SceneObjectPart.cs` 260–262 says the sound fields are not
+        // persisted, and only the object XML keeps `SoundQueueing`.
+        sound_queueing: false,
         texture_animation: pg_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: pg_blob(row, "ParticleSystem")?.unwrap_or_default(),
         camera_eye: pg_vec3_req(
@@ -2661,6 +2704,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         sale_type: pg_u8_req(row, "SaleType")?,
         material: pg_u8_req(row, "Material")?,
         collision_sound: pg_uuid_required(row, "CollisionSound")?,
+        collision_sound_type: 0,
         collision_sound_volume: pg_f32_req(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: pg_text(row, "MediaURL").unwrap_or_default(),

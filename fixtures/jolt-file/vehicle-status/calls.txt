@@ -1,0 +1,78 @@
+format 1
+source JoltScene.cs 854-866
+dispatch JoltScene.cs 665-687
+dispatch JoltScene.cs 745-748
+source JoltPrim.cs 183-184 194-200
+source VehicleController.cs 388-391 413 4114-4131
+region North
+settings VehicleSettings.Default
+clock fixed 2000-01-01T00:00:00Z
+case no-backend
+console root
+backend none
+water 41A00000
+prim 4200 1 416C7068614E69676874 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 7 1 42657461446179 vehicle type 2 reported TYPE_CAR 1 00000000 00000000
+case empty-scene
+console root
+backend present
+water 41A00000
+prim none
+case no-vehicles
+console root
+backend present
+water 41A00000
+prim 11 1 526F636B31 vehicle none
+prim 12 0 526F636B32 vehicle none
+prim 13 1 526F636B33 vehicle none
+case boat-live
+console root
+backend present
+water 41A00000
+prim 4200 1 416C7068614E69676874 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+case all-types
+console root
+backend present
+water 40F00000
+prim 21 1 536C65643231 vehicle type 1 reported TYPE_SLED 1 00000000 00000000
+prim 22 1 4361723232 vehicle type 2 reported TYPE_CAR 1 00000000 00000000
+prim 23 1 426F61743233 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 24 1 416972706C616E653234 vehicle type 4 reported TYPE_AIRPLANE 1 00000000 00000000
+prim 25 1 42616C6C6F6F6E3235 vehicle type 5 reported TYPE_BALLOON 1 3F800000 40A00000
+prim 26 1 5361696C626F61743236 vehicle type 10001 reported TYPE_SAILBOAT 1 3F800000 38D1B717
+prim 27 1 4D6F746F726379636C653237 vehicle type 10002 reported TYPE_MOTORCYCLE 1 00000000 00000000
+prim 28 1 4E6576657254797065643238 vehicle type - float 27 3F000000 reported TYPE_NONE 0 3F000000 00000000
+case id-widths
+console root
+backend present
+water 00000000
+prim 7 1 5737 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 999999 1 57393939393939 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 1234567 1 5731323334353637 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 4294967295 1 574D6178 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+case physical-mixed
+console root
+backend present
+water 41A00000
+prim 31 1 5068797359 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 32 0 506879734E vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+case order-mixed
+console root
+backend present
+water BFC00000
+prim 41 1 416C706861 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 42 1 526F636B41 vehicle none
+prim 43 1 426F62277320426F6174 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+prim 44 0 526F636B42 vehicle none
+prim 45 1 526F636B43 vehicle none
+prim 46 1 436861726C6965 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000
+case param-overrides
+console root
+backend present
+water 41A00000
+prim 55 1 44656C7461436172 vehicle type 2 float 27 BF000000 float 24 3FA00000 reported TYPE_CAR 1 BF000000 3FA00000
+case region-scoped
+console region
+backend present
+water 41A00000
+prim 15 1 5061706153636F706564 vehicle type 3 reported TYPE_BOAT 1 3F800000 00000000

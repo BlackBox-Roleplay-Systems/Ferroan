@@ -75,8 +75,8 @@ verdicts for both shipped sources and the quoted spelling, asserts the
 `shipped-master`, which carries no section text, only the marker — so nothing
 the pin recorded goes unchecked.
 `the_attachments_report_matches_the_report_oracle` in
-`crates/ferroan-scene/src/frame.rs` seats the fixture's presences over the
-fixture's groups at the fixture's local ids and runs every case through the
+`crates/ferroan-scene/src/frame/tests/attachments.rs` seats the
+fixture's presences over the fixture's groups at the fixture's local ids and runs every case through the
 frame's own handler, comparing the recorded output byte for byte; the same
 test compares the uuid, vec3 and console-list lines against the ported
 formatters. `the_attachments_commands_match_the_commands_oracle` in the same

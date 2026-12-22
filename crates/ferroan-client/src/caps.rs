@@ -189,7 +189,18 @@ struct CapsState {
     /// `CapsFlags.SentSeeds`: set once a seed request has been answered.
     seeds_sent: Arc<AtomicBool>,
     object_animations: Arc<AtomicBool>,
+    /// `CapsFlags.PBR`, set by `VTPBR`, `VETPBR` and `ModifyMaterialParams`
+    /// (`BunchOfCaps.cs` 385-408). The material path reads this bit
+    /// (docs/found/Q65c3b.md).
     supports_pbr: Arc<AtomicBool>,
+    /// `CapsFlags.TPBR`, set by `VTPBR` on a 256 m region and by `VETPBR`
+    /// only (`BunchOfCaps.cs` 385-397); `ModifyMaterialParams` sets `PBR`
+    /// alone (406-408). The two terrain lines read this bit
+    /// (`EstateManagementModule.cs` 640, `LLClientView.cs` 972 and
+    /// 13776-13779, docs/found/Q621.md). Ferroan's regions are all
+    /// 256 × 256, so the pin's size condition on `VTPBR` is always true
+    /// here.
+    supports_terrain_pbr: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -197,6 +208,25 @@ struct RegisteredCaps {
     seed_path: String,
     events_path: String,
     state: CapsState,
+}
+
+/// One agent's generation-specific seed flags, as `CapsRegistry::seed_flags`
+/// answers them for the region circuit. The two PBR flags are the pin's two
+/// bits: `CapsFlags.PBR`, which `VTPBR`, `VETPBR` and `ModifyMaterialParams`
+/// set and the material path reads, and `CapsFlags.TPBR`, which `VTPBR` on a
+/// 256 m region and `VETPBR` set and the two terrain lines read
+/// (`BunchOfCaps.cs` 385-408, `LLClientView.cs` 13771-13779,
+/// docs/found/Q621.md).
+#[derive(Clone, Default)]
+pub struct SeedFlags {
+    /// `CapsFlags.SentSeeds`: set once a seed request has been answered.
+    pub seeds_sent: Arc<AtomicBool>,
+    /// `CapsFlags.ObjectAnim`, the `ObjectAnimation` seed name.
+    pub object_animations: Arc<AtomicBool>,
+    /// `CapsFlags.PBR` (docs/found/Q65c3b.md).
+    pub supports_pbr: Arc<AtomicBool>,
+    /// `CapsFlags.TPBR` (docs/found/Q621.md).
+    pub supports_terrain_pbr: Arc<AtomicBool>,
 }
 
 /// One agent's capabilities on the region HTTP listener.
@@ -304,6 +334,7 @@ impl CapsRegistry {
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 object_animations: Arc::default(),
                 supports_pbr: Arc::default(),
+                supports_terrain_pbr: Arc::default(),
             },
             events_path,
         });
@@ -323,25 +354,21 @@ impl CapsRegistry {
     /// The flag a seed answer sets for this agent's registration
     /// (`CapsFlags.SentSeeds`). `None` when the agent has no seed here.
     pub fn seeds_sent(&self, agent_id: Uuid) -> Option<Arc<AtomicBool>> {
-        self.seed_flags(agent_id).map(|(sent, _, _)| sent)
+        self.seed_flags(agent_id).map(|flags| flags.seeds_sent)
     }
 
-    /// Generation-specific SentSeeds, ObjectAnim and PBR flags for the region circuit.
-    pub fn seed_flags(
-        &self,
-        agent_id: Uuid,
-    ) -> Option<(Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>)> {
+    /// The generation-specific seed flags for the region circuit.
+    pub fn seed_flags(&self, agent_id: Uuid) -> Option<SeedFlags> {
         self.active
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .iter()
             .find(|registered| registered.state.agent_id == agent_id)
-            .map(|registered| {
-                (
-                    Arc::clone(&registered.state.seeds_sent),
-                    Arc::clone(&registered.state.object_animations),
-                    Arc::clone(&registered.state.supports_pbr),
-                )
+            .map(|registered| SeedFlags {
+                seeds_sent: Arc::clone(&registered.state.seeds_sent),
+                object_animations: Arc::clone(&registered.state.object_animations),
+                supports_pbr: Arc::clone(&registered.state.supports_pbr),
+                supports_terrain_pbr: Arc::clone(&registered.state.supports_terrain_pbr),
             })
     }
 
@@ -726,6 +753,7 @@ impl CapsServer {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             object_animations: Arc::default(),
             supports_pbr: Arc::default(),
+            supports_terrain_pbr: Arc::default(),
         };
         let queue = state.queue.clone();
         let app = Router::new()
@@ -809,10 +837,19 @@ async fn seed(State(state): State<CapsState>, request: Request) -> Response {
         if text == "ObjectAnimation" {
             state.object_animations.store(true, Ordering::Release);
         }
-        // VTPBR on a 256 m region and VETPBR also set TPBR. The second
-        // RegionHandshake that follows TPBR is not this send.
+        // The pin's two PBR bits (`BunchOfCaps.cs` 385-408): `VTPBR` on a
+        // 256 m region and `VETPBR` set `CapsFlags.PBR` and
+        // `CapsFlags.TPBR`, and `ModifyMaterialParams` sets `PBR` alone.
+        // Ferroan's regions are all 256 × 256, so the pin's size condition
+        // on `VTPBR` is always true here. The terrain lines read TPBR
+        // (`EstateManagementModule.cs` 640, `LLClientView.cs` 972 and
+        // 13776-13779); the material path reads PBR (docs/found/Q65c3b.md).
+        // The second RegionHandshake that follows TPBR is not this send.
         if matches!(text.as_str(), "VTPBR" | "VETPBR" | "ModifyMaterialParams") {
             state.supports_pbr.store(true, Ordering::Release);
+        }
+        if matches!(text.as_str(), "VTPBR" | "VETPBR") {
+            state.supports_terrain_pbr.store(true, Ordering::Release);
         }
         if text == "EventQueueGet" {
             continue;
@@ -1025,6 +1062,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             object_animations: Arc::default(),
             supports_pbr: Arc::default(),
+            supports_terrain_pbr: Arc::default(),
         };
         // C# treats even OPTIONS and malformed bodies as polls on an EQ route.
         let request = Request::builder()
@@ -1134,9 +1172,21 @@ mod tests {
         );
     }
 
+    /// The seed names split into the pin's two PBR bits: `VTPBR` (on a
+    /// 256 m region) and `VETPBR` set `CapsFlags.PBR` and `CapsFlags.TPBR`
+    /// (`BunchOfCaps.cs` 385-397), and `ModifyMaterialParams` sets `PBR`
+    /// alone (406-408). The terrain lines read TPBR
+    /// (`EstateManagementModule.cs` 640, `LLClientView.cs` 972 and
+    /// 13776-13779, docs/found/Q621.md); the material path reads PBR
+    /// (docs/found/Q65c3b.md). Both flags are set before the seed is marked
+    /// sent, and a name that is neither cap sets neither.
     #[tokio::test]
-    async fn pbr_seed_names_set_the_flag_before_the_seed_is_marked_sent() {
-        for name in ["VTPBR", "VETPBR", "ModifyMaterialParams"] {
+    async fn the_seed_names_split_the_two_pbr_flags_before_the_seed_is_marked_sent() {
+        for (name, want_pbr, want_terrain) in [
+            ("VTPBR", true, true),
+            ("VETPBR", true, true),
+            ("ModifyMaterialParams", true, false),
+        ] {
             let state = CapsState {
                 event_queue_url: "http://example.invalid/CE/test".into(),
                 queue: EventQueue::new(),
@@ -1145,8 +1195,10 @@ mod tests {
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 object_animations: Arc::default(),
                 supports_pbr: Arc::default(),
+                supports_terrain_pbr: Arc::default(),
             };
             let pbr = Arc::clone(&state.supports_pbr);
+            let terrain = Arc::clone(&state.supports_terrain_pbr);
             let sent = Arc::clone(&state.seeds_sent);
             let request = Request::builder()
                 .method(Method::POST)
@@ -1155,7 +1207,8 @@ mod tests {
                 .unwrap();
             let response = seed(State(state), request).await;
             assert_eq!(response.status(), StatusCode::OK);
-            assert!(pbr.load(Ordering::Acquire));
+            assert_eq!(pbr.load(Ordering::Acquire), want_pbr, "{name}");
+            assert_eq!(terrain.load(Ordering::Acquire), want_terrain, "{name}");
             assert!(sent.load(Ordering::Acquire));
             let body = axum::body::to_bytes(response.into_body(), 1024)
                 .await
@@ -1171,8 +1224,10 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             object_animations: Arc::default(),
             supports_pbr: Arc::default(),
+            supports_terrain_pbr: Arc::default(),
         };
         let pbr = Arc::clone(&state.supports_pbr);
+        let terrain = Arc::clone(&state.supports_terrain_pbr);
         let request = Request::builder()
             .method(Method::POST)
             .header(header::CONTENT_TYPE, "application/llsd+xml")
@@ -1184,6 +1239,7 @@ mod tests {
         let response = seed(State(state), request).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!pbr.load(Ordering::Acquire));
+        assert!(!terrain.load(Ordering::Acquire));
     }
 
     fn name_list<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
@@ -1328,8 +1384,8 @@ mod tests {
             404
         );
         registry.register(&path).unwrap();
-        let (_, animations, _) = registry.seed_flags(Uuid::nil()).unwrap();
-        assert!(!animations.load(Ordering::Acquire));
+        let flags = registry.seed_flags(Uuid::nil()).unwrap();
+        assert!(!flags.object_animations.load(Ordering::Acquire));
         assert!(matches!(registry.register(&path), Err(CapsError::Occupied)));
         let (status, bytes, _) = post(
             &seed_url,
@@ -1337,7 +1393,7 @@ mod tests {
             name_list(["EventQueueGet", "ObjectAnimation"]),
         )
         .await;
-        assert!(animations.load(Ordering::Acquire));
+        assert!(flags.object_animations.load(Ordering::Acquire));
         assert_eq!(status, 200);
         let map = from_xml(&bytes).unwrap();
         let events = map.get("EventQueueGet").as_str().to_owned();

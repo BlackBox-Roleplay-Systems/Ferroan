@@ -1,8 +1,27 @@
 name: Live harness
 
 on:
-  # Every pull request: main requires this check before a merge.
+  # Every landing on main produces a push event, so the full harness runs
+  # after the merge too: a landing that bypassed the merge queue (an admin
+  # merge, a direct push, or the queue switched off) cannot reach main with
+  # no live run at all. A queued batch produces this run next to the batch
+  # run that gated it; ci.yml's ordinary checks already run this way, once
+  # on the batch and once on the push after it.
+  push:
+    branches: [main]
+  # Every pull request: main requires this check before a merge. A pull
+  # request runs only the scope job and the gate's quick path; the full
+  # harness runs on merge-queue batches, on every push to main, on the
+  # nightly schedule and on manual runs. A draft starts no job; marking it
+  # ready re-runs the workflow.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # A queued batch runs the same required check on its merge commit; the
+  # trigger carries no branch filter, so it fires for a batch on whichever
+  # branch the merge queue is enabled on (today, main only). Without this
+  # trigger the merge queue would hang.
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
@@ -11,13 +30,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: live-${{ github.workflow }}-${{ github.ref }}
+  # The batch's head sha makes its group unique to it, so no push and no
+  # later batch can cancel a running batch before its required check reports,
+  # which would stall the queue. The sha is empty on every other event, so a
+  # push to main, the nightly schedule and a manual run share one group and
+  # cancel each other as in ci.yml.
+  group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
 jobs:
   scope:
     name: live scope
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # A cache miss compiles xtask before the work jobs start.
     timeout-minutes: 15
     outputs:
@@ -45,15 +70,33 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
 
-  scenarios:
-    name: live scenarios
+  # Q591c split the old single `scenarios` job into these three parallel
+  # jobs by area. Every step and check of the old job is kept: the oracles
+  # are divided between the two area jobs in their original order, and the
+  # two live-run steps stay together in the third, after the same
+  # `cargo xtask live build`. The three jobs restore the Tranquillity publish
+  # tree and the Rust build through the same cache keys the old job used, so
+  # the split does not rebuild the workspace per job. The gate job lists all
+  # three. The measurement behind each timeout-minutes is in
+  # docs/found/Q591c.md.
+  scenarios_region:
+    name: live scenarios (region and land)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Sized from this job's own first measured run, which corrected the
+    # share-scaled estimate the previous sizing was built on: the job ran
+    # 68m39s and its oracle step 65m58s against the 85 that was, while the
+    # old single job's oracle step reached 77m27s over 35 green runs with
+    # the whole job at 88m11s of its 90. The two measured oracle steps put
+    # the region share at 0.851, so that worst step gives the same estimate
+    # from the other side, 69.38 min, and the 1.5 headroom the sizing has
+    # always carried makes 105. The table and the arithmetic are in
+    # docs/found/Q591c.md.
+    timeout-minutes: 105
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -68,26 +111,14 @@ jobs:
           tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
           rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
           rust-restore: rust-live-${{ runner.os }}-
-      - name: Verify the oracles
+      - name: Verify the region, land and physics oracles
         run: |
           set -euo pipefail
-          cargo xtask oracle verify
-          cargo xtask schema verify
-          cargo xtask config verify
-          cargo xtask http verify
-          cargo xtask http status-verify
-          cargo xtask http auth-verify
-          cargo xtask avatar appearance-verify
-          cargo xtask avatar bakes-verify
-          cargo xtask asset verify
-          cargo xtask pin3 verify
-          cargo xtask throttle verify
-          cargo xtask viewer-bakes verify
+          cargo xtask sound verify
           cargo xtask jolt substeps-verify
           cargo xtask jolt config-verify
           cargo xtask jolt file-verify
           cargo xtask jolt record-verify
-          cargo xtask presence verify
           cargo xtask access verify
           cargo xtask permissions verify
           cargo xtask oar verify
@@ -98,24 +129,137 @@ jobs:
           cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
           cargo xtask parcel-props verify
+          cargo xtask parcel-props-cap verify
+          cargo xtask dwell verify
+          cargo xtask parcel-divide verify
+          cargo xtask parcel-join verify
+          cargo xtask prim-count verify
+          cargo xtask return verify
+          cargo xtask autoreturn verify
+          cargo xtask parcel-info verify
+          cargo xtask parcel-select verify
+          cargo xtask god-land verify
+          cargo xtask land-buy verify
+          cargo xtask access-list verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
           cargo xtask raw32 verify
           cargo xtask load-oar-options verify
           cargo xtask oar-save verify
           cargo xtask iar verify
+          cargo xtask iar-save verify
+          cargo xtask iar-save crosscheck
           cargo xtask terrain-member verify
+          cargo xtask terrain-brush verify
           cargo xtask maptile verify
+          cargo xtask terrain-image verify
+          cargo xtask terrain-terragen verify
+          cargo xtask llraw verify
+          cargo xtask terrain-formats verify
           cargo xtask object-media verify
+          cargo xtask wind verify
+          cargo xtask region-write verify
+          cargo xtask estate-access verify
+          cargo xtask map-refresh verify
+          cargo xtask estate-delta verify
+          cargo xtask sit-oracle verify
+          cargo xtask sit-height verify
+          cargo xtask sit-pose verify
+          cargo xtask remote-admin verify
+          cargo xtask dynamic-texture verify
+      - name: Upload live logs and diagnostic dumps
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: live-logs-${{ github.job }}
+          path: |
+            .scratch/live/**/*.log
+            .scratch/live/diag/**
+          if-no-files-found: ignore
+          include-hidden-files: true
+
+  scenarios_services:
+    name: live scenarios (services and grid)
+    needs: scope
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    # Sized from the same measurement: this job carries the services
+    # share (0.133) of the old oracle step plus setup, with headroom;
+    # the scaled estimate lands under the 30-minute floor. The table and
+    # the arithmetic are in docs/found/Q591c.md.
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up the live runner
+        uses: ./.github/actions/live-setup
+        with:
+          # The publish steps share xtask/src/live.rs with the scenario
+          # runners. Hashing that file keeps the warm publish tree; a narrower
+          # key would miss it. See docs/LIVE.md.
+          tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
+          rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
+          rust-restore: rust-live-${{ runner.os }}-
+      - name: Verify the services, grid and protocol oracles
+        run: |
+          set -euo pipefail
+          cargo xtask oracle verify
+          cargo xtask schema verify
+          cargo xtask config verify
+          cargo xtask http verify
+          cargo xtask http status-verify
+          cargo xtask http auth-verify
+          cargo xtask http estate-verify
+          cargo xtask avatar appearance-verify
+          cargo xtask avatar bakes-verify
+          cargo xtask asset verify
+          cargo xtask pin3 verify
+          cargo xtask throttle verify
+          cargo xtask viewer-bakes verify
+          cargo xtask presence verify
           cargo xtask friends service-verify
           cargo xtask mutelist service-verify
           cargo xtask friends parse-verify
           cargo xtask xmlrpc verify
-          cargo xtask wind verify
-          cargo xtask region-write verify
           cargo xtask offlineim parsers-verify
-          cargo xtask sit-oracle verify
-          cargo xtask sit-height verify
+      - name: Upload live logs and diagnostic dumps
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: live-logs-${{ github.job }}
+          path: |
+            .scratch/live/**/*.log
+            .scratch/live/diag/**
+          if-no-files-found: ignore
+          include-hidden-files: true
+
+  scenarios_harness:
+    name: live scenarios (harness and caps)
+    needs: scope
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    # Sized from the measured steps of the old single job: the two
+    # live-run steps ran 2.7-3.5 and 2.9-3.4 min across the 23 green
+    # runs of 14-15 December 2026, plus the 1.9-3.1 min setup, with
+    # headroom for the loaded-host flakes. The table is in
+    # docs/found/Q591c.md.
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up the live runner
+        uses: ./.github/actions/live-setup
+        with:
+          # The publish steps share xtask/src/live.rs with the scenario
+          # runners. Hashing that file keeps the warm publish tree; a narrower
+          # key would miss it. See docs/LIVE.md.
+          tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
+          rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
+          rust-restore: rust-live-${{ runner.os }}-
       - name: Run the live harness
         run: |
           set -euo pipefail
@@ -134,7 +278,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: live-logs-scenarios
+          name: live-logs-${{ github.job }}
           path: |
             .scratch/live/**/*.log
             .scratch/live/diag/**
@@ -144,7 +288,7 @@ jobs:
   ferrobot:
     name: live ferrobot
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -181,7 +325,7 @@ jobs:
   memory:
     name: live memory
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -215,9 +359,15 @@ jobs:
   services_region:
     name: live services (region)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The split does not change this job, but the measurement does: over the
+    # 36 runs of 16 December 2026 it reached 39m03s, 86.8% of the 45 it had,
+    # and six of those 36 ran inside the last 20% of that limit. The rule
+    # this item now sizes every live job by, that none runs within 20% of its
+    # limit, moves it to 60 (39.05 x 1.5 = 58.57, rounded up to the
+    # 5-minute increment). Its table is in docs/found/Q591c.md.
+    timeout-minutes: 60
     env:
       FERROAN_LIVE_PORT_BASE: "24832"
     steps:
@@ -279,9 +429,18 @@ jobs:
   services_grid:
     name: live services (grid)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The split does not change this job, but the 16 December merge queue
+    # cancelled it: over 36 runs it reached 46m18s, cut at the 45 it had,
+    # and 28 of the 36 were inside the last 20% of that limit, the green
+    # maximum 44m09s at 98.1%. Its 26 steps sum to a 38.5 min mean and the
+    # one that varies is `Trip POST-body, datagram and fetch-folder limits`,
+    # 6m17s in the cancelled run against a 2m21s median; that same outlier
+    # on the green maximum run would have reached 48m00s. The same 1.5
+    # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.45, rounded up).
+    # Its table is in docs/found/Q591c.md.
+    timeout-minutes: 70
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -386,7 +545,7 @@ jobs:
   services_assets:
     name: live services (assets)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -509,7 +668,7 @@ jobs:
   images:
     name: live images
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ${{ vars.FERROAN_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","ferroan"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
@@ -552,10 +711,17 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
+  # The required live check. On a merge-queue batch, a push to main, a
+  # schedule or a manual run it fails unless every live job succeeded. On a
+  # pull request the nine work jobs are skipped by design and the gate takes
+  # a quick path: it succeeds when the scope job succeeded and every work job
+  # was skipped, and its summary says the full live harness runs in the merge
+  # queue, on pushes to main, nightly and by hand. A draft starts nothing
+  # here; marking it ready re-runs the workflow.
   live:
     name: live (ubuntu-latest)
-    needs: [scope, scenarios, ferrobot, memory, services_region, services_grid, services_assets, images]
-    if: always()
+    needs: [scope, scenarios_region, scenarios_services, scenarios_harness, ferrobot, memory, services_region, services_grid, services_assets, images]
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -577,11 +743,14 @@ jobs:
           key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
           restore-keys: |
             rust-live-${{ runner.os }}-
-      - name: Fail unless every live job succeeded
+      - name: Check the live job results
         env:
+          EVENT_NAME: ${{ github.event_name }}
           SCOPE: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
-          SCENARIOS: ${{ needs.scenarios.result }}
+          SCENARIOS_REGION: ${{ needs.scenarios_region.result }}
+          SCENARIOS_SERVICES: ${{ needs.scenarios_services.result }}
+          SCENARIOS_HARNESS: ${{ needs.scenarios_harness.result }}
           FERROBOT: ${{ needs.ferrobot.result }}
           MEMORY: ${{ needs.memory.result }}
           SERVICES_REGION: ${{ needs.services_region.result }}

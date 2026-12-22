@@ -1,0 +1,1 @@
+Q194 writes `Utils.FloatZeroOneToushort` (`OpenMetaverse.Types/UtilsConversions.cs` at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, BSD-3-Clause) as the packet word for `Scene.TimeDilation`. The heartbeat window in `dilation.rs` feeds that word. `crates/ferroan-types/src/wire.rs` already ports the conversion. The file oracle records the pinned method. No native library.

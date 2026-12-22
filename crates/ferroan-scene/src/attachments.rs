@@ -79,8 +79,10 @@
 //! fixed strings, and the `AttachmentPoint` name table the report prints.
 //!
 //! The module's own bodies — the report assembly, the command verdicts, the
-//! script marking — run on the frame as the `Request` and `Inbound` handlers
-//! in `frame.rs` cite them, because they read the scene's presences and
+//! script marking — run on the frame, which the Q795 split left in three
+//! places: the `Request` dispatch is `fn answer` in `frame.rs` over the bodies
+//! in `frame/scene_attachments.rs`, and the `Inbound` posts are
+//! `frame/inbound.rs`'s, because they read the scene's presences and
 //! objects. What lives here is the state and the constants the pin declares
 //! beside them, plus the two lifecycle shells (`remove_region`, `close`) and
 //! the six-subscription shells (`subscribe_to_client_events`,
