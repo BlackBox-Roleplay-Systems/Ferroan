@@ -1187,9 +1187,11 @@ fn mysql_object_swap(
 }
 
 /// Loads region A through the public load path and writes region B through
-/// Ferroan's writers in the swap's second database, the default parcel twice
-/// so the second call proves it adds no row. Returns the loaded root's id
-/// for the removal step.
+/// Ferroan's writers in the swap's second database, the default parcel twice.
+/// The dump then shows region B ending with one `land` row: that is the end
+/// state and not proof of the `COUNT` guard, since an unconditional `REPLACE`
+/// on the same parcel UUID would leave the same cells. Returns the loaded
+/// root's id for the removal step.
 async fn mysql_rewrite(rust_url: &str, rust_url_b: &str) -> Result<Uuid, String> {
     let region_a = swap_uuid(SWAP_REGION_A)?;
     let region_b = swap_uuid(SWAP_REGION_B)?;
