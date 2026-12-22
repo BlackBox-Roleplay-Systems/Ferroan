@@ -33,6 +33,13 @@ pub(super) struct Scene {
     pub(super) parcels: Option<Arc<crate::parcels::ParcelMap>>,
     pub(super) parcel_out: Option<ParcelSender>,
     pub(super) parcel_region: crate::parcels::ParcelRegion,
+    /// The `[LandManagement]` ban-line keys the enforcement reads (Q653):
+    /// `LandManagementModule`'s `m_showBansLines` (93), `m_allowedForcefulBans`
+    /// (92) and `m_BanLineSafeHeight` (111), at their field initialisers. The
+    /// ini read (143-148) and the `BanLineSafeHeight` setter's snap (111-120)
+    /// are Q704's (P5.12d); nothing on this row changes them yet, and the
+    /// enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
+    pub(super) ban_lines: scene_ban_enforcement::BanLines,
     /// The sink a given copy's bulk-update element is queued through
     /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
     /// points it at the recipient's own event queue, as it does
