@@ -185,7 +185,22 @@ impl TerrainFrame {
         let notecard_cfg = NotecardConfig::from_config(&frame_physics.config)?;
         // The miss shouts' `ChatSleep` gate, the engine throttles' own
         // reading of the same key the pin's `ChatSleep` checks.
-        let notecard_chat_throttle = throttles.chat_throttle;
+        let chat_throttle = throttles.chat_throttle;
+        // `HttpInFlightThrottle` (Q372): the back-pressure `llHTTPRequest`
+        // runs under — the frame's own reading of the engine's third switch,
+        // the script thread's engine state carrying no copy of it.
+        let http_in_flight_throttle = throttles.http_in_flight_throttle;
+        // `[Network] shard` (Q372): the `X-SecondLife-Shard` header's value.
+        // The pin reads it per call through Nini's `GetString` with the
+        // default "OpenSim" (`LSLSystemAPI.cs` 15317 at Pin10); Ferroan
+        // resolves it once per scene open like every other config value here.
+        // An absent key takes the default, and a present-empty value stays
+        // empty, as Nini's does.
+        let http_shard = frame_physics
+            .config
+            .get("Network", "shard")
+            .unwrap_or("OpenSim")
+            .to_owned();
         // `WallclockTimeZone` (`LSLSystemAPI.cs` 1895-1910 at Pin10):
         // `GetWallclockTimeZone` from `[InWorldz.Phlox]`, else the same key
         // from `[YEngine]`, else UTC — the pin reads it once per script API
@@ -214,12 +229,16 @@ impl TerrainFrame {
         // The wall-clock verification cell (Q510), shared with the frame's
         // handle so a test injects the pin's `WallclockUtcNow` instant.
         let wall_override = Arc::new(Mutex::new(None));
+        // The collision-sound clock cell (Q611), the same shape for the two
+        // throttle windows the pin reads off its boot-based clocks.
+        let collision_clock = Arc::new(Mutex::new(None));
         // The attached-sound seam's record sink (Q612's first-pass review,
         // check 4), shared with the frame's handle so a test reads back the
         // six arguments the attached call site passed while the body is
         // Q613's. Tests only: the production build has no field to fill.
         #[cfg(test)]
         let attached_seam = Arc::new(Mutex::new(Vec::new()));
+        let cast_refused_logs = Arc::new(Mutex::new(HashMap::new()));
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -260,6 +279,7 @@ impl TerrainFrame {
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
@@ -283,6 +303,7 @@ impl TerrainFrame {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
             region_handle: 0,
@@ -328,12 +349,19 @@ impl TerrainFrame {
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            http_request: None,
+            http_shard,
+            http_in_flight_throttle,
             instant_message: None,
+            dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -376,8 +404,10 @@ impl TerrainFrame {
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
             notecard_cfg,
-            notecard_chat_throttle,
+            chat_throttle,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             notecard_asset_tx,
             _notecard_asset_hold: None,
             appearance: HashMap::new(),
@@ -386,15 +416,24 @@ impl TerrainFrame {
             _cross_hold: None,
             crossings: HashMap::new(),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            // The region installs the ini's `[Sounds] Module` answer through
+            // `set_sound` at startup; until then the enabled side stands, as
+            // `SoundModule.Initialise` 70–71 does for a config with no
+            // section. (Q613)
+            sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
+            collision_clock: Arc::clone(&collision_clock),
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
+            #[cfg(test)]
+            sale_seam: None,
             wind,
+            cast_refused_logs: Arc::clone(&cast_refused_logs),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -452,6 +491,8 @@ impl TerrainFrame {
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
+            response_tx,
+            response_rx: Mutex::new(Some(response_rx)),
             take_waiting,
             buy_waiting,
             notecard_waiting,
@@ -459,8 +500,12 @@ impl TerrainFrame {
             #[cfg(test)]
             wall_override,
             #[cfg(test)]
+            collision_clock,
+            #[cfg(test)]
             attached_seam,
             stats,
+            #[cfg(test)]
+            cast_refused_logs,
         })
     }
 
@@ -544,11 +589,13 @@ impl TerrainFrame {
             .take()
     }
 
-    /// The region's store worker takes this once and drains the tainted
-    /// heightmaps the terrain tick hands off, writing each one's `terrain`
-    /// row (`EventManager_OnTerrainTick`, `TerrainModule.cs` 949–971 at
-    /// Pin10). `None` when it was already taken.
-    pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<Heightmap>> {
+    /// The region's store worker takes this once and drains the heightmaps
+    /// the frame hands off: the tainted live map of each due tick, writing
+    /// its `terrain` row (`EventManager_OnTerrainTick`, `TerrainModule.cs`
+    /// 949–971 at Pin10), and the baked copy of each bake, writing its
+    /// `bakedterrain` row (`UpdateBakedMap`, 752–759, Q739). `None` when it
+    /// was already taken.
+    pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<crate::TerrainSaveJob>> {
         self.terrain_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())

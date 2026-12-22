@@ -131,11 +131,14 @@ jobs:
           cargo xtask parcel-props verify
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
+          cargo xtask parcel-divide verify
+          cargo xtask parcel-join verify
           cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
+          cargo xtask god-land verify
           cargo xtask land-buy verify
           cargo xtask access-list verify
           cargo xtask oar-assets verify
@@ -151,11 +154,14 @@ jobs:
           cargo xtask maptile verify
           cargo xtask terrain-image verify
           cargo xtask terrain-terragen verify
+          cargo xtask llraw verify
+          cargo xtask terrain-formats verify
           cargo xtask object-media verify
           cargo xtask wind verify
           cargo xtask region-write verify
           cargo xtask estate-access verify
           cargo xtask map-refresh verify
+          cargo xtask estate-delta verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
@@ -205,6 +211,7 @@ jobs:
           cargo xtask http verify
           cargo xtask http status-verify
           cargo xtask http auth-verify
+          cargo xtask http estate-verify
           cargo xtask avatar appearance-verify
           cargo xtask avatar bakes-verify
           cargo xtask asset verify

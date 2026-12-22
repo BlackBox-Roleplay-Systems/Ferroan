@@ -29,6 +29,13 @@
 //! commit to are those commits' own images. None of them is part of
 //! `cargo xtask check`.
 //!
+//! `alpha-pack` re-derives Q501's alpha-pack adjudication — the clamped-domain
+//! and (1, 2) control-band scans of the two PRIM_TEXT alpha forms, the integer
+//! cross-check and the chain the record in `docs/found/Q501.md` quotes — as a
+//! runnable command, the way `frame-split` does for Q795. It is pure arithmetic
+//! over fixed domains: no pin, no server, no fixture, and it is not part of
+//! `cargo xtask check`.
+//!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
 //!
@@ -172,6 +179,32 @@
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
 //!
+//! `slua-conformance` builds the pinned `slua` tree's own CMake target
+//! `Luau.Conformance`, which ships `tests/SLConformance.test.cpp`, and runs
+//! that doctest as the tree ships it: a sorted per-file manifest fingerprint
+//! of the whole tree is checked against the pin before the build (D151), the
+//! full run must pass, and the VM-only cases the P4.28b row names are each
+//! listed and pass on their own. The sources come from
+//! `FERROAN_SLUA_ARCHIVE`, a clean `$FERROAN_REF/slua` checkout or the GitHub
+//! archive of the pin (D151), and the build stays out of source under
+//! `.scratch/slua-conformance`. The same unchanged sources are also built and
+//! run once under the engine's linked error mode — `LUAU_EXTERN_C=ON`, or the
+//! MSVC option set on a Windows MSVC host, the distinction
+//! `crates/ferroan-scripting/build.rs` makes — and that result is reported
+//! next to the tree-default verdict. The unchanged doctest fails there — it
+//! tests the exception-mode behaviour the tree ships with — and the three
+//! cases it fails are the ones D-Q293 accepts as upstream failures of the
+//! pinned engine: the report names each one it finds beside that decision
+//! file, names any case the decision does not accept, and names any accepted
+//! case the run did not report. A linked failure outside that set fails this
+//! command, because the row tests the build P4.1b links; the tree-default
+//! verdict, the doctest as the tree ships it, is still the row's subject, and
+//! a linked build this host could not produce is reported as absent
+//! evidence rather than as a failure, and a run that could not be reported
+//! at all fails it too. Source acquisition, the source walk,
+//! extraction and each run's captured output are bounded (`slua.*` ids in
+//! LIMITS.md). It is not part of `cargo xtask check`.
+//!
 //! `yengine-globals generate` rebuilds the snapshot globals oracle at the pin
 //! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
 //! fixture. Neither starts the live harness, and neither is part of
@@ -228,18 +261,31 @@
 //! does not start the live harness.
 //!
 //! `terrain-image generate` and `verify` rebuild the terrain image oracle at
-//! the pin (P5.18n, Q730). It calls the pinned `TIFF`, `JPEG` and
-//! `GenericSystemDrawing` loaders over a known heightmap, a real TIFF body, a
-//! 4x1 translucent body and a 16x16 body whose alpha sweeps 0 to 255, and
-//! `TerrainModule.LoadFromStream` / `SaveToStream` over the same, and records
-//! what each answered: the bytes a save wrote and the pixels those bytes decode
-//! to, the channel a load returned, every pixel `GetPixel` answered for the
-//! alpha body, and the exception a refusal threw. The four files under
-//! `fixtures/terrain-image/` that are inputs are committed and read in both
-//! modes, so a fixture cannot be regenerated against bytes the run invented.
-//! The clone it builds against has to carry history far enough back for
-//! Nerdbank.GitVersioning, which `tools/terrain-image-oracle/README.md` says
-//! how to arrange. It does not start the live harness.
+//! the pin (P5.18n, Q730; P5.18m, Q729). It calls the pinned `TIFF`, `JPEG`,
+//! `BMP`, `PNG`, `GIF` and `GenericSystemDrawing` loaders over a known
+//! heightmap, a real TIFF body, a real GIF body, a 4x1 translucent body and a
+//! 16x16 body whose alpha sweeps 0 to 255, probes which `SKEncodedImageFormat`
+//! values the pin's Skia can encode, and drives `TerrainModule.LoadFromStream`
+//! / `SaveToStream` over the same, recording what each answered: the bytes a
+//! save wrote and the pixels those bytes decode to, the channel a load
+//! returned, every pixel `GetPixel` answered for the alpha body, and the
+//! exception a refusal threw. The six files under `fixtures/terrain-image/`
+//! that are inputs are committed and read in both modes, so a fixture cannot
+//! be regenerated against bytes the run invented. The clone it builds against
+//! has to carry history far enough back for Nerdbank.GitVersioning, which
+//! `tools/terrain-image-oracle/README.md` says how to arrange. It does not
+//! start the live harness.
+//!
+//! `terrain-image write-bmp` is not the oracle: it is the standalone writer
+//! for `fixtures/terrain-image/bmp-ferroan-save.bmp`, the BMP body the Q729
+//! row's load and read-back are measured on. The first-pass review found the
+//! committed body to be `save_terrain_bmp`'s own output, so the test holding
+//! the function to it could only detect change; the writer in
+//! `xtask/src/terrain_image_bmp.rs` shares no code with the function or the
+//! `image` crate and rebuilds the body from the recording's ladder values and
+//! the pin's grayscale rule, so the byte comparison has an independent
+//! reference. It checks the committed body by default and rewrites it only
+//! under `--write`; its own tests run inside `cargo test --workspace`.
 //!
 //! `terrain-terragen generate` and `verify` rebuild the terrain Terragen
 //! oracle at the pin (P5.18p, Q732). It calls the pinned `Terragen` loader
@@ -251,6 +297,55 @@
 //! The eleven bodies under `fixtures/terrain-terragen/` that are inputs are
 //! committed and read in both modes, so a fixture cannot be regenerated
 //! against bytes the run invented. It does not start the live harness.
+//!
+//! `sculpt-j2k generate` and `verify` run the Q140 sculpt JPEG 2000 compare
+//! (P3.10b). It builds `tools/sculpt-j2k-oracle`, which cold-decodes with the
+//! pin's CoreJ2K through the `Meshmerizer.cs` 669-684 path, decodes the same
+//! bytes here with `pnj2k`, and compares the two full RGB planes sample for
+//! sample against the criterion the P3.10b row itself states: the decoded
+//! samples must match, and a difference blocks the row. No tolerance is applied.
+//! A stream that differs on any sample is recorded as divergent with its signed
+//! counts and its measured maximum, which is the blocking evidence, and the
+//! summary's last line says `blocked` rather than grading it. The three preset
+//! codestreams are the oracle's encode of the repository's standard 64x64
+//! sculpt pattern; the other set is the pin's 51 stock `TexturesAssetSet`
+//! textures, read from the checkout and never copied. It writes or checks
+//! `fixtures/sculpt-j2k/`. It needs the .NET SDK and the pinned checkout, so it
+//! is not part of `cargo xtask check`, whose job has neither; no CI job runs it
+//! either, and not for want of either, since the live runner installs the SDK,
+//! checks out the pinned references and exports `FERROAN_REF`, and `asset` below
+//! builds a C# oracle over the same checkouts and the live workflow runs its
+//! `verify`. No step names this command, and the module's unit tests over the
+//! comparison's logic are the only part of it any gate runs.
+//!
+//! `llraw generate` and `verify` rebuild the LLRAW oracle at the pin
+//! (P5.18o, Q731). It calls the pinned `LLRAW.LoadStream` and `SaveStream`
+//! over the committed bodies and maps, `TerrainModule.LoadFromStream` and
+//! `SaveToStream` over a real scene, and reads the pin's own lookup table back
+//! through reflection: the arrangement `Array.Sort` leaves it in, and the index
+//! every outcome class of the save's binary search picks. The four files under
+//! `fixtures/llraw/` that are inputs are committed and read in both modes, so
+//! a fixture cannot be regenerated against bytes the run invented. The clone
+//! it builds against has to carry history far enough back for
+//! Nerdbank.GitVersioning, which `tools/llraw-oracle/README.md` says how to
+//! arrange. It does not start the live harness.
+//!
+//! `terrain-formats generate` and `verify` rebuild the terrain formats oracle
+//! at the pin (P5.18i, Q733). It reads the loader table back through
+//! reflection from a module whose `AddRegion` ran, so what it measures is the
+//! table's end state — `InstallDefaultEffects` 735-745's eleven keys plus the
+//! `.gsd` the `LoadPlugins` self-scan (627-682) registers — every key in the
+//! dictionary's own iteration order with the loader it holds, and the three
+//! alias pairs' instance facts. It drives `TerrainModule.LoadFromStream` and
+//! `SaveToStream` over real scenes: the thin overload for every registered
+//! extension and for three names no key matches, the five-argument overload
+//! over a filled channel for the merge's displacement, Z, rotation and
+//! smoothing branches, and the save gate's strict `SupportedHeight >
+//! MaxHeight()` over four scenes whose maximum sits at 252, 256, 4096 and
+//! `int.MinValue`. The one committed input is the hand-built 16x16 BMP; the
+//! four derived bodies are the pin's own savers over one ladder map, written
+//! in generate mode and compared byte for byte in verify mode. It does not
+//! start the live harness.
 //!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
@@ -265,7 +360,22 @@
 //! `profiles cross mysql` does the same against the shared MySQL server with
 //! the pinned `MySQLUserProfilesData`, and its filter also runs the list
 //! bounds' refusal test. `profiles cross postgres` runs the same pair against
-//! the pinned PGSQL plugin on the local schema-server container. `groups
+//! the pinned PGSQL plugin on the local schema-server container. `profiles
+//! service-verify` re-records the 61-step `POST /` capture from the pin,
+//! replays it through the Rust service, and compares it with the committed
+//! fixture with the wall-clock stamps normalised; `profiles service-verify
+//! mysql` and `... postgres` do the same over a dedicated database of the run's
+//! on the shared server containers, against `fixtures/profiles/service-mysql.json`
+//! and `fixtures/profiles/service-postgres.json` (Q34f). `profiles trust-verify` does
+//! the same for `fixtures/profiles/trust.json`, the seventeen observations the
+//! 61-step capture carries none of: the five caller-state ones — the pin's
+//! answer with an empty JSON-RPC handler table and with the connector a
+//! section that is not enabled builds, and the three bodies that carry the two
+//! caller keys the dispatch places themselves — the six strict-constructor
+//! refusals, the five `new UUID(request["<key>"].AsString())` sites with their
+//! key absent and one with a key whose text is not a UUID, and the six
+//! non-map `params` bodies whose `InvalidCastException` the server's catch
+//! wraps in the whole `-32604` envelope. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
 //! throwaway MySQL container of its own — loaded from
@@ -308,6 +418,7 @@
 
 mod access_oracle;
 mod accounts;
+mod alpha_pack;
 mod arrival_fixtures;
 mod asset_oracle;
 mod assets;
@@ -329,6 +440,7 @@ mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
+mod fold;
 mod form_compare;
 mod frame_split;
 mod friends_oracle;
@@ -366,12 +478,17 @@ mod persist;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
+mod profiles_compare;
 mod raw32;
 mod region_report;
+mod region_split;
 mod regionstore;
 mod schema;
+mod sculpt_j2k;
 mod session_zone;
 mod signal;
+mod slua_conformance;
+mod terrain_image_bmp;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
@@ -392,9 +509,14 @@ fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
+       cargo xtask alpha-pack   (Q501's alpha-pack adjudication, re-derived: the clamped-domain and control-band alpha scans, the integer cross-check and the chain docs/found/Q501.md quotes)
+       cargo xtask fold-entries [--check] [--doc architecture|testing|script-oracle]   (write those folders back into the generated sections of ARCHITECTURE.md, docs/TESTING.md and tools/script-oracle/README.md, D-Q797; --check writes nothing and fails on a stale section)
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
+       cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...   (Q795b's move: cut the areas' items out of frame.rs, widen them to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs -- while the branch is unmerged a merge round is take main's frame.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
+       cargo xtask frame-split banners [--list] <area|all>...   (Q795c's move: cut each banner group of frame.rs's impl Scene out into its own child module, widen its members to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs and refusing one that already declares the modules. The areas are the ten banner groups whose run holds nothing but the banner's own feature; --list prints every banner and the module that moves it)
+       cargo xtask frame-split split-region [--list] <startup|circuit_dispatch|scene_call|all>...   (Q795d's move: cut the areas' items out of the region binary's main.rs, cut serve into its stages, widen the moved items to pub(super), rewrite the three child modules and re-cut main.rs's use block and the two source-text tests; re-runnable against an unsplit main.rs -- while the branch is unmerged a merge round is take main's main.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -445,12 +567,18 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross sqlite
        cargo xtask profiles cross mysql
        cargo xtask profiles cross postgres
+       cargo xtask profiles service-verify
+       cargo xtask profiles service-verify mysql|postgres
+       cargo xtask profiles trust-verify
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask experience connector-generate|connector-verify
        cargo xtask experience reply-generate|reply-verify
        cargo xtask experience connector-kv-generate|connector-kv-verify
        cargo xtask experience reply-kv-generate|reply-kv-verify
+       cargo xtask experience caps-generate|caps-verify
+       cargo xtask experience preferences-generate|preferences-verify
+       cargo xtask experience write-generate|write-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -509,6 +637,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
+       cargo xtask slua-conformance [source-dir]   (the pinned slua tree's own doctest, as shipped)
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask oar-save generate|verify
@@ -517,8 +646,12 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-member generate|verify
        cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
-       cargo xtask terrain-image generate|verify   (terrain JPEG and TIFF loaders, Q730)
+       cargo xtask terrain-image generate|verify   (terrain image loaders: JPEG, TIFF, BMP, PNG, GIF, Q730/Q729)
+       cargo xtask terrain-image write-bmp [--write]   (the BMP body's standalone writer; checks the committed body, rewrites it under --write, Q729)
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
+       cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
+       cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
+       cargo xtask terrain-formats generate|verify   (the terrain loader table, its dispatch and the save gate, Q733)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -552,11 +685,15 @@ usage: cargo xtask check [--docs-only]
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
        cargo xtask dynamic-texture generate|verify
+       cargo xtask load-image-url generate|verify
        cargo xtask dynamic-texture-reuse generate|verify
+       cargo xtask dynamic-texture-blend generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask dwell generate|verify
+       cargo xtask parcel-divide generate|verify
+       cargo xtask parcel-join generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask parcel-media generate|verify
@@ -564,6 +701,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask return generate|verify
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
+       cargo xtask god-land generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
@@ -576,6 +714,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
        cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
+       cargo xtask estate-delta generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -633,9 +772,14 @@ fn main() -> ExitCode {
         ["check"] => check(false),
         ["docs"] => docs::run(None),
         ["docs", list] => docs::run(Some(list)),
+        ["alpha-pack"] => alpha_pack::run(),
+        ["fold-entries", tail @ ..] => fold::run(tail),
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
+        ["frame-split", "split", ..] => frame_split::split(&refs[2..]),
+        ["frame-split", "banners", ..] => frame_split::banners(&refs[2..]),
+        ["frame-split", "split-region", ..] => region_split::split_region(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -714,6 +858,12 @@ fn main() -> ExitCode {
         ["dynamic-texture", "verify"] => {
             access_oracle::run("dynamic-texture", "DynamicTextureOracle", false)
         }
+        ["load-image-url", "generate"] => {
+            access_oracle::run("load-image-url", "LoadImageUrlOracle", true)
+        }
+        ["load-image-url", "verify"] => {
+            access_oracle::run("load-image-url", "LoadImageUrlOracle", false)
+        }
         // Q607's recording lives beside Q602's in the same fixture directory,
         // which is also where the committed font file both sides name.
         ["dynamic-texture-reuse", "generate"] => access_oracle::run_into(
@@ -728,6 +878,12 @@ fn main() -> ExitCode {
             "vector-render",
             false,
         ),
+        ["dynamic-texture-blend", "generate"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", true)
+        }
+        ["dynamic-texture-blend", "verify"] => {
+            access_oracle::run("dynamic-texture-blend", "DynamicTextureBlendOracle", false)
+        }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -744,6 +900,14 @@ fn main() -> ExitCode {
         }
         ["dwell", "generate"] => access_oracle::run("dwell", "DwellOracle", true),
         ["dwell", "verify"] => access_oracle::run("dwell", "DwellOracle", false),
+        ["parcel-divide", "generate"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", true)
+        }
+        ["parcel-divide", "verify"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", false)
+        }
+        ["parcel-join", "generate"] => access_oracle::run("parcel-join", "ParcelJoinOracle", true),
+        ["parcel-join", "verify"] => access_oracle::run("parcel-join", "ParcelJoinOracle", false),
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["parcel-props-cap", "generate"] => {
@@ -770,6 +934,8 @@ fn main() -> ExitCode {
         ["parcel-select", "verify"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", false)
         }
+        ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
+        ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
@@ -802,6 +968,12 @@ fn main() -> ExitCode {
         }
         ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
         ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
+        ["estate-delta", "generate"] => {
+            access_oracle::run("estate-delta", "EstateDeltaOracle", true)
+        }
+        ["estate-delta", "verify"] => {
+            access_oracle::run("estate-delta", "EstateDeltaOracle", false)
+        }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
@@ -854,6 +1026,8 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["http", "estate-generate"] => http_oracle::estate_generate(),
+        ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
             "login",
             "LoginOracle.csproj",
@@ -1045,6 +1219,9 @@ fn main() -> ExitCode {
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
+        ["profiles", "service-verify"] => asset_oracle::profiles_service_verify("sqlite"),
+        ["profiles", "service-verify", backend] => asset_oracle::profiles_service_verify(backend),
+        ["profiles", "trust-verify"] => asset_oracle::profiles_trust_verify(),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
@@ -1057,6 +1234,46 @@ fn main() -> ExitCode {
         ["experience", "connector-kv-verify"] => asset_oracle::experience_connector_kv(false),
         ["experience", "reply-kv-generate"] => asset_oracle::experience_reply_kv(true),
         ["experience", "reply-kv-verify"] => asset_oracle::experience_reply_kv(false),
+        ["experience", "caps-generate"] => access_oracle::run_into(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            true,
+        ),
+        ["experience", "caps-verify"] => access_oracle::run_into(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            false,
+        ),
+        ["experience", "preferences-generate"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "preferences",
+            true,
+        ),
+        ["experience", "preferences-verify"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "preferences",
+            false,
+        ),
+        ["experience", "write-generate"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
+            true,
+        ),
+        ["experience", "write-verify"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "write",
+            false,
+        ),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
         ["friends", "parse-generate"] => friends_oracle::parse(true),
@@ -1132,6 +1349,8 @@ fn main() -> ExitCode {
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
+        ["slua-conformance"] => slua_conformance::run(None),
+        ["slua-conformance", dir] => slua_conformance::run(Some(Path::new(dir))),
         ["yengine-globals", "generate"] => yengine_globals::generate(),
         ["yengine-globals", "verify"] => yengine_globals::verify(),
         ["terrain-member", "generate"] => {
@@ -1148,17 +1367,29 @@ fn main() -> ExitCode {
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
+        ["sculpt-j2k", "generate"] => sculpt_j2k::generate(),
+        ["sculpt-j2k", "verify"] => sculpt_j2k::verify(),
         ["terrain-image", "generate"] => {
             access_oracle::run("terrain-image", "TerrainImageOracle", true)
         }
         ["terrain-image", "verify"] => {
             access_oracle::run("terrain-image", "TerrainImageOracle", false)
         }
+        ["terrain-image", "write-bmp"] => terrain_image_bmp::write(false),
+        ["terrain-image", "write-bmp", "--write"] => terrain_image_bmp::write(true),
         ["terrain-terragen", "generate"] => {
             access_oracle::run("terrain-terragen", "TerrainTerragenOracle", true)
         }
         ["terrain-terragen", "verify"] => {
             access_oracle::run("terrain-terragen", "TerrainTerragenOracle", false)
+        }
+        ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
+        ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
+        ["terrain-formats", "generate"] => {
+            access_oracle::run("terrain-formats", "TerrainFormatsOracle", true)
+        }
+        ["terrain-formats", "verify"] => {
+            access_oracle::run("terrain-formats", "TerrainFormatsOracle", false)
         }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
@@ -1548,6 +1779,26 @@ mod tests {
         assert!(live.contains("cargo xtask ci scope"));
         assert!(live.contains("cargo xtask ci gate"));
         assert!(ci.contains("cargo xtask ci scope"));
+        // The fold's staleness check runs when the diff touches one of the
+        // three documents `fold-entries` writes or the fold task's own
+        // source, so an item pull request that adds entry files only is not
+        // failed by a section its own diff did not touch (D-Q797). Losing
+        // the step, or its guard, drops the count and fails here instead of
+        // silently checking nothing.
+        assert!(ci.contains("cargo xtask fold-entries --check"));
+        assert_eq!(
+            ci.matches("if: steps.scope.outputs.folded == 'true'")
+                .count(),
+            1
+        );
+        // The same `folded` output also says where the workspace suite's
+        // real-tree fold test runs: the full-check step passes it as
+        // FERROAN_FOLD_REAL_TREE, so the test runs under exactly the
+        // condition the staleness step runs under, and a pull request that
+        // adds entry files only is not failed by it either. Dropping the env
+        // line would silently stop the test from running anywhere without
+        // reddening any other assertion, so it is pinned here.
+        assert!(ci.contains("FERROAN_FOLD_REAL_TREE: ${{ steps.scope.outputs.folded }}"));
         assert!(!live.contains("tools/ci"));
         assert!(!ci.contains("tools/ci"));
         // Standalone Ferrobot does not publish the region. The job builds it.
