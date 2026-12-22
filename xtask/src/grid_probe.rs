@@ -25,10 +25,17 @@ const LIMIT: usize = 1024 * 1024;
 /// settled instead of declared a failure (Q269). The per-attempt bound
 /// ([`SERVICE_ATTEMPT`]) still abandons a stalled socket within one second,
 /// so the window extends only how long a slow cleanup may take.
-const SERVICE_DEADLINE: Duration = Duration::from_secs(40);
+pub(crate) const SERVICE_DEADLINE: Duration = Duration::from_secs(40);
 /// One private POST. `probe.service-attempt`. A socket that does not answer
 /// is abandoned so the next attempt opens a new connection.
 const SERVICE_ATTEMPT: Duration = Duration::from_secs(1);
+/// Overall budget for one lost-logout recovery (Q808): the leftover-row
+/// probes, the single `LogoutAgent` POST and its verification read. The
+/// per-attempt bound ([`SERVICE_ATTEMPT`]) applies inside it, so a stalled
+/// socket is abandoned and retried until the window closes. The recovery
+/// runs only after [`SERVICE_DEADLINE`] has elapsed, so the window extends
+/// a failed settle by at most this much.
+const RECOVERY_WINDOW: Duration = Duration::from_secs(10);
 const AGENT: &str = "00000000-0000-4000-8000-000000000001";
 const REGION: &str = "00000000-0000-4000-8000-000000000002";
 const CASES: &[&str] = &[
@@ -162,10 +169,18 @@ pub(super) fn vector(text: &str) -> Option<[f32; 3]> {
 /// Grid scenarios reuse accounts. A wire LogoutReply precedes asynchronous
 /// service cleanup, so never let the next scenario log in before both services
 /// settle. Standalone keeps using the bot's ordinary scenario runner.
+/// `context` is the run's settle context (Q808): the settles after each
+/// scenario recover at most one lost C# region logout per user, and each
+/// cleared row adds its report line after that scenario's line.
+/// `settle_window` is one settle's overall budget; production passes
+/// [`SERVICE_DEADLINE`], and a test drives the same loop with a short window
+/// so the recovery path stays fast.
 pub async fn run_scenarios<'a, F, Fut>(
     scenario: &'a str,
     private_uri: &str,
     griduser_uri: &str,
+    context: &SettleContext,
+    settle_window: Duration,
     mut run: F,
 ) -> Result<String, String>
 where
@@ -184,19 +199,36 @@ where
     for name in names {
         let result = async {
             let line = run(name).await?;
-            settle_services(private_uri, griduser_uri, crate::live::ESTATE_OWNER).await?;
+            settle_services_within(
+                private_uri,
+                griduser_uri,
+                crate::live::ESTATE_OWNER,
+                tokio::time::Instant::now() + settle_window,
+                Some(context),
+            )
+            .await?;
             if ferroan_bot::register::get(name).is_some_and(|row| row.settle_second) {
-                settle_services(private_uri, griduser_uri, crate::live::CHAT_USER).await?;
+                settle_services_within(
+                    private_uri,
+                    griduser_uri,
+                    crate::live::CHAT_USER,
+                    tokio::time::Instant::now() + settle_window,
+                    Some(context),
+                )
+                .await?;
             }
-            Ok::<_, String>(line)
+            Ok::<_, String>((line, cleared_lines(&context.ledger)))
         }
         .await;
         match result {
-            Ok(line) => lines.push(
-                line.strip_suffix("\nlive: run passed")
-                    .unwrap_or(&line)
-                    .to_owned(),
-            ),
+            Ok((line, recovered)) => {
+                lines.push(
+                    line.strip_suffix("\nlive: run passed")
+                        .unwrap_or(&line)
+                        .to_owned(),
+                );
+                lines.extend(recovered);
+            }
             Err(error) => {
                 lines.push(format!("{name}: fail ({error})"));
                 return Err(lines.join("\n"));
@@ -235,18 +267,56 @@ pub async fn settle_services(
         griduser_uri,
         user,
         tokio::time::Instant::now() + SERVICE_DEADLINE,
+        None,
+    )
+    .await
+}
+
+/// What the settle that follows a run knows about the run (Q808): whether
+/// its home region is Ferroan, and the sessions the run's logins issued.
+/// A Ferroan-region run relaxes nothing; a C#-region run may clear one
+/// Presence row per user whose logout the C# region lost.
+pub struct SettleContext {
+    /// The run's home region is Ferroan (`--region ferroan`).
+    pub ferroan_region: bool,
+    /// The run's shared session ledger, fed by every bot login.
+    pub ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
+}
+
+/// [`settle_services`] for the settle that follows a run (Q808). At the
+/// deadline, a C#-region run whose user is offline with only the Presence
+/// row left clears that one session through the service's own `LogoutAgent`
+/// form, verifies the row is gone and goes on, printing what it cleared.
+/// A Ferroan-region run, a GridUser that is not offline, a row that does
+/// not clear, a session this run did not log in, and a second leftover for
+/// the same user all stay failures.
+pub async fn settle_services_after_run(
+    presence_uri: &str,
+    griduser_uri: &str,
+    user: &str,
+    context: &SettleContext,
+) -> Result<(), String> {
+    settle_services_within(
+        presence_uri,
+        griduser_uri,
+        user,
+        tokio::time::Instant::now() + SERVICE_DEADLINE,
+        Some(context),
     )
     .await
 }
 
 /// The polling loop of [`settle_services`] under an explicit deadline. The
 /// bound-exhaustion test drives it with a short window; production callers
-/// get [`SERVICE_DEADLINE`].
+/// get [`SERVICE_DEADLINE`]. `context` is `Some` only for the settle that
+/// follows a run (Q808), which may clear one lost C# region logout at the
+/// deadline.
 async fn settle_services_within(
     presence_uri: &str,
     griduser_uri: &str,
     user: &str,
     deadline: tokio::time::Instant,
+    context: Option<&SettleContext>,
 ) -> Result<(), String> {
     require_principal(user)?;
     // ActivityDetector can finish after LogoutReply; observe bounded eventual
@@ -255,7 +325,8 @@ async fn settle_services_within(
     let mut presence_empty = false;
     loop {
         if tokio::time::Instant::now() >= deadline {
-            return Err(settle_error(grid_offline, presence_empty));
+            return at_settle_deadline(presence_uri, user, grid_offline, presence_empty, context)
+                .await;
         }
         let mut grid = fields("getgriduserinfo");
         grid.insert("UserID".into(), Field::Str(user.into()));
@@ -288,10 +359,122 @@ async fn settle_services_within(
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(settle_error(grid_offline, presence_empty));
+            return at_settle_deadline(presence_uri, user, grid_offline, presence_empty, context)
+                .await;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// The deadline the polling loop reached (Q808). With a run context and the
+/// last observation "GridUser offline, Presence row left", the lost C#
+/// region logout may be recovered; every other state stays the settle
+/// failure it was.
+async fn at_settle_deadline(
+    presence_uri: &str,
+    user: &str,
+    grid_offline: bool,
+    presence_empty: bool,
+    context: Option<&SettleContext>,
+) -> Result<(), String> {
+    let Some(context) = context.filter(|_| grid_offline && !presence_empty) else {
+        return Err(settle_error(grid_offline, presence_empty));
+    };
+    match recover_lost_logout(presence_uri, user, context).await {
+        Ok(Recovery::Cleared) => Ok(()),
+        Ok(Recovery::Kept(reason)) => Err(format!(
+            "{}; {reason}",
+            settle_error(grid_offline, presence_empty)
+        )),
+        Err(error) => Err(format!(
+            "{error}; {}",
+            settle_error(grid_offline, presence_empty)
+        )),
+    }
+}
+
+/// What the deadline recovery decided (Q808).
+#[derive(Debug)]
+enum Recovery {
+    /// The lost row is cleared through the service's own `LogoutAgent` form
+    /// and verified gone; the settle goes on.
+    Cleared,
+    /// The run relaxes nothing: the settle fails with this reason beside
+    /// the observed state.
+    Kept(&'static str),
+}
+
+/// A row whose session this run never logged in is not the harness's to
+/// clear; neither is a second leftover for a user already recovered.
+const RECOVERY_NOT_A_SESSION: &str = "the presence row is not a session this run logged in";
+const RECOVERY_ALREADY_USED: &str =
+    "the harness already recovered one lost C# region logout for this user this run";
+
+/// Clear the one Presence row a lost C# region logout left (Q808). The pin
+/// answers `GetAgents` without the session id (`PresenceInfo.ToKeyValuePairs`
+/// carries `UserID` and `RegionID` only, `IPresenceService.cs` 49-57 at
+/// Pin10), so the leftover row is named by probing each session this run
+/// logged the user in with, newest first: the pin's next login deletes the
+/// previous row (`PresenceService.cs` 60-77), so at most one can be left.
+/// The clear is the connector's own POST (`PresenceServicesConnector.cs`
+/// 124-161): `METHOD=logout` with the `SessionID`, which the service answers
+/// `Success`, or `Failure` exactly when the row is already absent
+/// (`PresenceServerPostHandler.cs` 129-143). The row must then verify gone
+/// through the same read the settle uses.
+async fn recover_lost_logout(
+    presence_uri: &str,
+    user: &str,
+    context: &SettleContext,
+) -> Result<Recovery, String> {
+    if context.ferroan_region {
+        return Ok(Recovery::Kept("a Ferroan-region run relaxes nothing"));
+    }
+    let principal =
+        uuid::Uuid::parse_str(user).map_err(|_| "the login principal is not a uuid".to_string())?;
+    if !context.ledger.recovery_available(principal) {
+        return Ok(Recovery::Kept(RECOVERY_ALREADY_USED));
+    }
+    let deadline = tokio::time::Instant::now() + RECOVERY_WINDOW;
+    let mut leftover = None;
+    for session_id in context.ledger.sessions_for(principal).iter().rev() {
+        let mut form = fields("getagent");
+        form.insert("SessionID".into(), Field::Str(session_id.to_string()));
+        let reply = post_before(deadline, &service_url(presence_uri, "presence"), &form).await?;
+        let Some(Field::Map(row)) = reply.get("result") else {
+            // `null`, `Failure` or anything else is not the leftover row.
+            continue;
+        };
+        if matches!(row.get("UserID"), Some(Field::Str(value)) if value == user) {
+            leftover = Some(*session_id);
+            break;
+        }
+    }
+    let Some(session_id) = leftover else {
+        return Ok(Recovery::Kept(RECOVERY_NOT_A_SESSION));
+    };
+    let mut form = fields("logout");
+    form.insert("SessionID".into(), Field::Str(session_id.to_string()));
+    let reply = post_before(deadline, &service_url(presence_uri, "presence"), &form).await?;
+    if !matches!(
+        reply.get("result"),
+        Some(Field::Str(value)) if value.eq_ignore_ascii_case("success")
+    ) {
+        return Err(
+            "the Presence service refused the harness's LogoutAgent for the leftover row"
+                .to_string(),
+        );
+    }
+    let mut form = fields("getagents");
+    form.insert("uuids".into(), Field::List(vec![user.into()]));
+    let reply = post_before(deadline, &service_url(presence_uri, "presence"), &form).await?;
+    if !matches!(reply.get("result"), Some(Field::Str(value)) if value == "null") {
+        return Err(
+            "the Presence row is still there after the service's LogoutAgent answered Success"
+                .to_string(),
+        );
+    }
+    context.ledger.mark_recovered(principal, session_id);
+    Ok(Recovery::Cleared)
 }
 
 /// The one login every `xtask` caller uses. A refused or unfinished settle
@@ -322,7 +505,10 @@ async fn login_when_settled_within(
     request: &ferroan_bot::login::LoginRequest,
     deadline: tokio::time::Instant,
 ) -> Result<ferroan_bot::login::LoginResponse, String> {
-    settle_services_within(probe, probe, principal, deadline).await?;
+    // The settle before a login never recovers (Q808): a row left at this
+    // point is from an earlier run or was not cleared, and both stay
+    // failures the login must not pass.
+    settle_services_within(probe, probe, principal, deadline, None).await?;
     ferroan_bot::login(http, request)
         .await
         .map_err(|error| error.to_string())
@@ -355,6 +541,42 @@ fn settle_error(grid_offline: bool, presence_empty: bool) -> String {
     format!(
         "logout service state did not settle: GridUser offline={grid_offline}, Presence empty={presence_empty}"
     )
+}
+
+/// The report lines for the cleared rows taken from the ledger since the
+/// last call (Q808): one line per lost C# region logout the harness cleared.
+pub fn cleared_lines(ledger: &ferroan_bot::session_ledger::SessionLedger) -> Vec<String> {
+    ledger.drain_cleared().iter().map(cleared_line).collect()
+}
+
+/// The summary line when the run recovered at least one lost C# region
+/// logout (Q808); `None` when it recovered none. The count is the run's
+/// ledger's, so a second run in the same invocation counts with the first.
+pub fn recovery_summary(ledger: &ferroan_bot::session_ledger::SessionLedger) -> Option<String> {
+    let count = ledger.recovered_count();
+    (count > 0).then(|| format!("presence logouts recovered from a lost C# region POST: {count}"))
+}
+
+/// One report line naming a lost C# region logout the harness cleared
+/// (Q808). The session id is a credential — `tools/bot/src/login.rs` keeps
+/// it out of `LoginResponse`'s `Debug` — so the line carries a prefix of it
+/// only; the run's private directory holds the rest.
+fn cleared_line(cleared: &ferroan_bot::session_ledger::ClearedPresence) -> String {
+    let tag: String = cleared.session_id.to_string().chars().take(8).collect();
+    format!(
+        "harness: cleared the presence row a lost C# region logout left for {} (session {tag}...): the service's own LogoutAgent form removed it and the row is verified gone",
+        account_name(cleared.principal)
+    )
+}
+
+fn account_name(principal: uuid::Uuid) -> &'static str {
+    if principal.to_string() == crate::live::ESTATE_OWNER {
+        "Test User"
+    } else if principal.to_string() == crate::live::CHAT_USER {
+        "Chat Bot"
+    } else {
+        "the harness account"
+    }
 }
 
 fn service_url(base: &str, path: &str) -> String {
@@ -824,8 +1046,12 @@ mod tests {
         });
         let logins = Arc::new(Mutex::new(Vec::new()));
         let attempted = logins.clone();
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
         let runner = tokio::spawn(async move {
-            run_scenarios("all", &uri, &uri, |name| {
+            run_scenarios("all", &uri, &uri, &context, SERVICE_DEADLINE, |name| {
                 attempted.lock().unwrap().push(name.to_owned());
                 // Each successful scenario includes its strict LogoutReply.
                 // Stop at the next login attempt: no virtual world is needed
@@ -1537,5 +1763,614 @@ mod tests {
             }
         }
         String::from_utf8(request).unwrap()
+    }
+
+    // ---- Q808: the settle after a run and the lost C# region logout ----
+
+    use std::sync::{Arc, Mutex};
+
+    /// The state of the stub Presence/GridUser service the Q808 tests drive.
+    #[derive(Default)]
+    struct StubState {
+        /// GridUser answers `Online=False`.
+        offline: bool,
+        /// The presence row is present.
+        row: bool,
+        /// The sessions whose `getagent` probe answers the row. The pin's
+        /// next login deletes the previous row, so a real run leaves at most
+        /// one; a test arms two to pin which session the harness clears.
+        row_sessions: Vec<String>,
+        /// The UserID the row and the `getagent` answer carry.
+        row_user: String,
+        /// `logout` clears the row when it names one of `row_sessions`.
+        clears: bool,
+        /// `logout` answers Failure instead of clearing.
+        refuse: bool,
+        /// Every request body, in order.
+        seen: Vec<String>,
+    }
+
+    /// Spawn the stub: one listener answers the four forms the settle and the
+    /// recovery post — `getgriduserinfo`, `getagents`, `getagent` and
+    /// `logout` — from `state`, in the shapes the pin's handlers build
+    /// (`PresenceServerPostHandler.cs` and `ServerUtils.BuildXmlData`'s
+    /// `type="List"` at Pin10), and records every body.
+    async fn spawn_stub(state: Arc<Mutex<StubState>>) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let request = read_http(&mut socket).await;
+                let body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_string())
+                    .unwrap_or_default();
+                let reply = {
+                    let mut state = state.lock().unwrap();
+                    state.seen.push(body.clone());
+                    stub_reply(&mut state, &body)
+                };
+                let bytes = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = socket.write_all(bytes.as_bytes()).await;
+            }
+        });
+        (uri, task)
+    }
+
+    fn stub_reply(state: &mut StubState, body: &str) -> String {
+        let param = |name: &str| {
+            body.split_once(name)
+                .and_then(|(_, rest)| rest.split(['&', '\r', '\n']).next())
+                .map(str::to_string)
+        };
+        if body.contains("METHOD=getgriduserinfo") {
+            let online = if state.offline { "False" } else { "True" };
+            return format!(
+                "<ServerResponse><result type=\"List\"><Online>{online}</Online></result></ServerResponse>"
+            );
+        }
+        if body.contains("METHOD=getagents") {
+            if state.row {
+                let user = param("uuid[]=").unwrap_or_default();
+                return format!(
+                    "<ServerResponse><result type=\"List\"><presence0 type=\"List\"><UserID>{user}</UserID><RegionID>{REGION}</RegionID></presence0></result></ServerResponse>"
+                );
+            }
+            return "<ServerResponse><result>null</result></ServerResponse>".to_string();
+        }
+        if body.contains("METHOD=getagent") {
+            let probe = param("SessionID=").unwrap_or_default();
+            if state.row && state.row_sessions.contains(&probe) {
+                return format!(
+                    "<ServerResponse><result type=\"List\"><UserID>{}</UserID><RegionID>{REGION}</RegionID></result></ServerResponse>",
+                    state.row_user
+                );
+            }
+            return "<ServerResponse><result>null</result></ServerResponse>".to_string();
+        }
+        if body.contains("METHOD=logout") {
+            if state.refuse {
+                return "<ServerResponse><result>Failure</result></ServerResponse>".to_string();
+            }
+            let probe = param("SessionID=").unwrap_or_default();
+            if state.row && state.row_sessions.contains(&probe) {
+                // The clear moves before the reply is written, so the next
+                // `getagents` the recovery posts reads the cleared row.
+                if state.clears {
+                    state.row = false;
+                }
+                return "<ServerResponse><result>Success</result></ServerResponse>".to_string();
+            }
+            return "<ServerResponse><result>Failure</result></ServerResponse>".to_string();
+        }
+        "<ServerResponse><result>Failure</result></ServerResponse>".to_string()
+    }
+
+    fn owner() -> uuid::Uuid {
+        uuid::Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap()
+    }
+
+    fn session(a: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(a)
+    }
+
+    /// The happy path: a C#-region run whose user is offline with only the
+    /// presence row left clears that one session through the service's own
+    /// `LogoutAgent` form, verifies the row gone and records it.
+    #[tokio::test]
+    async fn a_csharp_region_run_clears_the_row_a_lost_logout_left() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0001);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(matches!(result, Recovery::Cleared), "{result:?}");
+        let seen = state.lock().unwrap().seen.clone();
+        let logout = seen
+            .iter()
+            .find(|body| body.contains("METHOD=logout"))
+            .expect("the recovery posted the service's LogoutAgent form");
+        assert!(logout.contains(&format!("SessionID={left}")), "{logout}");
+        assert!(logout.contains("VERSIONMIN=1"), "{logout}");
+        assert!(logout.contains("VERSIONMAX=1"), "{logout}");
+        assert!(
+            seen.iter().any(|body| {
+                body.contains("METHOD=getagent") && body.contains(&format!("SessionID={left}"))
+            }),
+            "{seen:?}"
+        );
+        drop(seen);
+        assert_eq!(context.ledger.recovered_count(), 1);
+        assert_eq!(
+            context.ledger.drain_cleared(),
+            vec![ferroan_bot::session_ledger::ClearedPresence {
+                principal: owner(),
+                session_id: left,
+            }]
+        );
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// A Ferroan-region run relaxes nothing: the row stays a failure and the
+    /// harness posts no clear.
+    #[tokio::test]
+    async fn a_ferroan_region_run_leaves_the_row_a_failure() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0002);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: true,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let error = settle_services_within(
+            &uri,
+            &uri,
+            crate::live::ESTATE_OWNER,
+            tokio::time::Instant::now() + Duration::from_millis(500),
+            Some(&context),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("did not settle"), "{error}");
+        assert!(
+            error.contains("Ferroan-region run relaxes nothing"),
+            "{error}"
+        );
+        let seen = state.lock().unwrap().seen.clone();
+        assert!(
+            seen.iter()
+                .all(|body| !body.contains("METHOD=logout") && !body.contains("SessionID=")),
+            "a Ferroan-region run posted a clear: {seen:?}"
+        );
+        assert_eq!(context.ledger.recovered_count(), 0);
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// GridUser not offline stays a failure, and the recovery never runs.
+    #[tokio::test]
+    async fn a_griduser_that_is_not_offline_stays_a_failure() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0003);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: false,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let error = settle_services_within(
+            &uri,
+            &uri,
+            crate::live::ESTATE_OWNER,
+            tokio::time::Instant::now() + Duration::from_millis(500),
+            Some(&context),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("GridUser offline=false"), "{error}");
+        let seen = state.lock().unwrap().seen.clone();
+        assert!(
+            seen.iter().all(|body| !body.contains("METHOD=logout")),
+            "{seen:?}"
+        );
+        assert_eq!(context.ledger.recovered_count(), 0);
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// A row that does not clear stays a failure, both when the service
+    /// refuses the clear and when it answers Success and the row survives.
+    #[tokio::test]
+    async fn a_row_that_does_not_clear_stays_a_failure() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0004);
+        // The service refuses: the pin answers Failure exactly when the row
+        // is already absent, and a refusal here is not the harness's clear.
+        let refused = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: true,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(refused.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap_err();
+        assert!(error.contains("refused"), "{error}");
+        assert_eq!(context.ledger.recovered_count(), 0);
+        stub.abort();
+        let _ = stub.await;
+
+        // The service answers Success but the row survives the clear.
+        let surviving = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: false,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(surviving.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap_err();
+        assert!(error.contains("still there"), "{error}");
+        assert_eq!(context.ledger.recovered_count(), 0);
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// A session id that is not one this run logged in stays a failure: an
+    /// empty ledger, a ledger whose sessions the row is not, and a row that
+    /// belongs to another user all refuse the clear and post nothing.
+    #[tokio::test]
+    async fn a_session_this_run_did_not_log_in_stays_a_failure() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0005);
+        let other = session(0x808_0000_0000_0000_0000_0000_0000_0006);
+        let stranger = uuid::Uuid::parse_str("99999999-9999-4999-8999-999999999999").unwrap();
+
+        // Phase 1: this run logged nobody in.
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Recovery::Kept(reason) if reason == RECOVERY_NOT_A_SESSION),
+            "{result:?}"
+        );
+        assert!(state.lock().unwrap().seen.is_empty(), "a clear was posted");
+        stub.abort();
+        let _ = stub.await;
+
+        // Phase 2: the row is a session this run never logged in.
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), other);
+        let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Recovery::Kept(reason) if reason == RECOVERY_NOT_A_SESSION),
+            "{result:?}"
+        );
+        let seen = state.lock().unwrap().seen.clone();
+        assert!(
+            seen.iter()
+                .any(|body| body.contains(&format!("SessionID={other}"))),
+            "the run's session was not probed: {seen:?}"
+        );
+        assert!(
+            seen.iter().all(|body| !body.contains("METHOD=logout")),
+            "{seen:?}"
+        );
+        drop(seen);
+        stub.abort();
+        let _ = stub.await;
+
+        // Phase 3: the row belongs to another user.
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: stranger.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Recovery::Kept(reason) if reason == RECOVERY_NOT_A_SESSION),
+            "{result:?}"
+        );
+        let seen = state.lock().unwrap().seen.clone();
+        assert!(
+            seen.iter().all(|body| !body.contains("METHOD=logout")),
+            "{seen:?}"
+        );
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// The recovery happens at most once per user per run: the second
+    /// leftover for the same user stays a failure.
+    #[tokio::test]
+    async fn the_recovery_happens_once_per_user_per_run() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0007);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let first = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(matches!(first, Recovery::Cleared), "{first:?}");
+        // A second lost logout for the same user leaves a fresh row.
+        state.lock().unwrap().row = true;
+        let second = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(
+            matches!(second, Recovery::Kept(reason) if reason == RECOVERY_ALREADY_USED),
+            "{second:?}"
+        );
+        let seen = state.lock().unwrap().seen.clone();
+        assert_eq!(
+            seen.iter()
+                .filter(|body| body.contains("METHOD=logout"))
+                .count(),
+            1,
+            "{seen:?}"
+        );
+        assert_eq!(context.ledger.recovered_count(), 1);
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// The cleared session is the newest one this run logged in: the pin
+    /// deletes the previous row at the next login, so the leftover the lost
+    /// logout named is the last session.
+    #[tokio::test]
+    async fn the_newest_session_is_the_one_the_lost_logout_named() {
+        let older = session(0x808_0000_0000_0000_0000_0000_0000_0008);
+        let newest = session(0x808_0000_0000_0000_0000_0000_0000_0009);
+        // Both sessions answer the probe, so an oldest-first harness would
+        // clear the wrong one and this test would go red.
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![older.to_string(), newest.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), older);
+        context.ledger.record(owner(), newest);
+        let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(matches!(result, Recovery::Cleared), "{result:?}");
+        let seen = state.lock().unwrap().seen.clone();
+        let logout = seen
+            .iter()
+            .find(|body| body.contains("METHOD=logout"))
+            .expect("a clear was posted");
+        assert!(logout.contains(&format!("SessionID={newest}")), "{logout}");
+        assert!(
+            !seen.iter().any(|body| body.contains("METHOD=getagent")
+                && body.contains(&format!("SessionID={older}"))),
+            "the older session was probed first: {seen:?}"
+        );
+        assert_eq!(context.ledger.drain_cleared()[0].session_id, newest);
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// The end-to-end wiring: `run_scenarios` settles after the scenario,
+    /// recovers the lost logout at its window's deadline, and the cleared
+    /// row's line lands in the report beside the run's summary count.
+    #[tokio::test]
+    async fn run_scenarios_reports_the_cleared_row_and_the_summary_counts_it() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_000a);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            row_sessions: vec![left.to_string()],
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: false,
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let ledger = std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
+        ledger.record(owner(), left);
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::clone(&ledger),
+        };
+        let output = run_scenarios(
+            "login",
+            &uri,
+            &uri,
+            &context,
+            Duration::from_millis(500),
+            |_name| std::future::ready(Ok("login: pass".to_string())),
+        )
+        .await
+        .unwrap();
+        assert!(output.contains("login: pass"), "{output}");
+        assert!(
+            output.contains(
+                "harness: cleared the presence row a lost C# region logout left for Test User"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains(&format!("(session {}...", &left.to_string()[..8])),
+            "{output}"
+        );
+        assert!(output.contains("live: run passed"), "{output}");
+        assert_eq!(ledger.recovered_count(), 1);
+        assert_eq!(
+            recovery_summary(&ledger).as_deref(),
+            Some("presence logouts recovered from a lost C# region POST: 1")
+        );
+        let seen = state.lock().unwrap().seen.clone();
+        assert!(
+            seen.iter().any(|body| body.contains("METHOD=logout")),
+            "{seen:?}"
+        );
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// The report line names the account and carries a prefix of the session
+    /// only: the session id is a credential and stays out of the public run
+    /// report.
+    #[test]
+    fn the_report_line_names_the_account_and_only_a_session_prefix() {
+        let ledger = ferroan_bot::session_ledger::SessionLedger::new();
+        let chat = uuid::Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+        let stranger = uuid::Uuid::from_u128(7);
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_000b);
+        ledger.mark_recovered(owner(), left);
+        let lines = cleared_lines(&ledger);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("Test User"), "{}", lines[0]);
+        assert!(lines[0].contains(&left.to_string()[..8]), "{}", lines[0]);
+        assert!(
+            !lines[0].contains(&left.to_string()),
+            "the full session id reached the report: {}",
+            lines[0]
+        );
+        assert_eq!(
+            recovery_summary(&ledger).as_deref(),
+            Some("presence logouts recovered from a lost C# region POST: 1")
+        );
+        ledger.mark_recovered(chat, session(0x808_0000_0000_0000_0000_0000_0000_000c));
+        ledger.mark_recovered(stranger, session(0x808_0000_0000_0000_0000_0000_0000_000d));
+        assert_eq!(
+            recovery_summary(&ledger).as_deref(),
+            Some("presence logouts recovered from a lost C# region POST: 3")
+        );
+        let lines = cleared_lines(&ledger);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines.iter().any(|line| line.contains("Chat Bot")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("the harness account")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line
+                .contains(&session(0x808_0000_0000_0000_0000_0000_0000_000c).to_string())),
+            "{lines:?}"
+        );
+        assert!(recovery_summary(&ferroan_bot::session_ledger::SessionLedger::new()).is_none());
     }
 }

@@ -160,6 +160,13 @@ pub struct Harness {
     /// through it once the scene has settled. The C# side is triggered by
     /// the capture patch's probe module instead and leaves this `None`.
     pub home_console: Option<RegionConsole>,
+    /// Every session this run's logins issued, per principal (Q808).
+    /// [`enter_prepared`] records each login reply's session; the grid
+    /// harness's post-run settle reads the ledger to tell a presence row
+    /// this run left behind from one an earlier run or another user left,
+    /// and to recover at most one lost C# region logout per user per run.
+    /// A run shares one ledger across every bot run it makes.
+    pub login_sessions: std::sync::Arc<crate::session_ledger::SessionLedger>,
 }
 
 /// The home region's remote console: its HTTP base, the console user and the
@@ -2343,6 +2350,12 @@ async fn enter_prepared(
     )
     .await
     .map_err(|error| error.to_string())?;
+    // Q808: the session is issued by the reply above, and the region may
+    // already hold its presence row even when a later step of this entry
+    // fails, so the ledger records it here rather than at a successful end.
+    harness
+        .login_sessions
+        .record(account.principal_id, response.session_id);
     if response.seed_capability.is_empty() {
         return Err("the login reply has no seed capability".to_string());
     }

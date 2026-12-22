@@ -1571,6 +1571,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         let extra = docker.then(|| crate::docker::host_log_dir(crate::docker::NAME_HOME));
         ferroan_bot::set_log_redaction_check(true, extra);
     }
+    // Q808: one session ledger per invocation, shared by every bot run, so
+    // the post-run settles recover at most one lost C# region logout per
+    // user per run and the final summary counts every recovery.
+    let ledger = std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
     let report = if let Some(executable) = ferrobot_binary {
         let private_uri = format!("http://{ADVERTISED}:{private_proxy}");
         let griduser_probe = griduser_uri.as_deref().unwrap_or(private_uri.as_str());
@@ -1662,6 +1666,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         &home_log,
         ferroan,
         (&private_uri, &griduser_probe, &root, ferroan),
+        std::sync::Arc::clone(&ledger),
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
         stored_appearance.as_deref(),
@@ -1681,7 +1686,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
@@ -1690,7 +1695,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
                     .map_err(|_| "estate owner id is not a uuid".to_string())?;
                 avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nsecond login: pass");
             }
@@ -1815,6 +1820,14 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 report.lines.push('\n');
                 report.lines.push_str(&line);
             }
+            // Q808: the invocation's summary counts every recovery, including
+            // one a second bot run recorded — that run's own report lines are
+            // replaced by its fixed "second login" line above, so the count
+            // is what stays of it.
+            if let Some(summary) = login_probe::recovery_summary(&ledger) {
+                report.lines.push('\n');
+                report.lines.push_str(&summary);
+            }
             report
         }
         (report, relay, cleanup, scrape, smoke, redaction, memory, griduser_note, grid_note) => {
@@ -1832,6 +1845,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
+            // Q808: a recovery recorded before the failure stays visible —
+            // the cleared rows the settles had not taken yet, then the count.
+            parts.extend(login_probe::cleared_lines(&ledger));
+            if let Some(summary) = login_probe::recovery_summary(&ledger) {
+                parts.push(summary);
+            }
             if !diag_note.is_empty() {
                 parts.push(diag_note);
             }
@@ -2399,6 +2418,17 @@ fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
         .map_err(|_| format!("the rust avatar URI has no port: {uri}"))
 }
 
+/// Append the report lines the clears recorded in `ledger` since the last
+/// call (Q808): one per lost C# region logout the harness cleared. The
+/// invocation's summary count is appended once at the end of the run.
+#[cfg(target_os = "linux")]
+fn append_cleared_lines(ledger: &ferroan_bot::session_ledger::SessionLedger, report: &mut String) {
+    for line in login_probe::cleared_lines(ledger) {
+        report.push('\n');
+        report.push_str(&line);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
@@ -2410,6 +2440,7 @@ fn run_bot(
     region_log: &Path,
     strict_logout: bool,
     online: (&str, &str, &Path, bool),
+    ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
     stored_visual_params: Option<&[u8]>,
@@ -2430,6 +2461,14 @@ fn run_bot(
     harness.after_login = after_login;
     harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
     harness.home_ferroan = ferroan;
+    // Q808: the run's shared ledger. The bot records every login session
+    // into it, and the post-run settles read it back so a lost C# region
+    // logout is cleared at most once per user per run.
+    harness.login_sessions = std::sync::Arc::clone(&ledger);
+    let settle = login_probe::SettleContext {
+        ferroan_region: ferroan,
+        ledger: std::sync::Arc::clone(&harness.login_sessions),
+    };
     // Q482c: the Ferroan side's home leg is triggered through the region's
     // remote console; the C# side's probe module fires it on its own settle.
     harness.home_console = console.map(|(url, user, pass)| ferroan_bot::scenario::RegionConsole {
@@ -2466,16 +2505,30 @@ fn run_bot(
         let evidence = runtime.block_on(async {
             let observed =
                 ferroan_bot::scenario::child_view::run(&harness, HOME_NAME, NEIGHBOUR_NAME).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::ESTATE_OWNER,
+                &settle,
+            )
+            .await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::CHAT_USER,
+                &settle,
+            )
+            .await?;
             Ok::<_, String>(observed)
         })?;
+        let mut lines = format!(
+            "child view: home root walked and logged out; neighbour avatar {}, stored prim {}",
+            evidence.avatar.is_some(),
+            evidence.prim.is_some()
+        );
+        append_cleared_lines(&harness.login_sessions, &mut lines);
         return Ok(BotReport {
-            lines: format!(
-                "child view: home root walked and logged out; neighbour avatar {}, stored prim {}",
-                evidence.avatar.is_some(),
-                evidence.prim.is_some()
-            ),
+            lines,
             http: Vec::new(),
             child: Some(evidence),
             teleport: None,
@@ -2489,12 +2542,26 @@ fn run_bot(
             let seen =
                 ferroan_bot::scenario::child_teleport::run(&harness, HOME_NAME, NEIGHBOUR_NAME)
                     .await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::ESTATE_OWNER,
+                &settle,
+            )
+            .await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::CHAT_USER,
+                &settle,
+            )
+            .await?;
             Ok::<_, String>(seen)
         })?;
+        let mut lines = ferroan_bot::scenario::child_teleport::line(&seen)?;
+        append_cleared_lines(&harness.login_sessions, &mut lines);
         return Ok(BotReport {
-            lines: ferroan_bot::scenario::child_teleport::line(&seen)?,
+            lines,
             http: Vec::new(),
             child: None,
             teleport: Some(seen),
@@ -2507,12 +2574,26 @@ fn run_bot(
         let trace = runtime.block_on(async {
             let http = ferroan_bot::login::http_client().map_err(|e| e.to_string())?;
             let trace = ferroan_bot::scenario::perm_deny::observe(&http, &harness).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::ESTATE_OWNER,
+                &settle,
+            )
+            .await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::CHAT_USER,
+                &settle,
+            )
+            .await?;
             Ok::<_, String>(trace)
         })?;
+        let mut lines = trace.line.clone();
+        append_cleared_lines(&harness.login_sessions, &mut lines);
         return Ok(BotReport {
-            lines: trace.line.clone(),
+            lines,
             http: Vec::new(),
             child: None,
             teleport: None,
@@ -2524,6 +2605,8 @@ fn run_bot(
         scenario,
         private_uri,
         griduser_uri,
+        &settle,
+        login_probe::SERVICE_DEADLINE,
         |selected| async move {
             let selected_row = ferroan_bot::register::get(selected);
             if selected_row.is_some_and(|row| row.bot == ferroan_bot::register::Bot::ParcelTiming) {
