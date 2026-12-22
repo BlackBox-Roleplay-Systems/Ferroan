@@ -817,6 +817,20 @@ pub enum SessionPost {
     /// takes from `Uuid::as_bytes()`; the detect array is the empty one the call builds
     /// (`new DetectParams[0]`, 6420), which [`PostedEvent::new`] carries.
     ObjectRez([u8; 16]),
+    /// A `run_time_permissions` event, with the granted mask (Q809's channel):
+    /// the frame posts it to the one script whose `llRequestPermissions` the
+    /// granter's viewer answered, and to the script of a request the pin's own
+    /// lifecycle branches end (`LSLSystemAPI.cs` 3281-3283 for the implicit
+    /// grant, 3318-3320 for the answer, 3345-3352 for the zero agent and zero
+    /// mask and 3362-3369 for the absent granter, each
+    /// `PostScriptEvent(m_itemID, new EventParams("run_time_permissions", new
+    /// object[] { … }, new DetectParams[0]))`). The mask is the integer the
+    /// post builds — `(int)item.PermsMask` on the three grant paths and the
+    /// literal `0` on the two lifecycle ones — and the detect array is the
+    /// empty one the pin's call builds. A script whose state has no
+    /// `run_time_permissions()` handler drops the event at delivery, as the
+    /// pin's `FindEventHandler` does.
+    RunTimePermissions(i32),
 }
 
 impl SessionPost {
@@ -843,7 +857,8 @@ impl SessionPost {
             | Self::Email(_)
             | Self::HttpResponse(_)
             | Self::LinksetData(_)
-            | Self::ObjectRez(_) => Posted::Ordinary,
+            | Self::ObjectRez(_)
+            | Self::RunTimePermissions(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -882,6 +897,8 @@ enum PostPayload {
     Http(HttpResponsePost),
     /// An `object_rez` event's rezzed root key (Q450c).
     ObjectRez([u8; 16]),
+    /// A `run_time_permissions` event's granted mask (Q809).
+    RunTimePermissions(i32),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -912,6 +929,8 @@ pub enum PostRef<'a> {
     HttpResponse(&'a HttpResponsePost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
     ObjectRez(&'a [u8; 16]),
+    /// A `run_time_permissions` event, with its granted mask (Q809).
+    RunTimePermissions(&'a i32),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -976,6 +995,9 @@ impl PostedQueue {
             Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
+            Some(Some(PostPayload::RunTimePermissions(mask))) => {
+                Some(PostRef::RunTimePermissions(mask))
+            }
             None => None,
         }
     }
@@ -1015,6 +1037,7 @@ impl PostedQueue {
             SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
+            SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
         };
         self.payloads.push_back(payload);
         true
@@ -1037,6 +1060,9 @@ impl PostedQueue {
             Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
+            Some(PostPayload::RunTimePermissions(mask)) => {
+                Some(SessionPost::RunTimePermissions(mask))
+            }
         }
     }
 
@@ -1102,6 +1128,7 @@ impl PostedQueue {
             Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
+            Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
         })
     }
 }

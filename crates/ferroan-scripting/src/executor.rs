@@ -429,6 +429,10 @@ pub enum RanEvent {
     /// A posted `linkset_data` event ran to completion (Q440): one of the
     /// linkset's scripts took the store change the frame posted to it.
     LinksetData,
+    /// A posted `run_time_permissions` event ran to completion (Q809): the
+    /// script whose `llRequestPermissions` the granter's viewer answered took
+    /// the mask the frame posted with it.
+    RunTimePermissions,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -468,12 +472,13 @@ impl RanEvent {
             | Self::LinkMessage
             | Self::HttpResponse
             | Self::LinksetData
-            | Self::ObjectRez => return None,
+            | Self::ObjectRez
+            | Self::RunTimePermissions => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-three). The
+    /// (the drive's own completion list only carries these twenty-four). The
     /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -500,6 +505,7 @@ impl RanEvent {
             21 => Some(Self::HttpResponse),
             22 => Some(Self::ObjectRez),
             23 => Some(Self::LinksetData),
+            24 => Some(Self::RunTimePermissions),
             _ => None,
         }
     }
@@ -544,6 +550,7 @@ impl fmt::Display for RanEvent {
             Self::HttpResponse => "HTTP_RESPONSE",
             Self::ObjectRez => "OBJECT_REZ",
             Self::LinksetData => "LINKSET_DATA",
+            Self::RunTimePermissions => "RUN_TIME_PERMISSIONS",
         })
     }
 }
@@ -2539,6 +2546,7 @@ fn region_continue_inner(
         head_hr_status,
         head_hr_body,
         head_hr_body_len,
+        head_rtp_mask,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -2580,6 +2588,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -2620,6 +2629,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -2660,6 +2670,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // The touch and collision events carry the engine event index, the
         // integer argument (`num_detected`, the detect record count) and the
@@ -2703,6 +2714,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Dataserver(ds)) => {
             head_kind = 5;
@@ -2743,6 +2755,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // A link-message head (Q243) carries the sender's link number, the
         // message number, the text and the key. Its kind is 7: the rows were
@@ -2799,6 +2812,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Changed(change)) => {
             // The part's changed mask (Q507): one integer, no payload. Code
@@ -2843,6 +2857,7 @@ fn region_continue_inner(
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
             head_lm_key_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Control(control)) => {
             // The agent's key and the two flag words (Q475): the key rides
@@ -2886,6 +2901,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // The http_response event (Q372): the request id's text, the status
         // and the body the module's pump posted to the prim's scripts. The
@@ -2936,6 +2952,7 @@ fn region_continue_inner(
             head_hr_status = http.status;
             head_hr_body = http.body.as_ptr();
             head_hr_body_len = http.body.len();
+            head_rtp_mask = 0;
         }
         // An email head (Q273a) carries none of the listen, remote_data,
         // object or dataserver payload: its five values ride the packed
@@ -2986,6 +3003,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // An object_rez head (Q450c) carries the tuple's defaults and nothing
         // else of them: its one value, the rezzed root's key, is the 16 bytes
@@ -3031,6 +3049,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // A linkset_data head (Q440) carries none of the listen,
         // remote_data, object, dataserver, link-message, packed-mail,
@@ -3079,6 +3098,56 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
+        // The run_time_permissions head (Q809): one integer, the granted
+        // mask, and nothing else. The pin builds it with
+        // `(int)item.PermsMask` re-read after `PermsChange` wrote the grant
+        // (`LSLSystemAPI.cs` 3283 and 3319 at Pin10), so the frame hands the
+        // mask over with the post and the shim pushes it as the handler's one
+        // LSL argument (`event run_time_permissions( integer perm )`,
+        // `builtins.txt` 1636). Code 13 — `FERROAN_HEAD_RUN_TIME_PERMISSIONS`
+        // in `ferroan_executor.h`, one past the linkset_data kind's 12.
+        Some(crate::events::PostRef::RunTimePermissions(mask)) => {
+            head_kind = 13;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = *mask;
         }
         None => {
             head_kind = 0;
@@ -3119,6 +3188,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
     }
     // The posted `object_rez`'s key (Q450c): the rezzed root's 16 bytes,
@@ -3283,6 +3353,7 @@ fn region_continue_inner(
             head_hr_body,
             head_hr_body_len,
             head_oz_key,
+            head_rtp_mask,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -5793,6 +5864,7 @@ unsafe extern "C" {
         head_hr_body: *const u8,
         head_hr_body_len: usize,
         head_oz_key: *const u8,
+        head_rtp_mask: i32,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,

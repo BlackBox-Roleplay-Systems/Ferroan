@@ -951,6 +951,17 @@ enum Command {
         item: Uuid,
         post: LinksetDataPost,
     },
+    /// Post one `run_time_permissions` event to the held region-start session
+    /// `item` (Q809's channel): the granted mask, for the script whose
+    /// `llRequestPermissions` opened the question the granter answered. The
+    /// never-wait shape of `PostChanged`, and the frame posts it from inside
+    /// the scene call's answer, so a wait for admission would deadlock the
+    /// call in flight. An item the thread does not hold is dropped, as the
+    /// pin's `PostScriptEvent` answers false and its lane ignores the answer.
+    PostRunTimePermissions {
+        item: Uuid,
+        mask: i32,
+    },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
     SessionState {
@@ -2340,6 +2351,16 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // leaves with the clear and reports `FERROAN_RAN_LINKSET_DATA`
             // (23).
             SessionPost::LinksetData(_) => RanEvent::LinksetData,
+            // The run-time-permissions kind is Q809's: the pin posts the
+            // granted mask to the one script that asked, through
+            // `PostObjectEvent` and `DrainPrimLane` exactly as a link
+            // message's does (`LSLSystemAPI.cs` 3281-3283 and 3318-3320 into
+            // `PhloxEngine.cs` 1968-2059 at Pin10), and `Reset` signals each
+            // queued `PostedEvent` and clears it whatever its kind
+            // (RuntimeState.cs 410-423), so an event still queued at a reset
+            // leaves with the clear and reports
+            // `FERROAN_RAN_RUN_TIME_PERMISSIONS` (24).
+            SessionPost::RunTimePermissions(_) => RanEvent::RunTimePermissions,
         };
         dropped.push((event, false));
     }
@@ -5583,6 +5604,33 @@ impl ScriptThread {
         self.submit(Command::PostLinksetData { item, post })
     }
 
+    /// Post one `run_time_permissions` event to the held region-start session
+    /// `item` (Q809's channel): the granted mask, one LSL integer, the value
+    /// the pin's post builds as `(int)item.PermsMask` re-read after
+    /// `PermsChange` wrote the grant (`LSLSystemAPI.cs` 3281-3283 and
+    /// 3318-3320 at Pin10 `7dbaf74dd6`).
+    ///
+    /// The never-wait shape of [`Self::post_changed`], for the reason it
+    /// states and the sharpest instance of it: the frame writes the grant and
+    /// posts this from inside the answer to a scene call the script itself
+    /// made, so the script thread is already blocked on that call's reply and
+    /// a wait for admission would deadlock it. A full queue is
+    /// [`ScheduleError::Backlog`] the caller can log, and an item the thread
+    /// does not hold is dropped, as the pin's `PostScriptEvent` answers false
+    /// and its lane ignores the answer.
+    ///
+    /// A script whose state has no `run_time_permissions()` handler drops the
+    /// event at delivery, as the pin's `FindEventHandler` null does
+    /// (`PhloxExecutionScheduler.cs` 1811-1813).
+    ///
+    /// The mask is one integer with no length, so there is nothing here to cap
+    /// and no limit id: the hostile field of this flow is the answer packet's
+    /// mask word, which the frame bounds and AND-s against the requested mask
+    /// before it ever reaches this method.
+    pub fn post_run_time_permissions(&self, item: Uuid, mask: i32) -> Result<(), ScheduleError> {
+        self.submit(Command::PostRunTimePermissions { item, mask })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -7624,6 +7672,25 @@ fn script_main(
                 // `Command::PostListen` states (P4.21).
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::LinksetData(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostRunTimePermissions { item, mask } => {
+                // The same drop-not-held shape and the same runnable mark as
+                // the object_rez post: the pin reaches the scheduler through
+                // `PostObjectEvent` and `DrainPrimLane` exactly as a rez's
+                // does (`LSLSystemAPI.cs` 3281-3283 into `PhloxEngine.cs`
+                // 1968-2059 at Pin10), so a script the region let go between
+                // the grant write and this post loses the event with no
+                // readout. A state with no `run_time_permissions` handler
+                // drops the post at the delivery point, as the pin's
+                // `FindEventHandler` null does
+                // (`PhloxExecutionScheduler.cs` 1811-1813), and that drop is
+                // the engine's and not this loop's.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::RunTimePermissions(mask));
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }

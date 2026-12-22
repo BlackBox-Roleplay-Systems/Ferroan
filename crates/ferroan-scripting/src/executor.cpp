@@ -11359,6 +11359,9 @@ int ran_code(int event) {
     // Q440: the linkset store change the frame posts to every script of the
     // linkset when a `llLinksetData*` body changes it.
     case Luau::LSLEvent::LinksetData: return FERROAN_RAN_LINKSET_DATA;
+    // Q809: the granted mask the frame posts to the one script whose
+    // `llRequestPermissions` the granter's viewer answered.
+    case Luau::LSLEvent::RunTimePermissions: return FERROAN_RAN_RUN_TIME_PERMISSIONS;
     // Q372: the completed request the module's pump posted to the prim's
     // scripts reports its own code, the shape the dataserver code took.
     case Luau::LSLEvent::HttpResponse: return FERROAN_RAN_HTTP_RESPONSE;
@@ -12564,6 +12567,15 @@ struct HeadEvent {
     // (`new DetectParams[0]`, 6420), so the head carries no array. The entry
     // refuses a head without the full 16 bytes, so the pusher reads them whole.
     const uint8_t *oz_key = nullptr; // 16 bytes
+    // The `run_time_permissions` event's one argument (Q809): the mask the
+    // granted permission carries, the integer the pin's post builds
+    // (`(int)item.PermsMask`, `LSLSystemAPI.cs` 3283, 3319 and 3349 at Pin10)
+    // and the handler's own declaration is `run_time_permissions( integer
+    // perm )` (builtins.txt 1636 at SLua a02d459a). The event's detect array
+    // is the empty one the call builds (`new DetectParams[0]`), so the head
+    // carries no array. A scalar, so unlike the four pointer kinds it needs
+    // no length and no presence test at the boundary.
+    int32_t rtp_mask = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -13197,6 +13209,21 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::LSLEventBit::ObjectRez;
                     kind_event = Luau::LSLEvent::ObjectRez;
                     break;
+                case FERROAN_HEAD_RUN_TIME_PERMISSIONS:
+                    // The mask the frame posted to the one script whose
+                    // request the granter's viewer answered (Q809): the mask
+                    // bit is the engine's own — `LSLEventBit::
+                    // RunTimePermissions`, the bit of `LSLEvent::
+                    // RunTimePermissions` 24 in `LSLBuiltins.h`'s
+                    // `LUAU_LSL_EVENTS`, which `lslEventBit` holds for any
+                    // index 1 to 64 — and the kind rides `kind_event` for the
+                    // reason the link message's case above records. A state
+                    // with no `run_time_permissions` handler takes the drop
+                    // below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813).
+                    bit = Luau::LSLEventBit::RunTimePermissions;
+                    kind_event = Luau::LSLEvent::RunTimePermissions;
+                    break;
                 default:
                     break;
                 }
@@ -13286,6 +13313,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_start_change,
                                               head_changed ? static_cast<void *>(&head.change)
                                                            : static_cast<void *>(&session.change));
+        } else if (event == Luau::LSLEvent::RunTimePermissions) {
+            // The granted mask (Q809): the head the drive was handed carries
+            // it, the one integer the pin's post builds
+            // (`(int)item.PermsMask`, `LSLSystemAPI.cs` 3283 and 3319 at Pin10).
+            // The push is the changed's: one LSL integer.
+            result = script->callEventHandler(event, push_start_change, &head.rtp_mask);
         } else if (event == Luau::LSLEvent::OnRez) {
             // The rez's on_rez (Q450b): the handler reads the one integer
             // the pin posts with it — the request's `StartParam`
@@ -14673,11 +14706,15 @@ void register_start_perms(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The two reconciled region-start slots (Q475's merge round, the decision
+// The reconciled region-start slots (Q475's merge round, the decision
 // docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md
 // records): `ll.TakeControls` and `ll.GetPermissionsKey` are the two names
 // Q250's grant above and this row's production binding both answer, and the
-// region start installs both into the one `ll` slot. The wrapper registered
+// region start installs both into the one `ll` slot. Q809 added a third,
+// `ll.GetPermissions`, which reads the same stored item's `PermsMask` the key
+// reads its `PermsGranter` from, so a grant the region writes must be read
+// back from the region and not from the record the start seeded (its wrapper
+// is below the two). The wrapper registered
 // after `register_scene` holds the slot and splits on the host's presence:
 // a session the region frame drives answers from the frame — the binding's
 // scene call, the grant check, the pin's refusal shout and the registration
@@ -14707,11 +14744,33 @@ int ll_start_get_permissions_key_reconciled(lua_State *L) {
     return ll_start_get_permissions_key(L);
 }
 
+// Q809's third reconciled slot. `llGetPermissions` reads the same item's
+// `PermsMask` that `llGetPermissionsKey` reads its `PermsGranter` from
+// (`LSLSystemAPI.cs` 3406-3419 at Pin10, the two bodies side by side), and
+// Q809's `llRequestPermissions` writes both on the stored item when the
+// granter answers, so a session the frame drives must read the mask from the
+// frame too: the region start's own `StartRecord.perms_mask` is seeded when
+// the script starts and nothing refreshes it after a grant lands. The split
+// reads the host's presence and not the environment, and the wrapper is
+// registered in `populate_start` and nowhere else, for the reason the comment
+// above the other two states.
+int ll_start_get_permissions_reconciled(lua_State *L) {
+    if (ferroan_scene_has_host() != 0) {
+        return ll_get_permissions(L);
+    }
+    return ll_start_get_permissions(L);
+}
+
 // The reconciled slots' registration, in the shape `register_start_perms`
-// runs: the `ll` table, the two names, the last registration holding the
-// slot. `populate_start` calls it after `register_scene(L, "ll")`, and the
-// order is the reconciliation: the wrappers take the production bindings'
-// slots, and the bindings stay reachable through them.
+// runs: the `ll` table, the names, the last registration holding the slot.
+// `populate_start` calls it after `register_scene(L, "ll")`, and the order is
+// the reconciliation: the wrappers take the production bindings' slots, and
+// the bindings stay reachable through them. The name says "controls" because
+// that is what Q475 registered here and the decision entry
+// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md)
+// and docs/found/Q475.md both cite it by; Q809 added the third name,
+// `GetPermissions`, to the same three slots and the function keeps the name
+// rather than stale those two citations.
 void register_start_reconciled_controls(lua_State *L) {
     lua_getglobal(L, "ll");
     if (lua_istable(L, -1)) {
@@ -14719,6 +14778,8 @@ void register_start_reconciled_controls(lua_State *L) {
         lua_rawsetfield(L, -2, "TakeControls");
         lua_pushcfunction(L, ll_start_get_permissions_key_reconciled, "GetPermissionsKey");
         lua_rawsetfield(L, -2, "GetPermissionsKey");
+        lua_pushcfunction(L, ll_start_get_permissions_reconciled, "GetPermissions");
+        lua_rawsetfield(L, -2, "GetPermissions");
     }
     lua_pop(L, 1);
 }
@@ -15777,6 +15838,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_hr_body,
                                                 size_t head_hr_body_len,
                                                 const uint8_t *head_oz_key,
+                                                int32_t head_rtp_mask,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -15885,6 +15947,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.hr_body = head_hr_body;
     head.hr_body_len = head_hr_body_len;
     head.oz_key = head_oz_key;
+    head.rtp_mask = head_rtp_mask;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
@@ -15892,7 +15955,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
         head_kind != FERROAN_HEAD_LINKSET_DATA &&
         head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
-        head_kind != FERROAN_HEAD_OBJECT_REZ) {
+        head_kind != FERROAN_HEAD_OBJECT_REZ &&
+        head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -20160,7 +20224,18 @@ int ll_get_owner(lua_State *L) {
 // AutomaticLinkPermission term is the region's linked-prim state; the engine
 // reads the mask the session's grant carries. The push is the LSL integer the
 // memory functions push (see push_memory_int).
-int ll_get_permissions(lua_State *L) {
+//
+// This trampoline carries the `_perm` suffix the session's say, its
+// take-controls and its request-permissions carry
+// (`ll_say_perm`, `ll_take_controls_perm`, `ll_request_permissions_perm`):
+// Q809's production binding for the same name lives in
+// `bindings/get_permissions.cpp` and takes the unsuffixed name in this file's
+// generated include, so the two would be one redefinition without it
+// (docs/found/Q475.md, 18 December 2026). The region start reaches it through
+// `ll_start_get_permissions_reconciled` below, which answers from the frame
+// when the session has a host and from this record when it has none
+// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
+int ll_get_permissions_perm(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
         return 0;
@@ -20356,8 +20431,12 @@ void revoke_take_controls(PermsRecord &record) {
 // to the region wiring row that carries the dialog packet; the recording
 // does not exercise it. A request from another agent, or one without the
 // take-controls bit, revokes that permission at request time (3354-3357),
-// before the question goes out.
-int ll_request_permissions(lua_State *L) {
+// before the question goes out. The session's trampoline carries the `_perm`
+// suffix the session's say and its take-controls carry (`ll_say_perm`,
+// `ll_take_controls_perm`): Q809's production binding takes the unsuffixed
+// name in this file's generated include, and the two would be one
+// redefinition without it (docs/found/Q475.md, 18 December 2026).
+int ll_request_permissions_perm(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
         return 0;
@@ -20438,9 +20517,9 @@ void register_perms(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetRegionTimeDilation");
         lua_pushcfunction(L, ll_get_owner, "GetOwner");
         lua_rawsetfield(L, -2, "GetOwner");
-        lua_pushcfunction(L, ll_get_permissions, "GetPermissions");
+        lua_pushcfunction(L, ll_get_permissions_perm, "GetPermissions");
         lua_rawsetfield(L, -2, "GetPermissions");
-        lua_pushcfunction(L, ll_request_permissions, "RequestPermissions");
+        lua_pushcfunction(L, ll_request_permissions_perm, "RequestPermissions");
         lua_rawsetfield(L, -2, "RequestPermissions");
         lua_pushcfunction(L, ll_take_controls_perm, "TakeControls");
         lua_rawsetfield(L, -2, "TakeControls");

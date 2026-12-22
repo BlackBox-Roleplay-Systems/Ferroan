@@ -260,6 +260,25 @@ extern "C" {
  * each merge behind it published the next kind; main's is the published one
  * each time, so this row takes the next free code, 12. */
 #define FERROAN_HEAD_LINKSET_DATA 12
+/* The run_time_permissions kind (Q809): the mask the granted permission
+ * carries, posted by the frame to the one script whose `llRequestPermissions`
+ * the granter's viewer answered, as the pin's `PostScriptEvent(m_itemID,
+ * new EventParams("run_time_permissions", new object[] { (int)item.PermsMask
+ * }, new DetectParams[0]))` posts it (`LSLSystemAPI.cs` 3281-3283, 3318-3320
+ * and 3345-3352 at Pin10 7dbaf74dd6). The head carries the mask in
+ * head_rtp_mask and nothing else: the event's detect array is the empty one
+ * the pin's call builds (`new DetectParams[0]`) and its handler's one
+ * parameter is that integer (`event run_time_permissions( integer perm )`,
+ * builtins.txt 1636 at SLua a02d459a). Code 13 — main's Q272 object event,
+ * Q375 dataserver, Q273a email, Q243 link message, Q507 changed, Q475
+ * control, Q372 http response, Q450c object_rez and Q440 linkset_data kinds
+ * took 4, 5, 6, 7, 8, 9, 10, 11 and 12 first, so this row takes the next
+ * free code, 13. The engine's own event number for `run_time_permissions` is
+ * 24 (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, the 24th
+ * `X(...)` row); unlike the
+ * object-event kind, whose index the head carries, this kind names one event
+ * and the head carries no index. */
+#define FERROAN_HEAD_RUN_TIME_PERMISSIONS 13
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -363,6 +382,12 @@ extern "C" {
  * 22 on the two merges behind it, so the row takes the next free code,
  * 23. */
 #define FERROAN_RAN_LINKSET_DATA 23
+/* The run_time_permissions event takes the code after the linkset_data's
+ * (Q809), for the same reason: main's Q272 object event, Q375 dataserver,
+ * Q273a email, Q243 link message, Q507 changed, Q475 control, Q372 http
+ * response, Q450c object_rez and Q440 linkset_data kinds published 4 through
+ * 23 first, so this row takes the next free code, 24. */
+#define FERROAN_RAN_RUN_TIME_PERMISSIONS 24
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -756,6 +781,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_hr_body,
                                      size_t head_hr_body_len,
                                      const uint8_t *head_oz_key,
+                                     int32_t head_rtp_mask,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
