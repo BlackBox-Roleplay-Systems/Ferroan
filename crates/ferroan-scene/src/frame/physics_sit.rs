@@ -174,8 +174,13 @@ pub(super) struct SitWait {
 struct SeatGeometry {
     /// `part.UUID` (3749's `ParentPart`), the seat the presence records.
     uuid: Uuid,
-    /// `part.LocalId` (3750's `ParentID`).
-    local: u32,
+    /// `root.LocalId`, which `CreateAvatarUpdateBlock` writes as the seated
+    /// block's parent (`parentPart.ParentGroup.LocalId`, 7537–7541, read back
+    /// at `frame.rs` 14103). This is **not** 3750's `ParentID`, which is the
+    /// seat part's own LocalId and so differs from it on a child: the presence
+    /// Ferroan seats carries no `ParentID` field, and the recording holds 3750
+    /// as a relation rather than a number.
+    root_local: u32,
     /// `part.ParentGroup.UUID`, which `SendSitResponse` names as the seated
     /// object (3557, 3780) — the linkset root's own.
     group_uuid: Uuid,
@@ -419,7 +424,7 @@ impl Scene {
         let values = crate::sit::sit_response_values(&part, &root, false, offset, orientation);
         Some(SeatGeometry {
             uuid: part.uuid,
-            local: part.local_id,
+            root_local: root.local_id,
             group_uuid: root.uuid,
             world: crate::sit::seated_world_position(&root, values.position),
             body_rotation,
@@ -449,12 +454,17 @@ impl Scene {
         // 3747: `AddSittingAvatar`. A part with no sit target records no claim
         // in Ferroan's stand-in, as the engine seat's does not either; the
         // sitter list the pin keeps has no stored stand-in of its own.
-        // 3749–3750: `ParentPart` and `ParentID`, which the seat and the block
-        // carry, and 3775–3776: `m_bodyRot` and `m_pos`. The tracked world
-        // position is the one the seated `AbsolutePosition` getter derives.
+        // 3749–3750: `ParentPart` and `ParentID`. The seat carries the part's
+        // UUID; the block's parent is the **root's** LocalId
+        // (`parentPart.ParentGroup.LocalId`, 7537–7541, read back at
+        // `frame.rs` 14103), which is not 3750's — that is the seat part's own
+        // and differs from it on a child. Ferroan's presence keeps no
+        // `ParentID` field, so only the root's is stored. 3775–3776:
+        // `m_bodyRot` and `m_pos`. The tracked world position is the one the
+        // seated `AbsolutePosition` getter derives.
         avatar.seat = Some(crate::sit::ObjectSeat {
             part: geometry.uuid,
-            root_local: geometry.local,
+            root_local: geometry.root_local,
             offset: geometry.values.position,
         });
         avatar.pose.position = geometry.world;
