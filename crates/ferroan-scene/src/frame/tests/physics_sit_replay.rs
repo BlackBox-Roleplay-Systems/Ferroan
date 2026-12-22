@@ -356,6 +356,45 @@ fn an_answer_that_arrives_after_the_avatar_left_seats_nothing() {
     assert!(!scene.presences.contains_key(&agent));
 }
 
+/// The completion pass end to end, from the query the viewer's route queued to
+/// the seat the answered query composes. [`submit_sit_rays`]'s post is the only
+/// thing this stands in for: a real worker holds no body for this part and
+/// answers the ignore status instead, which
+/// [`the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing`] drives
+/// for real. What runs here is the loop's own call on a record that holds an
+/// answer — the record drains, the composition seats, and the viewer owes its
+/// response and its block.
+#[test]
+fn an_answered_query_seats_through_the_completion_pass() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+    scene.physics_sit_gate = true;
+    give_an_actor(&mut scene);
+    sit(&mut scene, &feed, agent);
+    assert_eq!(scene.sit_out.len(), 1, "the route queued one query");
+    let request = scene.sit_out.pop().expect("the queued query");
+    let (tx, rx) = std::sync::mpsc::channel();
+    scene.sit_waiting.push(SitWait {
+        agent: request.agent,
+        reply: rx,
+    });
+    let _ = tx.send(Ok(seated_answer(seat)));
+    scene.deliver_sit_replies();
+    assert!(scene.sit_waiting.is_empty(), "the record drains");
+    assert!(scene.sit_out.is_empty());
+    assert!(scene.presences[&agent].seat.is_some(), "the answer seats");
+    let packets = feed.take_avatar_packets(usize::MAX);
+    assert_eq!(packets.len(), 2, "the response and the seated block");
+    let AvatarPacket::SitResponse(response) = &packets[0] else {
+        panic!("expected the sit response, got {:?}", packets[0]);
+    };
+    assert_eq!(response.sit_object.id, Uuid::from_u128(SEAT));
+    assert!(
+        matches!(packets[1], AvatarPacket::Full(_)),
+        "the seated block follows: {:?}",
+        packets[1]
+    );
+}
+
 /// A stopped worker answers nothing: the channel disconnects, the record
 /// drains and no seat stays pending on a region that has stopped stepping.
 #[test]
