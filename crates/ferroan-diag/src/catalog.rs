@@ -624,18 +624,23 @@ pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 /// One wait in a runtime region stop that ran past its bound
 /// (`region.stop-bound`, Q805). The bound is
 /// `ferroan_region::region_stop::STOP_BOUND`, five seconds, and the route names
-/// the step. Seven routes of the stop report this id, and the comment names all
-/// seven because the first cut of this file named five — `save-queue` and
+/// the step. Six routes of the stop report this id, and the comment names all
+/// six because the first cut of this file named five — `save-queue` and
 /// `save-join` were bounded by a later commit on the same row, and a catalog
 /// that understates what an id reports sends a reader of a readout looking for
-/// a step that is not there: `admissions`
-/// (`SimulationState::abort_every_admission`), `staged-closes`
+/// a step that is not there: `staged-closes`
 /// (`child_drive::close_staged_after_stop`), `chat-route` (`StartChat::close`'s
-/// join of the delivery thread), `save-collect` (the frame's `force_backup`
+/// join of the delivery thread, whose task a crossing leaves owned by the stop's
+/// own slot rather than detached), `save-collect` (the frame's `force_backup`
 /// answer), `save-queue` (either send into the writer's bounded queue),
 /// `save-finish` (either answer from the writer) and `save-join` (the writer's
-/// own exit, which a crossing aborts rather than detaches). The one wait left
-/// outside every bound is the frame's thread join, and
+/// own exit, which a crossing aborts rather than detaches). Two waits sit outside
+/// every bound, and both are named here rather than left implicit because a
+/// readout's reader should not have to guess which step cannot report: the
+/// admission aborts (`SimulationState::abort_every_admission`), which are
+/// unbounded because a crossing would drop the only handles to the admissions
+/// still running and lose the closes they own, and the frame's thread join, which
+/// no handle exposes.
 /// [docs/limits/region.stop-bound.md](../../../docs/limits/region.stop-bound.md)
 /// is the row that says so. The pin bounds nothing in this path — no timeout on
 /// `Scene.Close()`, no deadline on the XML-RPC handler (`RemoteAdminPlugin.cs`
