@@ -52156,7 +52156,7 @@ mod tests {
     /// `probe` over the scene after it. `HoldMotor` sends the linear motor at
     /// every key repeat and zeroes it once at the hold
     /// (`Harness.cs` 678-697); the scenario holds the forward key alone
-    /// (`Harness.cs` 1000), so the replay sends the linear motor only and a
+    /// (`Harness.cs` 1001), so the replay sends the linear motor only and a
     /// zero the pin never sent is not fed here.
     fn airplane_steps(
         run: AirplaneRun,
@@ -52654,6 +52654,20 @@ mod tests {
         let mut worst_w = 0.0f32;
         let mut worst_t = 0.0f32;
         for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+            // The airborne proof on the replay's own side, and the same floor
+            // the recording's words are held to above. It runs ahead of the
+            // bands below on purpose: those compare the replay against the
+            // recording, so a replay that put the airplane on the ground
+            // reddens them as a deviation, while this names what the trace is.
+            // A band cannot make that claim at all, since it only ever
+            // measures against the recording's own height.
+            assert!(
+                got.position[2] - run.terrain_level > 1.0,
+                "sample {index}: the replay's vehicle is at {} over ground the recording puts at \
+                 {}, and an airborne trace stays above 1 m",
+                got.position[2],
+                run.terrain_level
+            );
             if index > 0 {
                 travelled += crate::vehicle_math::len(crate::vehicle_math::sub(
                     want.position,
