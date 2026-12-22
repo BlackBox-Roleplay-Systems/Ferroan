@@ -100,10 +100,10 @@ The consuming tests are `the_recorded_alert_bytes_are_the_pins_own`,
 `each_status_composes_what_the_pin_composes` and
 `a_child_seat_composes_its_own_rotation_and_offset` in
 `crates/ferroan-scene/src/frame/tests/physics_sit_replay.rs`. The first decodes
-the three alert rows' fields and holds them against the two constants Ferroan
-sends, so a text that lost its leading space, its period or the whole sentence
-fails where the frame's own tests — which compare a constant against itself —
-cannot. The second holds each of the four root rows' status, seated flag, seat
+the four alert rows' fields — three on the modal packet and one on the
+agent-alert — and holds them against the two constants Ferroan sends, so a text
+that lost its leading space, its period or the whole sentence fails where the
+frame's own tests — which compare a constant against itself — cannot. The second holds each of the four root rows' status, seated flag, seat
 offset, sit animation, seat rotation, body rotation and world position against
 the recording's own columns, so the composition is compared against the pin's
 readback and not against a transcription of it. The third does the same for the
