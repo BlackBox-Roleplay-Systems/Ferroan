@@ -493,6 +493,7 @@ pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
@@ -577,6 +578,13 @@ pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
 pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
+/// The joined text one `iwMakeNotecard` body may carry
+/// (`object.notecard-text-units`, Q561): the pin's own `MAX_LENGTH` cap in
+/// UTF-16 units. The pin refuses past it without a word and its own memory
+/// wall keeps a pin script from reaching the boundary; on Ferroan a source
+/// literal carries the over-cap text inside the engine's accounting, so the
+/// refusal answers the pin's five seconds and reports here.
+pub const OBJECT_NOTECARD_TEXT_UNITS: &str = "object.notecard-text-units";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 /// The bulk-update packet's text fields, cut the way
@@ -646,6 +654,13 @@ pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// refuses both at open and reports this limit, as the backup interval does
 /// (`region.backup-frames`).
 pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
+/// Flush stamps the frame keeps for the pin's per-script
+/// `m_lastOsTerrainFlush` (`region.terrain-flush-stamps`, Q519). The pin's
+/// field dies with its script instance and needs no bound; Ferroan's frame
+/// keeps one entry per running session that flushed inside the 60-second
+/// window, a collection bounded only by the region's script count, so it
+/// prunes the expired first and evicts the oldest at the cap, reporting here.
+pub const REGION_TERRAIN_FLUSH_STAMPS: &str = "region.terrain-flush-stamps";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 /// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
 /// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
@@ -894,6 +909,14 @@ pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
 pub const EMAIL_THROTTLE_KEYS: &str = "email.throttle-keys";
 pub const EMAIL_MAILBOXES: &str = "email.mailboxes";
+/// The local-prim set one part-facts answer carries (Q370): the region's whole
+/// prim population, which the pin's `IsLocal` walks per lookup and bounds
+/// nothing (`EmailModule.cs` 316-327 at Pin10). Ferroan copies it across the
+/// frame's request channel for the email family's lane bodies, so it carries
+/// the region's own object bound as its cap and reports a hard refusal past it;
+/// a region that admits no more parts than the cap answers the pin's own
+/// membership for every prim it holds.
+pub const EMAIL_LOCAL_PRIMS: &str = "email.local-prims";
 pub const SCRIPT_HTTP_URL_BYTES: &str = "script-http.url-bytes";
 pub const SCRIPT_HTTP_REQUEST_BYTES: &str = "script-http.request-bytes";
 pub const SCRIPT_HTTP_HEADER_COUNT: &str = "script-http.header-count";
@@ -1135,6 +1158,8 @@ pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
 pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
 /// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
 pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
+/// Bytes an `iwStringCodec` gzip decode's stream may inflate per call.
+pub const SCRIPT_CODEC_INFLATE_BYTES: &str = "script.codec-inflate-bytes";
 /// Bytes the shout a killed `iwStringCodec` call parks may hold before the shim's
 /// fixed buffer for it cuts it; the cut reports with the observed length.
 pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";

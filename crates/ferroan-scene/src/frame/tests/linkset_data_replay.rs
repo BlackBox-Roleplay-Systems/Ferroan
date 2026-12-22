@@ -1145,7 +1145,7 @@ const LINKSET_FANOUT_FILLER: u128 = 0x4400_1000;
 /// said, with no `linkset_data` handler of its own, so every event the fan-out
 /// offers is the listener's to hear. The entry says a line because the rez
 /// path's default-script runner refuses a run whose `state_entry` says nothing
-/// (`state_entry did not say`, `run_compiled` in `executor.cpp` 10316).
+/// (`state_entry did not say`, `run_compiled` in `executor.cpp` 10517).
 const FANOUT_WRITER_SOURCE: &str = r#"// Q440's fan-out bound witness: the writer.
 default
 {

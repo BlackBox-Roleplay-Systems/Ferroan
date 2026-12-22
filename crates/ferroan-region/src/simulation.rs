@@ -896,6 +896,25 @@ impl SimulationState {
         self.scene = None;
     }
 
+    /// This region's id, for the object POST's destination check
+    /// (`LocalSimulationConnector.CreateObject` looks the scene up by the
+    /// destination uuid, Q78).
+    pub(crate) fn region_id(&self) -> Uuid {
+        self.region_id
+    }
+
+    /// The frame, when this process has one: an arriving object is taken on
+    /// the frame thread (D39, Q78).
+    pub(crate) fn frame(&self) -> Option<Arc<ferroan_scene::TerrainFrame>> {
+        self.scene.clone()
+    }
+
+    /// The control-plane gate, for the object POST's 403 as the agent POST's
+    /// is (`ControlPlaneAccess.Authorize`, Q78).
+    pub(crate) fn control_plane(&self) -> &ControlPlaneAccess {
+        &self.control_plane
+    }
+
     fn mark_child(&self, agent: Uuid, child: bool) {
         let Some(frame) = &self.scene else {
             return;
@@ -1013,6 +1032,10 @@ impl SimulationState {
     pub fn router(self) -> Router {
         Router::new()
             .route("/agent/{*path}", any(handle))
+            // The inbound `CreateObject` (P2.10c, Q78), answered by its own
+            // handler: the object id in the path is decoration, as the pin's
+            // `Utils.GetParams` being commented out leaves it.
+            .route("/object/{*path}", any(crate::object_in::handle))
             .with_state(self)
     }
 
@@ -2442,7 +2465,7 @@ fn json_reply(value: Value, close: bool) -> Response {
     response
 }
 
-fn is_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn is_gzip(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .is_some_and(|v| v == "application/x-gzip")

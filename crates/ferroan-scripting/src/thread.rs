@@ -157,12 +157,13 @@ use crate::lane::{
     LaneRegistration, LaneStats, parse_request,
 };
 use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
+use crate::part_facts::PartFactsAsk;
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::runtime::SharedRuntime;
 use crate::scene::{SceneBridge, SceneOwner, SessionId, drive_context};
 use crate::service::{
     ServiceDoorSource, ServiceHost, ServiceMail, admit_email_post, email_next_body,
-    no_services_door,
+    email_registrations, no_services_door,
 };
 use crate::slots::{assign_global_slots, state_names};
 use crate::snapshot::SNAPSHOT_BYTES;
@@ -1142,6 +1143,14 @@ enum Command {
     /// commands run in order.
     ServiceSource {
         source: Arc<dyn ServiceDoorSource>,
+        reply: Sender<bool>,
+    },
+    /// The seat the region frame installs for the email family's lane bodies
+    /// (Q370): the part-facts ask over the frame's own request channel, the
+    /// scene bridge's own shape, for the same reason — it must be in place
+    /// before the first script runs, and commands run in order.
+    PartFactsAsk {
+        ask: Arc<dyn PartFactsAsk>,
         reply: Sender<bool>,
     },
     /// Register the body an LSL function's lane call runs (P4.21).
@@ -5946,6 +5955,25 @@ impl ScriptThread {
         Ok(())
     }
 
+    /// Installs the seat the email family's lane bodies ask the frame for their
+    /// prim facts through (Q370), the service source's own shape: commands run
+    /// in order, so every region start after this boxes its email bodies over
+    /// it. `docs/decisions/D-Q370-service-lane-prim-facts-request.md` records
+    /// why the facts are neither a [`ServiceDoor`] reach nor a scene call. A
+    /// thread that never gets one boxes the bodies with no ask, which answers
+    /// the pin's `World == null` on every path — no send, and the 20-second
+    /// sleep the `finally` carries either way.
+    pub fn set_part_facts_ask(&self, ask: Arc<dyn PartFactsAsk>) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::PartFactsAsk { ask, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        rx.recv().map_err(|_| ScheduleError::Closed)?;
+        Ok(())
+    }
+
     fn submit_stats(&self, command: Command) -> Result<(), StatsError> {
         match self.send_reserved(command, Slot::Command) {
             Ok(()) => Ok(()),
@@ -6230,6 +6258,12 @@ fn script_main(
     // region with no service modules, and every start then boxes the
     // no-services door, whose answers are the pin's missing-module returns.
     let mut service_source: Option<Arc<dyn ServiceDoorSource>> = None;
+    // The seat the region frame installed for the email family's lane bodies
+    // (Q370): the part-facts ask over the frame's own request channel. `None`
+    // is a region that installed none, and every start then boxes the email
+    // bodies with no ask, which answers the pin's `World == null` on every
+    // path and still sleeps.
+    let mut part_facts_ask: Option<Arc<dyn PartFactsAsk>> = None;
     // The region sessions' own run queue and sleep heap, apart from the
     // injected-clock lists the schedule commands drive, on the thread's own
     // monotonic clock.
@@ -6433,9 +6467,27 @@ fn script_main(
                                     // the failure value is never used.
                                     kind: LaneKind::Async,
                                     failure: LaneAnswer::Void,
-                                    body: email_next_body(door),
+                                    body: email_next_body(door.clone()),
                                 },
                             );
+                            // Q370's three calls, over the same door and the
+                            // frame's part-facts seat: `llEmail` on the async
+                            // lane as `Shim_llEmail` routes it
+                            // (`SyscallShim.cs` 2331-2343) and both
+                            // `llTargetedEmail` forms on the service lane as
+                            // their two `Defer` shims do (6350-6356 and
+                            // 7148-7155), one registration serving both
+                            // overloads as the pin's one LSL name does. The
+                            // facts they send and the recipient rules they read
+                            // come from the frame, not from this thread
+                            // (D-Q370), so a start with no ask boxes the bodies
+                            // with `None` and they answer the pin's
+                            // `World == null`.
+                            for (function, registration) in
+                                email_registrations(door.clone(), part_facts_ask.clone())
+                            {
+                                lane.register_for(item, function, registration);
+                            }
                             // The run-time mark goes in before the first
                             // drive, as the pin's fresh `RuntimeState` is
                             // built with its start reading before
@@ -7805,6 +7857,11 @@ fn script_main(
             Command::ServiceSource { source, reply } => {
                 note(&ran);
                 service_source = Some(source);
+                let _ = reply.send(true);
+            }
+            Command::PartFactsAsk { ask, reply } => {
+                note(&ran);
+                part_facts_ask = Some(ask);
                 let _ = reply.send(true);
             }
             Command::Clock { done } => {
@@ -9563,6 +9620,12 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }
 
         fn account_email(&self, _id: Uuid) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn email_send(&self, _request: &crate::service::EmailSend) -> Option<&'static str> {
+            // This door holds a mail to read and no module to send through;
+            // Q370's send proofs build their own.
             None
         }
     }
