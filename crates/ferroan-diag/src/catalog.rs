@@ -589,12 +589,25 @@ pub const OBJECT_DESCENDENTS_TEXT: &str = "object.descendents-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 /// One wait in a runtime region stop that ran past its bound
-/// (`region.stop-bound`, Q805). The bound is [`STOP_BOUND`], five seconds, and
-/// the route names the step: `admissions`, `staged-closes`, `chat-route`,
-/// `save-collect` or `save-finish`. The pin bounds nothing in this path — no
-/// timeout on `Scene.Close()`, no deadline on the XML-RPC handler
-/// (`RemoteAdminPlugin.cs` 974, 1027) — so this is a Ferroan bound and the wait
-/// is dropped rather than refused.
+/// (`region.stop-bound`, Q805). The bound is
+/// `ferroan_region::region_stop::STOP_BOUND`, five seconds, and the route names
+/// the step. Seven routes report this id, and the comment names all seven
+/// because the first cut of this file named five — `save-queue` and `save-join`
+/// were bounded by a later commit on the same row, and a catalog that
+/// understates what an id reports sends a reader of a readout looking for a
+/// step that is not there: `admissions`
+/// (`SimulationState::abort_every_admission`), `staged-closes`
+/// (`child_drive::close_staged_after_stop`), `chat-route` (`StartChat::close`'s
+/// join of the delivery thread), `save-collect` (the frame's `force_backup`
+/// answer), `save-queue` (either send into the writer's bounded queue),
+/// `save-finish` (either answer from the writer) and `save-join` (the writer's
+/// own exit, which a crossing aborts rather than detaches). The one wait left
+/// outside every bound is the frame's thread join, and
+/// [docs/limits/region.stop-bound.md](../../../docs/limits/region.stop-bound.md)
+/// is the row that says so. The pin bounds nothing in this path — no timeout on
+/// `Scene.Close()`, no deadline on the XML-RPC handler (`RemoteAdminPlugin.cs`
+/// 974, 1027) — so this is a Ferroan bound and the wait is dropped rather than
+/// refused.
 pub const REGION_STOP_BOUND: &str = "region.stop-bound";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
