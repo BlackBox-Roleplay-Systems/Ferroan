@@ -100,6 +100,30 @@ names the departure and the recording does not carry it. Member order folds
 away — the serializer's order fidelity is the region simulation client's byte
 comparison's job.
 
+success.json is the success reply (Q36g1): the Login driven past the
+launch's answer at 654 to the tail at 656-689 and the reply it constructs.
+Each case is recorded twice, the way the two handlers serialize it:
+success-<id>.xml is ToHashtable (492-610) as BaseHttpServer serializes it,
+and success-<id>.llsd is ToOSDMap (612-732) through
+OSDParser.SerializeLLSDXmlBytes. Four members are substituted rather than
+captured, and tests/login_flow.rs substitutes the same fixed values into
+Ferroan's own reply before it compares — byte for byte on the XML and
+member by member on the LLSD: the circuit code, random per login (990);
+the session, random per login (367); the caps path inside seed_capability,
+random per login (CapsUtil.cs 53-57); and the epoch (525, 631), which the
+oracle checks against its own clock inside the window the god-kill
+timestamp is checked in before it substitutes. A case that answers anything
+but a reply, and a success case that posted a god-kill, fail the run: the
+offline record keeps the second away. The friends recorder is the eighth
+DispatchProxy and the library goes through the constructor's own argument
+(276-280) as a plain object, because Ferroan's library is a value the reply
+reads and not a service the call sequence shows; the reply's library
+sections are the evidence of the read. The endpoint the reply's region
+fields carry is recorded beside the region rows that resolve one —
+Util.getEndPoint (Util.cs 1835-1883) over a registered literal address,
+the host name the pin's DNS lookup and its 300 s cache would serve for
+anything else, which no Ferroan code performs (docs/found/Q36e.md).
+
 A loopback port is replaced by the token <port> wherever one appears. The
 operating system hands the listener its port out and it differs on every run,
 so it is host-local metadata in a byte-compared fixture the way
