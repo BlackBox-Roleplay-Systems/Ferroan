@@ -537,18 +537,31 @@ pub(super) fn submit_sit_rays(physics: &Physics, scene: &mut Scene) {
             request.offset,
             AVATAR_SIT_OFFSET,
         );
-        match reply.try_recv() {
-            // A query the worker answered at once is composed at once, as a
-            // camera ray the worker answers at once is delivered at once.
-            Ok(Ok(answer)) => scene.physics_sit_response(request.agent, answer),
-            // The post did not land: `try_post` reported it through
-            // `physics.request-queue` and answered the refusal on the receiver.
-            Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {}
-            Err(mpsc::TryRecvError::Empty) => scene.sit_waiting.push(SitWait {
-                agent: request.agent,
-                reply,
-            }),
-        }
+        take_sit_answer(scene, request.agent, reply);
     }
     scene.deliver_sit_replies();
+}
+
+/// One posted query's answer, taken without waiting: an answer that landed at
+/// once is composed at once, as a camera ray the worker answers at once is
+/// delivered at once; a post that did not land is dropped, `try_post` having
+/// reported it through `physics.request-queue` and answered the refusal on the
+/// receiver; and an answer that has not landed stays in the record for a later
+/// turn, which is the arm that keeps the frame thread from ever waiting for a
+/// sit ray.
+///
+/// Named and not inlined in [`submit_sit_rays`] because the third arm is the
+/// one a real worker cannot be made to reach deterministically: it holds no body
+/// for a test seat and answers the ignore status, so the query is composed or
+/// dropped before the drain runs and the record never shows it held.
+pub(super) fn take_sit_answer(
+    scene: &mut Scene,
+    agent: Uuid,
+    reply: mpsc::Receiver<Result<SitResponse, Refusal>>,
+) {
+    match reply.try_recv() {
+        Ok(Ok(answer)) => scene.physics_sit_response(agent, answer),
+        Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {}
+        Err(mpsc::TryRecvError::Empty) => scene.sit_waiting.push(SitWait { agent, reply }),
+    }
 }

@@ -25,7 +25,7 @@ use ferroan_physics::{
 use crate::frame::NO_SUITABLE_SURFACE;
 use crate::frame::physics_sit::{
     NO_SUITABLE_SURFACE_PHYSICS, RESTRICTED_LAND_SIT, SIT_INFLIGHT, SitRequest, SitWait,
-    submit_sit_rays,
+    submit_sit_rays, take_sit_answer,
 };
 use crate::parcels::{LandAccess, Parcel, ParcelMap};
 use crate::prim_flags::{PHYS_NONE, PHYSICS};
@@ -392,6 +392,45 @@ fn an_answered_query_seats_through_the_completion_pass() {
         matches!(packets[1], AvatarPacket::Full(_)),
         "the seated block follows: {:?}",
         packets[1]
+    );
+}
+
+/// A posted query the worker has not answered stays in the record. This is the
+/// arm that keeps the frame thread from ever waiting for a sit ray, and the one
+/// [`the_dispatch_reaches_the_worker_and_an_ignore_answer_seats_nothing`] cannot
+/// reach: that worker holds no body for this seat and answers the ignore status
+/// before the drain runs, so the record never shows it held. A query dropped
+/// here instead of held loses the answer that lands later and the seat never
+/// arrives, which is the row's "an answer arrives late" end.
+#[test]
+fn a_query_the_worker_has_not_answered_stays_in_the_record() {
+    let (mut scene, feed, agent, seat) = sit_scene(seat_part(0, PHYSICS));
+    let (tx, rx) = std::sync::mpsc::channel();
+    take_sit_answer(&mut scene, agent, rx);
+    assert_eq!(
+        scene.sit_waiting.len(),
+        1,
+        "the unanswered query is held, not dropped and not waited for"
+    );
+    assert_eq!(scene.sit_waiting[0].agent, agent);
+    assert!(scene.sit_out.is_empty());
+    assert!(
+        feed.take_avatar_packets(usize::MAX).is_empty(),
+        "a held query owes nothing yet"
+    );
+    // The answer that lands on a later turn composes then, and the record
+    // drains: the held query is neither lost nor a wait the frame made.
+    let _ = tx.send(Ok(seated_answer(seat)));
+    scene.deliver_sit_replies();
+    assert!(scene.sit_waiting.is_empty(), "the record drains");
+    assert!(
+        scene.presences[&agent].seat.is_some(),
+        "the late answer seats"
+    );
+    assert_eq!(
+        feed.take_avatar_packets(usize::MAX).len(),
+        2,
+        "the response and the seated block"
     );
 }
 
