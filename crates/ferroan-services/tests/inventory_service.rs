@@ -248,9 +248,10 @@ fn expected(backend: Backend) -> Expected {
 /// Gated on `FERROAN_INVENTORY_SQL_REPLAY`, which names the backend, and
 /// `FERROAN_INVENTORY_SQL_CONNECTION`, the Tranquillity connection string the
 /// open reads; unset, the test prints its reason and passes, as the crate's
-/// other database-gated tests do. `cargo xtask inventory service-sql` starts a
-/// throwaway container of each, loads the committed schema fixture into it and
-/// runs this test once per backend.
+/// other database-gated tests do. `cargo xtask inventory service-replay mysql`
+/// and `cargo xtask inventory service-replay postgres` each start a throwaway
+/// container of that engine, load the committed schema fixture into it and run
+/// this test once.
 ///
 /// The recording is not the expectation here, for two reasons the row states.
 /// Neither SQL engine promises the row order the pin's statements read in, so a
