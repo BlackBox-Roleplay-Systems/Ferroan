@@ -91,100 +91,52 @@ use ferroan_physics::{
     Refusal, StepView, console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BREAK_ALL_LINKS,
-    SCENE_BREAK_LINK, SCENE_CAST_RAY, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA,
-    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_DAMAGE, SCENE_DETECTED_GRAB,
-    SCENE_DETECTED_GROUP, SCENE_DETECTED_KEY, SCENE_DETECTED_LINK_NUMBER, SCENE_DETECTED_NAME,
-    SCENE_DETECTED_OWNER, SCENE_DETECTED_POS, SCENE_DETECTED_REZZER, SCENE_DETECTED_ROT,
-    SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL,
-    SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV,
-    SCENE_DETECTED_TYPE, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_FIND_NOTECARD_TEXT_COUNT,
-    SCENE_FIND_NOTECARD_TEXT_SYNC, SCENE_FIND_NOTECARD_TEXT_SYNC_LIST, SCENE_GET_ALPHA,
-    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_CREATOR,
-    SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK,
-    SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI,
-    SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_GROUND_TEXTURE,
-    SCENE_GET_INERTIA_DATA, SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR,
-    SCENE_GET_INVENTORY_DESC, SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME,
-    SCENE_GET_INVENTORY_NUMBER, SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE,
-    SCENE_GET_KEY, SCENE_GET_LAST_OWNER, SCENE_GET_LINK_GLTF_OVERRIDES,
-    SCENE_GET_LINK_INVENTORY_DESC, SCENE_GET_LINK_INVENTORY_LAST_OWNER,
-    SCENE_GET_LINK_INVENTORY_NAME, SCENE_GET_LINK_INVENTORY_NUMBER,
-    SCENE_GET_LINK_INVENTORY_PERM_MASK, SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_KEY,
-    SCENE_GET_LINK_NAME, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER, SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
-    SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
-    SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_LINE_SYNC,
-    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_PRIMS,
-    SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DESC,
-    SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_LINK_KEY, SCENE_GET_OBJECT_NAME,
-    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_OBJECT_PRIM_COUNT, SCENE_GET_OWNER, SCENE_GET_OWNER_KEY,
-    SCENE_GET_PERMISSIONS_KEY, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
-    SCENE_GET_POS, SCENE_GET_PRIMITIVE_PARAMS, SCENE_GET_PST_WALLCLOCK,
-    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
-    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
-    SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SCRIPT_NAME,
-    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TERRAIN_HEIGHT, SCENE_GET_TEXTURE,
-    SCENE_GET_TEXTURE_OFFSET, SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME,
-    SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK,
-    SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
-    SCENE_HTTP_REQUEST, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL, SCENE_LOADED_CREATION_DATE,
-    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
-    SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON, SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION,
-    SCENE_MESSAGE_LINKED, SCENE_MESSAGE_OBJECT, SCENE_MODIFY_LAND, SCENE_NPC_GET_POS,
-    SCENE_NPC_GET_ROT, SCENE_NPC_MOVE_TO, SCENE_NPC_MOVE_TO_TARGET, SCENE_NPC_SET_ROT,
-    SCENE_NPC_STOP_MOVE_TO_TARGET, SCENE_OFFSET_TEXTURE, SCENE_OPEN_REMOTE_DATA_CHANNEL,
-    SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
-    SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
-    SCENE_OS_GET_NOTECARD, SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
-    SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY, SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS,
-    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
-    SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_LINK_INVENTORY, SCENE_REMOVE_VEHICLE_FLAGS,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_ROTATE_TEXTURE, SCENE_SCALE_BY_FACTOR, SCENE_SCALE_TEXTURE, SCENE_SCRIPT_DANGER,
-    SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC,
-    SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR,
-    SCENE_SET_GROUND_TEXTURE, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES,
-    SCENE_SET_LINK_PRIMITIVE_PARAMS, SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST,
-    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE,
-    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_DESC, SCENE_SET_OBJECT_NAME,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TERRAIN_HEIGHT, SCENE_SET_TERRAIN_TEXTURE,
-    SCENE_SET_TERRAIN_TEXTURE_HEIGHT, SCENE_SET_TERRAIN_TEXTURES, SCENE_SET_TEXT,
-    SCENE_SET_TEXTURE, SCENE_SET_TEXTURE_ANIM, SCENE_SET_TOUCH_TEXT, SCENE_SET_VEHICLE_FLAGS,
-    SCENE_SET_VEHICLE_FLOAT_PARAM, SCENE_SET_VEHICLE_ROTATION_PARAM, SCENE_SET_VEHICLE_TYPE,
-    SCENE_SET_VEHICLE_VECTOR_PARAM, SCENE_SHOUT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA, SCENE_TERRAIN_FLUSH,
-    SCENE_TERRAIN_GET_HEIGHT, SCENE_TERRAIN_SET_HEIGHT, SCENE_TEXT_BOX, SCENE_VOLUME_DETECT,
-    SCENE_WATER, SCENE_WHISPER,
-};
-// Q490's six prim media ids (P4.G10.4), in a statement of their own rather than
-// added to the block above: Q795c is splitting this file, and six more names in
-// that block repack all of it, which the row's brief forbids. These are the six
-// the dispatch arms in `Scene::scene_call` match on.
-use ferroan_scripting::scene_ids::{
-    SCENE_CLEAR_LINK_MEDIA, SCENE_CLEAR_PRIM_MEDIA, SCENE_GET_LINK_MEDIA,
-    SCENE_GET_PRIM_MEDIA_PARAMS, SCENE_SET_LINK_MEDIA, SCENE_SET_PRIM_MEDIA_PARAMS,
-};
+use ferroan_scripting::scene_ids::*;
 use ferroan_scripting::{
-    CallContext, ControlPost, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError,
-    HostSay, HttpReleaseHook, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
-    POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
-    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
-    SessionId, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text,
-    gmt_seconds, lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds,
+    CallContext,
+    ControlPost,
+    DataserverPost,
+    DetectVars,
+    EngineLayout,
+    EngineThrottles,
+    ExecError,
+    HostSay,
+    HttpReleaseHook,
+    ItemFacts,
+    LinkMessagePost,
+    ListValue,
+    NoWorld,
+    OsslError,
+    OsslGate,
+    POST_DATASERVER_BYTES,
+    POST_LINK_TEXT_BYTES,
+    // Aliased: `crate::stored_scene::PartFacts` is the store's own four-field
+    // part view and is imported below under its own name (Q370's email facts
+    // are a different struct crossing the request channel).
+    PartFacts as EmailPartFacts,
+    RegionClock,
+    RegionSink,
+    RemoteDataPost,
+    RezError,
+    RezRouting,
+    SceneAnswer,
+    SceneBridge,
+    SceneCall,
+    SceneOwner,
+    SceneValue,
+    ScriptThread,
+    SessionId,
+    SharedRuntime,
+    ThreatLevel,
+    WallNow,
+    WallclockZone,
+    ZoneLookup,
+    date_text,
+    gmt_seconds,
+    lookup_zone,
+    parse_openmetaverse_uuid,
+    timestamp_text,
+    unix_seconds,
     wallclock_seconds,
 };
 use glam::Vec3;
@@ -2604,6 +2556,28 @@ pub(crate) enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// The prim facts the email family's lane bodies read (Q370), on the same
+    /// pattern and for the same reason as [`Request::SimulatorFacts`](#variant.SimulatorFacts)
+    /// below: the body runs on a lane worker and must not hold the scene, so
+    /// the facts cross the frame's own request channel as owned data. What
+    /// differs is the shape — this one is *per part* and *per script item*, the
+    /// nine facts the pin's `EmailModule.SendEmail` resolves from `m_Scenes`
+    /// (`EmailModule.cs` 316-360 at Pin10 `7dbaf74dd6`) and its three-argument
+    /// `llTargetedEmail` reads off `m_host` and its parent
+    /// (`LSLSystemAPI.cs` 21587, 21593-21594), where the simulator facts are
+    /// five region-wide values.
+    ///
+    /// `None` is the frame gone, which every body here reads as the pin's
+    /// `World == null` guard; a part the region does not hold is **not** `None`,
+    /// it is `Some` with [`EmailPartFacts::present`] false, as the pin's
+    /// `resolveNamePositionRegionName` false answers.
+    /// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` records the
+    /// amendment to D240 this route replaces.
+    PartFacts {
+        prim: Uuid,
+        item: Uuid,
+        reply: Sender<Option<ferroan_scripting::PartFacts>>,
+    },
     /// The stored flag state of one part, for the osVolumeDetect replay
     /// test (Q531). Test-only.
     #[cfg(test)]
@@ -3635,6 +3609,41 @@ pub const RESPONSE_JOBS: usize = 16;
 /// worker. A full queue answers the read the fetch-failure shape — the
 /// query key, the fetch's pause, the miss shout — and reports.
 pub const NOTECARD_JOBS: usize = 16;
+
+/// The part-facts ask the email family's lane bodies run through (Q370).
+///
+/// One request and one blocking answer per call, on the frame's own request
+/// channel, the shape `Request::SimulatorFacts` already takes
+/// (`crates/ferroan-scene/src/simulator_data.rs` 519-528). There is no
+/// in-flight gate here and there must not be: the scene-call bridge's one-call
+/// rule holds because the script thread is one, and a lane worker is up to four
+/// service and six async callers at once, which is exactly why
+/// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` puts the facts on
+/// this channel and not on the bridge. The frame answers every request on its
+/// own loop and never waits on a lane worker, so the wait ends: an answer, or
+/// the frame's drop of the reply when it stopped, and both read as the pin's
+/// `World == null`.
+struct FramePartFacts {
+    tx: Sender<Request>,
+}
+
+impl ferroan_scripting::PartFactsAsk for FramePartFacts {
+    fn part_facts(&self, prim: Uuid, item: Uuid) -> Option<EmailPartFacts> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::PartFacts {
+                prim,
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        reply_rx.recv().ok().flatten()
+    }
+}
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
 pub struct TerrainFrame {
@@ -8870,6 +8879,20 @@ fn answer(
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
             let _ = reply.send(());
+        }
+        Request::PartFacts { prim, item, reply } => {
+            // Q370: the prim facts the email family's lane bodies read, on the
+            // Q460 pattern — the pin's `EmailModule.SendEmail` resolves them
+            // from `m_Scenes` inside the call (`EmailModule.cs` 316-360, 424-425
+            // at Pin10 `7dbaf74dd6`) and its three-argument `llTargetedEmail`
+            // reads them off `m_host` and its parent
+            // (`LSLSystemAPI.cs` 21587, 21593-21594), and a lane worker must not
+            // hold the scene (D39), so the frame answers here where it owns it.
+            // A live frame always answers `Some`; a part the region does not
+            // hold is `Some` with `present` false, as the pin's
+            // `resolveNamePositionRegionName` false answers, and `None` is the
+            // frame gone, which the body reads as its `World == null` guard.
+            let _ = reply.send(Some(scene.part_facts(prim, item)));
         }
         #[cfg(test)]
         Request::PartFlagRead { local_id, reply } => {
@@ -26511,6 +26534,83 @@ impl Scene {
         self.objects.script_item_facts(local_id, item_id)
     }
 
+    /// The nine prim facts one email lane body asks for (Q370), answered by the
+    /// frame's `Request::PartFacts` arm over its own request channel.
+    ///
+    /// The pin resolves the first five *inside* the send: `findPrim` walks
+    /// `m_Scenes` for the part, `resolveNamePositionRegionName` reads its name
+    /// and absolute position and builds the region text, and `IsLocal` walks
+    /// the scenes again for the membership (`EmailModule.cs` 316-360, 424-425,
+    /// 556 at Pin10 `7dbaf74dd6`). The last four the three-argument
+    /// `llTargetedEmail` reads off `m_host` and its parent before it sends
+    /// (`LSLSystemAPI.cs` 21587, 21592-21594). Ferroan's port takes all nine as
+    /// inputs because a door holds no scenes, so this is the one place that
+    /// reads them and the answer crosses as owned data.
+    ///
+    /// A part the region does not hold answers [`EmailPartFacts::absent`], which is
+    /// the pin's `findPrim` null: `resolveNamePositionRegionName` returns false,
+    /// `SendEmail` returns at 424-425 and never reaches `IsLocal`, so the three
+    /// texts are left empty (356-358) and the local-prim set is not walked at
+    /// all. That is why the cap's readout is only reachable for a part the
+    /// region does hold.
+    fn part_facts(&self, prim: Uuid, item: Uuid) -> EmailPartFacts {
+        let Some(local_id) = self.objects.local_id_of_uuid(prim) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(root) = parts.first() else {
+            return EmailPartFacts::absent();
+        };
+        let Some(part) = parts.iter().find(|part| part.local_id == local_id) else {
+            return EmailPartFacts::absent();
+        };
+        let (local, past) = self.objects.local_prims(ferroan_scripting::LOCAL_PRIM_CAP);
+        if let Some(population) = past {
+            ferroan_diag::refuse(
+                ferroan_diag::EMAIL_LOCAL_PRIMS,
+                ferroan_diag::Kind::Hard,
+                ferroan_scripting::LOCAL_PRIM_CAP as u64,
+                population as u64,
+                "email",
+            );
+        }
+        // `part.AbsolutePosition`, which for a child is its offset turned by
+        // the root's rotation and added to the group's position
+        // (`SceneObjectPart.AbsolutePosition`), the same read `DETAIL_POS`
+        // makes; the pin's text is `(int)` per component, which truncates
+        // toward zero (`EmailModule.cs` 352).
+        let position = Self::world_position(root, part);
+        // `parent.RootPart.CreatorID`, the `CreatorIdentification` head the
+        // same way `DETAIL_CREATOR` reads it.
+        let root_creator = crate::object_properties::creator_uuid(&root.creator_id);
+        // `m_host.Inventory?.GetInventoryItem(m_itemID)` (21592), the row the
+        // gate's own item facts read and the one 21593 compares.
+        let item_facts = self.objects.script_item_facts(local_id, item);
+        EmailPartFacts {
+            name: part.name.clone(),
+            position: format!(
+                "({}, {}, {})",
+                position[0] as i32, position[1] as i32, position[2] as i32
+            ),
+            region: format!(
+                "{} ({}, {})",
+                self.region_info.sim_name, self.sim_geo.world_loc.0, self.sim_geo.world_loc.1
+            ),
+            present: true,
+            local,
+            group_owner: root.owner_id,
+            group_id: root.group_id,
+            root_creator,
+            item_present: item_facts.is_some(),
+            item_creator: item_facts.map_or(Uuid::nil(), |facts| facts.creator_id),
+        }
+    }
+
     // ── The Q510 Time row bindings ────────────────────────────────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 1883-1884 and 1912-1914 (the
@@ -31276,6 +31376,7 @@ mod tests {
     mod dynamic_texture_blend_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
+    mod email_part_facts;
     mod estate_bans;
     mod estate_flag_write;
     mod gltf_replay;

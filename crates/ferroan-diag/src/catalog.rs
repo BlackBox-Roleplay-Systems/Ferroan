@@ -910,6 +910,14 @@ pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
 pub const EMAIL_THROTTLE_KEYS: &str = "email.throttle-keys";
 pub const EMAIL_MAILBOXES: &str = "email.mailboxes";
+/// The local-prim set one part-facts answer carries (Q370): the region's whole
+/// prim population, which the pin's `IsLocal` walks per lookup and bounds
+/// nothing (`EmailModule.cs` 316-327 at Pin10). Ferroan copies it across the
+/// frame's request channel for the email family's lane bodies, so it carries
+/// the region's own object bound as its cap and reports a hard refusal past it;
+/// a region that admits no more parts than the cap answers the pin's own
+/// membership for every prim it holds.
+pub const EMAIL_LOCAL_PRIMS: &str = "email.local-prims";
 pub const SCRIPT_HTTP_URL_BYTES: &str = "script-http.url-bytes";
 pub const SCRIPT_HTTP_REQUEST_BYTES: &str = "script-http.request-bytes";
 pub const SCRIPT_HTTP_HEADER_COUNT: &str = "script-http.header-count";

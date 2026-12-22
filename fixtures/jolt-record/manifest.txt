@@ -95,4 +95,5 @@ carturn
 car
 attract-roll
 attract-pitch
+airplane
 cast-ray-terrain

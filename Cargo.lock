@@ -812,6 +812,7 @@ dependencies = [
  "ferroan-regex",
  "ferroan-testkit",
  "getrandom 0.4.3",
+ "log",
  "md-5",
  "rsa",
  "serde_json",
