@@ -57,13 +57,13 @@ handler, which is what a delivered packet reaches.
   a sale price of 41, an authorised buyer, the seeded claim date and the
   stock avatar fields (`SeeAVs` false, `AnyAVSounds` true, `GroupAVSounds`
   false), so every stored field is observable in both directions: the mask
-  (1766, 1795, LandObject.cs 780-781) clears the four and keeps the base
+  (1766, 1794, LandObject.cs 780) clears the four and keeps the base
   (`0x280130cf` to `0x2800204b`), and the reset fields show the stored value
   moving or staying.
 - The sequence clock (`LandObject.m_lastSeqId`, 52) is primed to 7, so a root
   over the parcel's snap send — `SendLandProperties(0, true, ...)` reusing the
   stored clock (510-513) — records 7, a value neither 0 nor -10000. The
-  -10000 sends store into the same clock (517), which
+  -10000 sends store into the same clock (518), which
   `deed-child-actor` records: the child acts, its -10000 send goes first in
   the walk and stores, and the witness root over the parcel that follows
   reuses -10000 with the snap selection true.
