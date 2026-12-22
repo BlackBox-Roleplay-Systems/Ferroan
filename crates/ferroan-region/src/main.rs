@@ -2355,6 +2355,15 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
+                // The frame built the `ScriptQuestion` whole from the script's
+                // `llRequestPermissions` (Q809): the task and item ids, the
+                // root part's name and owner, the requested mask and the
+                // script's experience id. Like the control packet above it
+                // carries no `AgentData`, so there is no session for the
+                // circuit to stamp.
+                ferroan_scene::AvatarPacket::ScriptQuestion(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptQuestion(packet));
+                }
                 // Q569d: the light-share push's `GenericMessage` rides the
                 // task outbox with the same payload the scene built; the
                 // circuit stamps the viewer's ids and forces plain coding.
