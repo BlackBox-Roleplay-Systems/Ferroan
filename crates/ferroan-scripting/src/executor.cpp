@@ -488,8 +488,8 @@ void populate_memory(IEnvironment &, lua_State *);
 // with the rest of the start bindings.
 void register_start_perms(lua_State *L, const char *table);
 
-// Defined below the Q250 grant's trampolines: the two reconciled region-start
-// slots Q475's merge registers after `register_scene` — the frame's binding
+// Defined below the Q250 grant's trampolines: the reconciled region-start
+// slots Q475's merge registers after `register_scene`, three since Q809 — the frame's binding
 // answers a session with the host, the session's own record one without
 // (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
 void register_start_reconciled_controls(lua_State *L);

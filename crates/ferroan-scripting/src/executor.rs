@@ -8282,7 +8282,8 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
 /// Whether the calling thread's session has the host: 1 when the region
 /// frame installed its scene context on this thread, 0 when it did not — an
 /// eval, a quanta session, a restored script until P4.27c wires its routing.
-/// The region start's two reconciled slots read it before answering
+/// The region start's reconciled slots read it before answering — three
+/// since Q809, the third being `llGetPermissions`
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
 /// the one addition the call contract carries beyond the hand-written
 /// entries): a session with the host answers from the frame, one without

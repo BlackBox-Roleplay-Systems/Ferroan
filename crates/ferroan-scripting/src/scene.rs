@@ -637,8 +637,9 @@ pub(crate) fn with_scene_context<T>(
 /// Whether the calling thread runs under a region drive's context — the
 /// presence [`with_scene_context`] reports `None` without. Q475's
 /// reconciliation reads it through the host-presence export in `executor.rs`:
-/// the region start's two reconciled slots answer from the frame when the
-/// thread has the host and from the session's own record when it does not
+/// the region start's reconciled slots — three since Q809 — answer from the
+/// frame when the thread has the host and from the session's own record when it
+/// does not
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
 pub(crate) fn scene_context_present() -> bool {
     CONTEXT.with(|cell| cell.borrow().is_some())
