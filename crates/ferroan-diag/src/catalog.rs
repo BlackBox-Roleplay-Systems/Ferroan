@@ -498,6 +498,7 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 /// missed sit ray is, so no viewer waits on a seat that was never posted.
 pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
@@ -1137,6 +1138,8 @@ pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
 pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
 /// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
 pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
+/// Bytes an `iwStringCodec` gzip decode's stream may inflate per call.
+pub const SCRIPT_CODEC_INFLATE_BYTES: &str = "script.codec-inflate-bytes";
 /// Bytes the shout a killed `iwStringCodec` call parks may hold before the shim's
 /// fixed buffer for it cuts it; the cut reports with the observed length.
 pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";
