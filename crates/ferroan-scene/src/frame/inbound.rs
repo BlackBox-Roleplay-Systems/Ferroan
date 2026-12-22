@@ -29,6 +29,21 @@ pub(super) enum Inbound {
         agent: Uuid,
         child: bool,
     },
+    /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
+    /// `AttachmentsModule.OnScriptStarted` (290–295). The pin's handler takes
+    /// the item id beside the local id and never reads it, and the trigger
+    /// sites — `SetScriptRunning`, `llSetScriptState` and
+    /// `StopScriptInstance`'s companion starts — are later rows; the local id
+    /// is the whole of the event here.
+    ScriptStarted {
+        local_id: u32,
+    },
+    /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// `AttachmentsModule.OnScriptStopped` (297–309), behind the wearer's
+    /// active-client check.
+    ScriptStopped {
+        local_id: u32,
+    },
     Agent {
         agent: Uuid,
         update: MotionUpdate,
@@ -587,6 +602,17 @@ impl AttachmentList {
         let mut list = self.lock();
         std::mem::take(&mut *list)
     }
+
+    /// Whether the list carries `root`: the wearer lookup
+    /// `OnScriptStopped`'s attached-avatar read stands in for (Q571b). The
+    /// pin's `RemoveAttachment` keeps at most one entry per root
+    /// (`AttachmentsModule.cs` 681–691's duplicate refusal), so the first
+    /// match is the whole answer.
+    pub(super) fn holds(&self, root: u32) -> bool {
+        self.lock()
+            .iter()
+            .any(|attachment| attachment.root_local_id == root)
+    }
 }
 
 pub(super) struct Avatar {
@@ -677,6 +703,37 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             }
             if child && let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.initial.made_child();
+            }
+        }
+        Inbound::ScriptStarted { local_id } => {
+            // `AttachmentsModule.OnScriptStarted` (290–295): the group the
+            // prim belongs to, marked when it is worn. The handler carries no
+            // enabled check — `AddRegion` subscribes it only while registered
+            // (87–89), and the gate (116–118) and `RemoveRegion` (101–103)
+            // unsubscribe —
+            // so the module's registered state is this check. The mark is the
+            // `HasGroupChanged` P2.13d's `UpdateKnownItem` (1030) gates on.
+            if scene.attachments.registered() && scene.objects.is_attachment(local_id) {
+                scene.objects.mark_changed(local_id);
+            }
+        }
+        Inbound::ScriptStopped { local_id } => {
+            // `AttachmentsModule.OnScriptStopped` (297–309): the same mark,
+            // behind the wearer's presence and its client's active flag
+            // (305–307). The pin reads the group's `AttachedAvatar` field;
+            // Ferroan resolves the wearer from the presence-side list, the
+            // group-side registry carrying none (Q571a). The FIXME the pin
+            // carries above the lookup (301–303) notes the stop's cause — a
+            // manual stop or the detach path's own — is tangled at the pin
+            // too, and the mark does not read the cause.
+            if scene.attachments.registered()
+                && let Some(root) = scene.objects.root_local(local_id)
+                && scene.objects.is_attachment(root)
+                && scene
+                    .wearer_of(root)
+                    .is_some_and(|wearer| scene.wearer_active(wearer))
+            {
+                scene.objects.mark_changed(root);
             }
         }
         Inbound::HandshakeReply { agent, flags } => {

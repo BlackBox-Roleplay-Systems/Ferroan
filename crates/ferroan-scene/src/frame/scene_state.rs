@@ -260,6 +260,21 @@ pub(super) struct Scene {
     /// then run the pin's null-module case (`NPCModule.cs` 132–133,
     /// 142–143; `ScenePresence.cs` 2531–2546).
     pub(super) npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    /// The region's attachments module (`AttachmentsModule`), installed from
+    /// the resolved `[Attachments]` section and the gate's input before logins
+    /// (Q571b). The default is the region with no module: `Initialise` has
+    /// not run, so nothing is enabled or registered and the script rows'
+    /// null-module cases hold.
+    pub(super) attachments: crate::attachments::AttachmentsModule,
+    /// `Scene.m_extraSettings` (Scene.cs 359, 896): the region's extra
+    /// settings, by name (Q571b). The pin loads the dictionary from
+    /// `simDataService.GetExtra` at construction and persists each store
+    /// through `SaveExtra` (6789); Ferroan's store is in-memory and starts
+    /// empty, and the region-extra write and the change trigger — which has
+    /// no subscribers at this pin — are deferred (docs/found/Q571b.md). The
+    /// one writer at this part is `set auto_grant_attach_perms`; the pin's
+    /// one reader is `LSL_Api.cs` 4780, a phase 4 row.
+    pub(super) extra_settings: HashMap<String, String>,
     /// The region's bot session (`BotManager.m_bots` and the two outfit maps,
     /// `BotManager.cs` 144–151), by bot id (Q631). A bot is an NPC plus this
     /// record: the seat each record describes rides the presence's
@@ -570,6 +585,21 @@ pub(super) struct Scene {
     /// pin's `AddRegion` fallback (`UpdateBakedMap`, 752-758:
     /// `m_baked = m_channel.MakeCopy()` when `Scene.Bakedmap` is null).
     pub(super) baked: Option<Heightmap>,
+    /// One heightmap mutation a scene call answered and the frame loop has
+    /// not yet applied (Q519): `osSetTerrainHeight`/`osTerrainSetHeight`'s
+    /// cell write or `osTerrainFlush`'s taint of every patch. The running map
+    /// is a local of the frame loop and `scene_call` holds it immutably, so
+    /// the mutation waits here and [`super::run`] applies it after `answer`
+    /// and before the next request is answered — the same iteration, so a
+    /// script's next call reads what this one wrote.
+    pub(super) pending_height_mutation: Option<super::scene_os_terrain_height::HeightMutation>,
+    /// `LSLSystemAPI.m_lastOsTerrainFlush` (`LSLSystemAPI.cs` 13484, Q519):
+    /// the last flush stamp per running script session, the 60-second
+    /// throttle the pin's `osTerrainFlush` runs before its gate. Every stamp
+    /// prunes the expired entries and the cap
+    /// (`region.terrain-flush-stamps`) evicts the oldest, so only sessions
+    /// that flushed inside the window are kept.
+    pub(super) terrain_flush_stamps: Vec<(SessionId, Instant)>,
     /// `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
@@ -765,6 +795,16 @@ pub(super) struct Scene {
     /// owner, so a past-the-bound session clears the state rather than let
     /// retired sessions accumulate.
     pub(super) cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+    /// The region's rolling-hour return charge (Q456): the pin's
+    /// `ReturnThrottle`, which `ConditionalWeakTable<Scene, ReturnThrottle>`
+    /// keys by the scene (`LSLSystemAPI.cs` 14662-14668, 14687 at Pin10), so
+    /// it lives and dies with this region exactly as the pin's does. The two
+    /// scripted returns charge it through
+    /// [`crate::frame::scene_return_objects::Scene::return_groups_to_owners`];
+    /// nothing else reads it, and the parcel return and the autoreturn sweep
+    /// Q657 and Q707 built do not charge it — the pin's throttle is the
+    /// Phlox API's own, reached only from these two bodies.
+    pub(super) return_throttle: Mutex<crate::frame::scene_return_objects::ReturnThrottle>,
 }
 
 /// One agent's deferred appearance broadcast and row write
