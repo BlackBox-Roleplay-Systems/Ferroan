@@ -1028,6 +1028,15 @@ static class Program
             SeedFlags: BaseFlags | UseAccessList,
             Z: 150,
             Drive: ["line"]),
+        // 478-487: the order inside one parcel — both bits, a ban row for the
+        // stranger and no access row: the ban test runs first (478-482 before
+        // 483-487), so the parcel that answers both sends CollisionBanned
+        // (-30000) and the restricted answer never leaves on it.
+        new("the-both-flags-parcel-answers-collision-banned",
+            SeedFlags: BaseFlags | UseBanList | UseAccessList,
+            Seed: [new("stranger", null, 2)],
+            Z: 150,
+            Drive: ["line"]),
         // Both bands banned: `ParcelsNearPoint` (335-355) samples -8 m to 8 m
         // at 4 m and keeps distinct parcels in sample order, and the walk
         // returns after the first answer, so one packet leaves and it names the

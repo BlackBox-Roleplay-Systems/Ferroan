@@ -129,10 +129,10 @@ const CELLS: usize = 65_536;
 
 /// The rows the fixture carries and the steps they hold. A row that stops being
 /// recorded reddens here before it can pass unnoticed.
-const ROWS: usize = 42;
-const STEPS: usize = 51;
+const ROWS: usize = 43;
+const STEPS: usize = 52;
 const JUDGE_STEPS: usize = 21;
-const PROPERTY_RECORDS: usize = 3;
+const PROPERTY_RECORDS: usize = 4;
 const PRESENCE_RECORDS: usize = 3;
 /// The seventeen `enforce` steps' recorded `EnforceBans` return, split.
 const ENFORCED_TRUE: usize = 7;
@@ -682,9 +682,9 @@ fn every_enforcement_row_matches_the_pin() {
     assert_eq!(judged, JUDGE_STEPS, "the judgement steps");
     assert_eq!(properties, PROPERTY_RECORDS, "the properties records");
     assert_eq!(presence, PRESENCE_RECORDS, "the presence sends");
-    // 357's return on the seventeen `enforce` steps, and `null` on the thirty
-    // four that are not. A regeneration that dropped the field would read as
-    // thirty-four more nulls and redden here.
+    // 357's return on the seventeen `enforce` steps, and `null` on the
+    // thirty-five that are not. A regeneration that dropped the field would
+    // read as thirty-five more nulls and redden here.
     assert_eq!(enforced, ENFORCED_TRUE, "the rows EnforceBans enforced");
     assert_eq!(not_enforced, ENFORCED_FALSE, "the rows it did not");
     assert_eq!(

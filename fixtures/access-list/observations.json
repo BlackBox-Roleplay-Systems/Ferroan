@@ -7944,6 +7944,157 @@
     },
     {
       "input": {
+        "id": "the-both-flags-parcel-answers-collision-banned",
+        "agent": "stranger",
+        "seedFlags": 671098443,
+        "seed": [
+          {
+            "agent": "stranger",
+            "expiresOffset": null,
+            "flags": 2
+          }
+        ],
+        "parcelOwner": null,
+        "groupId": null,
+        "eastFlags": null,
+        "eastSeed": null,
+        "eastOwner": null,
+        "taxFree": false,
+        "estateManagers": false,
+        "userLevel": 0,
+        "disableParcelBans": false,
+        "showParcelBansLines": true,
+        "banLineSafeHeight": 100,
+        "x": 128,
+        "y": 128,
+        "z": 150,
+        "velocity": null,
+        "forced": false,
+        "lastAllowed": null,
+        "npc": false,
+        "npcOwner": null,
+        "npcClientNull": false,
+        "groupMember": false,
+        "childAgent": false,
+        "noPresence": false,
+        "drive": [
+          "line"
+        ]
+      },
+      "observed": {
+        "id": "the-both-flags-parcel-answers-collision-banned",
+        "agent": "stranger",
+        "agentId": "00000000-0000-4000-8000-0000000000b1",
+        "npc": false,
+        "npcOwner": null,
+        "terrain": 20,
+        "safeHeight": 100,
+        "forcefulBans": true,
+        "showLines": true,
+        "god": false,
+        "administrator": false,
+        "godLevel": 0,
+        "taxFree": false,
+        "parcels": [
+          {
+            "localId": 1,
+            "globalId": "00000000-0000-4000-8000-0000000000d5",
+            "owner": "00000000-0000-4000-8000-0000000000a1",
+            "group": "00000000-0000-0000-0000-000000000000",
+            "flags": 671098443,
+            "access": [
+              {
+                "agent": "stranger",
+                "expiresOffset": null,
+                "entryFlags": 2
+              }
+            ]
+          },
+          null
+        ],
+        "before": {
+          "position": [
+            128,
+            128,
+            150
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "lastAllowed": [
+            0,
+            0,
+            0
+          ],
+          "forced": false,
+          "parcel": "00000000-0000-4000-8000-0000000000d5"
+        },
+        "steps": [
+          {
+            "drive": "line",
+            "enforced": null,
+            "judgements": null,
+            "alerts": [],
+            "properties": [
+              {
+                "sequenceId": -30000,
+                "snapSelection": false,
+                "requestResult": 0,
+                "landLocalId": 1,
+                "landGlobalId": "00000000-0000-4000-8000-0000000000d5",
+                "objectBonus": 1,
+                "parcelObjectCapacity": 15000,
+                "simulatorObjectCapacity": 0,
+                "regionFlags": 336723968
+              }
+            ],
+            "presenceSends": [],
+            "before": {
+              "position": [
+                128,
+                128,
+                150
+              ],
+              "velocity": [
+                0,
+                0,
+                0
+              ],
+              "lastAllowed": [
+                0,
+                0,
+                0
+              ],
+              "forced": false,
+              "parcel": "00000000-0000-4000-8000-0000000000d5"
+            },
+            "after": {
+              "position": [
+                128,
+                128,
+                150
+              ],
+              "velocity": [
+                0,
+                0,
+                0
+              ],
+              "lastAllowed": [
+                0,
+                0,
+                0
+              ],
+              "forced": false,
+              "parcel": "00000000-0000-4000-8000-0000000000d5"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "input": {
         "id": "the-line-send-stops-after-one-packet",
         "agent": "stranger",
         "seedFlags": 671097931,
