@@ -2729,7 +2729,10 @@ impl StoredScene {
     /// `ParentGroup.Parts` (`ScenePresence.cs` 3451–3480) and
     /// `ScriptedSitOnlyRefusesManualSit` the same array (3636–3647), so a
     /// group is enumerated per sit rather than per viewer update.
-    fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
+    pub(crate) fn group_parts(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
         }
@@ -4660,6 +4663,45 @@ impl StoredScene {
         true
     }
 
+    /// `SceneObjectGroup.HasGroupChanged = true` (SceneObjectGroup.cs
+    /// 232–269) for the group that contains `local_id`: stamps
+    /// `timeLastChanged`, the first-change and backup windows and the dirty
+    /// marks the way the other edits do, and changes no data. The pin's
+    /// setter also fires `FireChangeBackup` while `Backup` is on (238–239);
+    /// the backup policy's fan-out is Ferroan's persist row's, and a stamp
+    /// here joins the windows the other edits stamp. A hidden or unknown
+    /// address answers false and changes nothing. (Q571b)
+    pub(crate) fn mark_changed(&self, local_id: u32) -> bool {
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        if self.hidden(root) {
+            return false;
+        }
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// The root's `AttachedPos` on its live part —
+    /// `SceneObjectGroup.UpdateGroupPosition`'s attachment branch
+    /// (SceneObjectGroup.cs 5861–5863). A hidden, unknown or admitted-only
+    /// root answers false: an admitted root has no attached-position overlay,
+    /// and attachments are runtime rezzes at this part (Q571a), so the
+    /// branch's write has a live part to take. (Q571b)
+    pub(crate) fn set_attached_pos(&self, root: u32, pos: [f32; 3]) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let mut runtime = self.runtime();
+        let Some(prim) = runtime.parts.get_mut(&root) else {
+            return false;
+        };
+        prim.part.attached_pos = pos;
+        true
+    }
+
     /// The names the part plays, for `llGetObjectAnimationNames` (Q477;
     /// `LSLSystemAPI.cs` 16985-16993 at Pin10): the live entries in the
     /// dictionary's enumeration order, `None` for the gone or hidden part —
@@ -5276,6 +5318,70 @@ impl StoredScene {
             }
         }
         self.stamp_changed(&mut runtime, root, window);
+    }
+
+    /// Drop one task-inventory item from a part's inventory: the half of
+    /// `SceneObjectPartInventory.RemoveInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1472-1502 at Pin10) that a script's
+    /// OSSL remove writes (Q536, `osRemoveLinkInventory`). The removal rides
+    /// the same edit path a move, rotation or scale rides — `gather_edit`
+    /// collects the part, `store_edit` writes it back with its block
+    /// revised, which is also where the pin's `HasGroupChanged` stamp and
+    /// its `ScheduleFullUpdate` revision step come from
+    /// (`SceneObjectPart.cs` 3399-3412) — so the part every read returns,
+    /// the runtime part, the posed part or the snapshot, carries the
+    /// removal. The inventory serial steps with the removal, as the pin's
+    /// `m_inventorySerial++` does.
+    ///
+    /// `false` leaves the part alone: a gone or hidden part, or one holding
+    /// no item with this id — the pin answers -1 and changes nothing then.
+    ///
+    /// The pin's script bookkeeping is not here: the `m_scripts` removal,
+    /// the `Scripted` flag, `TriggerRemoveScript` and the changed event all
+    /// hang on the removed item being a script. What the row's *recording*
+    /// removes is notecards — the remove section's `child-items` after the
+    /// removal is `cfg,gesture1,script1`, the script surviving it — but the
+    /// reachable input is not, because the same child holds `script1` at
+    /// `type 10` (recording line 12) and a script can name it. What happens
+    /// then is the registered divergence and not a measurement: the item is
+    /// removed, the serial steps and no script session is stopped, because
+    /// the stored scene models none and the path from this edit into the
+    /// scripting thread is outside this row's eight functions and its id
+    /// block. Refusing a script item instead would be a divergence the pin
+    /// does not have: `osRemoveLinkInventory` (`LSLSystemAPI.cs`
+    /// 12177-12185) has no script branch, resolving the part, finding the
+    /// item by name and calling `RemoveInventoryItem(item.ItemID)` whatever
+    /// it is (docs/found/Q536.md).
+    pub(crate) fn remove_inventory_item(&self, local_id: u32, item_id: Uuid) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some((links, mut back)) = self.gather_edit(local_id) else {
+            return false;
+        };
+        // An inventory change paints no geometry: the gathered link views
+        // stay as the gather found them.
+        let _ = links;
+        let Some(target) = back.part_mut(local_id) else {
+            return false;
+        };
+        let before = target.items.len();
+        target.items.retain(|item| item.item_id != item_id);
+        if target.items.len() == before {
+            // No such item on this part: nothing removed, nothing stored.
+            return false;
+        }
+        // The pin's `m_inventorySerial++`, inside the branch that removed an
+        // item and unconditional within it (`SceneObjectPartInventory.cs`
+        // 1477-1490), so an emptied part still steps. The step is the one the
+        // link and owner paths take — the field's own value, 0 when the store
+        // load left it unset, wrapping at the type's maximum as the pin's
+        // unchecked `uint` `++` does (Q71, `crates/ferroan-scene/src/link.rs`)
+        // — and not the object XML writer's spelled default, which is what
+        // goes on the wire when the field is unset and not a counter.
+        target.inventory_serial = Some(target.inventory_serial.unwrap_or(0).wrapping_add(1));
+        self.store_edit(back);
+        true
     }
 
     /// Texture, shape, extra parameters, click action or material.
@@ -6929,6 +7035,54 @@ impl StoredScene {
         local_id: u32,
         spec: &crate::notecard::NotecardSpec,
     ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        )
+    }
+
+    /// Q561's `iwMakeNotecard` variant of [`Self::add_notecard_item`]: the
+    /// same write — the same scan, the same serial step, the same revised
+    /// blocks and stamp — with the item's three permission fields all at
+    /// `PermissionMask.All` (581632): the pin's initializer sets `Base-
+    /// Permissions`, `CurrentPermissions` and `NextPermissions` alike to
+    /// `All` (`LSLSystemAPI.cs` 5748-5751 at Pin10), Export included in none
+    /// of them, where the os item carries `All|Export` for base and current.
+    /// The description differs the same way — the caller passes the pin's
+    /// capitalized `Script Generated Notecard` (5724, 5743) in the spec — and
+    /// with it every other field, the two bodies sharing no line at the pin
+    /// (`docs/found/Q537.md` records the trap the name similarity is).
+    pub(crate) fn add_iw_notecard_item(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+    ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+        )
+    }
+
+    /// The shared item write the two notecard adds run, the three permission
+    /// fields the callers' pins differ on: next, current and base in the
+    /// order the pin's initializer sets them. Everything else — the hidden
+    /// and gone refusals, the views and edit clones, the next-free-name scan,
+    /// the serial step, the revised blocks, the runtime write and the stamp —
+    /// is the two bodies' own and identical between them.
+    fn add_notecard_item_with_masks(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+        next_permissions: u32,
+        current_permissions: u32,
+        base_permissions: u32,
+    ) -> Option<crate::notecard::AddedNotecard> {
         if local_id == 0 || self.hidden(local_id) {
             return None;
         }
@@ -6965,9 +7119,9 @@ impl StoredScene {
             owner_id,
             last_owner_id: Uuid::nil(),
             group_id,
-            next_permissions: ferroan_types::PERM_ALL,
-            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
-            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions,
+            current_permissions,
+            base_permissions,
             everyone_permissions: 0,
             group_permissions: 0,
             flags: 0,
