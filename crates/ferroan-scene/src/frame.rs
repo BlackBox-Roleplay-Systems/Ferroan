@@ -2490,6 +2490,22 @@ pub(crate) enum Request {
         message: String,
         reply: Sender<Vec<Uuid>>,
     },
+    /// One script item's listen registrations released at an end the pin
+    /// releases on (Q366's review FIX): the script thread's drive asks for it at
+    /// the point the session's own listen count goes back, and the frame applies
+    /// it on the thread that owns the registrations (D39). It is a request of
+    /// its own and not a `ScriptScene` because no LSL function reaches it — the
+    /// generated dispatch has one arm per binding marker, and a release is not a
+    /// binding. The reply exists so the drive's wait ends once the release has
+    /// landed, as a scene call's does, rather than on an argument about the
+    /// channel's ordering; `Request::SimulatorFacts` is the same shape for a
+    /// request that is not a scene call. `forget` is the pin's unload end and
+    /// also frees the item's listen-rate record.
+    ListenRelease {
+        item: Option<Uuid>,
+        forget: bool,
+        reply: Sender<()>,
+    },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
     MakeChild {
@@ -2965,22 +2981,6 @@ pub(crate) enum Request {
     ScriptScene {
         call: SceneCall,
         reply: Sender<SceneAnswer>,
-    },
-    /// One script item's listen registrations released at an end the pin
-    /// releases on (Q366's review FIX): the script thread's drive asks for it at
-    /// the point the session's own listen count goes back, and the frame applies
-    /// it on the thread that owns the registrations (D39). It is a request of
-    /// its own and not a `ScriptScene` because no LSL function reaches it — the
-    /// generated dispatch has one arm per binding marker, and a release is not a
-    /// binding. The reply exists so the drive's wait ends once the release has
-    /// landed, as a scene call's does, rather than on an argument about the
-    /// channel's ordering; `Request::SimulatorFacts` is the same shape for a
-    /// request that is not a scene call. `forget` is the pin's unload end and
-    /// also frees the item's listen-rate record.
-    ListenRelease {
-        item: Option<Uuid>,
-        forget: bool,
-        reply: Sender<()>,
     },
     /// The script thread's handle, for the Time row's replay test (Q510):
     /// the frozen-clock seam (`set_region_clock`) and the posted listen
@@ -8815,6 +8815,19 @@ fn answer(
             );
             let _ = reply.send(posted.0);
         }
+        Request::ListenRelease {
+            item,
+            forget,
+            reply,
+        } => {
+            // The listen release a script end asks for (Q366's review FIX):
+            // the pin's `Remove(UUID)` or `Forget`, applied here where the
+            // registrations live, and answered once they have gone so the
+            // drive's wait ends and its next slice arms the fresh state's own
+            // against an empty item.
+            scene.scene_listen_release(item, forget);
+            let _ = reply.send(());
+        }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_child(true);
@@ -9421,19 +9434,6 @@ fn answer(
             if let Some(reply) = scene.scene_reply_slot.take() {
                 let _ = reply.send(answer);
             }
-        }
-        Request::ListenRelease {
-            item,
-            forget,
-            reply,
-        } => {
-            // The listen release a script end asks for (Q366's review FIX):
-            // the pin's `Remove(UUID)` or `Forget`, applied here where the
-            // registrations live, and answered once they have gone so the
-            // drive's wait ends and its next slice arms the fresh state's own
-            // against an empty item.
-            scene.scene_listen_release(item, forget);
-            let _ = reply.send(());
         }
         #[cfg(test)]
         Request::ScriptThreadHandle { reply } => {
