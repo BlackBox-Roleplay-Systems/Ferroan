@@ -456,10 +456,14 @@ impl GridUserInfoRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionRow {
     /// The row's raw `m_serverURI` (`RawServerURI`, IGridService.cs 186–192):
-    /// empty when the row set no URI. The pin's reads of the region's URI go
-    /// through the `ServerURI` getter (150–177) — the god-kill's sink (1249)
-    /// and the reply's seed (LLLoginResponse.cs 417) — which
-    /// [`RegionRow::resolved_server_uri`] mirrors, and the two agree on every
+    /// empty when the row set no URI. The pin's two reads of the region's URI
+    /// go through the `ServerURI` getter (150–177) — the reply's seed
+    /// (LLLoginResponse.cs 417) and the god-kill's URI read (1249) — and
+    /// [`RegionRow::resolved_server_uri`] mirrors the getter, but the seed is
+    /// the one Ferroan site routed through it: the god-kill's port reads this
+    /// raw field behind its own emptiness guard, and the departure that
+    /// implies for a bare row is recorded at `send_agent_god_kill_to_region`
+    /// and in `docs/found/Q36g1.md`. The two spellings agree on every
     /// recorded row that carries an explicit URI.
     pub server_uri: String,
     /// `RegionID` (619's row, 731's return): the destination the decision
@@ -508,7 +512,11 @@ impl RegionRow {
     /// when non-zero + "/"` — a null host name concatenating as the empty
     /// string, so a bare row resolves to `"http:///"`. The reply's seed
     /// capability (LLLoginResponse.cs 417) reads the getter, not the raw
-    /// field, and so does the god-kill's sink check (1249).
+    /// field, and this is the one Ferroan site that mirrors the read: the
+    /// pin's other getter reader, the god-kill's URI at 1249, is not routed
+    /// through here — its port reads the raw field behind its own guard, and
+    /// the bare-row departure is recorded at `send_agent_god_kill_to_region`
+    /// and in `docs/found/Q36g1.md`.
     pub fn resolved_server_uri(&self) -> String {
         if !self.server_uri.is_empty() {
             return self.server_uri.clone();
@@ -1735,11 +1743,29 @@ impl LLLoginService {
     /// `grid_instant_message` god-kill, the send whose result the pin
     /// discards (1270) and the `LoggedOut` inside it (1272–1273).
     ///
-    /// A region the grid service does not know, or one with no `ServerURI`,
-    /// answers false without sending (1247–1252). Neither answers anything
-    /// the login changes: the caller's branch refuses `AlreadyLoggedInProblem`
-    /// either way (520), and the sender's own `LoggedOut` runs only when a
-    /// send was attempted.
+    /// The pin's two false answers are a region the grid service does not
+    /// know (1246–1247) and an empty `regURL` (1249–1251), and the second is
+    /// dead at the pin: `regInfo.ServerURI` is the getter
+    /// (IGridService.cs 152–161), which resolves a row with no raw URI to
+    /// `"http://" + the host name + "/"` and so never answers empty. A bare
+    /// last-region row therefore still gets the pin's send attempt, at a URI
+    /// the HTTP client fails on, the sender's `LoggedOut` (1272–1273) and its
+    /// `true` — a value whose only use at the pin is the 515–518 log line
+    /// behind the caller's `if` at 513, which this port does not carry.
+    ///
+    /// Ferroan's guard reads the raw field instead: a bare row answers false
+    /// without the send, the sender's own `LoggedOut` and the `true`. What
+    /// the login can observe is the same either way — the caller refuses
+    /// `AlreadyLoggedInProblem` regardless (520) and runs the 519 logout
+    /// after the call whatever the answer — so the reply and the record's
+    /// end state match, and the departure is one doomed send attempt and the
+    /// connector error log it would write. No recording carries a bare
+    /// last-region row to re-open it: the flow's god-kill cases are the
+    /// explicit-URI rows, `live-session-null-region` (the region the grid
+    /// service does not know) and `live-session-dead-region` (an explicit
+    /// URI the pin's own send fails at). `docs/found/Q36g1.md` records the
+    /// departure rather than reproduce a failed send that no viewer or
+    /// server depends on.
     async fn send_agent_god_kill_to_region(
         &self,
         scope: Uuid,

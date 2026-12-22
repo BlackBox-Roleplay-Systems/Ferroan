@@ -1851,7 +1851,7 @@ async fn the_admission_matches_the_recording() {
         if let Some((url, body)) = posts.first().filter(|_| recorded_posts(&case) > 0) {
             let captured = posted(&case, 0);
             // Ferroan posts the god-kill to the region's `server_uri` verbatim
-            // (`native.rs` 1250), and the store hands it the URI the recording
+            // (`native.rs` 1803), and the store hands it the URI the recording
             // carries — the pin's own `ServerURI` with the loopback port already
             // masked — so the two are the same string and no further masking is
             // applied. Q36b masked here because its store fed Ferroan a fixed
