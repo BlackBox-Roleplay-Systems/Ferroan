@@ -585,16 +585,21 @@ fn each_status_composes_what_the_pin_composes() {
             figures::<3>(&pin, FIXTURE_POS_X, row),
             "{row}: 3776's `m_pos` is the seat offset the pin recorded"
         );
+        // 3781's packet rotation and 3775's `m_bodyRot` are two computed
+        // fields — the root-composed one and the pre-root one — and every
+        // recorded case carries an identity root, so both equal the one
+        // recorded figure here and these two assertions cannot tell them
+        // apart; the swap is witnessed invisible in
+        // [docs/found/Q199a.md](../../../../../docs/found/Q199a.md).
         assert_eq!(
             response.sit_transform.sit_rotation.to_array(),
             figures::<4>(&pin, FIXTURE_ROT_X, row),
-            "{row}: 3781's packet rotation is the root-composed one the pin recorded"
+            "{row}: 3781's packet rotation is the one the pin recorded"
         );
         assert_eq!(
             scene.presences[&agent].pose.rotation,
             figures::<4>(&pin, FIXTURE_ROT_X, row),
-            "{row}: 3775's `m_bodyRot` is the rotation the pin recorded, before \
-             the root's compose"
+            "{row}: 3775's `m_bodyRot` is the rotation the pin recorded"
         );
         assert_eq!(
             scene.presences[&agent].pose.position,
@@ -676,16 +681,20 @@ fn a_child_seat_composes_its_own_rotation_and_offset() {
         figures::<3>(&pin, FIXTURE_POS_X, ROW),
         "{ROW}: 3776's `m_pos` is the pin's child composition"
     );
+    // As on the root rows: the identity root makes the packet's and the
+    // pose's computed figures coincide, so the root's compose is not
+    // witnessed here (docs/found/Q199a.md records the gap). The child's
+    // compose is witnessed — the pitch below and the recording's child row
+    // pin it, and skipping it reddens this test.
     assert_eq!(
         response.sit_transform.sit_rotation.to_array(),
         figures::<4>(&pin, FIXTURE_ROT_X, ROW),
-        "{ROW}: 3781's packet rotation is the root-composed one"
+        "{ROW}: 3781's packet rotation is the one the pin recorded"
     );
     assert_eq!(
         scene.presences[&agent].pose.rotation,
         figures::<4>(&pin, FIXTURE_ROT_X, ROW),
-        "{ROW}: 3775's `m_bodyRot` keeps the child-composed rotation, before the \
-         root's compose"
+        "{ROW}: 3775's `m_bodyRot` keeps the child-composed rotation"
     );
     assert_eq!(
         scene.presences[&agent].pose.position,
