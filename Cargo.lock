@@ -708,6 +708,7 @@ dependencies = [
  "ferroan-config",
  "ferroan-db",
  "ferroan-diag",
+ "ferroan-format",
  "ferroan-http",
  "ferroan-llsd",
  "ferroan-log",

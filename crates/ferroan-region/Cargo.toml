@@ -14,6 +14,7 @@ ferroan-client = { path = "../ferroan-client" }
 ferroan-config = { path = "../ferroan-config" }
 ferroan-db = { path = "../ferroan-db" }
 ferroan-diag = { path = "../ferroan-diag" }
+ferroan-format = { path = "../ferroan-format" }
 ferroan-http = { path = "../ferroan-http" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-log = { path = "../ferroan-log" }

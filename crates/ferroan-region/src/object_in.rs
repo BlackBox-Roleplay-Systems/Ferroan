@@ -101,6 +101,7 @@
 
 use std::io::Read;
 use std::net::SocketAddr;
+use std::sync::OnceLock;
 
 use axum::{
     body::to_bytes,
@@ -385,10 +386,10 @@ fn decode_body(body: &[u8], gzip: bool) -> Result<Map<String, Value>, DecodeErro
 
 /// `OSD.AsString` for the JSON values a body can carry, measured on the
 /// shipped `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies: a string coerces to
-/// itself, an integer to its digits, a real to its shortest round-trip form
-/// (a whole real loses the `.0`), a boolean to `1` or `0`, and an array, an
-/// object or a JSON null — which the parser leaves an `Unknown` OSD, the
-/// same value a missing key's indexer answers — to the empty string.
+/// itself, an integer to its digits, a real to the en-US general format
+/// [`osd_real`] spells, a boolean to `1` or `0`, and an array, an object or a
+/// JSON null — which the parser leaves an `Unknown` OSD, the same value a
+/// missing key's indexer answers — to the empty string.
 fn osd_as_string(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.clone(),
@@ -398,14 +399,46 @@ fn osd_as_string(value: Option<&Value>) -> String {
             } else if let Some(digits) = number.as_u64() {
                 digits.to_string()
             } else {
-                number
-                    .as_f64()
-                    .map(|real| real.to_string())
-                    .unwrap_or_default()
+                number.as_f64().map(osd_real).unwrap_or_default()
             }
         }
         Some(Value::Bool(flag)) => u8::from(*flag).to_string(),
         _ => String::new(),
+    }
+}
+
+/// One JSON real through the general format the pin's `OSDReal.AsString`
+/// runs: `value.ToString("g", Utils.EnUsCulture)`
+/// (`OpenMetaverse.StructuredData/StructuredData.cs` 1306 at libopenmetaverse
+/// `a3596616c`, the culture `OpenMetaverse.Types/Utils.cs` 52–53 builds as
+/// `en-us`). Measured on the shipped 1.2.9 DLL under .NET 10.0.14, the
+/// strings are the shortest round-trip spelling written positionally while
+/// the decimal exponent stays in `-4..=16` and scientifically outside it,
+/// with a lowercase `e`, a sign and at least two exponent digits: `256000.7`,
+/// `9007199254740992`, `1e+20`, `1e-05`, and `-0` for a negative zero. Rust's
+/// `Display` writes the expanded decimal and the expanded small form where
+/// the pin writes those two `e` forms, so the text comes from
+/// `ferroan-format`, the port of .NET 10's number formatting that
+/// `tools/format-oracle` writes and `fixtures/format-numbers` replays — its
+/// `{0:g}` rows carry `1e+20` for the bits of `1e20` and the positional
+/// `120020260341320.62` beside them. The constant pattern and its one float
+/// argument can neither fail to parse nor fail to render; the fallback keeps
+/// a future regression in the log instead of printing Rust's text. A non-finite
+/// real never arrives: `serde_json` refuses a literal that overflows to one
+/// (`1e400`), where the pin's reader stores the infinity and coerces it to the
+/// culture's `∞`.
+fn osd_real(real: f64) -> String {
+    static PARSED: OnceLock<Option<ferroan_format::Parsed>> = OnceLock::new();
+    let Some(parsed) = PARSED.get_or_init(|| ferroan_format::parse(Some("{0:g}")).ok()) else {
+        tracing::error!("ferroan-region: the constant \"{{0:g}}\" format failed to parse");
+        return real.to_string();
+    };
+    match ferroan_format::render(parsed, &[ferroan_format::Value::Float(real)]) {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::error!("ferroan-region: a real argument failed to render: {error}");
+            real.to_string()
+        }
     }
 }
 
@@ -483,6 +516,196 @@ mod tests {
         let null = serde_json::from_str::<Value>("null").unwrap();
         assert_eq!(osd_as_string(Some(&null)), "");
         assert_eq!(osd_as_string(None), "");
+    }
+
+    /// The general format's two notation ranges, measured on the shipped
+    /// `UtopiaSkye.OpenMetaverse` 1.2.9 DLL under .NET 10.0.14 through the
+    /// handler's own parse path (`OSDParser.DeserializeJson` then `AsString`),
+    /// positional spellings first and the `e` forms after the switch at
+    /// exponent -5 and 17. 61 of the 69 real literals the probe measured are
+    /// here; the six whose parse diverges by one ULP are not, and
+    /// [`osd_real_spells_the_double_the_pin_spells`] carries them at the pin's
+    /// double. `docs/found/Q78.md` carries the probe and every divergence
+    /// measured beside it.
+    #[test]
+    fn as_string_renders_a_real_the_way_the_pin_does() {
+        for (literal, expected) in [
+            // positional: the decimal exponent stays in -4..=16
+            ("0.0", "0"),
+            ("-0.0", "-0"),
+            ("256000.7", "256000.7"),
+            ("256000.0", "256000"),
+            ("2.0", "2"),
+            ("2.5", "2.5"),
+            ("0.1", "0.1"),
+            ("0.3333333333333333", "0.3333333333333333"),
+            ("1.0000000000000005", "1.0000000000000004"),
+            ("0.5000000000000005", "0.5000000000000006"),
+            ("0.0001", "0.0001"),
+            ("1e-4", "0.0001"),
+            ("0.00012345678901234567", "0.00012345678901234567"),
+            ("1e9", "1000000000"),
+            ("1e14", "100000000000000"),
+            ("1e15", "1000000000000000"),
+            ("1e16", "10000000000000000"),
+            ("1.5e16", "15000000000000000"),
+            ("1.2345678901234567e16", "12345678901234568"),
+            ("9007199254740992.0", "9007199254740992"),
+            ("1.5000000000000005e15", "1500000000000000.5"),
+            ("1.2345678901234567e15", "1234567890123456.8"),
+            ("9.999999999999999e15", "10000000000000000"),
+            ("99999.9999", "99999.9999"),
+            ("100000.0", "100000"),
+            ("0.123456789012345678", "0.12345678901234568"),
+            ("0.1234567890123456789", "0.12345678901234568"),
+            ("0.01", "0.01"),
+            ("0.001", "0.001"),
+            ("1e4", "10000"),
+            ("1e10", "10000000000"),
+            // scientific: below -4 and at 17 and above, a lowercase `e`, a
+            // sign and at least two exponent digits
+            ("1e17", "1e+17"),
+            ("1.5e17", "1.5e+17"),
+            ("1e20", "1e+20"),
+            ("1E+20", "1e+20"),
+            ("1e99", "1e+99"),
+            ("1e100", "1e+100"),
+            ("1.5e300", "1.5e+300"),
+            ("1e308", "1e+308"),
+            ("1.7976931348623157e308", "1.7976931348623157e+308"),
+            ("-1.7976931348623157e308", "-1.7976931348623157e+308"),
+            ("1e-5", "1e-05"),
+            ("0.00001", "1e-05"),
+            ("1.5e-5", "1.5e-05"),
+            ("1e-6", "1e-06"),
+            ("1.2345678901234567e-5", "1.2345678901234568e-05"),
+            ("0.000012345678901234567", "1.2345678901234568e-05"),
+            ("1e-9", "1e-09"),
+            ("1e-10", "1e-10"),
+            ("1e-99", "1e-99"),
+            ("1e-100", "1e-100"),
+            ("1e-308", "1e-308"),
+            ("2.2250738585072014e-308", "2.2250738585072014e-308"),
+            ("2.5e-320", "2.5e-320"),
+            ("5e-324", "5e-324"),
+            ("4.9e-324", "5e-324"),
+            ("4.9406564584124654e-324", "5e-324"),
+            ("0.0000000001", "1e-10"),
+            ("8.98846567431158e307", "8.98846567431158e+307"),
+            ("1.5e308", "1.5e+308"),
+            ("1e-400", "0"),
+        ] {
+            let value = serde_json::from_str::<Value>(literal)
+                .unwrap_or_else(|error| panic!("{literal} did not parse: {error}"));
+            assert_eq!(osd_as_string(Some(&value)), expected, "{literal}");
+        }
+    }
+
+    /// The same spellings from the double the pin's reader stores, by its bit
+    /// pattern, so the formatter is measured apart from the parse. Six of the
+    /// measured literals land one ULP away when `serde_json` reads them,
+    /// because it rounds the digit string to an `f64` and then scales it — two
+    /// roundings where LitJson and .NET round once — so those six are pinned
+    /// here at the pin's own double. `docs/found/Q78.md` records both bit
+    /// patterns and why none of them changes an answer: the pin's sender
+    /// writes every key this handler reads with `OSD.FromString` or
+    /// `OSD.FromBoolean`, and a real in any of them fails the read that
+    /// follows under either spelling.
+    #[test]
+    fn osd_real_spells_the_double_the_pin_spells() {
+        for (bits, expected) in [
+            // the six literals whose parse diverges, at the pin's double
+            (0x4376_3457_85d8_9fff, "99999999999999980"),
+            (0x4345_ee2a_2eb5_a5c4, "12345678901234568"),
+            (0x402a_2d97_d400_0000, "13.089048981666565"),
+            (0x3f1a_36e2_eb1c_432c, "9.999999999999999e-05"),
+            (0x000f_ffff_ffff_ffff, "2.225073858507201e-308"),
+            (0x441a_c53a_7e04_bcd9, "1.2345678901234567e+20"),
+            // the two notation switches, from both sides
+            (0x4341_c379_37e0_8000, "10000000000000000"),
+            (0x4376_3457_85d8_a000, "1e+17"),
+            (0x3f1a_36e2_eb1c_432d, "0.0001"),
+            (0x3ee4_f8b5_88e3_68f1, "1e-05"),
+            // the sign of zero, the extremes and the subnormals
+            (0x8000_0000_0000_0000, "-0"),
+            (0x0000_0000_0000_0000, "0"),
+            (0x7fef_ffff_ffff_ffff, "1.7976931348623157e+308"),
+            (0x0000_0000_0000_0001, "5e-324"),
+            (0x0010_0000_0000_0000, "2.2250738585072014e-308"),
+            // the bits `fixtures/format-numbers` records for `{0:g}`
+            (0x4415_af1d_78b5_8c40, "1e+20"),
+            (0x42db_4a19_3ef1_9228, "120020260341320.62"),
+            (0x0410_0000_0000_0000, "4.104536801298376e-289"),
+            (0x8410_0000_0000_0000, "-4.104536801298376e-289"),
+            (0x3e60_0000_0000_0000, "2.980232238769531e-08"),
+            (0xbe60_0000_0000_0000, "-2.980232238769531e-08"),
+        ] {
+            assert_eq!(osd_real(f64::from_bits(bits)), expected, "{bits:016x}");
+        }
+    }
+
+    /// A literal that overflows the double the pin's reader stores is not a
+    /// real here: `serde_json` refuses it, so the body answers the 400 with
+    /// `false` where the pin stores the infinity and coerces it to the
+    /// culture's `∞` (`StructuredData.cs` 1306 under `Utils.EnUsCulture`).
+    /// No conforming sender writes one; the refusal is the safe direction and
+    /// `docs/found/Q78.md` records the divergence.
+    #[test]
+    fn a_real_past_the_double_range_is_refused_not_spelled() {
+        assert!(serde_json::from_str::<Value>("1e400").is_err());
+        let underflow = serde_json::from_str::<Value>("1e-400").unwrap();
+        assert_eq!(osd_as_string(Some(&underflow)), "0");
+    }
+
+    /// The same general format replayed from the committed capture
+    /// `fixtures/format-numbers/literals.json`: `tools/format-oracle` wrote it
+    /// on .NET 10.0.14 under en-US and
+    /// `crates/ferroan-format/tests/oracle_fixtures.rs` replays it against the
+    /// port, so these `{0:g}` rows are the runtime's own text and not
+    /// Ferroan's. Every 64-bit-float row goes through this handler's coercion.
+    #[test]
+    fn as_string_replays_the_format_oracles_general_rows() {
+        const CAPTURE: &str = include_str!("../../../fixtures/format-numbers/literals.json");
+        let capture: Value = serde_json::from_str(CAPTURE).expect("the capture");
+        let cases = capture["cases"].as_array().expect("the capture's cases");
+        let mut replayed = 0;
+        for case in cases {
+            if case.get("format").and_then(Value::as_str) != Some("{0:g}") {
+                continue;
+            }
+            if case.get("ok").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(arg) = case["args"].as_array().and_then(|args| args.first()) else {
+                continue;
+            };
+            if arg.get("kind").and_then(Value::as_str) != Some("f64") {
+                continue;
+            }
+            let Some(bits) = arg
+                .get("bits")
+                .and_then(Value::as_str)
+                .and_then(|text| u64::from_str_radix(text, 16).ok())
+            else {
+                continue;
+            };
+            let real = f64::from_bits(bits);
+            let Some(number) = serde_json::Number::from_f64(real) else {
+                continue;
+            };
+            let Some(expected) = case.get("rendered").and_then(Value::as_str) else {
+                continue;
+            };
+            assert_eq!(
+                osd_as_string(Some(&Value::Number(number))),
+                expected,
+                "{case}"
+            );
+            replayed += 1;
+        }
+        // The capture is the evidence: a shape change that leaves no row to
+        // replay must not read as a pass.
+        assert!(replayed >= 6, "the capture carries {replayed} general rows");
     }
 
     #[test]
