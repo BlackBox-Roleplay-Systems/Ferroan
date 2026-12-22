@@ -53,6 +53,13 @@ const SWAP_REGION_B: &str = "00000000-0000-0000-0000-000000000752";
 const SWAP_PARCEL: &str = "00000000-0000-0000-0000-0000000000c1";
 const SWAP_OWNER: &str = "00000000-0000-0000-0000-000000000210";
 const SWAP_CLAIM: i32 = 1_700_000_000;
+/// A third region and a second parcel id, used only by the default parcel's
+/// guard step below: region C lives in the swap's second database, and the
+/// decoy parcel is what Ferroan's own writer seeds there first, so the real
+/// default parcel offered afterwards differs from the standing row in the one
+/// column `land` is keyed on.
+const SWAP_REGION_C: &str = "00000000-0000-0000-0000-000000000753";
+const SWAP_PARCEL_DECOY: &str = "00000000-0000-0000-0000-0000000000c2";
 const POSTGRES_DUMP: &str = "fixtures/regionstore/objects-postgres.json";
 const UNREADABLE_ROOT_SQL: &str = "fixtures/regionstore/unreadable-root.sql";
 const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root.json";
@@ -1183,7 +1190,73 @@ fn mysql_object_swap(
         return false;
     }
     println!("{LABEL}: both removals leave the same region behind");
+    if let Err(error) = block_on(mysql_default_parcel_guard(rust_url_b)) {
+        eprintln!("{LABEL}: the default parcel's guard write failed: {error}");
+        return false;
+    }
+    let guarded = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado_b, SWAP_REGION_C, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    let land_rows = dump_row_count(&guarded, "land");
+    if land_rows != Some(1) || !guarded.contains(SWAP_PARCEL_DECOY) {
+        eprintln!(
+            "{LABEL}: the default parcel's guard did not leave the seeded row alone ({} land row(s) for region C)",
+            land_rows.map_or_else(|| "none readable".to_owned(), |n| n.to_string())
+        );
+        keep_fresh(root, "object-writes-mysql-guard.fresh.txt", &guarded);
+        return false;
+    }
+    println!("{LABEL}: the default parcel's guard leaves a seeded row alone");
     true
+}
+
+/// Gives the swap's second database a third region whose `land` row already
+/// exists, so the default parcel's `COUNT` guard is exercised at all: the
+/// swap's own two calls run on a freshly migrated database, where the count is
+/// zero either way and an implementation that dropped `if count == 0` would
+/// write the same cells over the same UUID and leave the same dump. Ferroan's
+/// writer seeds region C with a decoy parcel first, then the swap's real
+/// default parcel is offered to that same region; `land` is keyed on the parcel
+/// UUID alone and the two differ in it, so a dropped guard inserts a second row
+/// instead of skipping.
+async fn mysql_default_parcel_guard(rust_url_b: &str) -> Result<(), String> {
+    let pool = open_swap_pool(rust_url_b).await?;
+    let region_c = swap_uuid(SWAP_REGION_C)?;
+    let owner = swap_uuid(SWAP_OWNER)?;
+    let decoy = DefaultParcel {
+        id: swap_uuid(SWAP_PARCEL_DECOY)?,
+        owner,
+        claim_date: SWAP_CLAIM,
+        local_id: 1,
+    };
+    let parcel = DefaultParcel {
+        id: swap_uuid(SWAP_PARCEL)?,
+        owner,
+        claim_date: SWAP_CLAIM,
+        local_id: 1,
+    };
+    store_default_parcel_if_absent(&pool, region_c, &decoy)
+        .await
+        .map_err(|error| error.to_string())?;
+    store_default_parcel_if_absent(&pool, region_c, &parcel)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(())
+}
+
+/// The `# <table> rows: N` count the oracle's raw dump prints above each
+/// table's rows.
+fn dump_row_count(dump: &str, table: &str) -> Option<usize> {
+    let prefix = format!("# {table} rows:");
+    let line = dump.lines().find(|line| line.starts_with(&prefix))?;
+    line.get(prefix.len()..)
+        .and_then(|rest| rest.trim().parse::<usize>().ok())
 }
 
 /// Loads region A through the public load path and writes region B through
