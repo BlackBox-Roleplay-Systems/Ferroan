@@ -57,6 +57,7 @@
 // usage: EnvironmentModuleOracle generate|verify <directory> --revision <40 hex>
 
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -194,7 +195,8 @@ static class Program
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, json);
-            Console.WriteLine($"environment-module: {cases.Length} cases generated into {path}");
+            Console.WriteLine(
+                $"environment-module: {cases.Length} cases generated into {path} on {Runtime}");
             return 0;
         }
         if (!File.Exists(path))
@@ -208,9 +210,20 @@ static class Program
             Console.Error.WriteLine($"environment-module: fixture differs from the pinned observation: {difference}");
             return 1;
         }
-        Console.WriteLine($"environment-module: {cases.Length} cases {args[0]} passed");
+        Console.WriteLine(
+            $"environment-module: {cases.Length} cases {args[0]} passed on {Runtime}");
         return 0;
     }
+
+    /// <summary>
+    /// The runtime this run answers on. The cast case's sixteen rows are the
+    /// CLR's own float-to-`int32` answers, and the CLR fixes none of them for
+    /// an out-of-range or NaN input, so the run that produced them has to name
+    /// itself: a `verify` on another runtime is a measurement of that runtime,
+    /// and the fixture is what would then differ.
+    /// </summary>
+    static string Runtime =>
+        $"{RuntimeInformation.FrameworkDescription}, {RuntimeInformation.OSArchitecture}";
 
     /// <summary>The cases, in fixture order.</summary>
     static CaseSpec[] Cases() =>
@@ -403,6 +416,15 @@ static class Program
         new() { Name = "lightshare-roundtrip", PresetFramets = true, LightShare =
             [
                 new() { Kind = "roundtrip" },
+            ] },
+        // The `(ushort)sky.max_y` cast at ViewerEnvironment.cs 313 over the
+        // sixteen shapes, run through the pin's own compiled ToLightShare:
+        // the answers the port's `csharp_ushort` is compared against, recorded
+        // at the pin's runtime and re-derived by `verify` rather than carried
+        // as a table from a scratch run.
+        new() { Name = "lightshare-max-altitude-cast", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "max-altitude-cast" },
             ] },
         new() { Name = "lightshare-send-empty", PresetFramets = true, LightShare =
             [
@@ -968,6 +990,35 @@ static class Program
     static readonly UUID ClientId = new("44444444-4444-4444-4444-444444444444");
 
     /// <summary>
+    /// The sixteen shapes <c>ViewerEnvironment.ToLightShare</c>'s
+    /// <c>(ushort)sky.max_y</c> (313) has to answer: NaN, both infinities,
+    /// both float extremes, the four values past <c>int32</c>'s range and the
+    /// in-range, truncation and <c>ushort</c>-boundary cases between them.
+    /// Each is run through the pin's own compiled <c>ToLightShare</c> and
+    /// recorded, so the port's table is a replay of the pin's runtime and not
+    /// a transcription of a scratch run.
+    /// </summary>
+    static readonly float[] MaxAltitudeCastShapes =
+    [
+        float.NaN,
+        float.PositiveInfinity,
+        float.NegativeInfinity,
+        70000f,
+        -1f,
+        1e20f,
+        float.MaxValue,
+        float.MinValue,
+        65536f,
+        -0.5f,
+        2.5f,
+        1605f,
+        65535.9f,
+        4294967296f,
+        1e10f,
+        8421504.5f,
+    ];
+
+    /// <summary>
     /// One light-share probe. The block and the word are recorded as the pin
     /// wrote them — hex for the bytes, field by field for the word — and the
     /// sends as the text the fake client's own arguments carried.
@@ -1007,6 +1058,50 @@ static class Program
                         ["word_out"] = WordJson(back),
                         ["block"] = Blocks(module.MakeLightShareData()),
                     };
+                }
+            case "max-altitude-cast":
+                {
+                    // The cast the port mirrors is ViewerEnvironment.cs 313's
+                    // `(ushort)sky.max_y`, reached through the pin's own
+                    // compiled `ToLightShare` (270-329) and not through the
+                    // module: `StoreOnRegion` writes the environment to LLSD
+                    // first, and a NaN or an infinity in `max_y` would put
+                    // that write — a separate observation the fixture already
+                    // carries — between the cast and its answer. Each shape is
+                    // placed in the sky frame the pin's own lookup at 296-299
+                    // reads, and the guard aborts the run when that lookup
+                    // would miss, so no row can carry an answer the cast at 313
+                    // did not produce.
+                    var rows = new JsonArray();
+                    foreach (float value in MaxAltitudeCastShapes)
+                    {
+                        ViewerEnvironment environment = new();
+                        environment.FromLightShare(new RegionLightShareData());
+                        DayCycle cycle = (DayCycle)CycleField.GetValue(environment);
+                        if (cycle.skyTrack0.Count == 0
+                            || !cycle.skyframes.TryGetValue(cycle.skyTrack0[0].frameName, out SkyData sky))
+                            throw new InvalidOperationException(
+                                "the sky track ToLightShare reads is empty, so the cast would not run");
+                        sky.max_y = value;
+                        RegionLightShareData word = environment.ToLightShare();
+                        rows.Add(new JsonObject
+                        {
+                            // The value's own IEEE-754 bits as a number, so
+                            // the replay compares the exact float and not a
+                            // decimal spelling of it: NaN and both infinities
+                            // have no JSON number form, and a spelling would
+                            // be a second transcription of the value.
+                            ["input_bits"] = ((uint)BitConverter.SingleToInt32Bits(value))
+                                .ToString("X8"),
+                            // The int32 step the cast takes first, recorded
+                            // beside the answer it lands in: the four shapes
+                            // past int32's range are where a saturating and an
+                            // indefinite conversion part company.
+                            ["as_int"] = (int)value,
+                            ["max_altitude"] = (double)word.maxAltitude,
+                        });
+                    }
+                    return new JsonObject { ["kind"] = probe.Kind, ["rows"] = rows };
                 }
             case "asset-data":
                 {
@@ -1199,7 +1294,9 @@ static class Program
     /// One light-share probe (Q569d): a call into the module's light-share
     /// surface and what the pin answered. The kinds are the row's closing
     /// list — the 249-byte block, the two sends, the round trip and the
-    /// default-asset bodies.
+    /// default-asset bodies — plus the sixteen shapes of
+    /// <c>ViewerEnvironment.ToLightShare</c>'s <c>(ushort)sky.max_y</c> cast,
+    /// which the port's table replays.
     /// </summary>
     sealed class LightShareProbe
     {

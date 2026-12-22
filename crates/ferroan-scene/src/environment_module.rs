@@ -2994,6 +2994,50 @@ mod pin_replay {
                             "{probe_name}: the block is not the stored word's"
                         );
                     }
+                    "max-altitude-cast" => {
+                        // ViewerEnvironment.cs 313's `(ushort)sky.max_y` over
+                        // the sixteen recorded shapes, driven through the
+                        // port's own `to_light_share` and not through the
+                        // helper alone: each shape goes into the sky frame the
+                        // pin's lookup at 296-299 reads, where the oracle put
+                        // it, and the recorded `ushort` is the port's answer's
+                        // counterpart. The `int32` step beside it is compared
+                        // in `light_share`'s own test, which is where the
+                        // helper lives.
+                        let rows = probe["rows"]
+                            .as_array()
+                            .unwrap_or_else(|| panic!("{probe_name}: the cast probe's rows"));
+                        assert!(!rows.is_empty(), "{probe_name}: the pin recorded no shapes");
+                        for (index, row) in rows.iter().enumerate() {
+                            let row_name = format!("{probe_name} row {index}");
+                            let bits = u32::from_str_radix(
+                                row["input_bits"].as_str().expect("the row's bits are hex"),
+                                16,
+                            )
+                            .expect("the bits are hexadecimal");
+                            let mut environment = ViewerEnvironment::new();
+                            environment.from_light_share(&RegionLightShareData::default());
+                            let frame = environment
+                                .cycle
+                                .sky_track0
+                                .first()
+                                .unwrap_or_else(|| panic!("{row_name}: the sky track is empty"))
+                                .frame_name
+                                .clone();
+                            let (_, sky) = environment
+                                .cycle
+                                .sky_frames
+                                .iter_mut()
+                                .find(|(name, _)| *name == frame)
+                                .unwrap_or_else(|| panic!("{row_name}: no {frame} frame"));
+                            sky.max_y = f32::from_bits(bits);
+                            assert_eq!(
+                                environment.to_light_share().max_altitude as i64,
+                                row["max_altitude"].as_i64().expect("the row's altitude"),
+                                "{row_name}: the port's max_altitude is not the pin's"
+                            );
+                        }
+                    }
                     "asset-data" => {
                         let kind = probe_spec["asset_type"].as_i64().unwrap() as i32;
                         let ported = module.get_default_asset_data(kind);

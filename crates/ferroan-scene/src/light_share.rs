@@ -60,11 +60,17 @@
 //! (EnvironmentModule.cs 330-348) has nothing to catch here — the port's
 //! conversion is total, where the pin's could throw from the angle reads.
 //!
-//! `(ushort)sky.max_y` (313) is the one cast the two languages answer
-//! differently: the CLR converts the float to an `int32` first — NaN to 0 and
-//! everything past the range saturating — then keeps the unchecked low 16
-//! bits, which is `(value as i32) as u16` in Rust's saturating casts, and the
-//! table in the tests is the measured CLR answer for all sixteen shapes.
+//! `(ushort)sky.max_y` (313) is the one conversion on this path whose answer
+//! the two languages could part company over: the CLR converts the float to an
+//! `int32` first — NaN to 0 and everything past the range saturating — then
+//! keeps the unchecked low 16 bits, which is `(value as i32) as u16` in Rust's
+//! saturating casts. An out-of-range or NaN float-to-`int32` conversion has no
+//! fixed result in the CLR, so the agreement is an observation and not a rule:
+//! the sixteen shapes — both infinities, both float extremes and the four
+//! finite values past `int32`'s range among them — are recorded in
+//! `fixtures/environment-module/module.json`'s `lightshare-max-altitude-cast`
+//! case from the pin's own compiled `ToLightShare`, and the port answers every
+//! one of them.
 //!
 //! The caps word (IClientAPI.cs 602-612, LLClientView.cs 13746-13786) is the
 //! pure builder [`viewer_caps_word`]; the frame's walk calls it per viewer
@@ -501,8 +507,9 @@ impl ViewerEnvironment {
 
 /// C#'s `(ushort)` cast of a float (313): the CLR converts to an `int32`
 /// first — NaN to 0, everything past the range saturating — then keeps the
-/// unchecked low 16 bits. Rust's saturating `as` pair is the same two steps;
-/// the tests carry the measured CLR answers.
+/// unchecked low 16 bits. Rust's saturating `as` pair is the same two steps,
+/// and the fixture's `lightshare-max-altitude-cast` case carries the pin's own
+/// answer for all sixteen shapes, both steps of them.
 fn csharp_ushort(value: f32) -> u16 {
     value as i32 as u16
 }
@@ -715,31 +722,64 @@ pub struct RefreshReport {
 mod tests {
     use super::*;
 
-    /// The measured CLR answers for `(ushort)float` — the probe ran
-    /// `ushort u = (ushort)v;` over each value under .NET 10 and the port's
-    /// two saturating casts answer every row.
+    /// The CLR's answers for `(ushort)float`, **recorded at the pin** and not
+    /// transcribed from a probe: the case `lightshare-max-altitude-cast`
+    /// places each of the sixteen shapes in the sky frame the pin's own lookup
+    /// reads (ViewerEnvironment.cs 296-299), runs the pin's compiled
+    /// `ToLightShare` (270-329) over it — the cast is 313's
+    /// `ls.maxAltitude = (ushort)sky.max_y;` — and records the `int32` the
+    /// conversion takes first and the `ushort` it lands in. `cargo xtask
+    /// environment-module verify` re-derives both columns from the pin's
+    /// runtime, so neither the recording nor the port can drift without a red,
+    /// and a runtime that stopped saturating would redden here rather than
+    /// ship. The module's replay drives the same rows through the port's own
+    /// `to_light_share`, so the cast is checked on the path it rides and not
+    /// only through the helper.
     #[test]
     fn the_ushort_cast_matches_the_clr_on_every_shape() {
-        for (value, want) in [
-            (f32::NAN, 0u16),
-            (f32::INFINITY, 65535),
-            (f32::NEG_INFINITY, 0),
-            (70000.0, 4464),
-            (-1.0, 65535),
-            (1e20, 65535),
-            (f32::MAX, 65535),
-            (f32::MIN, 0),
-            (65536.0, 0),
-            (-0.5, 0),
-            (2.5, 2),
-            (1605.0, 1605),
-            (65535.9, 65535),
-            (4294967296.0, 65535),
-            (1e10, 65535),
-            (8421504.5, 32896),
-        ] {
-            assert_eq!(csharp_ushort(value), want, "{value}");
+        // The same document the module's replay reads: the cast's answers are
+        // a light-share observation and ride in the fixture that carries the
+        // rest of the surface, so no second fixture is generated for them.
+        const FIXTURE: &str = include_str!("../../../fixtures/environment-module/module.json");
+        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("the fixture parses");
+        let rows = cast_rows(fixture);
+        assert_eq!(rows.len(), 16, "the pin recorded sixteen shapes");
+        for row in rows {
+            let bits = u32::from_str_radix(
+                row["input_bits"].as_str().expect("the row's bits are hex"),
+                16,
+            )
+            .expect("the bits are hexadecimal");
+            let value = f32::from_bits(bits);
+            assert_eq!(
+                value as i32,
+                i32::try_from(row["as_int"].as_i64().expect("the row's int32 step"))
+                    .expect("the pin's int32 step fits an i32"),
+                "{value}: the CLR's int32 step"
+            );
+            assert_eq!(
+                csharp_ushort(value),
+                u16::try_from(row["max_altitude"].as_i64().expect("the row's altitude"))
+                    .expect("the pin's answer fits a ushort"),
+                "{value}: the CLR's `(ushort)float`"
+            );
         }
+    }
+
+    /// The sixteen recorded rows of the cast case, in the order the pin
+    /// answered them.
+    fn cast_rows(fixture: serde_json::Value) -> Vec<serde_json::Value> {
+        let case = fixture["cases"]
+            .as_array()
+            .expect("the fixture carries cases")
+            .iter()
+            .find(|case| case["spec"]["name"].as_str() == Some("lightshare-max-altitude-cast"))
+            .unwrap_or_else(|| panic!("the fixture carries the cast case"));
+        case["observed"]["light_share"]
+            .as_array()
+            .and_then(|probes| probes.first().map(|probe| probe["rows"].clone()))
+            .and_then(|rows| rows.as_array().cloned())
+            .unwrap_or_else(|| panic!("the cast probe recorded its rows"))
     }
 
     /// The word builder against the pin's four shapes: the cache-on base, the

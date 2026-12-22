@@ -60,7 +60,7 @@ skipped, whatever 242's gate then did. The replay presets the port the same
 way per phase and answers the same rule (205 and 241 reset to 0, a skipped
 reset keeps the preset).
 
-The 48 cases, in file order:
+The 49 cases, in file order:
 
 - **Cap gate (1–5).** `cap-absent` (no `[ClientStack.LindenCaps]` section:
   `Initialise` returns with no log line), `cap-key-absent` (section, no key:
@@ -132,7 +132,7 @@ The 48 cases, in file order:
   two numbers differ so a swapped answer fails, and the six position forms at
   (5, 0, 500) — the moon pair on a cell whose sun and moon rotations differ,
   so the recording tells the moon paths from the sun paths).
-- **Light share (39–48).** Q569d's group, each case carrying a fake
+- **Light share (39–49).** Q569d's group, each case carrying a fake
   `IClientAPI` beside the four gate dependencies so a send can be recorded:
   `lightshare-no-row` (no region environment — `MakeLightShareData` answers
   `null` at 859-860, and `SendLightShare` 908-914 turns a null param into
@@ -147,7 +147,18 @@ The 48 cases, in file order:
   `ToLightShare`, recording `word_in`, `word_out` and the block: the four
   colours come back exact and `sun_moon_position` does not, 0.317 in against
   0.183 out, because `convertToAngles` and `convertFromAngles` are not
-  inverses at that value), `lightshare-send-empty` (an empty param list takes
+  inverses at that value),
+  `lightshare-max-altitude-cast` (the sixteen shapes of
+  `ViewerEnvironment.cs` 313's `(ushort)sky.max_y`, each placed in the sky
+  frame the pin's own lookup at 296-299 reads and run through the pin's
+  compiled `ToLightShare`: every row carries the input's IEEE-754 bits, the
+  `int32` the conversion takes first and the `ushort` it lands in, so the
+  port's `(value as i32) as u16` is compared against the pin's runtime and not
+  against a transcribed table. NaN answers 0, and both infinities and the four
+  shapes past `int32`'s range saturate to `2147483647` and `-2147483648`
+  rather than taking the hardware's indefinite value — which is why the row
+  records both steps and not only the answer),
+  `lightshare-send-empty` (an empty param list takes
   the same `WindlightReset` arm as null, 910-911), `lightshare-after-reset`
   (a store then `ResetEnvironmentSettings`, whose own refresh at 256 runs
   first: the block is `null` again, the row gone), and the four default-asset
