@@ -259,7 +259,7 @@ internal static partial class Program
     /// <summary>The shared scaffolding: the ask table, the `ask` helper that
     /// refuses a null query key, and the dataserver handler that matches the
     /// event's key against the table and says the verdict.</summary>
-    private static string Script(string calls) =>
+    private static string KeyValueCallsScript(string calls) =>
         "list q;\n"
         + "ask(key k, string tag) { q += [k, tag]; if (k) return; llSay(0, \"not-a-key|\" + tag); }\n"
         + "default\n"
@@ -353,14 +353,14 @@ internal static partial class Program
 
     private static readonly KeyValueScript[] SectionScripts =
     {
-        new("wiki-form", KeyValueKey("0101"), KeyValueKey("0001"), Script(WikiCalls)),
-        new("sl-forms", KeyValueKey("0102"), KeyValueKey("0002"), Script(SlCalls)),
-        new("limits", KeyValueKey("0103"), KeyValueKey("0003"), Script(LimitsCalls)),
-        new("quota", KeyValueKey("0104"), KeyValueKey("0004"), Script(QuotaCalls)),
-        new("quota-store", KeyValueKey("0105"), KeyValueKey("0005"), Script(QuotaStoreCalls)),
-        new("no-store", KeyValueKey("0106"), KeyValueKey("0006"), Script(NoStoreCalls)),
-        new("no-experience", KeyValueKey("0107"), KeyValueKey("0007"), Script(NoStoreCalls)),
-        new("store-failure", KeyValueKey("0108"), KeyValueKey("0008"), Script(NoStoreCalls)),
+        new("wiki-form", KeyValueKey("0101"), KeyValueKey("0001"), KeyValueCallsScript(WikiCalls)),
+        new("sl-forms", KeyValueKey("0102"), KeyValueKey("0002"), KeyValueCallsScript(SlCalls)),
+        new("limits", KeyValueKey("0103"), KeyValueKey("0003"), KeyValueCallsScript(LimitsCalls)),
+        new("quota", KeyValueKey("0104"), KeyValueKey("0004"), KeyValueCallsScript(QuotaCalls)),
+        new("quota-store", KeyValueKey("0105"), KeyValueKey("0005"), KeyValueCallsScript(QuotaStoreCalls)),
+        new("no-store", KeyValueKey("0106"), KeyValueKey("0006"), KeyValueCallsScript(NoStoreCalls)),
+        new("no-experience", KeyValueKey("0107"), KeyValueKey("0007"), KeyValueCallsScript(NoStoreCalls)),
+        new("store-failure", KeyValueKey("0108"), KeyValueKey("0008"), KeyValueCallsScript(NoStoreCalls)),
     };
 
     // ── The run ───────────────────────────────────────────────────────────────

@@ -570,6 +570,21 @@ pub(super) struct Scene {
     /// pin's `AddRegion` fallback (`UpdateBakedMap`, 752-758:
     /// `m_baked = m_channel.MakeCopy()` when `Scene.Bakedmap` is null).
     pub(super) baked: Option<Heightmap>,
+    /// One heightmap mutation a scene call answered and the frame loop has
+    /// not yet applied (Q519): `osSetTerrainHeight`/`osTerrainSetHeight`'s
+    /// cell write or `osTerrainFlush`'s taint of every patch. The running map
+    /// is a local of the frame loop and `scene_call` holds it immutably, so
+    /// the mutation waits here and [`super::run`] applies it after `answer`
+    /// and before the next request is answered — the same iteration, so a
+    /// script's next call reads what this one wrote.
+    pub(super) pending_height_mutation: Option<super::scene_os_terrain_height::HeightMutation>,
+    /// `LSLSystemAPI.m_lastOsTerrainFlush` (`LSLSystemAPI.cs` 13484, Q519):
+    /// the last flush stamp per running script session, the 60-second
+    /// throttle the pin's `osTerrainFlush` runs before its gate. Every stamp
+    /// prunes the expired entries and the cap
+    /// (`region.terrain-flush-stamps`) evicts the oldest, so only sessions
+    /// that flushed inside the window are kept.
+    pub(super) terrain_flush_stamps: Vec<(SessionId, Instant)>,
     /// `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
@@ -765,6 +780,16 @@ pub(super) struct Scene {
     /// owner, so a past-the-bound session clears the state rather than let
     /// retired sessions accumulate.
     pub(super) cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+    /// The region's rolling-hour return charge (Q456): the pin's
+    /// `ReturnThrottle`, which `ConditionalWeakTable<Scene, ReturnThrottle>`
+    /// keys by the scene (`LSLSystemAPI.cs` 14662-14668, 14687 at Pin10), so
+    /// it lives and dies with this region exactly as the pin's does. The two
+    /// scripted returns charge it through
+    /// [`crate::frame::scene_return_objects::Scene::return_groups_to_owners`];
+    /// nothing else reads it, and the parcel return and the autoreturn sweep
+    /// Q657 and Q707 built do not charge it — the pin's throttle is the
+    /// Phlox API's own, reached only from these two bodies.
+    pub(super) return_throttle: Mutex<crate::frame::scene_return_objects::ReturnThrottle>,
 }
 
 /// One agent's deferred appearance broadcast and row write

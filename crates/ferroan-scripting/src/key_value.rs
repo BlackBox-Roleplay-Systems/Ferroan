@@ -951,6 +951,11 @@ mod tests {
             None
         }
 
+        fn email_send(&self, _request: &crate::service::EmailSend) -> Option<&'static str> {
+            // A key-value double never sends: the pin's missing-module return.
+            None
+        }
+
         fn kv_has_store(&self) -> bool {
             self.has_store
         }
