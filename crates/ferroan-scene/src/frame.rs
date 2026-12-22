@@ -226,6 +226,11 @@ mod scene_estate_flag_write;
 // this file adds for the row is this line, the six-id `use` above and the six
 // dispatch arms in `Scene::scene_call`.
 mod scene_prim_media;
+// Q495's identity row, in its own child module as the Q795c split asks: the
+// fifteen names, keys and link numbers and the two setters are `impl Scene`
+// methods here and nowhere else, and this file carries only the one `mod` line
+// and the one dispatch arm below that reaches them.
+mod scene_identity_getters;
 mod scene_state;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
@@ -18557,6 +18562,29 @@ impl Scene {
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
             SCENE_SET_OBJECT_PERM_MASK => self.scene_set_object_perm_mask(call),
             SCENE_GET_OBJECT_DETAILS => self.scene_get_object_details(call),
+            // Q495's identity row — the fifteen scene bindings of P4.G12.1,
+            // `llGetOwner`'s being the one the row's text did not expect to
+            // bind: P4.12 shipped `ll_get_owner` for the permission session
+            // alone and an ordinary region script had no `llGetOwner`, so this
+            // row binds the pin's one body for the region as id 49514.
+            // One arm and one call: the bodies are the `impl Scene` methods in
+            // `frame/scene_identity_getters.rs`, which the Q795c split asks for
+            // instead of methods added here.
+            SCENE_GET_CREATOR
+            | SCENE_GET_KEY
+            | SCENE_GET_LINK_KEY
+            | SCENE_GET_LINK_NAME
+            | SCENE_GET_LINK_NUMBER
+            | SCENE_GET_NUMBER_OF_PRIMS
+            | SCENE_GET_OBJECT_DESC
+            | SCENE_GET_OBJECT_LINK_KEY
+            | SCENE_GET_OBJECT_NAME
+            | SCENE_GET_OBJECT_PRIM_COUNT
+            | SCENE_GET_OWNER
+            | SCENE_GET_OWNER_KEY
+            | SCENE_GET_SCRIPT_NAME
+            | SCENE_SET_OBJECT_DESC
+            | SCENE_SET_OBJECT_NAME => self.scene_identity_getters(call),
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -31140,6 +31168,7 @@ mod tests {
     mod http_queue_pressure;
     mod http_refusal_pauses;
     mod http_throttle;
+    mod identity_getters_replay;
     mod inertia_replay;
     mod instant_message_replay;
     mod inventory_names_replay;
