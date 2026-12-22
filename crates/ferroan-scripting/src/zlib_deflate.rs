@@ -1065,7 +1065,7 @@ impl ZlibDeflate {
 
     /// `ScanTree` (613-643): the run-length counts of the code lengths into
     /// the bit-length tree's frequencies. The sentinel at 623 is what lets
-    /// `SendTree` flush the last run, and `SendTree` reads it back (658).
+    /// `SendTree` flush the last run, and `SendTree` reads it back (660).
     fn scan_tree(&mut self, sel: TreeSel, max_code: i32) {
         let mut prevlen = -1i32;
         let mut count = 0i32;

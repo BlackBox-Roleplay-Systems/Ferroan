@@ -47,7 +47,7 @@
 // hash input's Encoding.UTF8.GetBytes is framework_text.rs's utf8_encode, and the
 // null a bad output codec answers is the outcome the engine's kill path speaks.
 // Q351 (P4.F1.14c) added the gzip and ascii-zip arms (HalcyonStringCodec.cs
-// 156-183, gzipCompress/gzipDecompress 712-724 and the 15-bit bodies 799-874);
+// 156-183, gzipCompress/gzipDecompress 712-724 and the 15-bit bodies 799-875);
 // the gzip compressor is the port of FrameworkGzip.cs and ZlibDeflate.cs in
 // framework_gzip.rs and zlib_deflate.rs, each with its own notice file, and the
 // two arms do not share a compressor. The aes arms belong to P4.F1.14d, which
@@ -1501,7 +1501,7 @@ pub fn iw_string_codec(
                 let k = lower(&key);
                 if eq_ascii(&k, b"output codec") {
                     out_codec = get_lsl_string_item(extra, j + 1);
-                    // The first matching pair wins: the loop breaks (169), where the
+                    // The first matching pair wins: the loop breaks (167), where the
                     // hash arm's does not. Golden vector 716 holds the difference —
                     // ["Output Codec","base64","output codec","base16"] answers base64.
                     break;
@@ -1723,7 +1723,7 @@ fn gzip_compress(source: &[u16], out_codec: &[u16]) -> Result<Option<Vec<u16>>, 
     encode_bytes(Some(&compressed), out_codec)
 }
 
-/// `CodecUtil.gzipDecompress` (719-723): the alphabet decode first — a null
+/// `CodecUtil.gzipDecompress` (719-724): the alphabet decode first — a null
 /// answer is Halcyon's `new MemoryStream(null)`, which the pin raises as
 /// `ArgumentNullException("buffer", "Buffer cannot be null.")` (722, golden
 /// vector 714) and the outer catch carries as the Framework text (82-89) —
@@ -1751,7 +1751,7 @@ fn gzip_decompress(source: &[u16], out_codec: &[u16]) -> Result<Vec<u16>, CodecE
     Ok(unicode_get_string(&inflated))
 }
 
-/// `CodecUtil.AsciiCompress` (829-852): the source through [`string_to_ascii`]
+/// `CodecUtil.AsciiCompress` (829-853): the source through [`string_to_ascii`]
 /// (`StringToAscii`, 777-786 — every character above 127 becomes its `\uXXXX`
 /// text, a lone surrogate included, so no unit is ever lost to a replacement
 /// and golden vector 863's `lone \ud800 surrogate` encodes the six escape
@@ -1792,12 +1792,12 @@ fn ascii_compress(source: &[u16]) -> Result<Vec<u16>, CodecError> {
     Ok(encoded)
 }
 
-/// `CodecUtil.AsciiDecompress` (854-874): every character through
+/// `CodecUtil.AsciiDecompress` (855-875): every character through
 /// [`decode_char_to_15bits`] back to the two characters `(char)(cInt15 >> 7)`
 /// and `(char)(cInt15 & 0x7f)` — an arithmetic shift and a truncating cast, so
 /// a character the encode never wrote decodes to the units above, as golden
 /// vectors 885 to 895 record. The final `=` drops the last character the odd
-/// text's padding wrote (858-863); a lone `=` drops from an empty result,
+/// text's padding wrote (862-866); a lone `=` drops from an empty result,
 /// which `StringBuilder.Length--` raises as the Framework
 /// `ArgumentOutOfRangeException` [`CodecError::LengthNegative`] carries (golden
 /// vector 884). The reservation is clamped to the result cap the way the
