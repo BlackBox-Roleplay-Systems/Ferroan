@@ -1,15 +1,22 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The EnvironmentModule observations behind Q569c (P5.80c): the cap gate
-// (Initialise 76-92), the four disable gates (RegionLoaded 123-149), the
-// default day asset (151-170) and the pin's three default-asset UUIDs
-// (64-69) the head carries, the stored row and its WindLight migration
-// (172-203), StoreOnRegion (222-248), ResetEnvironmentSettings (250-257),
-// the lookups (987-1010) and the day-cycle getters (1013-1132), all recorded
-// from the pin's own EnvironmentModule.cs at the revision the fixture header
-// carries. The Rust port (crates/ferroan-scene/src/environment_module.rs)
-// replays fixtures/environment-module/module.json against these observations.
+// The EnvironmentModule observations behind Q569c (P5.80c) and Q569d
+// (P5.80d), in one program because the two rows read one module: Q569c's are
+// the cap gate (Initialise 76-92), the four disable gates (RegionLoaded
+// 123-149), the default day asset (151-170) and the pin's three default-asset
+// UUIDs (64-69) the head carries, the stored row and its WindLight migration
+// (172-203), StoreOnRegion (222-248), ResetEnvironmentSettings (250-257), the
+// lookups (987-1010) and the day-cycle getters (1013-1132); Q569d's are the
+// light-share surface — MakeLightShareData (857-906), SendLightShare (908-914)
+// and the wire method field its sender writes, FromLightShare/ToLightShare
+// (318-328 and 330-348), the refresh the two store halves make at 256 and 327,
+// the default-asset bodies and ids (809-855) and ViewerEnvironment.ToLightShare's
+// (ushort)sky.max_y cast (313). All are recorded from the pin's own
+// EnvironmentModule.cs at the revision the fixture header carries. The Rust
+// port (crates/ferroan-scene/src/environment_module.rs, and the walk's packet
+// in crates/ferroan-scene/src/frame/scene_capability_light_share.rs) replays
+// fixtures/environment-module/module.json against these observations.
 //
 // The rig is the scene the module reads through: a FixtureScene over a
 // RegionInfo, the gate dependencies as dispatch proxies (an estate module,
@@ -550,8 +557,11 @@ static class Program
         // The walk's and SendLightShare's client: a dispatch proxy answering
         // the four members the light-share surface reads. The invoice the
         // pin's own SendLightShare draws is random, so the recording carries
-        // the non-zero flag and not the value.
-        var clientCalls = new List<string>();
+        // the non-zero flag and not the value, and beside the call's text the
+        // wire field the pin's own writer makes of the method name — see
+        // SendText, which is the recording that tells a NUL-terminated field
+        // from the bare word.
+        var clientCalls = new List<(string Sent, string MethodField)>();
         IClientAPI client = InputProxy.For<IClientAPI>((m, a) =>
         {
             switch (m)
@@ -1035,10 +1045,14 @@ static class Program
     /// <summary>
     /// One light-share probe. The block and the word are recorded as the pin
     /// wrote them — hex for the bytes, field by field for the word — and the
-    /// sends as the text the fake client's own arguments carried.
+    /// sends as the text the fake client's own arguments carried, beside the
+    /// wire method field the pin's writer produced for them.
     /// </summary>
     static JsonObject RunLightShareProbe(
-        EnvironmentModule module, LightShareProbe probe, IClientAPI client, List<string> clientCalls)
+        EnvironmentModule module,
+        LightShareProbe probe,
+        IClientAPI client,
+        List<(string Sent, string MethodField)> clientCalls)
     {
         switch (probe.Kind)
         {
@@ -1175,14 +1189,44 @@ static class Program
     static JsonNode Blocks(List<byte[]> blocks) =>
         blocks is null ? null : Arr(blocks.Select(block => (JsonNode)Convert.ToHexString(block)));
 
-    static JsonObject Send(LightShareProbe probe, List<string> clientCalls)
+    static JsonObject Send(
+        LightShareProbe probe, List<(string Sent, string MethodField)> clientCalls)
     {
-        string sent = clientCalls.Count == 0 ? null : clientCalls[^1];
+        (string sent, string methodField) = clientCalls.Count == 0
+            ? (null, null)
+            : clientCalls[^1];
         clientCalls.Clear();
-        return new JsonObject { ["kind"] = probe.Kind, ["sent"] = sent };
+        return new JsonObject
+        {
+            ["kind"] = probe.Kind,
+            ["sent"] = sent,
+            ["method_field_hex"] = methodField,
+        };
     }
 
-    static string SendText(object[] a)
+    /// <summary>
+    /// One <c>SendGenericMessage</c> call as the fake client sees it, beside
+    /// the wire field the pin's own writer makes of the method name.
+    ///
+    /// The text half is the call's arguments and nothing more, which is why it
+    /// cannot tell a NUL-terminated field from the bare word: the name arrives
+    /// as a <c>string</c> and the encoding is the sender's, not the caller's.
+    /// So the second half runs the pinned writer the sender runs.
+    /// <c>LLClientView.SendGenericMessage</c> (1335-1408) writes the method
+    /// with <c>Util.osUTF8Getbytes(method, data, pos + 1, 255, true)</c> at
+    /// 1351 and stores the length that call returns at 1352, and that
+    /// overload's <c>NullTerm</c> arm (<c>Util.cs</c> 3063-3067) appends a 0
+    /// when the last byte is not already 0 and counts it in the length it
+    /// returns. This calls the same pinned overload with the same arguments
+    /// into a buffer of its own, at offset 1 so that offset 0 holds the length
+    /// byte 1352 writes, and records the whole field — length byte, name and
+    /// terminator — as hex. The recorded bytes are therefore the pin's:
+    /// <c>Windlight</c> is a 10 over <c>57696e646c6967687400</c> and
+    /// <c>WindlightReset</c> a 15 over its own sixteen. The parameter block is
+    /// not terminated and stays out of this: 1374-1399 copies each block raw,
+    /// cut at 255, which is what the <c>params=</c> hex above already records.
+    /// </summary>
+    static (string Sent, string MethodField) SendText(object[] a)
     {
         string method = (string)a[0];
         UUID invoice = (UUID)a[1];
@@ -1194,7 +1238,21 @@ static class Program
             null => "params=null",
             object other => "params=" + other.GetType().Name,
         };
-        return $"{method} invoice_nonzero={invoice != UUID.Zero} {payload}";
+        // The pin's own writer at the arguments 1351 passes. The buffer is
+        // longer than the 256 the call needs so that 2979's room check — the
+        // one that answers 0 when pos + maxdstlen overruns — cannot be what a
+        // recorded field measures.
+        byte[] data = new byte[300];
+        int len = Util.osUTF8Getbytes(method, data, 1, 255, true);
+        if (len == 0 && method.Length != 0)
+        {
+            throw new InvalidOperationException(
+                $"Util.osUTF8Getbytes answered 0 for {method} at the pin's own arguments");
+        }
+        data[0] = (byte)len;
+        return (
+            $"{method} invoice_nonzero={invoice != UUID.Zero} {payload}",
+            Convert.ToHexString(data, 0, len + 1));
     }
 
     /// <summary>

@@ -3573,8 +3573,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8870084,
-            "t_after": 1797943743.8875844,
+            "t_before": 1797953674.6145551,
+            "t_after": 1797953674.6151693,
             "output": 1,
             "composition_ok": null
           }
@@ -3692,8 +3692,8 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797943743.8886795,
-            "t_after": 1797943743.8886805,
+            "t_before": 1797953674.616358,
+            "t_after": 1797953674.6163592,
             "output": 0,
             "composition_ok": null
           }
@@ -3851,9 +3851,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797943743.8897512,
-            "t_after": 1797943743.8897524,
-            "output": 0.204436793923378,
+            "t_before": 1797953674.6175177,
+            "t_after": 1797953674.6175194,
+            "output": 0.8940706849098206,
             "composition_ok": null
           },
           {
@@ -3865,8 +3865,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8898327,
-            "t_after": 1797943743.891258,
+            "t_before": 1797953674.6176033,
+            "t_after": 1797953674.6191764,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3883,8 +3883,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8913958,
-            "t_after": 1797943743.8916085,
+            "t_before": 1797953674.6193366,
+            "t_after": 1797953674.6195605,
             "output": [
               0,
               0,
@@ -3902,8 +3902,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8917396,
-            "t_after": 1797943743.8918936,
+            "t_before": 1797953674.619699,
+            "t_after": 1797953674.6198552,
             "output": [
               1,
               0,
@@ -3920,8 +3920,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8919752,
-            "t_after": 1797943743.8921218,
+            "t_before": 1797953674.6199396,
+            "t_after": 1797953674.6200924,
             "output": [
               0,
               0,
@@ -4054,8 +4054,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.893398,
-            "t_after": 1797943743.893404,
+            "t_before": 1797953674.6215706,
+            "t_after": 1797953674.6215804,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4072,8 +4072,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8935375,
-            "t_after": 1797943743.893541,
+            "t_before": 1797953674.621724,
+            "t_after": 1797953674.6217272,
             "output": [
               0,
               0,
@@ -4206,12 +4206,12 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797943743.8938327,
-            "t_after": 1797943743.89412,
+            "t_before": 1797953674.62209,
+            "t_after": 1797953674.6224093,
             "output": [
-              0.3212285041809082,
-              0.7701358795166016,
-              -0.5510926246643066
+              0.21557605266571045,
+              0.9354422688484192,
+              -0.2801337242126465
             ],
             "composition_ok": true
           },
@@ -4224,13 +4224,13 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797943743.8942375,
-            "t_after": 1797943743.8942409,
+            "t_before": 1797953674.6225274,
+            "t_after": 1797953674.6225305,
             "output": [
               0,
-              0.3390163779258728,
-              0.47376537322998047,
-              0.8127817511558533
+              0.17966328561306,
+              0.5999442934989929,
+              0.7796075940132141
             ],
             "composition_ok": true
           }
@@ -4378,8 +4378,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.894458,
-            "t_after": 1797943743.8944604,
+            "t_before": 1797953674.6227655,
+            "t_after": 1797953674.622768,
             "output": [
               0,
               0,
@@ -4396,8 +4396,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8944676,
-            "t_after": 1797943743.8944693,
+            "t_before": 1797953674.622775,
+            "t_after": 1797953674.6227765,
             "output": [
               0,
               0,
@@ -4415,8 +4415,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8944707,
-            "t_after": 1797943743.894472,
+            "t_before": 1797953674.6227784,
+            "t_after": 1797953674.6227796,
             "output": [
               0,
               0,
@@ -4433,8 +4433,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.894474,
-            "t_after": 1797943743.8944752,
+            "t_before": 1797953674.6227813,
+            "t_after": 1797953674.6227827,
             "output": [
               0,
               0,
@@ -4724,9 +4724,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797943743.8947215,
-            "t_after": 1797943743.8947685,
-            "output": 0.20443713665008545,
+            "t_before": 1797953674.6230333,
+            "t_after": 1797953674.623129,
+            "output": 0.8940710425376892,
             "composition_ok": null
           },
           {
@@ -4738,8 +4738,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.894772,
-            "t_after": 1797943743.8947954,
+            "t_before": 1797953674.6231327,
+            "t_after": 1797953674.623158,
             "output": 14400,
             "composition_ok": null
           },
@@ -4752,8 +4752,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.894798,
-            "t_after": 1797943743.8948157,
+            "t_before": 1797953674.6231606,
+            "t_after": 1797953674.6231792,
             "output": 0,
             "composition_ok": null
           },
@@ -4766,8 +4766,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8948247,
-            "t_after": 1797943743.8948636,
+            "t_before": 1797953674.6231883,
+            "t_after": 1797953674.62323,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4784,8 +4784,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8948665,
-            "t_after": 1797943743.8948977,
+            "t_before": 1797953674.6232324,
+            "t_after": 1797953674.6232643,
             "output": [
               0,
               0,
@@ -4803,8 +4803,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8949003,
-            "t_after": 1797943743.89493,
+            "t_before": 1797953674.6232672,
+            "t_after": 1797953674.6232972,
             "output": [
               1,
               0,
@@ -4821,8 +4821,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8949323,
-            "t_after": 1797943743.8949604,
+            "t_before": 1797953674.6232996,
+            "t_after": 1797953674.6233287,
             "output": [
               0,
               0,
@@ -4840,8 +4840,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8949943,
-            "t_after": 1797943743.89502,
+            "t_before": 1797953674.6233647,
+            "t_after": 1797953674.62339,
             "output": 111,
             "composition_ok": null
           },
@@ -4854,8 +4854,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797943743.8950348,
-            "t_after": 1797943743.8950624,
+            "t_before": 1797953674.6234045,
+            "t_after": 1797953674.6234229,
             "output": 222,
             "composition_ok": null
           },
@@ -4868,8 +4868,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797943743.8950655,
-            "t_after": 1797943743.8951557,
+            "t_before": 1797953674.623426,
+            "t_after": 1797953674.6235266,
             "output": 14400,
             "composition_ok": null
           },
@@ -4882,8 +4882,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797943743.8951683,
-            "t_after": 1797943743.8951948,
+            "t_before": 1797953674.62354,
+            "t_after": 1797953674.623568,
             "output": 0,
             "composition_ok": null
           },
@@ -4896,8 +4896,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797943743.8951976,
-            "t_after": 1797943743.895234,
+            "t_before": 1797953674.623571,
+            "t_after": 1797953674.6236093,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4914,8 +4914,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797943743.895237,
-            "t_after": 1797943743.895271,
+            "t_before": 1797953674.6236124,
+            "t_after": 1797953674.6236496,
             "output": [
               0,
               0,
@@ -4933,8 +4933,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797943743.8952737,
-            "t_after": 1797943743.895305,
+            "t_before": 1797953674.623652,
+            "t_after": 1797953674.623686,
             "output": [
               1,
               0,
@@ -4951,8 +4951,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797943743.8953142,
-            "t_after": 1797943743.8953483,
+            "t_before": 1797953674.6236968,
+            "t_after": 1797953674.6237323,
             "output": [
               0,
               0,
@@ -5071,7 +5071,8 @@
           },
           {
             "kind": "send-null",
-            "sent": "WindlightReset invoice_nonzero=True params=[]"
+            "sent": "WindlightReset invoice_nonzero=True params=[]",
+            "method_field_hex": "0F57696E646C69676874526573657400"
           }
         ]
       }
@@ -5192,7 +5193,8 @@
           },
           {
             "kind": "send",
-            "sent": "Windlight invoice_nonzero=True params=[000080400000184200008042000080400000803E000000400000004000000040CDCCCC3E0000003F8FC2F53CCDCC4C3E0AD7233D6666863F3D0AD7BE7B148E3FE17A94BF822DED499A6CF61CCB896DF54F42CDF40000803E0000803E0AD7A33E0AD7A33E5C8F423E8FC2F53DAE47613E5C8FC23E5C8FC23E3333333FEC51383ECDCC4C3F8FC2753EB81E853E9A99993E9A99993ED34DA23E3333B33E3333B33E3333B33E3333B33E00000000CDCCCC3D0000E03F0000803F0000000085EBD13E85EBD13E85EBD13E85EBD13E0000803F14AE073F0000803F713D8A3E3D0AD73E0000803F14AE073F8FC2F53DCDCC4C3E0AD7233C4506000001]"
+            "sent": "Windlight invoice_nonzero=True params=[000080400000184200008042000080400000803E000000400000004000000040CDCCCC3E0000003F8FC2F53CCDCC4C3E0AD7233D6666863F3D0AD7BE7B148E3FE17A94BF822DED499A6CF61CCB896DF54F42CDF40000803E0000803E0AD7A33E0AD7A33E5C8F423E8FC2F53DAE47613E5C8FC23E5C8FC23E3333333FEC51383ECDCC4C3F8FC2753EB81E853E9A99993E9A99993ED34DA23E3333B33E3333B33E3333B33E3333B33E00000000CDCCCC3D0000E03F0000803F0000000085EBD13E85EBD13E85EBD13E85EBD13E0000803F14AE073F0000803F713D8A3E3D0AD73E0000803F14AE073F8FC2F53DCDCC4C3E0AD7233C4506000001]",
+            "method_field_hex": "0A57696E646C6967687400"
           }
         ]
       }
@@ -5332,7 +5334,8 @@
           },
           {
             "kind": "send",
-            "sent": "Windlight invoice_nonzero=True params=[000080400000184200008042000080400000803E000000400000004000000040CDCCCC3E0000003F8FC2F53CCDCC4C3E0AD7233D6666863F3D0AD7BE7B148E3FE17A94BF822DED499A6CF61CCB896DF54F42CDF412A57D3E12A57D3E0AD7A33E0000803F5C8F423EA392FA3D02BC653E5C8FC23E0000803F3333333FEC51383ECDCC4C3F609B7A3E4260853E9A99993ECECCCC3D0000000021B0B23E21B0B23E21B0B23E0000803F0000403FA69BC43D9A9919BE0000803F0000000085EBD13E85EBD13E85EBD13E0000803F0000803FF0A7063F0000803F713D8A3E3D0AD73E0000803FF0A7063F8FC2F53DCDCC4C3E5839343C4506000001]"
+            "sent": "Windlight invoice_nonzero=True params=[000080400000184200008042000080400000803E000000400000004000000040CDCCCC3E0000003F8FC2F53CCDCC4C3E0AD7233D6666863F3D0AD7BE7B148E3FE17A94BF822DED499A6CF61CCB896DF54F42CDF412A57D3E12A57D3E0AD7A33E0000803F5C8F423EA392FA3D02BC653E5C8FC23E0000803F3333333FEC51383ECDCC4C3F609B7A3E4260853E9A99993ECECCCC3D0000000021B0B23E21B0B23E21B0B23E0000803F0000403FA69BC43D9A9919BE0000803F0000000085EBD13E85EBD13E85EBD13E0000803F0000803FF0A7063F0000803F713D8A3E3D0AD73E0000803FF0A7063F8FC2F53DCDCC4C3E5839343C4506000001]",
+            "method_field_hex": "0A57696E646C6967687400"
           }
         ]
       }
@@ -6174,7 +6177,8 @@
         "light_share": [
           {
             "kind": "send-empty",
-            "sent": "WindlightReset invoice_nonzero=True params=[]"
+            "sent": "WindlightReset invoice_nonzero=True params=[]",
+            "method_field_hex": "0F57696E646C69676874526573657400"
           }
         ]
       }

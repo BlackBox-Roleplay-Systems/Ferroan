@@ -133,7 +133,18 @@ The 50 cases, in file order:
   (5, 0, 500) — the moon pair on a cell whose sun and moon rotations differ,
   so the recording tells the moon paths from the sun paths).
 - **Light share (39–50).** Q569d's group, each case carrying a fake
-  `IClientAPI` beside the four gate dependencies so a send can be recorded:
+  `IClientAPI` beside the four gate dependencies so a send can be recorded.
+  Every send snapshot carries two things: `sent`, the text the call's own
+  arguments carried, and `method_field_hex`, the wire field the pin's writer
+  makes of the method name — the length byte `LLClientView.cs` 1352 stores
+  over the name and its terminator, produced by running the pinned
+  `Util.osUTF8Getbytes` overload 1351 calls at the same arguments. The two
+  arms are `0A57696E646C6967687400` for `Windlight` (a 10 over nine bytes and
+  a 0) and `0F57696E646C69676874526573657400` for `WindlightReset` (a 15 over
+  fourteen and a 0). The text half carries the name only, so it cannot tell a
+  terminated field from the bare word; the hex half is what
+  `the_method_field_is_the_bytes_the_pins_writer_recorded` compares the
+  walk's own packet against:
   `lightshare-no-row` (no region environment — `MakeLightShareData` answers
   `null` at 859-860, and `SendLightShare` 908-914 turns a null param into
   `WindlightReset` with an empty param list), `lightshare-fresh-row` (a
