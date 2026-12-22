@@ -566,8 +566,12 @@ mod tests {
     /// column counts are the pin's: 103 prims, 30 primshapes, 20 primitems
     /// and 44 land. The primshapes `Shape` slot is the pin's literal `0`, so
     /// that statement carries 29 placeholders for its 30 columns and the
-    /// others carry one each. A binding added or dropped on one side reddens
-    /// this before a container runs.
+    /// others carry one each. What reddens here is the statement's own
+    /// agreement: a placeholder added to or dropped from the column list or
+    /// the value list moves one of the three counts. The `.bind()` chains
+    /// beside the four statements are not checked by this test; pairing a
+    /// bind with its column rests on the swap, `cargo xtask regionstore
+    /// cross`, which compares every cell the pin's own store path writes.
     #[test]
     fn every_statement_has_one_value_per_column() {
         for (statement, columns, placeholders) in [
