@@ -91,90 +91,52 @@ use ferroan_physics::{
     Refusal, StepView, console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BREAK_ALL_LINKS,
-    SCENE_BREAK_LINK, SCENE_CAST_RAY, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA,
-    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_CREATE_LINK, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
-    SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
-    SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_DIALOG, SCENE_FIND_NOTECARD_TEXT_COUNT,
-    SCENE_FIND_NOTECARD_TEXT_SYNC, SCENE_FIND_NOTECARD_TEXT_SYNC_LIST, SCENE_GET_ALPHA,
-    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
-    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
-    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
-    SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
-    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LAST_OWNER,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_INVENTORY_DESC,
-    SCENE_GET_LINK_INVENTORY_LAST_OWNER, SCENE_GET_LINK_INVENTORY_NAME,
-    SCENE_GET_LINK_INVENTORY_NUMBER, SCENE_GET_LINK_INVENTORY_PERM_MASK,
-    SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
-    SCENE_GET_LINK_PRIMITIVE_PARAMS, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
-    SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_LINE_SYNC,
-    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_NUMBER_OF_SIDES,
-    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
-    SCENE_GET_PARCEL_MUSIC_URL, SCENE_GET_PERMISSIONS_KEY, SCENE_GET_PHYSICS_ENGINE_NAME,
-    SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_POS, SCENE_GET_PRIMITIVE_PARAMS,
-    SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
-    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE,
-    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TEXTURE, SCENE_GET_TEXTURE_OFFSET,
-    SCENE_GET_TEXTURE_ROT, SCENE_GET_TEXTURE_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
-    SCENE_GET_UNIX_TIME, SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK, SCENE_GROUND,
-    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST,
-    SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
-    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOAD_URL,
-    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_MAP_BEACON,
-    SCENE_MAP_BEACON_REGION, SCENE_MAP_DESTINATION, SCENE_NPC_GET_POS, SCENE_NPC_GET_ROT,
-    SCENE_NPC_MOVE_TO, SCENE_NPC_MOVE_TO_TARGET, SCENE_NPC_SET_ROT, SCENE_NPC_STOP_MOVE_TO_TARGET,
-    SCENE_OFFSET_TEXTURE, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC,
-    SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
-    SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
-    SCENE_OS_GET_NOTECARD, SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY,
-    SCENE_PARCEL_MEDIA_COMMAND_LIST, SCENE_PARCEL_MEDIA_QUERY, SCENE_PARTICLE_SYSTEM,
-    SCENE_REGION_SAY, SCENE_REGION_SAY_TO, SCENE_RELEASE_CONTROLS, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
-    SCENE_REMOVE_LINK_INVENTORY, SCENE_REMOVE_VEHICLE_FLAGS, SCENE_RENDER_MATERIAL,
-    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_ROTATE_TEXTURE,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCALE_TEXTURE, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY,
-    SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME,
-    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
-    SCENE_SET_COLOUR, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
-    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
-    SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_PRIMITIVE_PARAMS,
-    SCENE_SET_LINK_PRIMITIVE_PARAMS_FAST, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_LINK_TEXTURE, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PARCEL_MUSIC_URL, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_PRIMITIVE_PARAMS, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TEXTURE, SCENE_SET_TEXTURE_ANIM,
-    SCENE_SET_TOUCH_TEXT, SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM,
-    SCENE_SET_VEHICLE_ROTATION_PARAM, SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM,
-    SCENE_SHOUT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_LOOK_AT, SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA,
-    SCENE_TEXT_BOX, SCENE_VOLUME_DETECT, SCENE_WATER, SCENE_WHISPER,
-};
-// Q490's six prim media ids (P4.G10.4), in a statement of their own rather than
-// added to the block above: Q795c is splitting this file, and six more names in
-// that block repack all of it, which the row's brief forbids. These are the six
-// the dispatch arms in `Scene::scene_call` match on.
-use ferroan_scripting::scene_ids::{
-    SCENE_CLEAR_LINK_MEDIA, SCENE_CLEAR_PRIM_MEDIA, SCENE_GET_LINK_MEDIA,
-    SCENE_GET_PRIM_MEDIA_PARAMS, SCENE_SET_LINK_MEDIA, SCENE_SET_PRIM_MEDIA_PARAMS,
-};
+use ferroan_scripting::scene_ids::*;
 use ferroan_scripting::{
-    CallContext, ControlPost, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError,
-    HostSay, HttpReleaseHook, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
-    POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
-    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
-    SessionId, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text,
-    gmt_seconds, lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds,
+    CallContext,
+    ControlPost,
+    DataserverPost,
+    DetectVars,
+    EngineLayout,
+    EngineThrottles,
+    ExecError,
+    HostSay,
+    HttpReleaseHook,
+    ItemFacts,
+    LinkMessagePost,
+    ListValue,
+    NoWorld,
+    OsslError,
+    OsslGate,
+    POST_DATASERVER_BYTES,
+    POST_LINK_TEXT_BYTES,
+    // Aliased: `crate::stored_scene::PartFacts` is the store's own four-field
+    // part view and is imported below under its own name (Q370's email facts
+    // are a different struct crossing the request channel).
+    PartFacts as EmailPartFacts,
+    RegionClock,
+    RegionSink,
+    RemoteDataPost,
+    RezError,
+    RezRouting,
+    SceneAnswer,
+    SceneBridge,
+    SceneCall,
+    SceneOwner,
+    SceneValue,
+    ScriptThread,
+    SessionId,
+    SharedRuntime,
+    ThreatLevel,
+    WallNow,
+    WallclockZone,
+    ZoneLookup,
+    date_text,
+    gmt_seconds,
+    lookup_zone,
+    parse_openmetaverse_uuid,
+    timestamp_text,
+    unix_seconds,
     wallclock_seconds,
 };
 use glam::Vec3;
@@ -291,11 +253,13 @@ mod scene_open;
 mod inbound;
 mod run;
 mod scene_buy_parcel_pass;
+mod scene_os_terrain_height;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
 mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
+mod scene_link_object_message;
 mod scene_parcel_media_music;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
@@ -303,7 +267,15 @@ mod scene_parcel_media_music;
 // this file adds for the row is this line, the six-id `use` above and the six
 // dispatch arms in `Scene::scene_call`.
 mod scene_prim_media;
+// Q495's identity row, in its own child module as the Q795c split asks: the
+// fifteen names, keys and link numbers and the two setters are `impl Scene`
+// methods here and nowhere else, and this file carries only the one `mod` line
+// and the one dispatch arm below that reaches them.
+mod scene_identity_getters;
 mod scene_state;
+// Q458's own file, not a moved area: the ground textures and terrain edits
+// the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
+mod scene_ground_textures_modify_land;
 // Q618: the estate ban delta's frame half, in its own file per the row's
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
@@ -2357,6 +2329,12 @@ pub(crate) enum Request {
         region_id: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// One arriving `CreateObject` (P2.10c, Q78). The reply is the bool the
+    /// region answers the sending POST with.
+    IncomingCreate {
+        job: Box<crate::arrival::IncomingCreate>,
+        reply: oneshot::Sender<crate::arrival::IncomingCreateOutcome>,
+    },
     /// Tests only: the stored override at one root and the forwards the
     /// hand-offs have made, so a `SetInertiaData` post's store and forward
     /// are observed rather than inferred from the get's answer. The run loop
@@ -2584,6 +2562,28 @@ pub(crate) enum Request {
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
+    },
+    /// The prim facts the email family's lane bodies read (Q370), on the same
+    /// pattern and for the same reason as [`Request::SimulatorFacts`](#variant.SimulatorFacts)
+    /// below: the body runs on a lane worker and must not hold the scene, so
+    /// the facts cross the frame's own request channel as owned data. What
+    /// differs is the shape — this one is *per part* and *per script item*, the
+    /// nine facts the pin's `EmailModule.SendEmail` resolves from `m_Scenes`
+    /// (`EmailModule.cs` 316-360 at Pin10 `7dbaf74dd6`) and its three-argument
+    /// `llTargetedEmail` reads off `m_host` and its parent
+    /// (`LSLSystemAPI.cs` 21587, 21593-21594), where the simulator facts are
+    /// five region-wide values.
+    ///
+    /// `None` is the frame gone, which every body here reads as the pin's
+    /// `World == null` guard; a part the region does not hold is **not** `None`,
+    /// it is `Some` with [`EmailPartFacts::present`] false, as the pin's
+    /// `resolveNamePositionRegionName` false answers.
+    /// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` records the
+    /// amendment to D240 this route replaces.
+    PartFacts {
+        prim: Uuid,
+        item: Uuid,
+        reply: Sender<Option<ferroan_scripting::PartFacts>>,
     },
     /// The stored flag state of one part, for the osVolumeDetect replay
     /// test (Q531). Test-only.
@@ -2857,6 +2857,18 @@ pub(crate) enum Request {
     #[cfg(test)]
     ScheduleRezFollow {
         reply: oneshot::Sender<()>,
+    },
+    /// The `llModifyLand` brush queue's cap, from the test side (Q458):
+    /// pushes `pushes` brushes through the handler's own cap path for
+    /// `owner`, at the probe's distinct places, and answers how many wait
+    /// and how many the cap refused. Test-only: the loop drains the queue
+    /// after every answered request and one call is in flight, so no
+    /// sequence of real calls can fill it.
+    #[cfg(test)]
+    ScriptBrushProbe {
+        owner: Uuid,
+        pushes: usize,
+        reply: Sender<(usize, usize)>,
     },
     /// Install the scene-chat sink (Q364), or remove it with `None`.
     ScriptChatSink {
@@ -3604,6 +3616,41 @@ pub const RESPONSE_JOBS: usize = 16;
 /// worker. A full queue answers the read the fetch-failure shape — the
 /// query key, the fetch's pause, the miss shout — and reports.
 pub const NOTECARD_JOBS: usize = 16;
+
+/// The part-facts ask the email family's lane bodies run through (Q370).
+///
+/// One request and one blocking answer per call, on the frame's own request
+/// channel, the shape `Request::SimulatorFacts` already takes
+/// (`crates/ferroan-scene/src/simulator_data.rs` 519-528). There is no
+/// in-flight gate here and there must not be: the scene-call bridge's one-call
+/// rule holds because the script thread is one, and a lane worker is up to four
+/// service and six async callers at once, which is exactly why
+/// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` puts the facts on
+/// this channel and not on the bridge. The frame answers every request on its
+/// own loop and never waits on a lane worker, so the wait ends: an answer, or
+/// the frame's drop of the reply when it stopped, and both read as the pin's
+/// `World == null`.
+struct FramePartFacts {
+    tx: Sender<Request>,
+}
+
+impl ferroan_scripting::PartFactsAsk for FramePartFacts {
+    fn part_facts(&self, prim: Uuid, item: Uuid) -> Option<EmailPartFacts> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::PartFacts {
+                prim,
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        reply_rx.recv().ok().flatten()
+    }
+}
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
 pub struct TerrainFrame {
@@ -5602,6 +5649,25 @@ impl TerrainFrame {
             .take()
     }
 
+    /// One arriving `CreateObject` (P2.10c, Q78): the gates
+    /// `EntityTransferModule.HandleIncomingSceneObject` and
+    /// `Scene.AddSceneObject` run on the frame thread, the group places through
+    /// the `AddRestoredSceneObject` rules and commits over the runtime layer
+    /// (Q71), and the answer is the bool the region posts back. A stopped
+    /// frame answers [`TerrainError::Stopped`]; the caller keeps the refusal
+    /// shape the sender reads as "the source stays".
+    pub fn incoming_create(
+        &self,
+        job: crate::arrival::IncomingCreate,
+    ) -> Result<Pending<crate::arrival::IncomingCreateOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::IncomingCreate {
+            job: Box::new(job),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// `ObjectName`. One inbound slot, no answer.
     pub fn object_name(&self, agent: Uuid, edits: Vec<(u32, String)>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectName { agent, edits })
@@ -7229,7 +7295,10 @@ impl TerrainFrame {
     /// let one oversized message be copied once per LSL item of the targeted
     /// prim and read as one refusal per item. The text itself is shared rather
     /// than owned by [`LinkMessagePost`], so the walk that does run copies the
-    /// items and not the buffer.
+    /// items and not the buffer. The `id`'s key text rides shared the same
+    /// way, bounded by `script.scene-key-bytes` — the cap the call's own
+    /// boundary enforced where the text crossed it, and the one the thread
+    /// refuses a longer post on.
     pub fn post_link_message(
         &self,
         part: Uuid,
@@ -8644,6 +8713,10 @@ fn answer(
             scene.im_region_id = region_id;
             let _ = reply.send(());
         }
+        Request::IncomingCreate { job, reply } => {
+            let outcome = scene.take_incoming(*job);
+            let _ = reply.send(outcome);
+        }
         #[cfg(test)]
         Request::InertiaState { root, reply } => {
             // The frame loop answers this after the drain and the hand-off.
@@ -8836,6 +8909,20 @@ fn answer(
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
             let _ = reply.send(());
+        }
+        Request::PartFacts { prim, item, reply } => {
+            // Q370: the prim facts the email family's lane bodies read, on the
+            // Q460 pattern — the pin's `EmailModule.SendEmail` resolves them
+            // from `m_Scenes` inside the call (`EmailModule.cs` 316-360, 424-425
+            // at Pin10 `7dbaf74dd6`) and its three-argument `llTargetedEmail`
+            // reads them off `m_host` and its parent
+            // (`LSLSystemAPI.cs` 21587, 21593-21594), and a lane worker must not
+            // hold the scene (D39), so the frame answers here where it owns it.
+            // A live frame always answers `Some`; a part the region does not
+            // hold is `Some` with `present` false, as the pin's
+            // `resolveNamePositionRegionName` false answers, and `None` is the
+            // frame gone, which the body reads as its `World == null` guard.
+            let _ = reply.send(Some(scene.part_facts(prim, item)));
         }
         #[cfg(test)]
         Request::PartFlagRead { local_id, reply } => {
@@ -9219,6 +9306,19 @@ fn answer(
             scene.rez_follow_hold = false;
             scene.schedule_rez_follow_ups(true);
             let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ScriptBrushProbe {
+            owner,
+            pushes,
+            reply,
+        } => {
+            // The cap's own boundary (Q458): `pushes` brushes through the
+            // handler's own cap path, and the answer is the queue's shape
+            // after — how many wait and how many the cap refused. The
+            // loop's drain below applies what waited, so the test reads
+            // the map the queued brushes painted next.
+            let _ = reply.send(scene.probe_script_brushes(owner, pushes));
         }
         Request::ScriptChatSink { sink, reply } => {
             scene.chat_sink = sink;
@@ -18280,7 +18380,7 @@ impl Scene {
             let decision = object_change::EditDecision {
                 can_edit: self.allows_edit(agent, edit.local_id),
                 can_move: self.allows_move(agent, edit.local_id),
-                can_entry: self.can_object_entry(edit.local_id, change.position),
+                can_entry: self.can_object_entry(edit.local_id, change.position, false),
             };
             let applied = self.objects.apply_change(edit.local_id, change, decision);
             if let Some(target) = applied.cross
@@ -18472,6 +18572,12 @@ impl Scene {
                 }
             }
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
+            // Q371's two calls (P4.F3.7): the link-message call and the
+            // object-message call. The bodies live in
+            // `scene_link_object_message.rs`, beside the row; the 50 ms
+            // back-pressure the link call can raise is P4.23/Q275's.
+            SCENE_MESSAGE_LINKED => self.scene_message_linked(call),
+            SCENE_MESSAGE_OBJECT => self.scene_message_object(call),
             SCENE_DIALOG => self.scene_dialog(call),
             SCENE_TEXT_BOX => self.scene_text_box(call),
             SCENE_LOAD_URL => self.scene_load_url(call),
@@ -18588,6 +18694,9 @@ impl Scene {
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
             SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
             SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
+            SCENE_MODIFY_LAND => self.scene_modify_land(call),
+            SCENE_SET_GROUND_TEXTURE => self.scene_set_ground_texture(call),
+            SCENE_GET_GROUND_TEXTURE => self.scene_get_ground_texture(call),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -18607,11 +18716,59 @@ impl Scene {
             SCENE_SET_INERTIA_AS_SPHERE => self.scene_set_inertia_as_sphere(call),
             SCENE_SET_INERTIA_AS_CYLINDER => self.scene_set_inertia_as_cylinder(call),
             SCENE_CLEAR_INERTIA => self.scene_clear_inertia(call),
+            // The eight `os*` terrain calls of P4.G15.3 (Q519). The bodies
+            // are the Phlox faces in `LSLSystemAPI.cs` 13449-13494 and
+            // 13757-13799, ported in `scene_os_terrain_height.rs`; the two
+            // setter names and the two getter names share one handler each
+            // under their own gate and bounds-shout name, as the pin's two
+            // body pairs do. `map` rides the arms that read it or answer for
+            // its absence; the cell write and the flush's taint ride the
+            // scene's pending mutation, which the frame loop applies after
+            // the answer and before the next request is answered.
+            SCENE_SET_TERRAIN_HEIGHT => {
+                self.scene_os_set_terrain_height(call, map, "osSetTerrainHeight")
+            }
+            SCENE_TERRAIN_SET_HEIGHT => {
+                self.scene_os_set_terrain_height(call, map, "osTerrainSetHeight")
+            }
+            SCENE_GET_TERRAIN_HEIGHT => {
+                self.scene_os_get_terrain_height(call, map, "osGetTerrainHeight")
+            }
+            SCENE_TERRAIN_GET_HEIGHT => {
+                self.scene_os_get_terrain_height(call, map, "osTerrainGetHeight")
+            }
+            SCENE_TERRAIN_FLUSH => self.scene_os_terrain_flush(call),
+            SCENE_SET_TERRAIN_TEXTURE => self.scene_os_set_terrain_texture(call),
+            SCENE_SET_TERRAIN_TEXTURES => self.scene_os_set_terrain_textures(call),
+            SCENE_SET_TERRAIN_TEXTURE_HEIGHT => self.scene_os_set_terrain_texture_height(call),
             SCENE_GET_GEOMETRIC_CENTER => self.scene_get_geometric_center(call),
             SCENE_GET_BOUNDING_BOX => self.scene_get_bounding_box(call),
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
             SCENE_SET_OBJECT_PERM_MASK => self.scene_set_object_perm_mask(call),
             SCENE_GET_OBJECT_DETAILS => self.scene_get_object_details(call),
+            // Q495's identity row — the fifteen scene bindings of P4.G12.1,
+            // `llGetOwner`'s being the one the row's text did not expect to
+            // bind: P4.12 shipped `ll_get_owner` for the permission session
+            // alone and an ordinary region script had no `llGetOwner`, so this
+            // row binds the pin's one body for the region as id 49514.
+            // One arm and one call: the bodies are the `impl Scene` methods in
+            // `frame/scene_identity_getters.rs`, which the Q795c split asks for
+            // instead of methods added here.
+            SCENE_GET_CREATOR
+            | SCENE_GET_KEY
+            | SCENE_GET_LINK_KEY
+            | SCENE_GET_LINK_NAME
+            | SCENE_GET_LINK_NUMBER
+            | SCENE_GET_NUMBER_OF_PRIMS
+            | SCENE_GET_OBJECT_DESC
+            | SCENE_GET_OBJECT_LINK_KEY
+            | SCENE_GET_OBJECT_NAME
+            | SCENE_GET_OBJECT_PRIM_COUNT
+            | SCENE_GET_OWNER
+            | SCENE_GET_OWNER_KEY
+            | SCENE_GET_SCRIPT_NAME
+            | SCENE_SET_OBJECT_DESC
+            | SCENE_SET_OBJECT_NAME => self.scene_identity_getters(call),
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -18701,6 +18858,20 @@ impl Scene {
             SCENE_DETECTED_TOUCH_NORMAL => self.scene_detected_touch_normal(call),
             SCENE_DETECTED_TOUCH_BINORMAL => self.scene_detected_touch_binormal(call),
             SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
+            // Q493's eight detected identity reads: five answer the running
+            // event's detect array as the ten above do, `llDetectedGroup` and
+            // `llDetectedRezzer` read the scene beside it because the pin's
+            // own bodies do, and `llDetectedDamage` answers the pin's gate on
+            // the running event's kind, which Ferroan never sets to a damage
+            // event. The eight handlers' own notes below carry each reading.
+            SCENE_DETECTED_NAME => self.scene_detected_name(call),
+            SCENE_DETECTED_KEY => self.scene_detected_key(call),
+            SCENE_DETECTED_OWNER => self.scene_detected_owner(call),
+            SCENE_DETECTED_TYPE => self.scene_detected_type(call),
+            SCENE_DETECTED_GROUP => self.scene_detected_group(call),
+            SCENE_DETECTED_LINK_NUMBER => self.scene_detected_link_number(call),
+            SCENE_DETECTED_REZZER => self.scene_detected_rezzer(call),
+            SCENE_DETECTED_DAMAGE => self.scene_detected_damage(call),
             SCENE_OS_GET_INVENTORY_LAST_OWNER => self.scene_inventory_last_owner(call),
             SCENE_OS_GET_INVENTORY_ITEM_KEY => self.scene_inventory_item_key(call),
             SCENE_OS_GET_INVENTORY_NAME => self.scene_inventory_name(call),
@@ -26402,6 +26573,83 @@ impl Scene {
         self.objects.script_item_facts(local_id, item_id)
     }
 
+    /// The nine prim facts one email lane body asks for (Q370), answered by the
+    /// frame's `Request::PartFacts` arm over its own request channel.
+    ///
+    /// The pin resolves the first five *inside* the send: `findPrim` walks
+    /// `m_Scenes` for the part, `resolveNamePositionRegionName` reads its name
+    /// and absolute position and builds the region text, and `IsLocal` walks
+    /// the scenes again for the membership (`EmailModule.cs` 316-360, 424-425,
+    /// 556 at Pin10 `7dbaf74dd6`). The last four the three-argument
+    /// `llTargetedEmail` reads off `m_host` and its parent before it sends
+    /// (`LSLSystemAPI.cs` 21587, 21592-21594). Ferroan's port takes all nine as
+    /// inputs because a door holds no scenes, so this is the one place that
+    /// reads them and the answer crosses as owned data.
+    ///
+    /// A part the region does not hold answers [`EmailPartFacts::absent`], which is
+    /// the pin's `findPrim` null: `resolveNamePositionRegionName` returns false,
+    /// `SendEmail` returns at 424-425 and never reaches `IsLocal`, so the three
+    /// texts are left empty (356-358) and the local-prim set is not walked at
+    /// all. That is why the cap's readout is only reachable for a part the
+    /// region does hold.
+    fn part_facts(&self, prim: Uuid, item: Uuid) -> EmailPartFacts {
+        let Some(local_id) = self.objects.local_id_of_uuid(prim) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(root) = parts.first() else {
+            return EmailPartFacts::absent();
+        };
+        let Some(part) = parts.iter().find(|part| part.local_id == local_id) else {
+            return EmailPartFacts::absent();
+        };
+        let (local, past) = self.objects.local_prims(ferroan_scripting::LOCAL_PRIM_CAP);
+        if let Some(population) = past {
+            ferroan_diag::refuse(
+                ferroan_diag::EMAIL_LOCAL_PRIMS,
+                ferroan_diag::Kind::Hard,
+                ferroan_scripting::LOCAL_PRIM_CAP as u64,
+                population as u64,
+                "email",
+            );
+        }
+        // `part.AbsolutePosition`, which for a child is its offset turned by
+        // the root's rotation and added to the group's position
+        // (`SceneObjectPart.AbsolutePosition`), the same read `DETAIL_POS`
+        // makes; the pin's text is `(int)` per component, which truncates
+        // toward zero (`EmailModule.cs` 352).
+        let position = Self::world_position(root, part);
+        // `parent.RootPart.CreatorID`, the `CreatorIdentification` head the
+        // same way `DETAIL_CREATOR` reads it.
+        let root_creator = crate::object_properties::creator_uuid(&root.creator_id);
+        // `m_host.Inventory?.GetInventoryItem(m_itemID)` (21592), the row the
+        // gate's own item facts read and the one 21593 compares.
+        let item_facts = self.objects.script_item_facts(local_id, item);
+        EmailPartFacts {
+            name: part.name.clone(),
+            position: format!(
+                "({}, {}, {})",
+                position[0] as i32, position[1] as i32, position[2] as i32
+            ),
+            region: format!(
+                "{} ({}, {})",
+                self.region_info.sim_name, self.sim_geo.world_loc.0, self.sim_geo.world_loc.1
+            ),
+            present: true,
+            local,
+            group_owner: root.owner_id,
+            group_id: root.group_id,
+            root_creator,
+            item_present: item_facts.is_some(),
+            item_creator: item_facts.map_or(Uuid::nil(), |facts| facts.creator_id),
+        }
+    }
+
     // ── The Q510 Time row bindings ────────────────────────────────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 1883-1884 and 1912-1914 (the
@@ -26551,6 +26799,203 @@ impl Scene {
     /// way Ferroan's `as i32` does.
     fn scene_get_unix_time(&self, _call: &SceneCall) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Int(unix_seconds(self.wall_now())))
+    }
+
+    // ── Q493's eight detected identity reads ───────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 5214-5217, 5222-5246, 5247,
+    // 5265-5275 and 21714-21725 at Pin10 7dbaf74dd6, over the same
+    // `GetDetect` (5196-5199) and `InvalidDetect()` (5207-5214) Q494's ten
+    // read, and the record's fields are the same [`DetectVars`]'s. Five of the
+    // eight answer the record alone and ride [`Self::running_detect`] as those
+    // ten do; `llDetectedGroup` and `llDetectedRezzer` reach past it into the
+    // scene, because the pin's own bodies do, and `llDetectedDamage` answers
+    // the pin's gate and not the record.
+
+    /// `llDetectedName` (Q493): `GetDetect(n).Name ?? string.Empty` (5214),
+    /// the detected agent's or object's name — a touch's the grabbing avatar's
+    /// first and last name with one space between them (`Helpers.cs` 200), a
+    /// collision's the collider's part name (`Helpers.cs` 290). The empty
+    /// string out of range: `InvalidDetect` names no name and the body's `??`
+    /// reads `DetectVariables.Name`'s null (`DetectVariables.cs` 56) as empty.
+    fn scene_detected_name(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Text(detect.name(n).as_bytes().to_vec()))
+    }
+
+    /// `llDetectedKey` (Q493): `GetDetect(n).Key ?? UUID.Zero.ToString()`
+    /// (5215), the detected agent's or object's key — a touch's the touching
+    /// client's agent id (`PhloxEngine.cs` 1171) and a collision's the
+    /// collider's (`PhloxEngine.cs` 1266). The nil key out of range, the same
+    /// `??` and the same null field (`DetectVariables.cs` 50).
+    fn scene_detected_key(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Key(detect.key(n).as_bytes().to_vec()))
+    }
+
+    /// `llDetectedOwner` (Q493): `GetDetect(n).Owner ?? UUID.Zero.ToString()`
+    /// (5216), the owner of the detected object or, for a touch on a presence,
+    /// the toucher's own key — `Populate`'s avatar branch assigns
+    /// `Owner = Key` (`Helpers.cs` 202) — and the collider's for a collision
+    /// (`Helpers.cs` 292). The nil key out of range (`DetectVariables.cs` 59).
+    fn scene_detected_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Key(detect.owner(n).as_bytes().to_vec()))
+    }
+
+    /// `llDetectedType` (Q493): `GetDetect(n).Type` (5217), the record's type
+    /// flags — the sum of `Helpers.cs` 97-101, a touch's `AGENT` or
+    /// `AGENT | ACTIVE` from `BuildTouchDetectParams`'s own line
+    /// (`PhloxEngine.cs` 1181) and a collision's the collider's own
+    /// (`Helpers.cs` 278 and 298-301). 0 out of range, `DetectVariables.Type`'s
+    /// own default (`DetectVariables.cs` 104) and not one of the flags.
+    fn scene_detected_type(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(detect.kind(n)))
+    }
+
+    /// `llDetectedLinkNumber` (Q493): `GetDetect(n).LinkNumber` (5247), the
+    /// detected part's link number within its linkset — a touch's the touched
+    /// part's (`PhloxEngine.cs` 1182, assigned after `Populate` has run) and a
+    /// collision's the collider's (`Helpers.cs` 277 and 297). 0 out of range.
+    fn scene_detected_link_number(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(detect.link_number(n)))
+    }
+
+    /// `llDetectedGroup` (Q493): the pin's body (5222-5246), which answers 1
+    /// when the group the event captured is the host prim's group and 0 when
+    /// it is not — and 0 when the record's key is empty or does not parse
+    /// (5226-5227), before the host's group is read at all.
+    ///
+    /// The record's half is the canonical UUID text `ConvertDetectParams`
+    /// stores from `DetectParams.Group` (`PhloxEngine.cs` 2487), read off the
+    /// one [`DetectVars::get`] result the pin's body reads both fields of; the
+    /// host's is `m_host.GroupID` (5228), the frame's own, from the part the
+    /// calling session belongs to. Both parses are the pin's `UUID.TryParse`
+    /// (`crate::omv_uuid_parsed`), and the empty-key test at 5226 is answered
+    /// by that parse as well: a key that is empty does not parse, and both
+    /// answer 0. The empty group an invalid record holds is answered by the
+    /// same `get` test above it, as the pin's 5226 answers its null key.
+    ///
+    /// The body's last three branches — the host's own zero group (5235), the
+    /// detected part's `GroupID` (5237-5239) and the detected presence's
+    /// `ActiveGroupId` (5241-5243) — are unreachable for every record the
+    /// pin's post path builds, and this handler answers 0 for them rather
+    /// than carrying a part and a presence lookup no record can reach:
+    /// `ConvertDetectParams` always stores `parms[i].Group.ToString()`
+    /// (`PhloxEngine.cs` 2487), a canonical 36-character UUID, so
+    /// `string.IsNullOrEmpty(detect.Group)` at 5232 is false and `UUID.TryParse`
+    /// on it succeeds and the body returns at 5233. The one state that reaches
+    /// the fallbacks is an invalid record, whose `Group` is null and whose
+    /// `Key` is null with it, and that state answers 0 at 5226. A session with
+    /// no host part answers 0 too, where the pin's `m_host.GroupID` on a null
+    /// host is a `NullReferenceException` inside the syscall; no event Ferroan
+    /// posts runs without a part, and docs/found/Q493.md carries both. The
+    /// dropped fallbacks and the no-host answer are recorded as
+    /// D-Q493-detected-group-drops-the-unreachable-fallbacks in
+    /// docs/decisions/.
+    fn scene_detected_group(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(self.detected_group(&detect, n, call)))
+    }
+
+    /// [`Self::scene_detected_group`]'s rule, split out so the record's two
+    /// reads and the scene's one sit in the pin's own order.
+    fn detected_group(&self, detect: &DetectVars, n: i32, call: &SceneCall) -> i32 {
+        // 5225-5227: `GetDetect` answered the invalid record for an index
+        // outside the array, whose key is null, and a key that is empty or
+        // unparseable answers 0 before the group is read. The pin parses the
+        // key here and uses the id only in the three unreachable branches, so
+        // the parse's own answer is what decides and the id has no reader.
+        let Some(record) = detect.get(n) else {
+            return 0;
+        };
+        if crate::omv_uuid_parsed(&record.key).is_none() {
+            return 0;
+        }
+        // 5228: the host prim's own group, the frame's `m_host`.
+        let Some(host) = self.scene_owner_part(call) else {
+            return 0;
+        };
+        let host_group = host.group_id;
+        // 5232-5233: the group the event captured, as Halcyon and YEngine
+        // compare it — it still answers after the toucher or the collider has
+        // left, and no group on either side does not count as the same group,
+        // as SL's `llSameGroup` counts it. The pin's own `IsNullOrEmpty` test
+        // at 5232 is not carried as a second branch: the empty text the invalid
+        // record holds does not parse, so the parse below answers it 0 and the
+        // two tests can never disagree.
+        if let Some(captured) = crate::omv_uuid_parsed(&record.group) {
+            return i32::from(captured == host_group);
+        }
+        // 5235-5243: unreachable for a record `ConvertDetectParams` built, and
+        // answered 0 here with the measurement in the doc above.
+        0
+    }
+
+    /// `llDetectedRezzer` (Q493): the pin's body (5265-5275), the row's one
+    /// getter that reads the scene and not the record alone. It answers the
+    /// nil key for an invalid record whose key is null (5269), for a key that
+    /// does not parse or that is the zero key (5270), and for a key the scene
+    /// holds no part under (5271-5274); otherwise it answers the rezzer of the
+    /// part's group, which is the root part's (`SceneObjectGroup.cs`
+    /// 2055-2059, `get { return m_rootPart.RezzerID; }`).
+    ///
+    /// The two cases the row names differ through the scene and not through
+    /// the record: a touch's key is the toucher's agent id, no part carries an
+    /// agent's key, and the answer is the nil key; a collision's is the
+    /// collider's own part key, and the answer is the rezzer of the linkset
+    /// that part belongs to.
+    fn scene_detected_rezzer(&self, call: &SceneCall) -> SceneAnswer {
+        let absent = || SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        let (detect, n) = self.running_detect(call);
+        // 5269: an invalid record's key is null.
+        let Some(record) = detect.get(n) else {
+            return absent();
+        };
+        // 5270: an unparseable key, and the zero key, answer the nil key.
+        let Some(detected) = crate::omv_uuid_parsed(&record.key) else {
+            return absent();
+        };
+        if detected.is_nil() {
+            return absent();
+        }
+        // 5271-5273: the part the scene holds under that key — the
+        // runtime-aware walk the pin's `GetSceneObjectPart` answers any part
+        // in the graph with — and its linkset's root part's rezzer.
+        let Some(local) = self.objects.local_of_uuid(detected) else {
+            return absent();
+        };
+        let Some((_part, root)) = self.objects.parts_of(local) else {
+            return absent();
+        };
+        SceneAnswer::Value(SceneValue::Key(pin_uuid_text(root.rezzer_id).into_bytes()))
+    }
+
+    /// `llDetectedDamage` (Q493): the pin's body (21714-21725) answers
+    /// `[Damage, DamageType, OriginalDamage]` for an in-range index of an
+    /// `on_damage` or `final_damage` event, and the empty list for every other
+    /// event, for a null running event and for an index outside the array
+    /// (21717-21722).
+    ///
+    /// Ferroan posts neither damage event, so the gate at 21718-21720 reads
+    /// false for every event it can post and the answer here is the empty
+    /// list — which is the pin's own answer inside a touch, inside a collision
+    /// and at an index past the count, the three cases the row's recording
+    /// names, and the reason the record carries no damage field: the three
+    /// values come from `DamageDetectParams` (`PhloxEngine.cs` 1914-1936,
+    /// the three fields at 1929-1931), which only the damage post builds. docs/found/Q493.md carries the gap
+    /// and what closing it needs. The gap is recorded as
+    /// D-Q493-detected-damage-awaits-the-damage-events in docs/decisions/.
+    ///
+    /// The running event's kind is not in the publication Q494's
+    /// [`Self::running_detect`] answers, and the index is therefore not read
+    /// here either: an out-of-range index answers the empty list too (21722),
+    /// so the two cases agree and the gate is the only thing that could tell
+    /// them apart.
+    fn scene_detected_damage(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::List(Vec::new()))
     }
 
     // ── The Q496 object-details, permission-mask and bounds bindings ────────
@@ -28566,15 +29011,40 @@ impl Scene {
     /// A part whose block could not be built keeps the error shape every other
     /// build path reports.
     fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
-        if plan.parts.is_empty() {
+        self.commit_new_group(&plan.parts, &plan.schedules, meta);
+        // `SceneGraph.DuplicateObject` 2202: the copy's root carries
+        // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
+        // creation and not from the region's start (Q707). The commit
+        // retires any entry under the fresh id first; the stamp lands after
+        // it. The stamp is the duplicate path's alone: the pin's incoming
+        // crossing — `EntityTransferModule.HandleIncomingSceneObject` into
+        // `Scene.AddSceneObject`, whose `AddRestoredSceneObject` placement
+        // sets no `Rezzed` — leaves an arriving group at the value its XML
+        // carried (Q78), so the shared commit helper does not stamp.
+        if let Some(root) = plan.parts.first() {
+            self.objects.stamp_rezzed(root.local_id);
+        }
+    }
+
+    /// Commit one freshly built group: every part is new to this scene, each
+    /// block is built from its part with the raw-tick CRC revised by the
+    /// scheduled steps, and the group installs as a solo or a linkset through
+    /// the runtime layer (Q71). The duplicate copy (Q71) and the arriving
+    /// crossing object (Q78) both commit this way.
+    fn commit_new_group(
+        &self,
+        parts: &[ObjectPart],
+        schedules: &[link::PartPlan],
+        meta: (Uuid, Option<String>),
+    ) {
+        if parts.is_empty() {
             return;
         }
-        let root = plan.parts[0].local_id;
-        let linkset = LinksetPermissions::from_parts(&plan.parts[0], &plan.parts[1..]);
-        let members: Vec<LinkMember> = plan
-            .parts
+        let root = parts[0].local_id;
+        let linkset = LinksetPermissions::from_parts(&parts[0], &parts[1..]);
+        let members: Vec<LinkMember> = parts
             .iter()
-            .zip(&plan.schedules)
+            .zip(schedules)
             .map(|(part, scheduled)| {
                 let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
                     .and_then(|built| {
@@ -28603,16 +29073,211 @@ impl Scene {
                 return;
             };
             self.objects.commit_solo(member, meta);
-            // `SceneGraph.DuplicateObject` 2202: the copy's root carries
-            // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
-            // creation and not from the region's start (Q707). The commit
-            // retires any entry under the fresh id first; the stamp lands after
-            // it.
-            self.objects.stamp_rezzed(root);
             return;
         }
         self.objects.commit_link(members, meta);
-        self.objects.stamp_rezzed(root);
+    }
+
+    /// `EntityTransferModule.HandleIncomingSceneObject`
+    /// (`EntityTransferModule.cs` 3062–3145 at Pin10) over
+    /// `Scene.AddSceneObject` (`Scene.cs` 3239–3327), the
+    /// `AddRestoredSceneObject` placement (`SceneGraph.cs` 293–362) and the
+    /// `SceneGraph.AddSceneObject` gates (`SceneGraph.cs` 444–535), for one
+    /// arriving `CreateObject` (Q78). The gates run in the pin's order, the
+    /// group places and commits over the runtime layer (Q71), and the answer
+    /// is the bool `RespondWithBool` posts back; every refusal keeps the
+    /// sending region's source (`EntityTransferModule.cs` 2978–2988). One
+    /// gate has no pin counterpart: the region's object bound, spent before
+    /// the commit as every other runtime add path spends it (D42;
+    /// docs/found/Q71.md records the duplicate path's).
+    ///
+    /// Four divergences the pin does not have a Ferroan counterpart for:
+    /// the estate-ban gates (`EntityTransferModule.cs` 3073–3079,
+    /// `Scene.cs` 3248–3257) are not ported because no Ferroan path reads an
+    /// estate ban list; an attachment-shaped root is refused with or without
+    /// the owner's presence, where the pin attaches it or falls back to a
+    /// temporary object, because attaching a crossed prim is not wired yet;
+    /// the scripts the pin starts here (`EntityTransferModule.cs`
+    /// 3119–3134) stay with Phase 4, as every other add path; and
+    /// `StartParcelTracking`, `GiveArrivalAge` and
+    /// `TriggerOnIncomingSceneObject` are inert or have no counterpart, as
+    /// `docs/found/Q78.md` records.
+    fn take_incoming(
+        &mut self,
+        job: crate::arrival::IncomingCreate,
+    ) -> crate::arrival::IncomingCreateOutcome {
+        use crate::arrival::{IncomingCreateOutcome, attachment_shaped, clamp_position};
+
+        // The reader refuses a group with no `SceneObjectPart` elements
+        // (`SceneObjectSerializer.FromXml2Format` answers null and the
+        // handler turns that into a 500), so this never fires; the shape
+        // keeps the answer total.
+        let Some(root) = job.group.parts.first() else {
+            log::warn!("ferroan-scene: an arriving object carried no parts; refused");
+            return IncomingCreateOutcome::Refused;
+        };
+
+        // `HandleIncomingSceneObject` 3064–3070: a zero owner is denied.
+        if root.owner_id.is_nil() {
+            log::warn!(
+                "ferroan-scene: denied object {}({}) entry because the owner id is zero",
+                root.name,
+                root.uuid
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // `HandleIncomingSceneObject` 3081–3089: an attachment whose owner
+        // is not in the region is denied. The pin takes an attachment whose
+        // owner is here into `Scene.AddSceneObject`'s attachment branch
+        // (3264–3306) and attaches it; Ferroan has no attachment mechanism,
+        // so both refusals answer false and the source keeps it.
+        if attachment_shaped(&job.group) {
+            if !self.presences.contains_key(&root.owner_id) {
+                log::warn!(
+                    "ferroan-scene: denied attachment {}({}) owner {} not in this region",
+                    root.name,
+                    root.uuid,
+                    root.owner_id
+                );
+            } else {
+                log::warn!(
+                    "ferroan-scene: refused attachment {}({}): attaching a crossed prim is not wired yet; the source keeps it",
+                    root.name,
+                    root.uuid
+                );
+            }
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // `HandleIncomingSceneObject` 3091–3092: the entry position replaces
+        // the group's own when it is not zero. The clamp is
+        // `AddRestoredSceneObject`'s (SceneGraph.cs 302–347): a bound that
+        // moved the position zeroes the root's velocities, and the pin's loop
+        // writes the placed position to every part. A child's `GroupPosition`
+        // getter answers the root's anyway (SceneObjectPart.cs 893–896), so
+        // writing it here is what the persisted rows and the update blocks
+        // read; the pin's unclamped children keep their XML value in the
+        // field but answer the root's everywhere it is read.
+        let mut parts = job.group.parts.clone();
+        let mut position = parts[0].group_position;
+        if job.new_position != [0.0; 3] {
+            position = job.new_position;
+        }
+        let (placed, clamped) = clamp_position(position, REGION_SIZE, MIN_HEIGHT);
+        position = placed;
+        parts[0].group_position = position;
+        for part in parts[1..].iter_mut() {
+            part.group_position = position;
+        }
+        if clamped {
+            parts[0].velocity = [0.0; 3];
+            parts[0].angular_velocity = [0.0; 3];
+            parts[0].acceleration = [0.0; 3];
+        }
+
+        // `SceneGraph.AddSceneObject` 452–465: a zero uuid and an uuid the
+        // scene graph already holds are both refused, "the caller must not go
+        // on as if this one had been added". Ferroan's lookup is stricter
+        // than the pin's `Entities` map, which keys groups by their root uuid
+        // and avatars by theirs: `root_of_uuid` also answers for an uuid an
+        // admitted child holds, so a crossing whose root uuid collides with a
+        // child's is refused here and taken in there. The refusal keeps the
+        // source, and no two objects here claim one uuid.
+        if root.uuid.is_nil() {
+            log::warn!(
+                "ferroan-scene: tried to add arriving object {} with a zero uuid; refused",
+                root.name
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+        if self.objects.root_of_uuid(root.uuid).is_some() || self.presences.contains_key(&root.uuid)
+        {
+            log::warn!(
+                "ferroan-scene: the scene graph already contains object {} {}; refused",
+                root.name,
+                root.uuid
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // The region's object bound has no C# counterpart — the pin checks
+        // no capacity on its incoming path — but it is Ferroan's documented
+        // bound (D42, docs/LIMITS.md), and every other runtime add path
+        // spends it before it commits: a rez takes room for its parts and a
+        // duplicate counts its whole prim list (docs/found/Q71.md). An
+        // arriving group counts its whole part list the same way, refused
+        // before any local id is drawn, so the refusal keeps the sending
+        // region's source. The linkset bound needs no gate here: the reader
+        // that parsed the group already refused one past
+        // `region.linkset-prims` (`accept_parts` in xml_read.rs).
+        if !self.objects.room_for(parts.len() as u64, "cross-in") {
+            log::warn!(
+                "ferroan-scene: refused arriving object {}({}): the region's prims are at their bound; the source keeps it",
+                root.name,
+                root.uuid
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 470–487)
+        // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
+        // `AddToPhysics` → `ClampScale` (SceneObjectGroup.cs 5040–5042)
+        // clamps the parts that receive an actor; `clamp_new_part` is that
+        // pair.
+        for part in parts.iter_mut() {
+            self.objects.clamp_new_part(part);
+        }
+
+        // `Scene.AddSceneObject` forced every `LocalId` to 0 (3260–3262) and
+        // `AttachToScene` (SceneObjectGroup.cs 2377–2408) allocates fresh
+        // ones: the root first — its `ParentID` takes 0 for a
+        // non-attachment shape — then the children in `PartsInLinkOrder`'s
+        // stable order, each child's `ParentID` the new root's.
+        let mut order: Vec<usize> = (1..parts.len()).collect();
+        order.sort_by_key(|&index| parts[index].link_num);
+        let root_id = self.local_ids.allocate();
+        parts[0].local_id = root_id;
+        parts[0].parent_id = 0;
+        for &index in &order {
+            parts[index].local_id = self.local_ids.allocate();
+            parts[index].parent_id = root_id;
+        }
+
+        // `SceneGraph.AddSceneObject` 523–524 schedules the group's full
+        // update with the anim and material override, which
+        // `ScheduleGroupForUpdate` (SceneObjectGroup.cs 4096–4115) skips
+        // whole while no client is connected.
+        let clients = self.viewers.keys().any(|agent| self.is_open(agent));
+        let schedules = link::plan_arrival(&parts, clients);
+
+        // The commit installs the group over the runtime layer (Q71). The
+        // root takes the dirty mark `ForceInventoryPersistence` and
+        // `HasGroupChanged` leave (SceneGraph.cs 353–356), so the next backup
+        // persists the group where it stands.
+        let meta = (job.group.from_item_id, job.group.rez_parameter.clone());
+        self.commit_new_group(&parts, &schedules, meta);
+
+        // `HandleIncomingSceneObject` 3102–3113: the pin deletes an object
+        // that fails `CanObjectEntry` at its placed position — a
+        // non-attachment check, and every group reaching here is one —
+        // through `DeleteSceneObject(so, false)`, the immediate delete
+        // without trash. The object was never offered, so the kills name ids
+        // no viewer holds, exactly as the pin's do.
+        if !self.can_object_entry(root_id, position, true) {
+            log::warn!(
+                "ferroan-scene: denied prim crossing because of parcel settings; {} {} is deleted again",
+                root.name,
+                root.uuid
+            );
+            self.delete_without_trash(root_id);
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // The scripts the pin starts here (3119–3134) stay with Phase 4, as
+        // every other add path: an arriving object crosses without scripts.
+        self.offer_scheduled(&parts, &schedules);
+        IncomingCreateOutcome::Added
     }
 
     /// One planned part as a commit member: the live block revised onto the
@@ -29725,9 +30390,12 @@ impl Scene {
         }
     }
 
-    /// `PermissionsModule.CanObjectEntry` with `enteringRegion` false.
-    /// A group-member grant is not applied.
-    fn can_object_entry(&self, local_id: u32, new_point: [f32; 3]) -> bool {
+    /// `PermissionsModule.CanObjectEntry` (`PermissionsModule.cs` 1582–1637
+    /// at Pin10). `entering_region` is the pin's parameter: the same-parcel
+    /// exemption runs only when the object did not enter the region, so a
+    /// crossing (true) is decided by the entry flag, the parcel owner and the
+    /// administrator. A group-member grant is not applied.
+    fn can_object_entry(&self, local_id: u32, new_point: [f32; 3], entering_region: bool) -> bool {
         let size_x = REGION_SIZE[0] as f32;
         let size_y = REGION_SIZE[1] as f32;
         if new_point[0] < -1.0
@@ -29750,12 +30418,14 @@ impl Scene {
         if parcel.flags & ALLOW_A_PRIMITIVE_ENTRY != 0 {
             return true;
         }
-        let old = root.group_position;
-        if parcels
-            .at_metres(old[0], old[1])
-            .is_some_and(|from| from.local_id == parcel.local_id)
-        {
-            return true;
+        if !entering_region {
+            let old = root.group_position;
+            if parcels
+                .at_metres(old[0], old[1])
+                .is_some_and(|from| from.local_id == parcel.local_id)
+            {
+                return true;
+            }
         }
         if parcel.owner == root.owner_id {
             return true;
@@ -30964,15 +31634,18 @@ mod tests {
     mod controls_state;
 
     mod creation_replay;
+    mod detected_identity_replay;
     mod detected_pose_replay;
     mod dialog_replay;
     mod dynamic_texture_blend_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
+    mod email_part_facts;
     mod estate_bans;
     mod estate_flag_write;
     mod gltf_replay;
     mod grid_info_replay;
+    mod ground_edits_replay;
     mod ground_replay;
     mod health_damage;
     mod http_flag_grammar;
@@ -30982,6 +31655,8 @@ mod tests {
     mod http_queue_pressure;
     mod http_refusal_pauses;
     mod http_throttle;
+    mod identity_getters_replay;
+    mod incoming_create;
     mod inertia_replay;
     mod instant_message_replay;
     mod inventory_names_replay;
@@ -30990,6 +31665,7 @@ mod tests {
     mod iw_search_replay;
     mod keyframed_replay;
     mod link_inventory_getters_replay;
+    mod link_object_message_replay;
     mod link_replay;
     mod link_unlink_replay;
     mod lookat_replay;
@@ -31005,6 +31681,7 @@ mod tests {
     mod object_rez_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod ossl_terrain_replay;
     mod parcel_experience_entries;
     mod parcel_join;
     mod parcel_media_music_replay;
@@ -31144,6 +31821,7 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
@@ -31196,6 +31874,8 @@ mod tests {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
@@ -54913,6 +55593,7 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
@@ -54965,6 +55646,8 @@ mod tests {
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),

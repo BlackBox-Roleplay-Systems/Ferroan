@@ -119,6 +119,17 @@ fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i3
         .map(|item| (item.perms_granter, item.perms_mask))
 }
 
+/// The name of the one script item the given rows hold under `item_id` (Q495),
+/// the same row and the same `Type == 10` test [`script_item_grant`] reads and
+/// the pin's `GetInventorySelf` (`LSLSystemAPI.cs` 527-555) applies before
+/// `llGetScriptName` (1850) answers the item's `Name`.
+fn script_item_name(items: &[InventoryItem], item_id: Uuid) -> Option<String> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
+        .map(|item| item.name.clone())
+}
+
 /// The OSSL gate's item facts off the row the given item id names (Q533's
 /// review round): the four `TaskInventoryItem` fields the pin's
 /// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
@@ -1896,6 +1907,26 @@ pub(crate) enum ScriptFieldEdit {
     Text { text: String, color: u32 },
     /// `llSetTouchText`: the context-menu touch label.
     TouchText { text: String },
+    /// `llSetObjectName` (Q495): the part's name, already cut by the pin's
+    /// `CapPrimName` (`LSLSystemAPI.cs` 1821-1825) to 63 UTF-16 units before it
+    /// reaches here. `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
+    /// 699-718) stores that value **uncapped** in `osUTF8LargeName`, the field
+    /// its getter at 697 serves, and keeps a second 63-unit copy in
+    /// `osUTF8Name`; Ferroan's stored `name` is the large field, cut only when
+    /// the property block is encoded (`object_properties.rs`), so no cut runs
+    /// here and the caller's cap is the whole of it.
+    Name { name: String },
+    /// `llSetObjectDesc` (Q495): the part's description, handed over as the
+    /// script wrote it and cut here. `SceneObjectPart.Description`'s setter
+    /// (`SceneObjectPart.cs` 1156-1157) applies `osUTF8(value, 127)` for every
+    /// writer, so this is the row's one description bound; the LSL body's
+    /// `CapPrimDesc` (`LSLSystemAPI.cs` 1832-1840) is the same 127 UTF-8 bytes
+    /// with a split character dropped whole, and a handler applying it too —
+    /// one that does not report, which is the shape this handler carried before
+    /// the cut moved here — would leave the value inside this bound and the
+    /// truncation unreported. An empty one is stored as the pin stores null and
+    /// read back as the empty string.
+    Description { desc: String },
     /// `llSetSitText`: the context-menu sit label.
     SitText { text: String },
     /// `PrimSetClickAction`, the PAY fallback already applied by the frame
@@ -3013,6 +3044,38 @@ impl StoredScene {
         (!self.hidden(local_id)).then_some(local_id)
     }
 
+    /// The part UUIDs the region holds, the set the pin's `IsLocal` answers for
+    /// (Q370): `EmailModule.IsLocal(objectID)` walks every scene the module was
+    /// initialised with and asks `GetSceneObjectPart` (`EmailModule.cs`
+    /// 316-327 at Pin10 `7dbaf74dd6`), which in one region is this store. A
+    /// hidden part is absent, as every live read here is.
+    ///
+    /// The pin bounds nothing — the walk is per lookup over the whole population
+    /// — and this copies it across a channel, so the caller passes the cap and
+    /// the second answer is the population when it passed it: `Some(n)` is the
+    /// region holding `n` parts against a cap of [`ferroan_scripting::LOCAL_PRIM_CAP`],
+    /// which the frame reports on `email.local-prims` and answers with the first
+    /// `cap` visible UUIDs in the store's own order. `None` is a population the
+    /// cap carries whole.
+    pub(crate) fn local_prims(&self, cap: usize) -> (Vec<Uuid>, Option<usize>) {
+        // The population the cap is measured against is the store's whole map,
+        // hidden parts included: the cap bounds what crosses the channel, and
+        // the pin's walk answers for every part a scene holds, so a region that
+        // holds more than the cap has passed it whether or not the extra parts
+        // are hidden.
+        let population = self.by_uuid.len();
+        let mut out = Vec::with_capacity(population.min(cap));
+        for (uuid, local_id) in &self.by_uuid {
+            if out.len() >= cap {
+                break;
+            }
+            if !self.hidden(*local_id) {
+                out.push(*uuid);
+            }
+        }
+        (out, (population > cap).then_some(population))
+    }
+
     /// The scale the addressed part reports to its own script (Q432c's
     /// `llGetScale`: `m_host.Scale`, `LSLSystemAPI.cs` 2033 — the pin's
     /// `m_host` is the part itself, so a child answers the child's scale).
@@ -3477,6 +3540,38 @@ impl StoredScene {
             }
         }
         script_item_grant(&entry.snapshot.items, item_id)
+    }
+
+    /// The name of the inventory row the addressed part holds under `item_id`,
+    /// when that row is a script item (Q495): `GetInventorySelf`
+    /// (`LSLSystemAPI.cs` 527-555 at Pin10) reads the host's task inventory
+    /// under `m_itemID` and answers the row only when `item.Type == 10`, the
+    /// LSLText asset type, and `llGetScriptName` (1850) answers that row's
+    /// `Name`. `None` when the part is hidden or unknown, holds no such row,
+    /// or holds one that is not a script item — the pin's null item, whose
+    /// caller answers the empty string. The resolution is
+    /// [`Self::script_item_facts`]'s: runtime first, then the posed overlay
+    /// over the admitted snapshot, then the snapshot, and the asset-type test
+    /// is [`script_item_grant`]'s, as the pin's is the same `Type == 10`.
+    pub(crate) fn script_item_name(&self, local_id: u32, item_id: Uuid) -> Option<String> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return script_item_name(&prim.part.items, item_id);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return script_item_name(&posed.part.items, item_id);
+            }
+        }
+        script_item_name(&entry.snapshot.items, item_id)
     }
 
     /// The OSSL gate's item facts for one inventory row of the addressed
@@ -5612,6 +5707,26 @@ impl StoredScene {
                     "SitName",
                     text.clone(),
                     crate::object_properties::SIT_LIMIT,
+                );
+                (0, true)
+            }
+            // Q495's two: `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
+            // 699-718) and `Description`'s (1152-1158) both schedule nothing,
+            // so neither write carries a CRC step and both push the part's
+            // object properties, which is what `llSetObjectName` and
+            // `llSetObjectDesc`'s `SendPropertiesToAllClients` run
+            // (`LSLSystemAPI.cs` 1803, 1812). The name is stored as the cap
+            // left it — the pin's large-name field is uncapped — and the
+            // description through the same 127-byte cut its setter applies.
+            ScriptFieldEdit::Name { name } => {
+                part.name = name.clone();
+                (0, true)
+            }
+            ScriptFieldEdit::Description { desc } => {
+                part.description = crate::object_properties::cut_stored_text(
+                    "Description",
+                    desc.clone(),
+                    crate::object_properties::DESCRIPTION_LIMIT,
                 );
                 (0, true)
             }
@@ -12858,5 +12973,155 @@ mod scale_factor_tests {
         // The root's own OffsetPosition is not its position and stays: 4.0
         // where a scaled root offset would answer 2.0.
         assert!(same(scene.part_offset(root_id).unwrap()[0], 4.0));
+    }
+}
+
+#[cfg(test)]
+mod local_prim_cap_tests {
+    use super::*;
+
+    /// One prim in its own group, the shape `admit` takes and the culling
+    /// crate's tests build: a group of one part, its UUID the test's own.
+    fn prim(uuid: u128) -> ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.shape.state = 0;
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    /// A scene of `count` single-prim groups, admitted the way the frame admits
+    /// one.
+    fn admitted(count: usize) -> StoredScene {
+        let mut next = 1u32;
+        StoredScene::admit(
+            Arc::new((1..=count).map(|n| prim(n as u128)).collect()),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// The local-prim set is the one scene fact the pin leaves unbounded —
+    /// `EmailModule.IsLocal` walks the whole scene and caps nothing
+    /// (`EmailModule.cs` 316-327 at Pin10 `7dbaf74dd6`) — so Q370's part-facts
+    /// ask carries its own cap, at the region's own object ceiling, and reports
+    /// the population past it on `email.local-prims`. Three prims under a cap of
+    /// two is the boundary the frame's own call cannot reach, `LOCAL_PRIM_CAP`
+    /// being `MAX_REGION_OBJECTS`; the function takes the cap as a parameter so
+    /// the bound is testable at all.
+    #[test]
+    fn local_prims_stops_at_the_cap_and_reports_the_population_past_it() {
+        let scene = admitted(3);
+        let (two, past) = scene.local_prims(2);
+        assert_eq!(two.len(), 2, "the cap did not stop the walk");
+        assert_eq!(past, Some(3), "a population past the cap is not reported");
+        let (three, at) = scene.local_prims(3);
+        assert_eq!(three.len(), 3, "a cap at the population takes all three");
+        assert_eq!(at, None, "a population at the cap is not past it");
+        let (none, past) = scene.local_prims(0);
+        assert!(none.is_empty(), "a cap of zero answers with nothing");
+        assert_eq!(past, Some(3), "and still reports the population");
+        // What it answers with is the scene's own prims and no others, so a walk
+        // that reached past `by_uuid` or repeated an entry cannot pass.
+        let owned: Vec<Uuid> = (1..=3u128).map(Uuid::from_u128).collect();
+        for uuid in &three {
+            assert!(owned.contains(uuid), "{uuid} is not one of the three");
+        }
+        let mut sorted = three.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 3, "the walk answered a prim twice");
+    }
+
+    /// A hidden part counts toward the population and not toward the set, which
+    /// is the divergence the function's own comment states and
+    /// `docs/limits/email.local-prims.md` records: the cap bounds what crosses
+    /// the frame's request channel and the walk answers for every part a scene
+    /// holds, hidden or not. Nothing in the case above has one, so a walk that
+    /// pushed hidden parts into the set, or one that left them out of the
+    /// population, passed all of it — and the two answers then disagree about
+    /// what the set means with nothing to show for it.
+    ///
+    /// The readout firing while nothing was truncated is the shape this pins and
+    /// not a defect to repair: the frame's call site reports and answers the set
+    /// either way (`frame.rs`, the `ferroan_diag::refuse` beside
+    /// `local_prims`), and at the real cap the branch cannot fire at all, since
+    /// `LOCAL_PRIM_CAP` is `MAX_REGION_OBJECTS`, a store whose prim count passes
+    /// `region.objects` is refused at load (D42) and every creation path checks
+    /// the count. What is reachable is the seam, and this holds it.
+    #[test]
+    fn a_hidden_part_counts_in_the_population_and_not_in_the_set() {
+        let scene = admitted(3);
+        // The store's map is keyed by UUID and answers the part's local id, and
+        // it is the local id the hidden set holds.
+        let hidden_uuid = Uuid::from_u128(3);
+        let hidden = *scene
+            .by_uuid
+            .get(&hidden_uuid)
+            .expect("the third admitted prim is in the store's map");
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(hidden);
+
+        // A cap of two under a population of three: the report fires, and the
+        // set is the two visible parts with nothing cut from it — the walk ran
+        // to the end and found two.
+        let (collected, past) = scene.local_prims(2);
+        assert_eq!(
+            collected.len(),
+            2,
+            "the two visible parts are the whole set under a cap of two"
+        );
+        assert!(
+            !collected.contains(&hidden_uuid),
+            "the hidden part crossed the channel: {collected:?}"
+        );
+        assert_eq!(
+            past,
+            Some(3),
+            "the population is the store's map, and counts the hidden part"
+        );
+
+        // A cap at the population: nothing past it, hidden part or not, and the
+        // set is still the two visible parts.
+        let (all, at) = scene.local_prims(3);
+        assert_eq!(all.len(), 2, "the walk skips the hidden part under any cap");
+        assert_eq!(
+            at, None,
+            "a population at the cap is not past it, hidden part or not"
+        );
+    }
+
+    /// The cap and the region's own object ceiling are one number written twice,
+    /// in two crates: `LOCAL_PRIM_CAP` in `ferroan-scripting`, where the ask the
+    /// lane bodies make is declared, and `MAX_REGION_OBJECTS` here, where the
+    /// region enforces it on every creation path. `docs/limits/email.local-prims.md`
+    /// rests its claim that the divergence the cap allows is unreachable on their
+    /// being equal, and nothing else does: a change to either alone would make
+    /// that claim false, shrink the copied set or open it, and fail no build and
+    /// no test above. Held here, where both names are in scope, because the frame
+    /// is the one place that passes one to the other.
+    #[test]
+    fn the_local_prim_cap_is_the_region_object_ceiling() {
+        assert_eq!(
+            ferroan_scripting::LOCAL_PRIM_CAP as u64,
+            crate::objects::MAX_REGION_OBJECTS,
+            "the two numbers docs/limits/email.local-prims.md rests on are one"
+        );
     }
 }

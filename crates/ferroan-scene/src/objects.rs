@@ -4501,6 +4501,15 @@ mod tests {
     }
 
     #[tokio::test]
+    // The refusal this load makes moves the process-global `region.objects`
+    // counter that every bound test in the crate reads, so it runs under the
+    // crate's limits lock, the convention `frame.rs`'s bound tests and
+    // `incoming_create.rs`'s arriving-group bound follow. The load is async
+    // and the refusal happens inside it, so the guard spans the await: the
+    // hazard that lint names — blocking an executor thread on a mutex — does
+    // not apply to a test-only mutex on this single-threaded test runtime,
+    // and nothing the load runs takes the lock.
+    #[allow(clippy::await_holding_lock)]
     async fn regionstore_limits_refuse_a_smaller_cap() {
         let store = CopiedStore::new("regionstore/objects.db");
         let connection = store.connection();
@@ -4508,6 +4517,9 @@ mod tests {
             .await
             .unwrap();
         let region = Uuid::parse_str(REGION).unwrap();
+        // Held to the end of the test: both loads and the close run inside
+        // the window another test's delta read brackets.
+        let _limits = crate::parcels::limits_lock();
         let objects = load_objects_limited(&pool, region, 1, MAX_LINKSET_PRIMS).await;
         match objects {
             Err(ObjectError::Objects {

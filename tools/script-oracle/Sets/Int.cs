@@ -34,7 +34,7 @@ internal static partial class Program
     //
     // NaN, +infinity and -infinity are made at run time, not written as
     // literals: the pin's Phlox compiler cannot compile a float literal that
-    // saturates to an infinity (TB253), so llSqrt(-1.0) is the NaN,
+    // saturates to an infinity (TB309), so llSqrt(-1.0) is the NaN,
     // llPow(0.0,-1.0) the +infinity and 0.0 - llPow(0.0,-1.0) the -infinity.
     // The two integer-argument cases pin the argument narrowing: the integer
     // 2147483647 widens to 2147483648.0f, and all three conversions answer
@@ -43,7 +43,7 @@ internal static partial class Program
     // -2147483904.0, the next float below -2^31, is the one that crosses
     // LslConvert.FloatToInteger's lower bound (LslConvert.cs 22-27). The zero
     // of every `0.0` literal is the first script's +0.0 once compiled
-    // (TB255's pool dedup), and the conversion answers 0 for either sign.
+    // (TB310's pool dedup), and the conversion answers 0 for either sign.
     private static readonly (string Name, string Expr)[] IntCases =
     {
         ("floor_zero", "llFloor(0.0)"),
