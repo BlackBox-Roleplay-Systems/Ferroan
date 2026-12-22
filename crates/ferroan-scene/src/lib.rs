@@ -86,6 +86,7 @@
 
 pub mod animation;
 pub mod arrival;
+pub mod attachments;
 pub mod avatars;
 mod bits;
 pub mod bot;
@@ -132,6 +133,7 @@ pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
 pub mod land_id;
+pub mod light_share;
 mod link;
 pub mod linkset_store;
 mod llraw;

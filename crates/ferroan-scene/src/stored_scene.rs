@@ -2729,7 +2729,10 @@ impl StoredScene {
     /// `ParentGroup.Parts` (`ScenePresence.cs` 3451–3480) and
     /// `ScriptedSitOnlyRefusesManualSit` the same array (3636–3647), so a
     /// group is enumerated per sit rather than per viewer update.
-    fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
+    pub(crate) fn group_parts(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
         }
@@ -4657,6 +4660,45 @@ impl StoredScene {
         }
         runtime.sale.insert(root, (sale_type, sale_price));
         self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// `SceneObjectGroup.HasGroupChanged = true` (SceneObjectGroup.cs
+    /// 232–269) for the group that contains `local_id`: stamps
+    /// `timeLastChanged`, the first-change and backup windows and the dirty
+    /// marks the way the other edits do, and changes no data. The pin's
+    /// setter also fires `FireChangeBackup` while `Backup` is on (238–239);
+    /// the backup policy's fan-out is Ferroan's persist row's, and a stamp
+    /// here joins the windows the other edits stamp. A hidden or unknown
+    /// address answers false and changes nothing. (Q571b)
+    pub(crate) fn mark_changed(&self, local_id: u32) -> bool {
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        if self.hidden(root) {
+            return false;
+        }
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// The root's `AttachedPos` on its live part —
+    /// `SceneObjectGroup.UpdateGroupPosition`'s attachment branch
+    /// (SceneObjectGroup.cs 5861–5863). A hidden, unknown or admitted-only
+    /// root answers false: an admitted root has no attached-position overlay,
+    /// and attachments are runtime rezzes at this part (Q571a), so the
+    /// branch's write has a live part to take. (Q571b)
+    pub(crate) fn set_attached_pos(&self, root: u32, pos: [f32; 3]) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let mut runtime = self.runtime();
+        let Some(prim) = runtime.parts.get_mut(&root) else {
+            return false;
+        };
+        prim.part.attached_pos = pos;
         true
     }
 
