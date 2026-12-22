@@ -2098,7 +2098,7 @@ fn cross_read_verdict_reason(succeeded: bool, text: &str, expected: u64) -> Opti
 /// the output carries a copy of the harness's line, and the two cannot be told
 /// apart, so both are refused rather than guessed between. A line has to start
 /// at column 0, where the harness prints it.
-fn reported_counts(text: &str) -> Option<(u64, u64)> {
+pub(crate) fn reported_counts(text: &str) -> Option<(u64, u64)> {
     let mut counts: Option<(u64, u64)> = None;
     for line in text
         .lines()

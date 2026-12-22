@@ -343,19 +343,86 @@ pub fn replay(backend: &str) -> ExitCode {
             "--test-threads=1",
         ]);
     println!("$ cargo test -p ferroan-services --test inventory_service {TEST}");
-    let status = command.status();
+    let output = command.output();
     // The container goes whether the replay passed or not.
     drop(container);
-    match status {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("{LABEL}: the {backend} replay exited with {status}");
-            ExitCode::FAILURE
-        }
+    let output = match output {
+        Ok(output) => output,
         Err(error) => {
             eprintln!("{LABEL}: could not run cargo: {error}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    };
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    print!("{text}");
+    if let Some(reason) = verdict_reason(output.status.success(), &text) {
+        eprintln!("{LABEL}: the {backend} {reason}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// Why this leg is not a pass, or `None` when it is.
+///
+/// The child's exit status alone is not the verdict, and neither is the count
+/// alone. The test prints its reason and passes when
+/// `FERROAN_INVENTORY_SQL_REPLAY` is unset, so a skipped leg still reports one
+/// passed test; `cargo test` exits 0 when a filter matches no test, so an empty
+/// run reports none. The first check is the crate's gated tests' own phrase, the
+/// second is the harness's `test result:` line read by the helper the
+/// cross-reads' verdicts use and covered by its tests there, and the count has
+/// to be exactly the one test this command means.
+fn verdict_reason(succeeded: bool, text: &str) -> Option<String> {
+    if !succeeded {
+        return Some("replay child failed".to_string());
+    }
+    if text.lines().any(|line| line.contains("was not run")) {
+        return Some("replay was skipped; the test printed that it was not run".to_string());
+    }
+    if crate::asset_oracle::reported_counts(text) != Some((1, 0)) {
+        return Some("replay did not run; the harness did not report 1 passed test".to_string());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verdict_reason;
+
+    const RAN: &str = "\
+test the_recorded_observations_hold_on_mysql_and_postgres ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 2.68s
+";
+    /// What a skipped leg prints: the test returns early, and libtest still
+    /// counts it as passed, so the count alone answers `Some((1, 0))` for it.
+    const SKIPPED: &str = "\
+FERROAN_INVENTORY_SQL_REPLAY is unset; the MySQL and PostgreSQL replay was not run
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+";
+    /// What a filter that matched nothing prints.
+    const NO_MATCH: &str = "\
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+";
+    const FAILED: &str = "\
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 2.13s
+";
+
+    /// A run that ran the one test passes, and the four ways a green exit
+    /// status can hide a leg that did not run are refused. A verdict that read
+    /// the status alone answers `None` for all four; one that counted the tests
+    /// only answers `None` for `SKIPPED`, which is why the phrase check is
+    /// beside it and not instead of it.
+    #[test]
+    fn the_verdict_counts_the_test_and_not_only_the_status() {
+        assert_eq!(verdict_reason(true, RAN).as_deref(), None);
+        assert!(verdict_reason(true, SKIPPED).is_some());
+        assert!(verdict_reason(true, NO_MATCH).is_some());
+        assert!(verdict_reason(true, FAILED).is_some());
+        assert!(verdict_reason(true, "").is_some());
+        assert!(verdict_reason(false, RAN).is_some());
     }
 }
 
