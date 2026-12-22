@@ -160,23 +160,34 @@ fn perm_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
         .expect("the frame did not answer")
 }
 
-/// The `ScriptQuestion` packets the feed holds, in queue order, as the pin's
-/// five fields (`LLClientView.cs` 12483-12488).
-fn questions_of(feed: &ViewerFeed) -> Vec<(Uuid, Uuid, Vec<u8>, Vec<u8>, i32)> {
+/// One `ScriptQuestion` off the feed, as the pin's five fields
+/// (`LLClientView.cs` 12483-12488). A struct and not the tuple of five those
+/// fields would make: an index into a tuple says nothing about which field it
+/// is, and clippy's `type_complexity` refuses the tuple under this workspace's
+/// `-D warnings`.
+#[derive(Debug)]
+struct Question {
+    task_id: Uuid,
+    item_id: Uuid,
+    object_name: Vec<u8>,
+    object_owner: Vec<u8>,
+    questions: i32,
+}
+
+/// The `ScriptQuestion` packets the feed holds, in queue order.
+fn questions_of(feed: &ViewerFeed) -> Vec<Question> {
     feed.take_avatar_packets(usize::MAX)
         .into_iter()
         .filter_map(|packet| match packet {
             AvatarPacket::ScriptQuestion(packet) => Some(packet),
             _ => None,
         })
-        .map(|packet| {
-            (
-                packet.data.task_id,
-                packet.data.item_id,
-                packet.data.object_name,
-                packet.data.object_owner,
-                packet.data.questions,
-            )
+        .map(|packet| Question {
+            task_id: packet.data.task_id,
+            item_id: packet.data.item_id,
+            object_name: packet.data.object_name,
+            object_owner: packet.data.object_owner,
+            questions: packet.data.questions,
         })
         .collect()
 }
@@ -219,7 +230,13 @@ fn a_request_from_the_granter_opens_one_question_with_the_pins_five_fields() {
     assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
     let mut questions = questions_of(&feed);
     assert_eq!(questions.len(), 1, "one question per request");
-    let (task, item, name, owner, mask) = questions.remove(0);
+    let Question {
+        task_id: task,
+        item_id: item,
+        object_name: name,
+        object_owner: owner,
+        questions: mask,
+    } = questions.remove(0);
     assert_eq!(task, part_uuid(), "the task is the asking part");
     assert_eq!(item, item_uuid());
     assert_eq!(name, b"Q809 part".to_vec(), "the root part's name");
@@ -255,7 +272,7 @@ fn a_request_from_another_avatar_revokes_the_take_controls_bit_first() {
     );
     let questions = questions_of(&feed);
     assert_eq!(questions.len(), 1, "the request still asks");
-    assert_eq!(questions[0].4, PERM_TRIGGER);
+    assert_eq!(questions[0].questions, PERM_TRIGGER);
 }
 
 /// An absent granter ends every permission, posts the zero mask and leaves the
@@ -473,8 +490,8 @@ fn a_second_request_replaces_the_mask_an_answer_is_cut_against() {
         2,
         "a second request always asks again rather than reusing the wait"
     );
-    assert_eq!(questions[0].4, PERM_TAKE | PERM_TRIGGER);
-    assert_eq!(questions[1].4, PERM_TAKE);
+    assert_eq!(questions[0].questions, PERM_TAKE | PERM_TRIGGER);
+    assert_eq!(questions[1].questions, PERM_TAKE);
     // The answer names both bits; the registry holds the later, smaller mask,
     // so the trigger bit is cut and only the take-controls bit is granted.
     answer(&frame, granter_uuid(), PERM_TAKE | PERM_TRIGGER);

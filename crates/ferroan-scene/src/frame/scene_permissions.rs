@@ -512,21 +512,23 @@ impl Scene {
         mask: i32,
     ) {
         use ferroan_protocol::msgs::{ScriptQuestion, script_question::Data as ScriptQuestionData};
-        let mut packet = ScriptQuestion::default();
-        packet.data = ScriptQuestionData {
-            task_id: task,
-            item_id,
-            object_name: crate::create_update::text_field_with(
-                name,
-                REGION_PERMS_QUESTION_TEXT,
-                "perms-question",
-            ),
-            object_owner: crate::create_update::text_field_with(
-                owner,
-                REGION_PERMS_QUESTION_TEXT,
-                "perms-question",
-            ),
-            questions: mask,
+        let packet = ScriptQuestion {
+            data: ScriptQuestionData {
+                task_id: task,
+                item_id,
+                object_name: crate::create_update::text_field_with(
+                    name,
+                    REGION_PERMS_QUESTION_TEXT,
+                    "perms-question",
+                ),
+                object_owner: crate::create_update::text_field_with(
+                    owner,
+                    REGION_PERMS_QUESTION_TEXT,
+                    "perms-question",
+                ),
+                questions: mask,
+            },
+            ..Default::default()
         };
         self.send(agent, AvatarPacket::ScriptQuestion(Box::new(packet)));
     }
