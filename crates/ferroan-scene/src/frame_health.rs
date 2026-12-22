@@ -119,7 +119,8 @@ pub struct HealthReadout {
 /// the frame thread, which writes the first at the tail of its first frame
 /// (1964) and the second at the tail of every one (1971–1972). `m_LastLogin`
 /// (445) is written at the tail of `AddNewAgent` (3476), which here is the
-/// frame's own root arrival. `m_lastIncoming` (447) and `m_lastOutgoing` (448)
+/// frame's root arrival and the created NPC's seat, the two doors that reach it.
+/// `m_lastIncoming` (447) and `m_lastOutgoing` (448)
 /// are written by `ThreadAlive` from the LLUDP packet threads (6468–6479), and
 /// here by the circuit's counting socket on each datagram in each direction.
 ///
@@ -185,7 +186,11 @@ impl FrameHealth {
 
     /// `Scene.cs` 3476: `m_LastLogin`, stamped at the tail of `AddNewAgent`
     /// when a user has logged into the scene. Here it is the frame's root
-    /// arrival, and only for an agent the scene did not already hold.
+    /// arrival, and only for an agent the scene did not already hold, and the
+    /// created NPC's seat — `NPCModule.cs` 228 reaches the same `AddNewAgent`,
+    /// and the create has already proved its id is held by no presence. The two
+    /// sites, and why neither carries the other's guard, are `frame.rs`'s two
+    /// comments at the two writes.
     pub fn note_login(&self, now_ms: u64) {
         self.last_login.store(now_ms, Ordering::Release);
     }

@@ -8252,13 +8252,21 @@ fn answer(
             look_at,
             reply,
         } => {
-            // `Scene.cs` 3476: `m_LastLogin`, stamped at the tail of
-            // `AddNewAgent` when a user has logged into the scene, and read by
-            // `GetHealth` at 6109. Only an agent the scene did not already hold
-            // is a login, so a re-arrival leaves the stamp; the pin's child
-            // path (`CreateAndAddChildScenePresence`) does not stamp and neither
-            // does this one. Read before the insert below, which would otherwise
-            // make every arrival a new presence. Q805.
+            // `Scene.cs` 3476: `m_LastLogin`, written at the tail of
+            // `AddNewAgent` — outside that method's `sp is null` branch, so the
+            // pin stamps on every add, a re-add included — and read by
+            // `GetHealth` at 6109, whose bonus is "a user has logged into the
+            // scene". Ferroan narrows the write to an agent the scene did not
+            // already hold: a re-arrival is the same agent coming back and not a
+            // new login, which is what `TerrainFrame::arrive`'s own doc says an
+            // existing record is. The narrowing is deliberate and
+            // docs/found/Q805.md records it, because no oracle compares it —
+            // `tools/region-health-oracle` records what `GetHealth` answers for
+            // a given set of stamps and not how the stamps get there. The
+            // created-NPC site below needs no such guard: the create refuses an
+            // id a presence already holds, so it cannot arrive here with one.
+            // Read before the insert below, which would otherwise make every
+            // arrival a new presence. Q805.
             if !presences.contains_key(&agent) {
                 scene
                     .health
@@ -12422,8 +12430,21 @@ impl Scene {
             local_id,
         });
         // `Scene.cs` 3476 through `AddNewAgent(npcAvatar, PresenceType.Npc)`
-        // (Q627): a created NPC is an agent add, so it stamps `m_LastLogin` the
-        // way a viewer login does. Q805.
+        // (`NPCModule.cs` 228, Q627): a created NPC is an agent add, so it
+        // stamps `m_LastLogin` the way a viewer login does. The write is at the
+        // tail of `AddNewAgent`, outside its `sp is null` branch, so the pin
+        // stamps on every add and not only on a new one.
+        //
+        // This site carries no `presences.contains_key` guard, the one the
+        // arrival site above has, and the two are not in disagreement: the
+        // create cannot reach here with an id the scene already holds. A
+        // caller-chosen id is refused when a presence holds it (`NPCModule.cs`
+        // 171–176, the check and its refusal above), and a zero or absent one
+        // draws a random v4 (`NPCAvatar.cs` 80), which the pin's own comment at
+        // 168–170 says never collides. A guard here would therefore be dead
+        // code, and the arrival site's is not: `TerrainFrame::arrive`'s own doc
+        // says an existing record keeps its position and gets an actor, so a
+        // re-arrival reaches that site and is not a new login. Q805.
         self.health
             .note_login(crate::frame_health::FrameHealth::now());
         self.presences.insert(agent_id, avatar);
@@ -42731,6 +42752,51 @@ mod tests {
         );
         assert!(frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
         assert!(!frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
+    }
+
+    /// Q805 first-pass review: a created NPC stamps the login `GetHealth`
+    /// reads, through the frame thread's real door and read back off the `Arc`
+    /// a query outside the thread holds.
+    ///
+    /// `NPCModule.CreateNPC` ends at `scene.AddNewAgent(npcAvatar,
+    /// PresenceType.Npc)` (`NPCModule.cs` 228) and `Scene.AddNewAgent` writes
+    /// `m_LastLogin = Util.EnvironmentTickCount()` at its tail (3476), outside
+    /// that method's `sp is null` branch, so the pin stamps on every add and
+    /// not only on a new one; `GetHealth`'s login bonus reads the stamp at
+    /// 6109. Before this the stamp was carried only by the arrival site's test,
+    /// in `crates/ferroan-region/src/region_stop.rs`, so a create that never
+    /// stamped would have left every test in the workspace green.
+    ///
+    /// The seeded stamp is what makes the claim exact rather than approximate.
+    /// `clock_ms` reads 0 in the first millisecond of the process — its epoch is
+    /// a process-wide `OnceLock<Instant>` initialised at the first call
+    /// (`crates/ferroan-scene/src/motion.rs` 191–200) — so "the stamp is no
+    /// longer zero" would not prove a write on a binary that reached here
+    /// first. A seeded `u64::MAX`, which no monotonic millisecond reading can
+    /// reach, makes the overwrite itself the assertion.
+    #[test]
+    fn a_created_npc_stamps_the_login_the_health_query_reads() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let health = frame.health();
+        let mut seeded = health.stamps();
+        seeded.last_login = u64::MAX;
+        health.set_stamps(seeded);
+
+        let npc = Uuid::from_u128(80501);
+        assert_eq!(
+            frame
+                .create_npc(npc_input(Some(npc), "Stamper", "Npc", [130.0, 168.0, 25.0]))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(npc),
+            "the create was refused, so nothing could have stamped"
+        );
+        assert!(
+            health.stamps().last_login < u64::MAX,
+            "the created NPC never stamped the login `GetHealth` reads at \
+             `Scene.cs` 6109"
+        );
     }
 
     /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
