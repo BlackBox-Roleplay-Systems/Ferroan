@@ -6610,6 +6610,66 @@ mod tests {
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
     }
 
+    /// One stage's own text in `startup.rs`, from its signature to the brace at
+    /// column zero that closes it: the slice this file's other source
+    /// assertions read.
+    fn startup_stage<'a>(source: &'a str, name: &str) -> &'a str {
+        let open = source
+            .find(&format!("async fn {name}("))
+            .unwrap_or_else(|| panic!("{name}: the startup does not hold it"));
+        let after = &source[open..];
+        let close = after.find("\n}\n").expect("the stage's close");
+        &after[..close + 3]
+    }
+
+    /// Q646's two wiring changes live in the stages Q795d split `serve` into,
+    /// and no test drives `serve`: the endpoint test builds its own
+    /// `CapsRegistry` over the grant set `caps_policy::cap_grants` builds and
+    /// its own `RegionImage`, so neither line is observed by anything that runs
+    /// the region. Deleting either would leave the suite green while a shipped
+    /// region refused `MapLayer` on every agent and answered 404 for every
+    /// `regionImage`. The source assertion is what reddens on that deletion, in
+    /// the shape this file's other source assertions already use; the compiler
+    /// cannot stand in for it, because a wholesale deletion removes the binding
+    /// with the use.
+    #[test]
+    fn serve_grants_the_map_layer_cap_and_registers_the_region_image_route() {
+        let source = include_str!("startup.rs");
+
+        let caps = startup_stage(source, "stage_caps");
+        let built = caps
+            .find("ferroan_region::world_map::map_layer_service()")
+            .expect(
+                "stage_caps must build the MapLayer service the pin's OnRegisterCaps \
+                 (272) registers",
+            );
+        let registry = caps
+            .find("CapsRegistry::with_grants(")
+            .expect("stage_caps builds the region's cap registry");
+        assert!(
+            built < registry,
+            "the service is built at {built} and the registry opens at {registry}, so \
+             the registry cannot be the one answering with it"
+        );
+        assert!(
+            caps[registry..].contains("map_layer,"),
+            "the service must be composed into the chain the registry answers from and \
+             not only bound beside it"
+        );
+
+        let http = startup_stage(source, "stage_http");
+        assert!(
+            http.contains("ferroan_region::world_map::RegionImage::new("),
+            "stage_http must build the region image the pin's AddHandlers (235) \
+             registers, from the stored settings row's tile id"
+        );
+        assert!(
+            http.contains("app.merge(region_image.routes())"),
+            "stage_http must merge the regionImage route into the region's server; \
+             without it the name the pin registers is not served"
+        );
+    }
+
     /// The attachments wiring (Q571b), both halves: `load_terrain` installs
     /// the resolved section and the gate's input — the frame's own door
     /// reads the active state back, on with the gate open and dark with it
