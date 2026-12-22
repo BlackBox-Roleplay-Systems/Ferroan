@@ -547,6 +547,37 @@ fn link_inv_frame(recording: &LinkInvRecording) -> TerrainFrame {
     .unwrap()
 }
 
+/// The recorded linkset with the child's stored inventory serial seeded. The
+/// seed is the one fact the recording does not carry: its `item` lines hold the
+/// id, the asset id, the name, both type columns, the permissions and the
+/// description, and no serial, so the wrap case has to be built rather than
+/// read.
+fn link_inv_frame_seeded(recording: &LinkInvRecording, child_serial: Option<u32>) -> TerrainFrame {
+    let root = link_inv_part(
+        recording.root_uuid,
+        recording.root_link,
+        &recording.items,
+        false,
+    );
+    let mut child = link_inv_part(
+        recording.child_uuid,
+        recording.child_link,
+        &recording.items,
+        true,
+    );
+    child.inventory_serial = child_serial;
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        }]),
+        None,
+    )
+    .unwrap()
+}
+
 /// A frame whose OSSL master switch is off, for the disabled section.
 fn link_inv_frame_disabled(recording: &LinkInvRecording) -> TerrainFrame {
     let config = ferroan_config::Config::parse(
@@ -645,6 +676,23 @@ fn frame_items(frame: &TerrainFrame, uuid: Uuid) -> Vec<String> {
         .iter()
         .map(|item| item.name.clone())
         .collect()
+}
+
+/// One part of the linkset's stored inventory serial, read back off the stored
+/// part after a run. This is the row's one persisted effect and the only number
+/// a viewer is ever told about the removal, and no recorded line carries it, so
+/// nothing else in this file can see the write.
+fn link_inv_serial(frame: &TerrainFrame, uuid: Uuid) -> Option<u32> {
+    let local = frame
+        .objects
+        .local_id_of_uuid(uuid)
+        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+    frame
+        .objects
+        .view(local)
+        .unwrap_or_else(|| panic!("the part {uuid} is not live"))
+        .part
+        .inventory_serial
 }
 
 /// Every said line against the recording, byte for byte, each one named by its
@@ -746,6 +794,58 @@ fn the_remove_section_matches_the_phlox_recording() {
         frame_items(&frame, recording.root_uuid),
         want_root,
         "the root's inventory after the run is not what the pin holds"
+    );
+}
+
+/// The removal's serial step, read back off the stored part. The pin's
+/// `RemoveInventoryItem` bumps `m_inventorySerial` inside the branch that removed
+/// an item and unconditionally within it (`SceneObjectPartInventory.cs` 1477-1490),
+/// so an emptied part still steps, and the step is the only persisted effect this
+/// row's one write has: the recording's `item` lines carry no serial column and
+/// Ferroan sends no task-inventory block to a viewer, so no recorded line and no
+/// wire block can see it. The arithmetic is `link.rs`'s, which tests it on the
+/// link and owner paths, and this is the row's own copy of the expression — the
+/// line a mutation deletes without reddening anything else here.
+///
+/// The expected numbers come from the pin's script, not from this code: the
+/// remove section lands one removal on the child (`secret`), one on the root
+/// (`rootnote`), asks for a name that is not there and tries the multi-prim
+/// selector and a number past the count, the last three of which leave both
+/// inventories alone, so each part steps exactly once. The second frame seeds
+/// the child at the type's maximum because the pin's `++` on a `uint` is
+/// unchecked and a saturating step, a checked one or a plain `+ 1` all answer
+/// differently there.
+#[test]
+fn the_removal_steps_the_inventory_serial_the_pins_increment_does() {
+    let recording = link_inv_recording();
+    let source = include_str!("../../../../../fixtures/script-oracle/link-inventory-remove.lsl");
+
+    let frame = link_inv_frame(&recording);
+    assert_eq!(
+        link_inv_serial(&frame, recording.child_uuid),
+        None,
+        "the recorded linkset does not start with an unset serial, so the step \
+         below compares a number against nothing"
+    );
+    start_link_inv_script(&frame, &recording, source);
+    assert_eq!(
+        link_inv_serial(&frame, recording.child_uuid),
+        Some(1),
+        "the child lost `secret` and its stored serial did not step"
+    );
+    assert_eq!(
+        link_inv_serial(&frame, recording.root_uuid),
+        Some(1),
+        "the root lost `rootnote` and its stored serial did not step"
+    );
+
+    let wrapping = link_inv_frame_seeded(&recording, Some(u32::MAX));
+    start_link_inv_script(&wrapping, &recording, source);
+    assert_eq!(
+        link_inv_serial(&wrapping, recording.child_uuid),
+        Some(0),
+        "the pin's `m_inventorySerial++` is unchecked, so a step at the type's \
+         maximum wraps to zero and does not saturate or panic"
     );
 }
 
