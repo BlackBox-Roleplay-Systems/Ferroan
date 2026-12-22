@@ -150,9 +150,11 @@ const CODEC_DECODE_UNITS: u64 = 4_194_304;
 /// The cap is the result bound in bytes — [`CODEC_RESULT_UNITS`] UTF-16 units at two
 /// bytes per unit, the size the inflated text would hold — so the decode answers exactly
 /// what a result at the cap can carry and no more is ever materialised. The largest
-/// decoded gzip output in the pin's golden vectors is 131,072 bytes (`size` group's
-/// 65,536-unit inputs), so the bound refuses no vector. The pin has no such refusal, so
-/// the recording does not carry it.
+/// decoded gzip output in the pin's golden vectors is 70,000 UTF-16 units, 140,000
+/// bytes (golden 757, the `gzipc:big-member` stream), and the `size` and `deflate`
+/// groups' 65,536-unit inputs decode to 131,072 bytes; both sit far inside the cap, so
+/// the bound refuses no vector. The pin has no such refusal, so the recording does not
+/// carry it.
 const CODEC_INFLATE_BYTES: u64 = 1_048_576;
 
 /// The route every `script.codec` bound reports on, refusal or cut: the unit,
@@ -1806,9 +1808,9 @@ fn ascii_compress(source: &[u16]) -> Result<Vec<u16>, CodecError> {
 /// per source unit — so the bound the encoders answer to is the bound this
 /// answers to too. The in-loop [`ensure_result_room`] stops the build inside
 /// the cap and the post-loop [`check_result_units`] keeps the answer strictly
-/// inside it, the pair the encoders carry: the largest recorded decode is the
-/// 65,536-unit input's 131,070 units, inside the cap, so the bound refuses no
-/// vector.
+/// inside it, the pair the encoders carry: the largest ascii-zip decode the pin's
+/// golden vectors hold is 174,761 units (golden 1527, the `size` group), inside the
+/// cap, so the bound refuses no vector.
 fn ascii_decompress(source: &[u16]) -> Result<Vec<u16>, CodecError> {
     if source.is_empty() {
         return Ok(source.to_vec());
@@ -3265,8 +3267,8 @@ mod tests {
     /// [`ensure_result_room`] is the memory guard the encoders' loops carry —
     /// it stops the build inside the cap on a source far past this edge, and
     /// its removal is not observable through an answer, both checks refusing
-    /// it; the edge is what only the post-check catches. The largest recorded
-    /// decode (131,070 units) is far inside the cap.
+    /// it; the edge is what only the post-check catches. The largest ascii-zip decode
+    /// the pin's vectors hold (174,761 units) is far inside the cap.
     #[test]
     fn the_ascii_zip_decode_charges_the_result_bound() {
         let codec = ascii_units("ascii-zip");
