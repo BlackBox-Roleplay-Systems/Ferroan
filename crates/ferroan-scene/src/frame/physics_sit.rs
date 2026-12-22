@@ -66,10 +66,10 @@
 //! The pin's two trailing script-side effects are not here, and both are
 //! deferrals this module continues rather than starts.
 //! `TriggerScriptChangedEvent(Changed.LINK)` (3791) does have a Ferroan door —
-//! `Scene::post_part_changed` (`frame.rs` 19890, Q507's channel, with
+//! `Scene::post_part_changed` (`frame.rs` 20033, Q507's channel, with
 //! `CHANGED_LINK` = 32 at 19848) — and the deferral is not an absent door but
 //! the one [docs/found/Q629.md](../../../../docs/found/Q629.md) already records for
-//! a sit's script side, which `frame.rs` 13386–13389 carries for `HandleAgentSit`'s
+//! a sit's script side, which `frame.rs` 13485–13488 carries for `HandleAgentSit`'s
 //! copy (3938–3939) and 31905–31906 for `StandUp`'s (3424–3427). The pin fires
 //! the same pair from all three and has a fourth copy commented out at
 //! 3565–3566, and Ferroan's direct seat fires neither, so posting it here and
@@ -176,7 +176,7 @@ struct SeatGeometry {
     uuid: Uuid,
     /// `root.LocalId`, which `CreateAvatarUpdateBlock` writes as the seated
     /// block's parent (`parentPart.ParentGroup.LocalId`, 7537–7541, read back
-    /// at `frame.rs` 14103). This is **not** 3750's `ParentID`, which is the
+    /// at `frame.rs` 14202). This is **not** 3750's `ParentID`, which is the
     /// seat part's own LocalId and so differs from it on a child: the presence
     /// Ferroan seats carries no `ParentID` field, and the recording holds 3750
     /// as a relation rather than a number.
@@ -229,11 +229,12 @@ impl Scene {
         }
         // 3678–3679: no physics scene answers false and the direct path runs.
         // A region always has one.
-        // 3681–3692: the part's actor. Ferroan's part holds an actor once the
-        // frame has placed a body for it, which `sync_prim_bodies` (`run.rs` 48)
-        // does from the prims `physics_prims` collects (`stored_scene.rs` 7447)
-        // and `scene_prim` answers — "A part that gets no actor has no body"
-        // (381–383).
+        // 3681–3692: the part's actor. Ferroan's part holds an actor once
+        // the worker holds a body for it, which `sync_prim_bodies` (`run.rs`
+        // 48) places from the prims `physics_prims` collects
+        // (`stored_scene.rs` 7601) and `scene_prim` answers — "A part that
+        // gets no actor has no body" (381–383) — and which the sync's own
+        // answer corrects the record to (Q199a, `part_has_actor`'s doc).
         if !self.part_has_actor(part, root) {
             if part.physics_shape_type == PHYS_NONE {
                 // 3683–3685: a `none` shape with no actor is refused with the
@@ -282,8 +283,21 @@ impl Scene {
     }
 
     /// Whether the worker holds a body for `part`. `physics_placed` is the
-    /// frame's own record of what `sync_prim_bodies` placed, by root, so the
-    /// read costs a lookup and no cast.
+    /// frame's own record of what `sync_prim_bodies` placed, by root, and
+    /// what the worker's own answer left standing — a sync that placed fewer
+    /// prims than it asked for, or that it did not answer at all, corrects
+    /// the record to the bodies it really holds (`run.rs`'s
+    /// `reconcile_placed`, Q199a) — so the read costs a lookup and no cast,
+    /// and it reads the worker's state rather than the frame's request.
+    ///
+    /// A sit that arrives between the part becoming visible and the loop's
+    /// next hand-off therefore reads the answer the pin's no-actor branch
+    /// gives: `PhysicsSit` 3686–3690 answers false for every shape but
+    /// `none`, and core seats the avatar at the clicked point. The pin has
+    /// no such window — `AttachToScene` runs `ApplyPhysics` synchronously
+    /// (`SceneObjectGroup.cs` 2378) — and the answer its no-actor parts get
+    /// is the same false, so the window's seat matches the pin's no-actor
+    /// seat and diverges from none of its branches.
     fn part_has_actor(&self, part: &ObjectPart, root: &ObjectPart) -> bool {
         self.physics_placed
             .get(&root.local_id)
@@ -457,7 +471,7 @@ impl Scene {
         // 3749–3750: `ParentPart` and `ParentID`. The seat carries the part's
         // UUID; the block's parent is the **root's** LocalId
         // (`parentPart.ParentGroup.LocalId`, 7537–7541, read back at
-        // `frame.rs` 14103), which is not 3750's — that is the seat part's own
+        // `frame.rs` 14202), which is not 3750's — that is the seat part's own
         // and differs from it on a child. Ferroan's presence keeps no
         // `ParentID` field, so only the root's is stored. 3775–3776:
         // `m_bodyRot` and `m_pos`. The tracked world position is the one the

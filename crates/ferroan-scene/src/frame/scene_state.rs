@@ -539,7 +539,11 @@ pub(super) struct Scene {
     /// the clicked point itself.
     pub(super) physics_sit_gate: bool,
     /// The prims placed in the worker's region scene, by root, as they were
-    /// placed.
+    /// placed and corrected to the worker's own answer after every sync that
+    /// placed fewer than it asked for, or that it did not answer
+    /// (`run.rs`'s `reconcile_placed`, Q199a): the sit route reads the record
+    /// as the pin reads `PhysActor != null` (`ScenePresence.cs` 3681–3692),
+    /// so a claim the worker refused must not survive in it.
     pub(super) physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.

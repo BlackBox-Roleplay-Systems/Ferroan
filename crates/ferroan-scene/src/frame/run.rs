@@ -45,6 +45,15 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// welded part keeps its place in its root's compound, and the old shape's
 /// contacts go with the swap. Any other changed root loses the bodies it had
 /// and gets the ones its parts make now.
+///
+/// The placement's own answer corrects the record (Q199a): `physics_placed`
+/// keeps only the parts the worker holds after a sync that placed fewer than
+/// it asked for, or that the worker did not answer at all, because the sit
+/// route reads the record as the pin reads `PhysActor != null`
+/// (`ScenePresence.cs` 3681–3692) and a claim the worker refused would
+/// dispatch the sit into the ignore status — which `PhysicsSitResponse`
+/// 3718–3719 drops bare — leaving the viewer unseated where the pin's
+/// no-actor branch seats at the clicked point.
 pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let roots = if all {
         scene.objects.physics_roots()
@@ -58,6 +67,12 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     let mut place = Vec::new();
     let mut materials = Vec::new();
     let mut recook = Vec::new();
+    // The roots whose record this call wrote from what it asked the worker to
+    // place. The sync's own answer corrects those records below; the three
+    // keep-the-bodies branches above do not need it, because the bodies they
+    // keep were vouched for by an earlier sync and the worker still holds
+    // them under the same locals.
+    let mut placed_roots: Vec<u32> = Vec::new();
     for root in roots {
         let prims = scene.objects.physics_prims(root);
         if let Some(old) = scene.physics_placed.remove(&root) {
@@ -95,6 +110,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         }
         if !prims.is_empty() {
             scene.physics_placed.insert(root, prims.clone());
+            placed_roots.push(root);
         }
         place.extend(prims);
     }
@@ -123,12 +139,68 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         return;
     }
     let wanted = place.len();
+    let place_locals: Vec<u32> = place.iter().map(|prim| prim.local).collect();
     match physics.sync_scene_prims(remove, place) {
         Ok(placed) if placed < wanted => {
-            log::warn!("ferroan-scene: {placed} of {wanted} prims are in the physics scene")
+            log::warn!("ferroan-scene: {placed} of {wanted} prims are in the physics scene");
+            // The shortfall names parts the worker refused — a non-finite or
+            // non-positive size, a cook that failed, the body table's cap —
+            // and the record above claims them all. Correct it to the
+            // worker's own answer for the batch (Q199a).
+            reconcile_placed(physics, scene, &placed_roots, &place_locals);
         }
         Ok(_) => {}
-        Err(error) => log::error!("ferroan-scene: physics prims: {error}"),
+        Err(error) => {
+            log::error!("ferroan-scene: physics prims: {error}");
+            // A sync the worker did not answer — it is stopped, and one that
+            // has stopped does not come back — leaves the frame nothing to
+            // vouch with: every claim this call wrote goes, and the sit route
+            // reads those parts as the pin reads a part with no actor. A
+            // claim on a root this call did not touch stays as it was; the
+            // queries those parts' sits would post are answered by the
+            // stopped worker's refusal and dropped, which is the record's
+            // own disclosed arm (`physics_sit.rs`'s module note).
+            for root in &placed_roots {
+                scene.physics_placed.remove(root);
+            }
+        }
+    }
+}
+
+/// The placement record corrected to the worker's own answer (Q199a): each
+/// root's entry keeps only the locals whose [`Physics::scene_prim_states`]
+/// read is `Some` — the body the worker holds, a lone part or a welded child
+/// alike — and an entry the worker left empty goes. A read the worker cannot
+/// answer drops the whole batch's claims, as the unanswered sync itself does:
+/// the frame counts a part as having an actor only when the worker really
+/// holds its body, and an unread worker holds nothing the frame can vouch for.
+fn reconcile_placed(physics: &Physics, scene: &mut Scene, placed_roots: &[u32], locals: &[u32]) {
+    let held: std::collections::HashSet<u32> = match physics.scene_prim_states(locals) {
+        Ok(states) => locals
+            .iter()
+            .zip(&states)
+            .filter(|(_, state)| state.is_some())
+            .map(|(local, _)| *local)
+            .collect(),
+        Err(error) => {
+            log::error!("ferroan-scene: physics prim states: {error}");
+            for root in placed_roots {
+                scene.physics_placed.remove(root);
+            }
+            return;
+        }
+    };
+    for root in placed_roots {
+        let empty = match scene.physics_placed.get_mut(root) {
+            Some(prims) => {
+                prims.retain(|prim| held.contains(&prim.local));
+                prims.is_empty()
+            }
+            None => true,
+        };
+        if empty {
+            scene.physics_placed.remove(root);
+        }
     }
 }
 
@@ -414,7 +486,7 @@ pub(super) fn run(
 
 /// The fan-out's bound check, as the thread's own `(configured, observed)`
 /// pair, or `None` when both ride through. The thread's `post_http_response`
-/// checks the same two bounds per post (`thread.rs` 4662-4686) and keeps them
+/// checks the same two bounds per post (`thread.rs` 5207-5232) and keeps them
 /// as the backstop for a post that reaches it another way; the fan-out checks
 /// them once for the prim before it copies the post per script, so one
 /// over-bound answer reports once and not once per script. The request id is
