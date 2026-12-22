@@ -7642,7 +7642,7 @@ impl StoredScene {
 
     /// `SceneObjectGroup.ClearPartAttachmentData`'s every-part half (476–490)
     /// together with the three writes the ground detach makes to the group
-    /// around it (`AttachmentsModule.cs` 863, 872 and 877) — one edit pass,
+    /// around it (`AttachmentsModule.cs` 863, 874 and 880) — one edit pass,
     /// because the pin's four land inside one lock and no read falls between
     /// them.
     ///
@@ -7650,7 +7650,7 @@ impl StoredScene {
     /// the pin saves into `RootPart.Shape.LastAttachPoint` (863) from
     /// `so.AttachmentPoint`, the root's `Shape.State` (445–451), before
     /// `ClearPartAttachmentData` zeroes it. `pos` is the absolute position the
-    /// 872 write takes, which the group's `AbsolutePosition` setter lands as
+    /// 874 write takes, which the group's `AbsolutePosition` setter lands as
     /// `m_rootPart.GroupPosition` (975); Ferroan derives every child's
     /// absolute position from the root's `group_position` turned against its
     /// own `offset` ([`absolute_position`], 239–255), so the root's write IS
@@ -7668,9 +7668,9 @@ impl StoredScene {
     /// which schedules no update of its own.
     ///
     /// The mark the pin's `so.ApplyPhysics()` (882) leaves is the dirty set
-    /// the frame's physics sync reads (`take_physics_dirty`, 7081), and the
-    /// `Rezzed` stamp at 882 is [`Self::stamp_rezzed`], which the caller
-    /// raises beside it. `false` is a hidden or unknown root. (Q571d)
+    /// the frame's physics sync reads (`take_physics_dirty`), and the `Rezzed`
+    /// stamp at 884 is [`Self::stamp_rezzed`], which the caller raises beside
+    /// it. `false` is a hidden or unknown root. (Q571d)
     pub(crate) fn detach_to_ground(&self, root: u32, point: u8, pos: [f32; 3]) -> bool {
         if self.hidden(root) {
             return false;
@@ -13296,7 +13296,7 @@ mod detach_tests {
         scene.view(local_id).expect("the live view").part
     }
 
-    /// 863, 868, 872 and 877 on an admitted group, plus 880's mark: the three
+    /// 863, 869, 874 and 880 on an admitted group, plus 882's mark: the three
     /// root writes, every part's state byte and the physics dirty set.
     #[test]
     fn the_ground_detach_writes_the_root_and_zeroes_every_part_state() {
@@ -13304,17 +13304,18 @@ mod detach_tests {
         assert!(scene.detach_to_ground(root_id, 4, [66.5, 64.0, 25.0]));
         let root = part(&scene, root_id);
         assert_eq!(root.shape.last_attach_point, 4, "863");
-        assert_eq!(root.group_position, [66.5, 64.0, 25.0], "872");
-        assert_eq!(root.flags & crate::prim_flags::TEMPORARY_ON_REZ, 0, "877");
-        assert_eq!(root.shape.state, 0, "868, the root");
-        assert_eq!(part(&scene, child_id).shape.state, 0, "868, the child");
-        // 880's `ApplyPhysics` leaves the mark the frame's physics sync reads.
+        assert_eq!(root.group_position, [66.5, 64.0, 25.0], "874");
+        assert_eq!(root.flags & crate::prim_flags::TEMPORARY_ON_REZ, 0, "880");
+        assert_eq!(root.shape.state, 0, "869, the root");
+        assert_eq!(part(&scene, child_id).shape.state, 0, "869, the child");
+        // 882's `ApplyPhysics` leaves the mark the frame's physics sync reads.
         assert_eq!(scene.take_physics_dirty(), vec![root_id]);
         // 884's `Rezzed` stamp is deliberately not one of this door's writes:
-        // the caller makes it (7640), and `Scene::detach_single_attachment_to_
-        // ground_at` does. That leaves the stamp with no witness a test can
-        // read — the ticks map is private here and no frame-side read reaches
-        // it — which is in docs/found/Q571d.md.
+        // `detach_to_ground`'s doc names `stamp_rezzed` as the caller's, and
+        // `Scene::detach_single_attachment_to_ground_at` does. That leaves the
+        // stamp with no witness a test can read — the ticks map is private
+        // here and no frame-side read reaches it — which is in
+        // docs/found/Q571d.md.
     }
 
     /// "Don't zap trees" (480–484): a tree group keeps its state byte, which

@@ -256,7 +256,7 @@ impl AppearanceAttachments {
 /// absolute position, and hands the positioned form `Quaternion.Identity`.
 const GROUND_DROP_OFFSET: [f32; 3] = [2.5, 0.0, 0.0];
 /// `Quaternion.Identity` (x, y, z, w), the form's rotation argument and the
-/// value the 874 gate compares against. `pub(super)` because the frame's
+/// value the 875 gate compares against. `pub(super)` because the frame's
 /// detach tests drive the positioned form with it.
 pub(super) const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// `so.RemoveScriptsPermissions(4 | 2048)` (898): take and camera control,
@@ -270,13 +270,13 @@ impl Scene {
     /// `AttachmentsModule.DetachSingleAttachmentToGround`'s no-position form
     /// (818–824): the drop point is 2.5 m along the wearer's rotation from
     /// their absolute position, and the rotation is identity. The pin's hard
-    /// cast `(ScenePresence)sp` (820) is Ferroan's pose read — every presence
+    /// cast `(ScenePresence)sp` (821) is Ferroan's pose read — every presence
     /// the frame seats carries one, an NPC seat included.
     ///
     /// `Client_OnObjectDrop` (1537–1546) is the only caller at this part, and
     /// it reads the wearer off `remoteClient.SceneAgent`, which the circuit's
     /// own agent stands in for: a circuit with no seated presence invokes
-    /// nothing, and the 838 wearer check refuses a group the presence does not
+    /// nothing, and the 839 wearer check refuses a group the presence does not
     /// wear.
     pub(super) fn detach_single_attachment_to_ground(
         &mut self,
@@ -303,7 +303,7 @@ impl Scene {
     }
 
     /// `AttachmentsModule.DetachSingleAttachmentToGround`'s positioned form
-    /// (826–903), in the pin's order: the three refusals (828, 835, 839, 845),
+    /// (826–903), in the pin's order: the four refusals (828, 835, 839, 845),
     /// then under the `AttachmentsSyncLock` (852) the rez gate (854), the
     /// appearance detach and the save queue (858–861), the last-attach-point
     /// save (863), the lift and the field clears (865–869), the rezzed state
@@ -315,7 +315,7 @@ impl Scene {
     ///
     /// Five of the pin's calls have no Ferroan counterpart at this part and
     /// are recorded in [docs/found/Q571d.md](../../../../docs/found/Q571d.md):
-    /// `so.AttachedAvatar = UUID.Zero` (867), the group-side wearer field Q571a
+    /// `so.AttachedAvatar = UUID.Zero` (868), the group-side wearer field Q571a
     /// does not keep; `so.AttachToBackup()` (885), the backup event's
     /// persistence subscription; `TriggerParcelPrimCountTainted()` (886), the
     /// parcel row's "not fired" stance (Q649); `rootPart.ClearUndoState()`
@@ -328,7 +328,7 @@ impl Scene {
     /// `rootPart.SetParentLocalId(0)` (873) is a no-op on a root, whose parent
     /// is already 0, and `so.AbsolutePosition = absolutePos` (874) lands as the
     /// root's `group_position` inside the scene's `detach_to_ground` door,
-    /// which carries the 863, 868, 872, 877 and 880 writes in one edit pass
+    /// which carries the 863, 869, 874, 880 and 882 writes in one edit pass
     /// because the pin's five land in one lock with no read between them.
     pub(super) fn detach_single_attachment_to_ground_at(
         &mut self,
@@ -345,17 +345,17 @@ impl Scene {
         if !self.attachments.enabled() {
             return;
         }
-        // 830–832: the first debug line, under the module's own level.
+        // 831–833: the first debug line, under the module's own level.
         if self.attachments.debug_level() > 0 {
             tracing::debug!(
                 "[ATTACHMENTS MODULE]: DetachSingleAttachmentToGround() for {agent}, object {local_id}"
             );
         }
-        // 834–836: `m_scene.GetGroupByPrim(soLocalId)`, and the null refusal.
+        // 835–837: `m_scene.GetGroupByPrim(soLocalId)`, and the null refusal.
         let Some(root) = self.objects.root_local(local_id) else {
             return;
         };
-        // 838–840: `so.AttachedAvatar.NotEqual(sp.UUID)`. Ferroan's group side
+        // 839–840: `so.AttachedAvatar.NotEqual(sp.UUID)`. Ferroan's group side
         // carries no wearer (Q571a), so the presence's list is the read, and
         // a root is listed at most once (Q571a), which makes the membership
         // test the field comparison.
@@ -397,7 +397,7 @@ impl Scene {
             return;
         }
         // 858–861: the appearance detach, and the save queue behind it. The
-        // `IsNotZero` test at 859 is tautological here — 845 refused the nil
+        // `IsNotZero` test at 858 is tautological here — 845 refused the nil
         // — and the pin reads `changed` from the detach alone.
         let changed = self
             .presences
@@ -410,13 +410,13 @@ impl Scene {
         // read before the lift zeroes the point.
         let point = self.objects.attachment_point(root);
         // 865: `sp.RemoveAttachment(so)` — the presence list and, in Q571a's
-        // door, the group-side registry and the root's point byte. 867's
+        // door, the group-side registry and the root's point byte. 868's
         // `so.AttachedAvatar = UUID.Zero` has no Ferroan field to clear.
         self.remove_attachment(agent, root);
         // 866: `so.FromItemID = UUID.Zero`.
         self.objects.clear_from_item(root);
-        // 863's write, 868's `ClearPartAttachmentData` every-part state clear,
-        // 872's position, 877's `RemFlag(PrimFlags.TemporaryOnRez)` and 880's
+        // 863's write, 869's `ClearPartAttachmentData` every-part state clear,
+        // 874's position, 880's `RemFlag(PrimFlags.TemporaryOnRez)` and 882's
         // `ApplyPhysics` mark, in one pass.
         self.objects.detach_to_ground(root, point, absolute_pos);
         // 875–878: `UpdateGroupRotationR`, only when the rotation is not
@@ -424,7 +424,7 @@ impl Scene {
         if absolute_rot != IDENTITY_ROTATION {
             self.objects.script_update_rotation(root, absolute_rot);
         }
-        // 882: `rootPart.Rezzed = DateTime.Now`, so the autoreturn sweep ages
+        // 884: `rootPart.Rezzed = DateTime.Now`, so the autoreturn sweep ages
         // the rezzed object from the detach.
         self.objects.stamp_rezzed(root);
         // 891: `m_scene.InventoryService.DeleteItems(sp.UUID, uuids)` — the

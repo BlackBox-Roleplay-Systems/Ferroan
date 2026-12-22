@@ -681,7 +681,7 @@ const DETACH_COMPARED: [&str; 19] = [
 const DETACH_SKIPPED: [(&str, &str); 6] = [
     (
         "after attached-avatar",
-        "Ferroan's group side carries no wearer (Q571a), so the field the pin compares at 839 and clears at 867 does not exist here",
+        "Ferroan's group side carries no wearer (Q571a), so the field the pin compares at 839 and clears at 868 does not exist here",
     ),
     (
         "after group-changed",
