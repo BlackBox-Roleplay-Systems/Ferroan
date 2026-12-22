@@ -694,6 +694,74 @@ fn the_listen_calls_answer_through_the_frame() {
     }
 }
 
+/// The pin's `llListen` key rule at `LSLSystemAPI.cs` 5327-5328: `UUID
+/// filterKey = UUID.Zero; UUID.TryParse(id, out filterKey);` — a key text the
+/// parse refuses leaves the zero key, and the zero key is the wildcard
+/// (`listens.rs` 879-880's `entry.key.is_nil()`), so the registration hears
+/// every speaker. The engine renders `NULL_KEY` as the all-zeros text, which
+/// parses into that zero key, and both the empty text an LSL script can pass
+/// and a text no parse accepts answer `None` from `uuid_try_parse`, which this
+/// handler turns into the same zero key with `unwrap_or_default`. A handle
+/// cannot tell the wildcard from a registration that parsed to something
+/// else, so each registration is read back through a delivery: the frame's
+/// `Request::ListenDeliver` speaker is a part-less nil key, which the
+/// wildcard admits and a parsed non-nil key filters — the fourth registration
+/// is that control, and it is what tells "a refusal takes the zero key" from
+/// "the key text is never read".
+#[test]
+fn an_unparseable_and_an_empty_key_text_register_the_zero_key_wildcard() {
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, HANDLES_PART);
+    let listen_key = |channel: i32, key: &[u8]| -> i32 {
+        let answer = listen_handles_scene_call(
+            &frame,
+            listen_handles_call(
+                SCENE_LISTEN,
+                HANDLES_PART,
+                vec![Vec::new(), key.to_vec(), Vec::new()],
+                vec![channel],
+            ),
+        );
+        match answer {
+            SceneAnswer::Value(SceneValue::Int(value)) => value,
+            other => panic!("llListen answered {other:?}, not a handle"),
+        }
+    };
+    let registered = |channel: i32, key: &[u8]| {
+        let value = listen_key(channel, key);
+        assert!(value > 0, "channel {channel} key was refused: {value}");
+    };
+    // The all-zeros text is the parse succeeding into the zero key, and the
+    // control the other three are compared against.
+    registered(81, NIL_KEY.as_bytes());
+    // A text no parse accepts, and the empty text: both leave the pin's zero
+    // key and both hear the delivery.
+    registered(82, b"not-a-key");
+    registered(83, b"");
+    // The parsed non-nil key registers like the wildcards and posts to no
+    // delivery, because the delivery's speaker is not that key.
+    registered(84, b"11111111-1111-1111-1111-111111111111");
+
+    assert_eq!(
+        listen_handles_heard(&frame, 81),
+        vec![Uuid::from_u128(ITEM)],
+        "the all-zeros key stopped being the wildcard"
+    );
+    assert_eq!(
+        listen_handles_heard(&frame, 82),
+        vec![Uuid::from_u128(ITEM)],
+        "an unparseable key text did not take the pin's zero key"
+    );
+    assert_eq!(
+        listen_handles_heard(&frame, 83),
+        vec![Uuid::from_u128(ITEM)],
+        "an empty key text did not take the pin's zero key"
+    );
+    assert!(
+        listen_handles_heard(&frame, 84).is_empty(),
+        "a parsed non-nil key posted to a delivery whose speaker is not it"
+    );
+}
+
 /// A script cap the file sets small, so the frame's own construction is the code
 /// under test rather than a manager the case builds by hand.
 const LISTEN_CAP_INI: &str = "[Startup]\n\
