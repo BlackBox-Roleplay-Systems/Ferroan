@@ -61,11 +61,15 @@ pub fn spawn_backup_writer(
 }
 
 /// Whether a region with this object store queues and writes prim backups.
-/// SQLite has always written; MySQL writes since Q75 (P2.9b); PostgreSQL is
-/// Q75b, split out of that row, and still refuses. The startup gate in
-/// `main.rs` reads the same predicate.
+/// All three do: SQLite has always written, MySQL since Q75 and PostgreSQL
+/// since Q75b, the two halves of P2.9b. The startup gate in `main.rs` reads the
+/// same predicate, and the list is exhaustive, so a store kind added without a
+/// store path behind it reddens the test below rather than dropping batches.
 pub fn writes_object_backup(kind: ObjectStoreKind) -> bool {
-    matches!(kind, ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql)
+    matches!(
+        kind,
+        ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql | ObjectStoreKind::Postgres
+    )
 }
 
 /// The pool driver for an object store, as `StorageProvider` names it.
@@ -163,15 +167,15 @@ mod tests {
 
     const REGION: &str = "11111111-1111-1111-1111-111111111111";
 
-    /// SQLite has always written its backup, MySQL writes since Q75, and
-    /// PostgreSQL — Q75b, split out of P2.9b — still refuses. The
-    /// startup gate in `main.rs` reads this same predicate, so a flip here
-    /// reddens this test rather than silently dropping batches.
+    /// All three stores write their backup: SQLite always, MySQL since Q75 and
+    /// PostgreSQL since Q75b, the two halves of P2.9b. The startup gate in
+    /// `main.rs` reads this same predicate, so a flip here reddens this test
+    /// rather than silently dropping batches.
     #[test]
-    fn sqlite_and_mysql_write_their_backup_and_postgres_refuses() {
+    fn every_object_store_kind_writes_its_backup() {
         assert!(writes_object_backup(ObjectStoreKind::Sqlite));
         assert!(writes_object_backup(ObjectStoreKind::Mysql));
-        assert!(!writes_object_backup(ObjectStoreKind::Postgres));
+        assert!(writes_object_backup(ObjectStoreKind::Postgres));
     }
 
     /// The writer opens the driver `StorageProvider` named, not one guessed
