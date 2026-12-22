@@ -117,6 +117,7 @@ mod estate_store;
 pub mod features;
 pub mod fixed6;
 mod frame;
+pub mod frame_health;
 mod gltf;
 pub mod grid_info;
 pub mod health;
@@ -279,6 +280,7 @@ pub use frame::{
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink,
     landed_z, object_chat_packet,
 };
+pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};

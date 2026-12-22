@@ -61,6 +61,7 @@ use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
+use ferroan_region::region_stop::{LiveBackup, finish_object_backup};
 use ferroan_region::remote_admin::RemoteAdmin;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{AcceptedAgent, SimulationState};
@@ -605,11 +606,6 @@ fn finish_region(
     }
 }
 
-struct LiveBackup {
-    tx: tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
-    task: tokio::task::JoinHandle<()>,
-}
-
 /// SQLite and MySQL regions queue prim backup on the frame and write it here
 /// (Q75, P2.9b). Another store logs once and does not write. `PeriodicBackup`
 /// stays the scene default, true.
@@ -647,7 +643,7 @@ async fn start_object_backup(
     if let Err(error) = install_backup(frame, policy).await {
         tracing::warn!("ferroan-region: backup policy was not installed: {error}");
     }
-    Some(LiveBackup { tx, task })
+    Some(LiveBackup::new(tx, task))
 }
 
 async fn install_backup(
@@ -687,84 +683,6 @@ fn default_parcel_identity(
         claim_date: 0,
         local_id: 1,
     }
-}
-
-/// `Backup(true)` after the circuits have drained, then tell the writer to exit.
-/// The finish message is acknowledged before this drops the frame. The circuit's
-/// login callback can still hold that frame, so the writer must not wait for
-/// every sender to disappear.
-async fn finish_object_backup(
-    frame: Option<Arc<TerrainFrame>>,
-    backup: &mut Option<LiveBackup>,
-    simulation: &mut SimulationState,
-) -> Result<(), String> {
-    let mut failure: Option<String> = None;
-    if let Some(frame) = frame.as_ref() {
-        match frame.force_backup() {
-            Ok(pending) => match pending.wait().await {
-                Ok(batch) => {
-                    if let Some(live) = backup.as_ref()
-                        && let Err(error) = send_backup(live, batch, false).await
-                    {
-                        tracing::error!("ferroan-region: shutdown backup failed: {error}");
-                        remember(&mut failure, error);
-                    }
-                }
-                Err(error) => {
-                    let error = error.to_string();
-                    tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
-                    remember(&mut failure, error);
-                }
-            },
-            Err(error) => {
-                let error = error.to_string();
-                tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
-                remember(&mut failure, error);
-            }
-        }
-    }
-    if let Some(live) = backup.as_ref()
-        && let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), true).await
-    {
-        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
-        remember(&mut failure, error);
-    }
-    simulation.release_scene();
-    drop(frame);
-    if let Some(live) = backup.take() {
-        drop(live.tx);
-        let _ = live.task.await;
-    }
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-fn remember(failure: &mut Option<String>, error: String) {
-    *failure = Some(match failure.take() {
-        Some(first) => format!("{first}; {error}"),
-        None => error,
-    });
-}
-
-async fn send_backup(
-    live: &LiveBackup,
-    batch: ferroan_scene::BackupBatch,
-    finish: bool,
-) -> Result<(), String> {
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    live.tx
-        .send(ferroan_scene::QueuedBackup {
-            batch,
-            done: Some(done_tx),
-            finish,
-        })
-        .await
-        .map_err(|_| "shutdown backup was not queued".to_owned())?;
-    done_rx
-        .await
-        .map_err(|_| "shutdown backup did not answer".to_owned())?
 }
 
 async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
@@ -5986,9 +5904,9 @@ mod tests {
         pool.close().await;
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
         let inbox = frame.take_backup_inbox().expect("backup inbox");
-        let mut backup = Some(LiveBackup {
-            tx: frame.backup_sender(),
-            task: ferroan_region::objects::spawn_backup_writer(
+        let mut backup = Some(LiveBackup::new(
+            frame.backup_sender(),
+            ferroan_region::objects::spawn_backup_writer(
                 inbox,
                 ferroan_region::config::ObjectStore {
                     connection: connection.clone(),
@@ -6002,7 +5920,7 @@ mod tests {
                     local_id: 1,
                 },
             ),
-        });
+        ));
         install_backup(&frame, ferroan_scene::BackupPolicy::default())
             .await
             .unwrap();
@@ -6086,7 +6004,12 @@ mod tests {
         simulation.keep_scene(Arc::clone(&frame));
         let saved = tokio::time::timeout(
             Duration::from_secs(15),
-            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation),
+            finish_object_backup(
+                Some(Arc::clone(&frame)),
+                &mut backup,
+                &mut simulation,
+                None,
+            ),
         )
         .await
         .expect("shutdown backup timed out while the circuit held the frame");

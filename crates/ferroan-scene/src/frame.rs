@@ -3658,6 +3658,11 @@ pub struct TerrainFrame {
     watch: Arc<ChildWatch>,
     /// Same atomic the frame thread stores after each heartbeat.
     time_dilation: Arc<AtomicU32>,
+    /// The region's frame health (Q805): the same [`Arc`] the frame thread's
+    /// scene holds, so the run loop's tail writes `Scene.m_lastFrameTick` and
+    /// `m_firstHeartbeat` and a query outside the thread reads them without
+    /// waiting on a frame. [`Self::health`] hands it out.
+    health: Arc<crate::frame_health::FrameHealth>,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
@@ -8234,6 +8239,16 @@ fn answer(
             look_at,
             reply,
         } => {
+            // `Scene.cs` 3476: `m_LastLogin`, stamped at the tail of
+            // `AddNewAgent` when a user has logged into the scene, and read by
+            // `GetHealth` at 6109. Only an agent the scene did not already hold
+            // is a login, so a re-arrival leaves the stamp; the pin's child
+            // path (`CreateAndAddChildScenePresence`) does not stamp and neither
+            // does this one. Read before the insert below, which would otherwise
+            // make every arrival a new presence. Q805.
+            if !presences.contains_key(&agent) {
+                scene.health.note_login(crate::frame_health::FrameHealth::now());
+            }
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
@@ -12377,6 +12392,10 @@ impl Scene {
             }),
             local_id,
         });
+        // `Scene.cs` 3476 through `AddNewAgent(npcAvatar, PresenceType.Npc)`
+        // (Q627): a created NPC is an agent add, so it stamps `m_LastLogin` the
+        // way a viewer login does. Q805.
+        self.health.note_login(crate::frame_health::FrameHealth::now());
         self.presences.insert(agent_id, avatar);
         // `CompleteMovement(npcAvatar, false)` (234): root promotion, the
         // arrival's turn to the look a fresh presence gets, the parcel stamp
@@ -31428,6 +31447,7 @@ mod tests {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            health: Arc::new(crate::frame_health::FrameHealth::new()),
             scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),
@@ -55193,6 +55213,7 @@ mod tests {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            health: Arc::new(crate::frame_health::FrameHealth::new()),
             scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),

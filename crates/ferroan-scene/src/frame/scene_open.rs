@@ -270,6 +270,10 @@ impl TerrainFrame {
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        // The region's frame health (Q805), shared with the handle so a query
+        // outside the frame thread reads the stamps the loop writes without
+        // waiting on a frame, the shape `stats` and `time_dilation` already use.
+        let health = Arc::new(crate::frame_health::FrameHealth::new());
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -379,6 +383,7 @@ impl TerrainFrame {
             #[cfg(test)]
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
+            health: Arc::clone(&health),
             script_rez_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
@@ -479,6 +484,7 @@ impl TerrainFrame {
             board,
             watch,
             time_dilation,
+            health,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
@@ -519,6 +525,16 @@ impl TerrainFrame {
     /// (DynamicTextureModule.cs 534).
     pub fn dynamic_assets(&self) -> Arc<crate::dynamic_texture::DynamicTextureAssets> {
         Arc::clone(&self.dynamic_assets)
+    }
+
+    /// The region's frame health (Q805): the handle side of the `Arc` the frame
+    /// thread's scene stamps. A query reads it without waiting on a frame, the
+    /// shape [`Self::stats_snapshot`] uses for the reporter's sums, and the
+    /// pin's caller is `Scene.GetHealth` (`Scene.cs` 6038–6115) through
+    /// `XmlRpcRegionQueryMethod` (`RemoteAdminPlugin.cs` 1950).
+    #[must_use]
+    pub fn health(&self) -> Arc<crate::frame_health::FrameHealth> {
+        Arc::clone(&self.health)
     }
 
     /// The region task takes this once and writes each queued batch.

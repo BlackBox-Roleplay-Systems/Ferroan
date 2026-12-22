@@ -588,6 +588,14 @@ pub const OBJECT_BULK_UPDATE_TEXT: &str = "object.bulk-update-text";
 pub const OBJECT_DESCENDENTS_TEXT: &str = "object.descendents-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
+/// One wait in a runtime region stop that ran past its bound
+/// (`region.stop-bound`, Q805). The bound is [`STOP_BOUND`], five seconds, and
+/// the route names the step: `admissions`, `staged-closes`, `chat-route`,
+/// `save-collect` or `save-finish`. The pin bounds nothing in this path — no
+/// timeout on `Scene.Close()`, no deadline on the XML-RPC handler
+/// (`RemoteAdminPlugin.cs` 974, 1027) — so this is a Ferroan bound and the wait
+/// is dropped rather than refused.
+pub const REGION_STOP_BOUND: &str = "region.stop-bound";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
