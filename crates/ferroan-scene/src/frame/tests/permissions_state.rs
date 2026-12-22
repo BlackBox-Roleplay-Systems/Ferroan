@@ -295,10 +295,7 @@ fn a_zero_mask_request_ends_every_permission_and_sends_no_question() {
     let feed = rooted(&frame, granter_uuid());
     let answer = perm_answer(
         &frame,
-        perm_call(
-            SCENE_REQUEST_PERMISSIONS,
-            request_args(Uuid::nil(), 0),
-        ),
+        perm_call(SCENE_REQUEST_PERMISSIONS, request_args(Uuid::nil(), 0)),
     );
     assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
     assert_eq!(perm_grant(&frame), (Uuid::nil(), 0));
@@ -326,18 +323,21 @@ fn an_answer_writes_the_masked_word_and_llgetpermissions_reads_it() {
     assert_eq!(
         perm_answer(
             &frame,
-            perm_call(
-                SCENE_GET_PERMISSIONS,
-                SceneArgs::default()
-            ),
+            perm_call(SCENE_GET_PERMISSIONS, SceneArgs::default()),
         ),
         SceneAnswer::Value(SceneValue::Int(0)),
         "the mask is still zero before the answer"
     );
     answer(&frame, granter_uuid(), PERM_TAKE | PERM_TRIGGER);
-    assert_eq!(perm_grant(&frame), (granter_uuid(), PERM_TAKE | PERM_TRIGGER));
     assert_eq!(
-        perm_answer(&frame, perm_call(SCENE_GET_PERMISSIONS, SceneArgs::default())),
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE | PERM_TRIGGER)
+    );
+    assert_eq!(
+        perm_answer(
+            &frame,
+            perm_call(SCENE_GET_PERMISSIONS, SceneArgs::default())
+        ),
         SceneAnswer::Value(SceneValue::Int(PERM_TAKE | PERM_TRIGGER)),
         "the reader answers the word the answer wrote"
     );
