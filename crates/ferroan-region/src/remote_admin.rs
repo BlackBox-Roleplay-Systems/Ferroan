@@ -1357,9 +1357,10 @@ impl RemoteAdmin {
     /// defaults to, and hands the spec over.
     ///
     /// `fixtures/remote-admin/agents.json` records the fifteen faces, and no
-    /// Ferroan test replays them yet: seating a root presence in a Ferroan test
-    /// scene needs the login path and no harness exposes it, which is Q693a's
-    /// harness and not this row's.
+    /// Ferroan test replays them: the frame-driven tests in `p576_rules` name the
+    /// cases they agree with and assert the pin's own texts, which is a weaker
+    /// claim than reading the fixture, and a replay is Q693a's harness and not
+    /// this row's.
     async fn teleport_agent(
         &self,
         members: &[(String, Value)],
