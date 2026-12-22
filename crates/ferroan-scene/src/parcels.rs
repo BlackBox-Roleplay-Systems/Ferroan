@@ -192,9 +192,10 @@ pub struct Parcel {
     /// edit clones the parcel and keeps them, a reconstruction clones them
     /// with it, and the one site that must not carry them — the divide's
     /// created parcel, which has no land row of its own — clears them where
-    /// it builds it. The pin's `StoreLandObject` writes `land.Bitmap` back
-    /// whatever an edit changed (`SQLiteSimulationData.cs` 2453), and an
-    /// edit never moves a parcel, so a store write returns the bytes the
+    /// it builds it. The pin's `StoreLandObject` (1073-1127) writes
+    /// `land.Bitmap` back whatever an edit changed through `fillLandRow`'s
+    /// `row["Bitmap"] = land.Bitmap` (`SQLiteSimulationData.cs` 2446), and
+    /// an edit never moves a parcel, so a store write returns the bytes the
     /// load read rather than rebuilding them from the cell grid — the grid's
     /// legacy 512-byte stride and the load's clip are not invertible past a
     /// 256 m region. A generated parcel (`fill_unclaimed`) has no row and
