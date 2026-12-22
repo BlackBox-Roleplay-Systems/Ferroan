@@ -471,8 +471,21 @@ async fn index_php(
     };
     let fields = match ferroan_http::parse_query_string(&query) {
         Ok(fields) => fields,
-        // A query past the byte or field bound is refused with the id the
-        // parser reports, as every other bounded read in the region does.
+        // The two bounds a query can cross are the parser's own, and the parser
+        // reports the one it crossed before it hands back the `Err`:
+        // `parse_query` calls `ferroan_diag::refuse` for `http.query-bytes` at
+        // 218-231 and for `http.fields` at 288-301 of
+        // `crates/ferroan-http/src/query.rs`, so the hit is counted and the
+        // readout names the id whether or not this arm keeps the error. Reporting
+        // it a second time here would put two hits on one request, so the arm
+        // answers only the 404 the pin's dispatcher answers for a request that
+        // reaches no registered method (`BaseHttpServer.cs` 2331-2336). The pin
+        // sets no bound of its own on this query string, so the bound is
+        // Ferroan's own under AGENTS.md section 6 and not a departure from a pin
+        // behaviour. `the_query_bounds_report_once_under_their_own_limit_ids` in
+        // `crates/ferroan-region/tests/world_map_endpoints.rs` measures both
+        // halves: the id moves exactly once for one refused query, and the field
+        // bound is live on this route.
         Err(_) => return plain(StatusCode::NOT_FOUND),
     };
     // A plain query key reads as text. `Field::List` is the `name[]` spelling,
