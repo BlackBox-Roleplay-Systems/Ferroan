@@ -707,6 +707,37 @@ fn a_child_seat_composes_its_own_rotation_and_offset() {
         "SIT",
         "3785–3788 pick the animation from the status, as on a root"
     );
+    // 7537–7541's `parentPart.ParentGroup.LocalId`, over a seat that is a
+    // child: the block's parent and the presence's stored root are the **root's**
+    // local id, and neither is the seat part's own — 3750's `ParentID`, which
+    // differs from it here and is the one this pair of assertions tells apart.
+    // Every other case in this file seats a one-part group, where the root *is*
+    // the part and a write of the part's own id would pass them too, so this is
+    // the only place the distinction is witnessed.
+    let AvatarPacket::Full(full) = &packets[1] else {
+        panic!("expected the seated block, got {:?}", packets[1]);
+    };
+    let held = scene.presences[&agent]
+        .seat
+        .as_ref()
+        .expect("the seat is held");
+    assert_eq!(
+        full.parent, root,
+        "{ROW}: the block's parent is the group root's local id, not the seat \
+         part's (7537–7541)"
+    );
+    assert_ne!(
+        full.parent, child,
+        "{ROW}: the block's parent is not 3750's `ParentID`, the seat part's own"
+    );
+    assert_eq!(
+        held.root_local, root,
+        "{ROW}: the presence carries the root's local id for the block to read"
+    );
+    assert_ne!(
+        held.root_local, child,
+        "{ROW}: the presence does not carry the seat part's own local id"
+    );
 }
 
 /// 3727–3729: the seat the callback names is gone, and the callback returns
