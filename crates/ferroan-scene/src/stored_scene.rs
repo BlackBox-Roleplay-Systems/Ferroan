@@ -1951,6 +1951,79 @@ pub(crate) enum ScriptFieldEdit {
         flags: u8,
         radius: Option<f64>,
     },
+    /// `llSetStatus`'s `STATUS_CAST_SHADOWS` bit (Q469): the host part's own
+    /// `AddFlag`/`RemFlag` (`SceneObjectPart.cs` 2158-2168 and 3207-3210),
+    /// which stores the bit and runs nothing else - no group mark and no
+    /// schedule, so the bit reaches a viewer with the next full update the
+    /// object gets for another reason.
+    CastShadows { on: bool },
+    /// `llSetStatus`'s two grab bits (Q469): the host part's `BlockGrab`
+    /// (`SceneObjectPart.cs` 226, a plain property), which either bit writes
+    /// and both reads (`LSLSystemAPI.cs` 2477-2478 and 2529-2531).
+    BlockGrab { on: bool },
+    /// `llSetStatus`'s `STATUS_DIE_AT_EDGE` bit (Q469), as `SetDieAtEdge`
+    /// (`SceneObjectPart.cs` 3781-3789) writes it: the ROOT part's field, and
+    /// the group's `DieAtVoidEdge` cleared when the bit goes off (3787-3788).
+    /// Ferroan's group carries no `DieAtVoidEdge` - the region's edge machinery
+    /// is not this row's - so neither half of the pair is carried: the write
+    /// clears nothing, and the read (`GetDieAtEdge`, 2595-2602, whose answer at
+    /// 2601 ORs the group's flag with the root's) answers the root's field
+    /// alone. [D-Q469-the-group-void-edge-flag-is-not-carried](../../../docs/decisions/D-Q469-the-group-void-edge-flag-is-not-carried.md)
+    /// records it; Q450b's row met the same missing field from the rez side.
+    DieAtEdge { on: bool },
+    /// `llSetStatus`'s `STATUS_RETURN_AT_EDGE` bit (Q469), as
+    /// `SetReturnAtEdge` (`SceneObjectPart.cs` 2612-2618) writes the ROOT
+    /// part's field.
+    ReturnAtEdge { on: bool },
+    /// `llSetStatus`'s `STATUS_SANDBOX` bit (Q469), as `SetStatusSandbox`
+    /// (`SceneObjectPart.cs` 2620-2626) writes the ROOT part's field and
+    /// snapshots `StatusSandboxPos` from the root's position (2624). The
+    /// snapshot is the sandbox module's 10 m leash anchor and no store carries
+    /// it, so this row keeps the flag alone and
+    /// [D-Q469-the-sandbox-position-snapshot-is-not-taken](../../../docs/decisions/D-Q469-the-sandbox-position-snapshot-is-not-taken.md)
+    /// records it, with the pin's three readers of the anchor.
+    StatusSandbox { on: bool },
+    /// `llSetStatus`'s three axis bits (Q469), as
+    /// `SceneObjectGroup.SetAxisRotation` (`SceneObjectGroup.cs` 6212-6247)
+    /// leaves the ROOT part's `RotationAxisLocks` byte: the bits the word
+    /// named set when the axes lock and cleared when they are free
+    /// (`rotate10 == 0` is the lock), the other bits standing.
+    AxisLocks { axes: u8, locked: bool },
+    /// `llCollisionFilter` (Q469): the host part's packed filter, as
+    /// `SetCollisionFilter` (`SceneObjectPart.cs` 2787-2815) writes it through
+    /// [`crate::collision_filter::pack`]. The name arrives folded and the id
+    /// as the text the LSL body resolved, both as `LSLSystemAPI.cs`
+    /// 11338-11347 hands them over. The name is stored uncut, as the pin stores
+    /// it, and is the one script text in this match with no field limit:
+    /// [D-Q469-the-collision-filter-name-is-not-cut](../../../docs/decisions/D-Q469-the-collision-filter-name-is-not-cut.md)
+    /// records why, and where the two bounds that do apply to it live.
+    CollisionFilter {
+        access: bool,
+        name: String,
+        id: String,
+    },
+    /// `llPassCollisions` (Q469): the host part's `PassCollisions`
+    /// (`SceneObjectPart.cs` 737-750), whose setter marks the group changed on
+    /// a real change and schedules nothing. The collision door reads it
+    /// (`SendCollisionEvent`, 2937-2961).
+    PassCollisions { on: bool },
+    /// `llSetPhysicsMaterial` (Q469): the host part's four material fields, as
+    /// `PrimSetPhysicsMaterial` (`LSLSystemAPI.cs` 2656-2669) and
+    /// `UpdateExtraPhysics` (`SceneObjectPart.cs` 4902-4922) leave them - the
+    /// mask's bits pick the values, the shape holds, and each setter ignores a
+    /// value outside its own range without storing it (1978-2068). Every field
+    /// that changes marks the group and schedules one full update. Each setter
+    /// pushes the value it stored to the part's `PhysActor` when the part has
+    /// one, and an admitted part has none, so nothing is pushed here;
+    /// [D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried](../../../docs/decisions/D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried.md)
+    /// records that and the `PhySleep` the pin runs after an accepted write.
+    PhysicsMaterial {
+        mask: i32,
+        gravity: f32,
+        restitution: f32,
+        friction: f32,
+        density: f32,
+    },
 }
 
 /// What one script field write did: the `ScheduleFullUpdate` counts as CRC
@@ -2016,6 +2089,35 @@ pub(crate) struct PartLookAtState {
     pub rotation: [f32; 4],
     pub angular_velocity: [f32; 3],
     pub look_at: LookAtArm,
+}
+
+/// The status, volume-detect, material, collision-filter and pass-collisions
+/// state Q469's replay test reads back through the frame: the fields the
+/// recording's `flags`, `status`, `filter`, `pass` and `material` lines
+/// compare, read off the live part the way the pin's own reads answer them.
+/// Tests only.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartStatusState {
+    /// The stored flag word, as the recording's `flags` line's bits are read
+    /// from it.
+    pub flags: u32,
+    pub physics: bool,
+    pub phantom: bool,
+    pub volume_detect: bool,
+    pub cast_shadows: bool,
+    pub block_grab: bool,
+    pub die_at_edge: bool,
+    pub return_at_edge: bool,
+    pub status_sandbox: bool,
+    pub axis_locks: u8,
+    pub pass_collisions: bool,
+    pub collision_filter_type: i32,
+    pub collision_filter_name: String,
+    pub gravity_modifier: f32,
+    pub restitution: f32,
+    pub friction: f32,
+    pub density: f32,
 }
 
 impl StoredScene {
@@ -3425,6 +3527,38 @@ impl StoredScene {
             rotation: part.rotation,
             angular_velocity: part.angular_velocity,
             look_at: self.look_at_arm(local_id),
+        })
+    }
+
+    /// The status state Q469's replay reads back after the script's calls
+    /// landed: the part through [`Self::script_part`]'s resolution, the flag
+    /// bits read the way the recording's lines carry them — `physics`,
+    /// `phantom` and `cast_shadows` off the stored word, `volume_detect`
+    /// through [`crate::prim_flags::volume_on`], the pin's
+    /// `VolumeDetectActive` bit (`SceneObjectPart.cs` 310-312), and the four
+    /// material floats as stored. A hidden or unknown part is absent, as every
+    /// live-state read is.
+    #[cfg(test)]
+    pub(crate) fn part_status_state(&self, local_id: u32) -> Option<PartStatusState> {
+        let part = self.script_part(local_id)?;
+        Some(PartStatusState {
+            flags: part.flags,
+            physics: part.flags & crate::prim_flags::PHYSICS != 0,
+            phantom: part.flags & crate::prim_flags::PHANTOM != 0,
+            volume_detect: crate::prim_flags::volume_on(&part),
+            cast_shadows: part.flags & crate::prim_flags::CAST_SHADOWS != 0,
+            block_grab: part.block_grab,
+            die_at_edge: part.die_at_edge,
+            return_at_edge: part.return_at_edge,
+            status_sandbox: part.status_sandbox,
+            axis_locks: part.rotation_axis_locks,
+            pass_collisions: part.pass_collisions,
+            collision_filter_type: part.collision_filter_type,
+            collision_filter_name: part.collision_filter_name.clone(),
+            gravity_modifier: part.gravity_modifier,
+            restitution: part.restitution,
+            friction: part.friction,
+            density: part.density,
         })
     }
 
@@ -5658,17 +5792,58 @@ impl StoredScene {
     const SIT_FLAG_NO_COLLIDE: i32 = 16;
     const SIT_FLAG_NO_DAMAGE: i32 = 32;
 
-    /// One script field write on one part. Every edit marks the group changed
-    /// — the pin's `HasGroupChanged = true` runs unconditionally on every
-    /// path that reaches a part — and the schedule counts are the pin's: the
-    /// floating text only when its color or bytes changed
-    /// (`SceneObjectPart.cs` 4321/4330), the touch label and the click action
-    /// and the particle blob always (`LSLSystemAPI.cs` 4151, 4181, 10093 —
-    /// the particle schedule runs on both the empty and the rules branch),
-    /// and the sit label and the sit flags never (`4128-4138` schedules
-    /// nothing; `PartSetSitFlags`'s property setters mark the group without
-    /// scheduling). The sit and touch labels also push the part's object
-    /// properties, which carry both names (`object_properties.rs`).
+    /// `llSetPhysicsMaterial`'s mask bits (`SlConst.cs` 61-64): each names one
+    /// of the four fields the call may write, and a bit it does not name keeps
+    /// the part's current value.
+    const MATERIAL_DENSITY: i32 = 1;
+    const MATERIAL_FRICTION: i32 = 2;
+    const MATERIAL_RESTITUTION: i32 = 4;
+    const MATERIAL_GRAVITY: i32 = 8;
+
+    /// One script field write on one part. Each arm answers the schedule
+    /// counts, the properties to push and whether the write marks the group
+    /// changed, and the mark follows the pin's own path for that edit: there
+    /// is no one rule over the arms, so the flag is answered per arm and not
+    /// assumed from the write reaching a part.
+    ///
+    /// The Q506 field writes all mark it, each through the pin's own
+    /// `HasGroupChanged = true` — the floating text through `PrimSetText`
+    /// (`LSLSystemAPI.cs` 7572), which marks whether or not `SetText`'s own
+    /// conditional mark fired (`SceneObjectPart.cs` 4323 and 4332, each behind
+    /// the colour-or-bytes compare at 4321/4330), the touch label and the
+    /// click action through `llSetTouchText` (4150) and `PrimSetClickAction`
+    /// (4180), the particle blob through `PrimParticleSystem`'s two branches
+    /// (9966 and 10091), the sit label through `llSetSitText` (4136), and the
+    /// sit flags through `PartSetSitFlags`'s (17048-17053) `AllowUnsit` and
+    /// `ScriptedSitOnly` setters (`SceneObjectPart.cs` 1443 and 1465 —
+    /// `SitFlagsStored`, 1454, is a plain property and marks nothing).
+    ///
+    /// The Q469 status writes mark it only where the pin's own setter or flag
+    /// call does: `PassCollisions` on a real change (`737-750`, the mark at
+    /// 746-747) and each material setter per changed field (`1978-2068`, the
+    /// marks at 1990, 2013, 2036 and 2059). `AddFlag` and `RemFlag`
+    /// (`2158-2168` and `3207-3210`), the plain `BlockGrab` property (`226`),
+    /// the edge and sandbox fields (`SetDieAtEdge` `3781-3789`,
+    /// `SetReturnAtEdge` `2612-2618`, `SetStatusSandbox` `2620-2626`), the
+    /// axis-lock byte (`SceneObjectGroup.SetAxisRotation` `6212-6247`, over
+    /// the plain `RotationAxisLocks` field at `307`, and its
+    /// `SetPhysicsAxisRotation` at `4246-4249`, which reaches the physics
+    /// actor and no group) and the filter's two fields (`SetCollisionFilter`
+    /// `2787-2815`) mark nothing.
+    ///
+    /// The sound write is the one arm whose mark is not the pin's: `LoopSound`
+    /// (`SoundModule.cs` `338-345`) writes four plain fields, schedules and
+    /// sends, and sets no `HasGroupChanged`, so that arm keeps the stamp every
+    /// edit carried before this flag existed.
+    ///
+    /// The schedule counts are the pin's: the floating text only when its
+    /// color or bytes changed (`SceneObjectPart.cs` 4321/4330), the touch
+    /// label and the click action and the particle blob always
+    /// (`LSLSystemAPI.cs` 4151, 4181, 10093 — the particle schedule runs on
+    /// both the empty and the rules branch), and the sit label and the sit
+    /// flags never (`4128-4138` schedules nothing). The sit and touch labels
+    /// also push the part's object properties, which carry both names
+    /// (`object_properties.rs`).
     pub(crate) fn apply_script_field(
         &self,
         local_id: u32,
@@ -5682,7 +5857,17 @@ impl StoredScene {
             return ScriptWriteEffect::none();
         };
         let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
-        let (steps, properties) = match edit {
+        // Each arm answers the schedule counts and the properties to push, and
+        // whether the write marks the group changed. The mark follows the pin's
+        // own path for that edit and is not one rule over the arms, as the
+        // method's doc cites per family: the Q506 field writes all mark it, and
+        // the Q469 status writes do only where the pin's own setter or flag
+        // call marks it - `PassCollisions` on a real change and the four
+        // material setters per changed field - while `AddFlag`/`RemFlag`, the
+        // plain properties, the edge and sandbox fields, the axis-lock byte and
+        // the filter's two fields mark nothing. The sound write is the arm that
+        // marks where the pin does not.
+        let (steps, properties, stamp) = match edit {
             ScriptFieldEdit::Text { text, color } => {
                 let stored = crate::object_properties::cut_stored_text(
                     "Text",
@@ -5692,7 +5877,7 @@ impl StoredScene {
                 let changed = part.text != stored || part.color != *color;
                 part.text = stored;
                 part.color = *color;
-                (u32::from(changed), false)
+                (u32::from(changed), false, true)
             }
             ScriptFieldEdit::TouchText { text } => {
                 part.touch_name = crate::object_properties::cut_stored_text(
@@ -5700,7 +5885,7 @@ impl StoredScene {
                     text.clone(),
                     crate::object_properties::TOUCH_LIMIT,
                 );
-                (1, true)
+                (1, true, true)
             }
             ScriptFieldEdit::SitText { text } => {
                 part.sit_name = crate::object_properties::cut_stored_text(
@@ -5708,7 +5893,7 @@ impl StoredScene {
                     text.clone(),
                     crate::object_properties::SIT_LIMIT,
                 );
-                (0, true)
+                (0, true, true)
             }
             // Q495's two: `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
             // 699-718) and `Description`'s (1152-1158) both schedule nothing,
@@ -5718,9 +5903,14 @@ impl StoredScene {
             // (`LSLSystemAPI.cs` 1803, 1812). The name is stored as the cap
             // left it — the pin's large-name field is uncapped — and the
             // description through the same 127-byte cut its setter applies.
+            // The mark is the third element of the answer, and the pin gives
+            // it for both: each API body sets `ParentGroup.HasGroupChanged`
+            // (`LSLSystemAPI.cs` 1802, 1811) before it pushes the properties,
+            // so both arms stamp the root the way the other property-pushing
+            // writes above do.
             ScriptFieldEdit::Name { name } => {
                 part.name = name.clone();
-                (0, true)
+                (0, true, true)
             }
             ScriptFieldEdit::Description { desc } => {
                 part.description = crate::object_properties::cut_stored_text(
@@ -5728,22 +5918,22 @@ impl StoredScene {
                     desc.clone(),
                     crate::object_properties::DESCRIPTION_LIMIT,
                 );
-                (0, true)
+                (0, true, true)
             }
             ScriptFieldEdit::ClickAction { action } => {
                 part.click_action = *action;
-                (1, false)
+                (1, false, true)
             }
             ScriptFieldEdit::Particles { blob } => {
                 part.particles = blob.clone();
-                (1, false)
+                (1, false, true)
             }
             ScriptFieldEdit::SitFlags { flags } => {
                 part.allow_unsit = flags & Self::SIT_FLAG_ALLOW_UNSIT != 0;
                 part.scripted_sit_only = flags & Self::SIT_FLAG_SCRIPTED_ONLY != 0;
                 part.sit_flags_stored =
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
-                (0, false)
+                (0, false, true)
             }
             ScriptFieldEdit::Sound {
                 sound,
@@ -5768,7 +5958,99 @@ impl StoredScene {
                 // depend on who is logged in; its null-group guard at
                 // 3401–3402 sits before one, and this method never reaches a
                 // part whose group is gone.
-                (2, false)
+                (2, false, true)
+            }
+            ScriptFieldEdit::CastShadows { on } => {
+                // `AddFlag` and `RemFlag` (`SceneObjectPart.cs` 2158-2168 and
+                // 3207-3210): the bit and nothing else.
+                if *on {
+                    part.flags |= crate::prim_flags::CAST_SHADOWS;
+                } else {
+                    part.flags &= !crate::prim_flags::CAST_SHADOWS;
+                }
+                (0, false, false)
+            }
+            ScriptFieldEdit::BlockGrab { on } => {
+                part.block_grab = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::DieAtEdge { on } => {
+                part.die_at_edge = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::ReturnAtEdge { on } => {
+                part.return_at_edge = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::StatusSandbox { on } => {
+                part.status_sandbox = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::AxisLocks { axes, locked } => {
+                // `SetAxisRotation` (`SceneObjectGroup.cs` 6212-6247): the
+                // bits the word named, set to lock and cleared to free, the
+                // other bits standing. The pin's three `NOT_STATUS_ROTATE_*`
+                // masks are the complements of 2, 4 and 8 in a byte.
+                let mut locks = part.rotation_axis_locks;
+                for (bit, clear) in [(2u8, 0xFDu8), (4u8, 0xFBu8), (8u8, 0xF7u8)] {
+                    if axes & bit == 0 {
+                        continue;
+                    }
+                    locks = if *locked { locks | bit } else { locks & clear };
+                }
+                part.rotation_axis_locks = locks;
+                (0, false, false)
+            }
+            ScriptFieldEdit::CollisionFilter { access, name, id } => {
+                let (filter_type, filter_name) = crate::collision_filter::pack(*access, name, id);
+                part.collision_filter_type = filter_type;
+                part.collision_filter_name = filter_name;
+                (0, false, false)
+            }
+            ScriptFieldEdit::PassCollisions { on } => {
+                // The setter (`SceneObjectPart.cs` 737-750) marks the group
+                // changed on a real change and schedules nothing.
+                let changed = part.pass_collisions != *on;
+                part.pass_collisions = *on;
+                (0, false, changed)
+            }
+            ScriptFieldEdit::PhysicsMaterial {
+                mask,
+                gravity,
+                restitution,
+                friction,
+                density,
+            } => {
+                // `PrimSetPhysicsMaterial` (`LSLSystemAPI.cs` 2656-2669) hands
+                // `UpdateExtraPhysics` (4902-4922) the mask's values and the
+                // part's current ones for the bits it did not name, so the
+                // shape holds and only the four compares run. Each setter
+                // (`SceneObjectPart.cs` 1978-2068) ignores a value outside its
+                // own range, and each field that changes marks the group and
+                // calls `ScheduleFullUpdate` once.
+                let before = (
+                    part.density,
+                    part.gravity_modifier,
+                    part.friction,
+                    part.restitution,
+                );
+                if mask & Self::MATERIAL_GRAVITY != 0 {
+                    crate::prim_flags::set_gravity(&mut part, *gravity);
+                }
+                if mask & Self::MATERIAL_RESTITUTION != 0 {
+                    crate::prim_flags::set_restitution(&mut part, *restitution);
+                }
+                if mask & Self::MATERIAL_FRICTION != 0 {
+                    crate::prim_flags::set_friction(&mut part, *friction);
+                }
+                if mask & Self::MATERIAL_DENSITY != 0 {
+                    crate::prim_flags::set_density(&mut part, *density);
+                }
+                let steps = u32::from(before.0 != part.density)
+                    + u32::from(before.1 != part.gravity_modifier)
+                    + u32::from(before.2 != part.friction)
+                    + u32::from(before.3 != part.restitution);
+                (steps, false, steps > 0)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);
@@ -5809,7 +6091,9 @@ impl StoredScene {
                 runtime.sound_radius.remove(&local_id);
             }
         }
-        self.stamp_changed(&mut runtime, root, window);
+        if stamp {
+            self.stamp_changed(&mut runtime, root, window);
+        }
         ScriptWriteEffect {
             crc_delta: vec![(local_id, steps)],
             properties: if properties {

@@ -187,6 +187,13 @@ use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
 use crate::KeyframeMotion;
+// The status state the Q469 replay reads back (Request::PartStatusState).
+#[cfg(test)]
+use crate::stored_scene::PartStatusState;
+// The detect records the Q469 collision seam carries. The production door
+// that posts the events from a physics update is P5.47b's and P4.G26.8's, so
+// this row's frame holds the filter walk and the routing alone and the test
+// posts through `ScriptThread::post_object`, as the detected-pose replay does.
 use crate::chat::{ChatViewers, DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
@@ -228,6 +235,8 @@ use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
 use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
+#[cfg(test)]
+use ferroan_scripting::DetectRecord;
 
 // The figures the region's status layer publishes (Q700).
 pub use crate::sim_stats::StatsSnapshot;
@@ -2639,6 +2648,14 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
     },
+    /// The status, volume-detect, material, collision-filter and
+    /// pass-collisions state one part carries, for the Q469 recording's
+    /// replay. Test-only.
+    #[cfg(test)]
+    PartStatusState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartStatusState>>,
+    },
     /// The vehicle parameter store one part carries, for the Q472 scene-call
     /// replay test. Test-only. The outer `None` is a part the scene does not
     /// hold or hides; the inner one is a part that is not a vehicle, the pin's
@@ -2883,6 +2900,14 @@ pub(crate) enum Request {
     /// The pair the last frame posted to the script thread.
     ScriptClock {
         reply: oneshot::Sender<RegionClock>,
+    },
+    /// The collision door's answer for one destination prim, for the Q469
+    /// recording's replay. Test-only.
+    #[cfg(test)]
+    ScriptCollision {
+        target: Uuid,
+        records: Vec<DetectRecord>,
+        reply: oneshot::Sender<Vec<CollisionNotify>>,
     },
     /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
     /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
@@ -3358,6 +3383,24 @@ pub(crate) struct PartFlagState {
     pub physics: bool,
     pub phantom: bool,
     pub volume_detect: bool,
+}
+
+/// One prim the Q469 collision door raised an event for: the destination the
+/// pin's `SendCollisionEvent` notified (`SceneObjectPart.cs` 2937-2961), its
+/// local id, and the detect records that prim's own filter let through
+/// (`CreateColliderArgs`, 2903-2933) - the array the event carries. Tests
+/// only: the production door - the started and ended colliders a physics
+/// update keeps between frames - is P5.47b's and P4.G26.8's, and this row's
+/// seam runs the filter and the routing the recording drives over the records
+/// its caller supplies, which
+/// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md)
+/// records piece by piece.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CollisionNotify {
+    pub part: Uuid,
+    pub local_id: u32,
+    pub records: Vec<DetectRecord>,
 }
 
 /// `RegionHandshakeReply.Flags` bit 1 (value 2). `GetViewerCaps` treats it as
@@ -7774,6 +7817,44 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The status state one part carries, read the way the Q469 recording's
+    /// `flags`, `status`, `filter`, `pass` and `material` lines carry it.
+    /// Tests only: the scene-call replay drives the script through the real
+    /// path and reads the part's state back through the frame, on the frame
+    /// thread, after the writes the script made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_status_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<PartStatusState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartStatusState { local_id, reply })?;
+        Ok(answer)
+    }
+
+    /// Drive the Q469 collision door for one destination prim: the filter
+    /// consult and the `SendCollisionEvent` routing
+    /// (`SceneObjectPart.cs` 2903-2960) over the detect records the caller
+    /// names, answered as the prims the door notifies and the records each
+    /// keeps. Tests only, and the caller posts the events itself through
+    /// [`ScriptThread::post_object`], as the pin's harness posts them: the
+    /// production door that would post them from a physics update is P5.47b's
+    /// and P4.G26.8's, and this row adds no second post walk beside it.
+    #[cfg(test)]
+    pub(crate) fn script_collision(
+        &self,
+        target: Uuid,
+        records: Vec<DetectRecord>,
+    ) -> Result<Pending<Vec<CollisionNotify>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptCollision {
+            target,
+            records,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// The vehicle parameter store one part carries, for the Q472 scene-call
     /// replay: the stored scene's own read, on the frame thread, after the
     /// write the script made landed in frame order. The outer `None` is a part
@@ -8105,6 +8186,86 @@ fn drain_inbound(
         // C# sends the pack from the packet handler that changed the set.
         scene.send_animation_packs();
     }
+}
+
+/// The Q469 collision door's walk (`SceneObjectPart.SendCollisionEvent`,
+/// `SceneObjectPart.cs` 2937-2961) over the records the caller named:
+/// `CreateColliderArgs` (2903-2933) asks the destination's own stored filter
+/// of every record and keeps the survivors, the event belongs to the
+/// destination when any survive, `PassCollisions` decides whether the root is
+/// asked next, and the root's own filter decides the root's records. A
+/// destination the scene does not hold raises nothing, as the pin's part-less
+/// collider id does.
+///
+/// Two of the pin's gates are not this seam's. The started and ended tracking
+/// the physics update runs between frames, and the `combinedEvents` mask test
+/// that wraps the two calls (3099-3106), belong to the production door
+/// (P5.47b, P4.G26.8). And the pin asks the destination's `ScriptEvents`
+/// before it consults `PassCollisions` (2941-2950), so a destination carrying
+/// no handler for the event is asked past and the root still gets its own
+/// event; every script the Q469 recording drives carries one, so the seam
+/// follows the plain order, and
+/// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md)
+/// records the difference beside the other seven.
+#[cfg(test)]
+fn collision_notifies(
+    scene: &Scene,
+    target: Uuid,
+    records: &[DetectRecord],
+) -> Vec<CollisionNotify> {
+    let mut notifies: Vec<CollisionNotify> = Vec::new();
+    let Some(dest_local) = scene.objects.local_of_uuid(target) else {
+        return notifies;
+    };
+    let Some(dest) = scene.objects.script_part(dest_local) else {
+        return notifies;
+    };
+    let root = scene.objects.root_local(dest_local).unwrap_or(dest_local);
+    let kept = filtered_records(&dest, records);
+    if !kept.is_empty() {
+        notifies.push(CollisionNotify {
+            part: dest.uuid,
+            local_id: dest_local,
+            records: kept,
+        });
+    }
+    // 2951-2958: the root next, when the destination passes its collisions
+    // through and is not the root, and the root's own filter decides which of
+    // the records the root's event carries.
+    let root_part = if dest.pass_collisions && root != dest_local {
+        scene.objects.script_part(root)
+    } else {
+        None
+    };
+    if let Some(root_part) = root_part {
+        let root_kept = filtered_records(&root_part, records);
+        if !root_kept.is_empty() {
+            notifies.push(CollisionNotify {
+                part: root_part.uuid,
+                local_id: root,
+                records: root_kept,
+            });
+        }
+    }
+    notifies
+}
+
+/// `CollisionFilteredOut` (`SceneObjectPart.cs` 2823-2845) asked of one part's
+/// stored filter: the records that part's own door keeps.
+#[cfg(test)]
+fn filtered_records(part: &ObjectPart, records: &[DetectRecord]) -> Vec<DetectRecord> {
+    records
+        .iter()
+        .filter(|record| {
+            !crate::collision_filter::filtered_out(
+                part.collision_filter_type,
+                &part.collision_filter_name,
+                &record.key,
+                &record.name,
+            )
+        })
+        .cloned()
+        .collect()
 }
 
 /// One answered call. Returns false for `Stop`.
@@ -8998,6 +9159,11 @@ fn answer(
             let _ = reply.send(state);
         }
         #[cfg(test)]
+        Request::PartStatusState { local_id, reply } => {
+            let state = scene.objects.part_status_state(local_id);
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
         Request::PartVehicle { local_id, reply } => {
             let store = scene.objects.part_vehicle(local_id);
             let _ = reply.send(store);
@@ -9363,6 +9529,15 @@ fn answer(
                     }
                 }
             }
+        }
+        #[cfg(test)]
+        Request::ScriptCollision {
+            target,
+            records,
+            reply,
+        } => {
+            let notifies = collision_notifies(scene, target, &records);
+            let _ = reply.send(notifies);
         }
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
@@ -18631,6 +18806,13 @@ impl Scene {
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
             SCENE_VOLUME_DETECT => self.scene_volume_detect(call),
+            SCENE_SET_STATUS => self.scene_set_status(call),
+            SCENE_GET_STATUS => self.scene_get_status(call),
+            SCENE_COLLISION_FILTER => self.scene_collision_filter(call),
+            SCENE_PASS_COLLISIONS => self.scene_pass_collisions(call),
+            SCENE_LL_VOLUME_DETECT => self.scene_ll_volume_detect(call),
+            SCENE_GET_PHYSICS_MATERIAL => self.scene_get_physics_material(call),
+            SCENE_SET_PHYSICS_MATERIAL => self.scene_set_physics_material(call),
             SCENE_SET_SPEED => self.scene_set_speed(call),
             SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
@@ -28136,6 +28318,436 @@ impl Scene {
             .collect()
     }
 
+    // ── The Q469 status, volume detect, materials and collision filters ────
+    //
+    // The pin's seven bodies are `LSLSystemAPI.cs` 2451-2497 (`llSetStatus`),
+    // 2518-2546 (`llGetStatus`), 2628-2639 (`llGetPhysicsMaterial`),
+    // 2641-2648 (`llSetPhysicsMaterial`), 11338-11347 (`llCollisionFilter`),
+    // 11354-11357 (`llPassCollisions`) and 11359-11365 (`llVolumeDetect`) at
+    // Pin10 7dbaf74dd6, over `SceneObjectGroup.cs` 3601-3624 - the script flag
+    // setters `ScriptSetPhysicsStatus` 3601-3609, `ScriptSetPhantomStatus`
+    // 3616-3619 and `ScriptSetVolumeDetect` 3621-3624, beside
+    // `ScriptSetTemporaryStatus` 3611-3614, which no `STATUS_*` word reaches -
+    // and 6212-6262 (`SetAxisRotation`, `GetAxisRotation`), and
+    // `SceneObjectPart.cs` 226, 737-750, 2595-2651, 2787-2815 and
+    // 3781-3789. The `STATUS_*` words are `SlConst.cs` 396-406. None of the
+    // seven opens with an `OsslCheck` and none checks a permission: they are
+    // LSL, not OSSL, and the bodies touch the part's own fields, as
+    // `llSetScale` does.
+    //
+    // What the pin does beside these seven that Ferroan does not carry is each
+    // divergence's own decision entry under `docs/decisions/`, named here so the
+    // record sits beside the code: the `PhySleep` after each status bit and
+    // after a material write, with the physics-actor pushes the material setters
+    // make, D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried;
+    // `SetObjectPhysics`' refusal of a physics-on whose part is over
+    // `World.m_maxPhys` (2504-2516), which D147 leaves with the physics row,
+    // D-Q469-the-physics-size-refusal-is-not-applied; the keyframe stop and
+    // clear `ScriptSetPhysicsStatus` runs on a physics-on (3603-3607),
+    // D-Q469-a-physics-on-does-not-stop-the-keyframe-motion; the group's
+    // `DieAtVoidEdge` the die-at-edge write clears and the read ORs with the
+    // root's bit, D-Q469-the-group-void-edge-flag-is-not-carried; the
+    // `StatusSandboxPos` snapshot,
+    // D-Q469-the-sandbox-position-snapshot-is-not-taken; and `llVolumeDetect`'s
+    // `MiscAttributes` write with its `OnScriptInjected` replay (910-936, the
+    // volume-detect case at 924-926),
+    // D-Q469-volume-detect-keeps-no-script-state-record. Three more sit beside
+    // them: the production collision door's eight pieces,
+    // D-Q469-the-collision-door-is-test-only; the filter's comparison rule,
+    // D-Q469-the-collision-filter-compares-folded-lower-case; and the
+    // effective-flags word the status getter reads,
+    // D-Q469-the-effective-flags-word-omits-m-local-flags.
+
+    /// `llSetStatus`'s eleven words, as `SlConst.cs` 396-406 numbers them. The
+    /// two grab bits are one property on the pin's side (2477-2478) and one
+    /// field here.
+    const STATUS_PHYSICS: i32 = 1;
+    const STATUS_ROTATE_X: i32 = 2;
+    const STATUS_ROTATE_Y: i32 = 4;
+    const STATUS_ROTATE_Z: i32 = 8;
+    const STATUS_PHANTOM: i32 = 16;
+    const STATUS_SANDBOX: i32 = 32;
+    const STATUS_BLOCK_GRAB: i32 = 64;
+    const STATUS_DIE_AT_EDGE: i32 = 128;
+    const STATUS_RETURN_AT_EDGE: i32 = 256;
+    const STATUS_CAST_SHADOWS: i32 = 512;
+    const STATUS_BLOCK_GRAB_OBJECT: i32 = 1024;
+    /// The three rotation bits `SetAxisRotation` acts on
+    /// (`SceneObjectGroup.cs` 6213-6214), and the mask `llSetStatus` splits
+    /// out of the word before it hands the rest to the group.
+    const STATUS_ROTATION_AXES: i32 =
+        Self::STATUS_ROTATE_X | Self::STATUS_ROTATE_Y | Self::STATUS_ROTATE_Z;
+
+    /// `llSetStatus` (Q469): the pin's body at `LSLSystemAPI.cs` 2451-2497. A
+    /// null host and a null group both return, and no attachment test runs -
+    /// an attached part answers the call. `on` is `value != 0`, and the eight
+    /// tests are independent `(status & BIT) != 0` guards in the pin's own
+    /// order, so one word sets every bit it names, where `llGetStatus` switches
+    /// on the exact word and answers 0 for a combination.
+    ///
+    /// The two flag bits go through the stored scene's
+    /// [`crate::PrimFlagEdit::ScriptStatusFlags`] path, which runs the pin's
+    /// `UpdateFlags` over the group. Each re-reads the root's stored word for
+    /// the other bit first, because the pin's `IsPhantom` and `UsesPhysics`
+    /// read it there (`SceneObjectGroup.cs` 498-514) and a word naming both
+    /// bits passes the physics write's result into the phantom one. The three
+    /// edge and sandbox fields and the axis word address the ROOT part, as the
+    /// pin's own setters route (`SceneObjectPart.cs` 2612-2626, 3781-3789,
+    /// `SceneObjectGroup.cs` 6212-6247); the shadow and grab bits address the
+    /// calling part, as `m_host.AddFlag` and `m_host.BlockGrab` do.
+    fn scene_set_status(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(&status) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its word is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llSetStatus arrived without its status word".into());
+        };
+        let Some(&value) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetStatus arrived without its value".into());
+        };
+        let on = value != 0;
+        let root = facts.root_local_id;
+        if status & Self::STATUS_PHYSICS != 0 {
+            // `SetObjectPhysics(group, on)` (2504-2516) refuses an oversized
+            // part and `PhySleep`s after an accepted one. The refusal stays with
+            // the physics row as D147 leaves the scene's own capacity and
+            // `m_maxPhys` cancel, and the sleep with it -
+            // D-Q469-the-physics-size-refusal-is-not-applied and
+            // D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried record
+            // both - so the flag write runs unconditionally and sleeps nothing.
+            let phantom = self.root_flag(root, crate::prim_flags::PHANTOM);
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::PrimFlagEdit::ScriptStatusFlags {
+                    local_id,
+                    use_physics: on,
+                    phantom,
+                });
+            self.offer_flag_effect(&effect);
+        }
+        if status & Self::STATUS_PHANTOM != 0 {
+            let physics = self.root_flag(root, crate::prim_flags::PHYSICS);
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::PrimFlagEdit::ScriptStatusFlags {
+                    local_id,
+                    use_physics: physics,
+                    phantom: on,
+                });
+            self.offer_flag_effect(&effect);
+        }
+        if status & Self::STATUS_CAST_SHADOWS != 0 {
+            // `m_host.AddFlag`/`RemFlag` (`SceneObjectPart.cs` 2158-2168,
+            // 3207-3210): the calling part's own bit, which marks the group
+            // nothing and schedules nothing, so the bit reaches a viewer with
+            // the next full update the object gets for another reason.
+            let effect = self
+                .objects
+                .apply_script_field(local_id, &ScriptFieldEdit::CastShadows { on });
+            self.offer_script_effect(&effect);
+        }
+        if status & Self::STATUS_BLOCK_GRAB != 0 || status & Self::STATUS_BLOCK_GRAB_OBJECT != 0 {
+            // `m_host.BlockGrab = on` (226): one property either bit writes and
+            // both read (2477-2478, 2529-2531).
+            let effect = self
+                .objects
+                .apply_script_field(local_id, &ScriptFieldEdit::BlockGrab { on });
+            self.offer_script_effect(&effect);
+        }
+        if status & Self::STATUS_DIE_AT_EDGE != 0 {
+            let effect = self
+                .objects
+                .apply_script_field(root, &ScriptFieldEdit::DieAtEdge { on });
+            self.offer_script_effect(&effect);
+        }
+        if status & Self::STATUS_RETURN_AT_EDGE != 0 {
+            let effect = self
+                .objects
+                .apply_script_field(root, &ScriptFieldEdit::ReturnAtEdge { on });
+            self.offer_script_effect(&effect);
+        }
+        if status & Self::STATUS_SANDBOX != 0 {
+            let effect = self
+                .objects
+                .apply_script_field(root, &ScriptFieldEdit::StatusSandbox { on });
+            self.offer_script_effect(&effect);
+        }
+        let axes = status & Self::STATUS_ROTATION_AXES;
+        if axes != 0 {
+            // `group.SetAxisRotation(axes, on ? 1 : 0)` (6212-6247): `rotate10
+            // == 0` is the lock, so the named bits set in the root's byte when
+            // the value is 0 and clear when it is not, and the other bits
+            // stand. `SetAxisRotation`'s own no-bits test is the guard above.
+            let effect = self.objects.apply_script_field(
+                root,
+                &ScriptFieldEdit::AxisLocks {
+                    axes: axes as u8,
+                    locked: !on,
+                },
+            );
+            self.offer_script_effect(&effect);
+        }
+        self.flush_storage_deletes();
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetStatus` (Q469): the pin's body at `LSLSystemAPI.cs` 2518-2546. A
+    /// null host answers 0, and the switch is on the EXACT word - a
+    /// combination the setter takes apart, the getter refuses - so every arm
+    /// below matches one bit and the default answers 0, as the pin's does. The
+    /// three flag arms read the calling part's own stored word through
+    /// `GetEffectiveObjectFlags` (2645-2651); the edge, sandbox and axis arms
+    /// read the ROOT part, as the pin's getters route
+    /// (`SceneObjectPart.cs` 2595-2651), and the axis arm answers 1 while the
+    /// lock bit is clear (`SceneObjectGroup.GetAxisRotation`, 6249-6262).
+    fn scene_get_status(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return zero;
+        };
+        let Some(&status) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetStatus arrived without its status word".into());
+        };
+        let (Some(host), Some(root)) = (
+            self.objects.script_part(local_id),
+            self.objects.script_part(facts.root_local_id),
+        ) else {
+            return zero;
+        };
+        let bit = |on: bool| i32::from(on);
+        // The pin reads the three flag arms off `GetEffectiveObjectFlags`, not
+        // off the bare stored word: the word at `LSLSystemAPI.cs` 2521 and the
+        // arms at 2525, 2527 and 2529. The word this side builds omits the pin's
+        // `m_localFlags` term, which carries none of the three bits.
+        let effective = crate::prim_flags::effective_object_flags(&host);
+        let answer = match status {
+            Self::STATUS_PHYSICS => bit(effective & crate::prim_flags::PHYSICS != 0),
+            Self::STATUS_PHANTOM => bit(effective & crate::prim_flags::PHANTOM != 0),
+            Self::STATUS_CAST_SHADOWS => bit(effective & crate::prim_flags::CAST_SHADOWS != 0),
+            Self::STATUS_BLOCK_GRAB | Self::STATUS_BLOCK_GRAB_OBJECT => bit(host.block_grab),
+            Self::STATUS_DIE_AT_EDGE => bit(root.die_at_edge),
+            Self::STATUS_SANDBOX => bit(root.status_sandbox),
+            Self::STATUS_RETURN_AT_EDGE => bit(root.return_at_edge),
+            Self::STATUS_ROTATE_X | Self::STATUS_ROTATE_Y | Self::STATUS_ROTATE_Z => {
+                let locks = u32::from(root.rotation_axis_locks);
+                let axis = match status {
+                    Self::STATUS_ROTATE_X => 0x2u32,
+                    Self::STATUS_ROTATE_Y => 0x4,
+                    // The arm's third word; `_` cannot stand here because the
+                    // three are the only values that reach it.
+                    _ => 0x8,
+                };
+                bit(locks & axis == 0)
+            }
+            _ => 0,
+        };
+        SceneAnswer::Value(SceneValue::Int(answer))
+    }
+
+    /// `llCollisionFilter` (Q469): the pin's body at `LSLSystemAPI.cs`
+    /// 11338-11347. A null host returns, the id is parsed with `UUID.TryParse`
+    /// whose refusal - and the zero key it leaves - both store the empty
+    /// string, and the name is folded to the invariant culture's lowercase.
+    /// [`crate::omv_uuid_parsed`] is the pin's grammar split from its nil
+    /// collapse (Q452's stance), so the nil filter answers it separately here.
+    /// The packed pair lands on the calling part through
+    /// [`crate::collision_filter::pack`]; the door that consults it and the
+    /// seam the recording drives it through are recorded in
+    /// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md),
+    /// and the comparison the consult runs is
+    /// [D-Q469-the-collision-filter-compares-folded-lower-case](../../../docs/decisions/D-Q469-the-collision-filter-compares-folded-lower-case.md).
+    fn scene_collision_filter(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.describe(local_id).is_none() {
+            return gone;
+        }
+        let name = call
+            .args
+            .texts
+            .first()
+            .map(|text| crate::bot::dotnet_lower_invariant(&String::from_utf8_lossy(text)))
+            .unwrap_or_default();
+        let id = call
+            .args
+            .texts
+            .get(1)
+            .and_then(|text| crate::omv_uuid_parsed(&String::from_utf8_lossy(text)))
+            // The pin's `objectID == UUID.Zero` test (11343): an unparseable id
+            // and the zero key both store the empty string.
+            .filter(|uuid| !uuid.is_nil())
+            .map(|uuid| uuid.to_string())
+            .unwrap_or_default();
+        let Some(&accept) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llCollisionFilter arrived without its accept flag".into());
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::CollisionFilter {
+                access: accept != 0,
+                name,
+                id,
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llPassCollisions` (Q469): the pin's body at `LSLSystemAPI.cs`
+    /// 11354-11357. A null host returns and otherwise the calling part's
+    /// `PassCollisions` takes `pass != 0` (`SceneObjectPart.cs` 737-750), whose
+    /// setter marks the group changed on a real change and schedules nothing.
+    /// The collision door reads the field (`SendCollisionEvent`, 2937-2961) and
+    /// `TerrainFrame::script_collision` runs that read for the recording's
+    /// replay.
+    fn scene_pass_collisions(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.describe(local_id).is_none() {
+            return gone;
+        }
+        let Some(&pass) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llPassCollisions arrived without its pass flag".into());
+        };
+        let effect = self
+            .objects
+            .apply_script_field(local_id, &ScriptFieldEdit::PassCollisions { on: pass != 0 });
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llVolumeDetect` (Q469): the pin's body at `LSLSystemAPI.cs`
+    /// 11359-11365. A null host, a null group and a deleted group all return,
+    /// and no attachment test runs; the flag goes to the ROOT part through
+    /// [`crate::PrimFlagEdit::ScriptVolumeDetect`], which runs the pin's
+    /// `ScriptSetVolumeDetect` (`SceneObjectGroup.cs` 3621-3624) and whose
+    /// `UpdatePrimFlags` forces phantom on with volume detect and clears it
+    /// when volume detect goes off (`SceneObjectPart.cs` 4943-4949) - the pair
+    /// the two status writes and this call read back through each other.
+    ///
+    /// Unlike Q531's `osVolumeDetect` this body checks no gate and no
+    /// attachment, and the `MiscAttributes` write beside it (11363-11364) has
+    /// no counterpart: Ferroan keeps the flag on the part, not in the script's
+    /// state, so a reset re-runs the script's own calls instead of replaying
+    /// the record (`LSLSystemAPI.cs` 910-936, the volume-detect case at
+    /// 924-926), which
+    /// [D-Q469-volume-detect-keeps-no-script-state-record](../../../docs/decisions/D-Q469-volume-detect-keeps-no-script-state-record.md)
+    /// records.
+    fn scene_ll_volume_detect(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(&detect) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llVolumeDetect arrived without its integer".into());
+        };
+        let effect = self
+            .objects
+            .apply_flag_edit(&crate::PrimFlagEdit::ScriptVolumeDetect {
+                local_id: facts.root_local_id,
+                set_volume: detect != 0,
+            });
+        self.offer_flag_effect(&effect);
+        self.flush_storage_deletes();
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetPhysicsMaterial` (Q469): the pin's body at `LSLSystemAPI.cs`
+    /// 2628-2639. A null host answers the empty list, and otherwise the four
+    /// material fields of the CALLING part in the order the body's own comment
+    /// records them - gravity multiplier, restitution, friction, density -
+    /// each riding as a float element of the list the LSL function answers.
+    fn scene_get_physics_material(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = || SceneAnswer::Value(SceneValue::List(Vec::new()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return empty();
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return empty();
+        };
+        SceneAnswer::Value(SceneValue::List(vec![
+            ListValue::Float(part.gravity_modifier),
+            ListValue::Float(part.restitution),
+            ListValue::Float(part.friction),
+            ListValue::Float(part.density),
+        ]))
+    }
+
+    /// `llSetPhysicsMaterial` (Q469): the pin's body at `LSLSystemAPI.cs`
+    /// 2641-2648. A null host returns, an attachment part returns silently -
+    /// the SL "silently fails if called from an attachment" - and otherwise
+    /// `PrimSetPhysicsMaterial` (2656-2669) picks the four values through the
+    /// mask's bits and leaves the rest at the part's current value, which
+    /// [`ScriptFieldEdit::PhysicsMaterial`] writes through the part's own
+    /// setters: each ignores a value outside its range without storing it, and
+    /// each field that changes marks the group and schedules one full update.
+    /// The `PhySleep` a part with a physics actor runs afterwards (2647) is the
+    /// physics row's (D147).
+    fn scene_set_physics_material(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        if facts.attachment {
+            return gone;
+        }
+        let Some(&mask) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetPhysicsMaterial arrived without its mask".into());
+        };
+        let (Some(&gravity), Some(&restitution), Some(&friction), Some(&density)) = (
+            call.args.floats.first(),
+            call.args.floats.get(1),
+            call.args.floats.get(2),
+            call.args.floats.get(3),
+        ) else {
+            return SceneAnswer::Failed(
+                "llSetPhysicsMaterial arrived without its four floats".into(),
+            );
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::PhysicsMaterial {
+                mask,
+                gravity,
+                restitution,
+                friction,
+                density,
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// One of the group's two flag reads the pin's `UpdateFlags` callers pass,
+    /// read off the ROOT part's stored word: `UsesPhysics`
+    /// (`SceneObjectGroup.cs` 510-513) and `IsPhantom` (516-527). A part the
+    /// region no longer holds reads false, as the pin's null host does.
+    fn root_flag(&self, root: u32, bit: u32) -> bool {
+        self.objects
+            .script_part(root)
+            .is_some_and(|part| part.flags & bit != 0)
+    }
+
     // ── The Q533 speed and float-on-water bindings ─────────────────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 12663-12669, 12672-12678 and
@@ -31701,6 +32313,7 @@ mod tests {
     mod script_rez_queue;
     mod simulator_data_replay;
     mod speed_replay;
+    mod status_replay;
     mod stored_arrival;
     mod text_replay;
     mod texture_animation_replay;

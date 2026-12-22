@@ -2243,7 +2243,7 @@ struct FerroanSceneArgs {
     int32_t text_count;
     int32_t ints[5];
     int32_t int_count;
-    float floats[3];
+    float floats[4];
     int32_t float_count;
     float vectors[2][3];
     int32_t vector_count;
