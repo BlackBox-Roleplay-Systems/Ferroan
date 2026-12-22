@@ -288,10 +288,7 @@ fn the_frame_tick_resends_a_stalled_transfer_through_the_feed() {
     let bytes = file_bytes(2_500);
     let mut offset = 0;
     for chunk in &resent[..restart] {
-        assert_eq!(
-            chunk.xfer_id, 120,
-            "the resend rides the transfer's own id"
-        );
+        assert_eq!(chunk.xfer_id, 120, "the resend rides the transfer's own id");
         assert_eq!(chunk.agent, AGENT);
         assert_eq!(
             chunk.packet & !LAST_PACKET_BIT,
