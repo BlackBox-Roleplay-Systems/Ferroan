@@ -52568,44 +52568,25 @@ mod tests {
             beat,
             &samples,
         );
-        let floats = [
+        // Two figures are arithmetic on the recording's own words and not on the
+        // integrated run: the target the course's ground and the run's hover
+        // height give, and the hover law's dead band, the ported law's own
+        // tolerance times the run's own efficiency. Neither can drift on a host
+        // that did not run the simulation, so both are exact everywhere. Every
+        // other figure this block used to hold comes out of the run, and D150
+        // pins the bit compare to the platform the recording was taken on, so
+        // they sit in the gate at the end of the test, as the attract and
+        // carturn channels' do. Off that gate the run is held to the per-sample
+        // envelope below, the lift and settling inequalities, the steady-speed
+        // band, the top speed's own band and the row's positional window on the
+        // end height.
+        let exact_words = [
             ("the target height", trace.target_z, run.lift.target_z),
-            ("the peak height", trace.peak_z, run.lift.peak_z),
-            ("the end height", trace.end_z, run.lift.end_z),
-            ("the end's offset", trace.offset_end, run.lift.offset_end),
-            ("the peak's offset", trace.offset_peak, run.lift.offset_peak),
-            ("the overshoot", trace.overshoot, run.lift.overshoot),
             ("the hover law's dead band", trace.butter, run.lift.butter),
-            (
-                "the tail's worst offset",
-                trace.tail_max_offset,
-                run.lift.tail_max_offset,
-            ),
-            (
-                "the tail's range",
-                trace.tail_z_range,
-                run.lift.tail_z_range,
-            ),
-            (
-                "the tail's worst vertical speed",
-                trace.tail_max_vertical_speed,
-                run.lift.tail_max_vertical_speed,
-            ),
         ];
-        for (what, got, want) in floats {
+        for (what, got, want) in exact_words {
             assert!(
                 balloon_fig_eq(got, want),
-                "{what}: got {got} recorded {want}"
-            );
-        }
-        let doubles = [
-            ("the peak time", trace.peak_t, run.lift.peak_t),
-            ("the reach time", trace.reach_t, run.lift.reach_t),
-            ("the hold time", trace.hold_t, run.lift.hold_t),
-        ];
-        for (what, got, want) in doubles {
-            assert!(
-                balloon_fig_eq64(got, want),
                 "{what}: got {got} recorded {want}"
             );
         }
@@ -52683,9 +52664,14 @@ mod tests {
         // last 22 samples.
         let speed_of = |sample: &BalloonSample| crate::vehicle_math::len(sample.velocity);
         let trace_speed = samples.iter().map(speed_of).fold(0.0f32, f32::max);
+        // The top speed is the largest speed any sample carries and the velocity
+        // envelope below allows `0.001 + 0.03` of each recorded one, so that is
+        // the band a host other than the one the recording was taken on can be
+        // held to; the bit compare is in the gate at the end of the test.
+        let speed_band = 0.001 + 0.03 * run.top_speed.abs();
         assert!(
-            balloon_fig_eq(trace_speed, run.top_speed),
-            "the top speed: got {trace_speed} recorded {}",
+            (trace_speed - run.top_speed).abs() <= speed_band,
+            "the top speed: got {trace_speed} recorded {} (the band allows {speed_band:.3})",
             run.top_speed
         );
         let steady_from = run.samples.len() - (2.0 * f64::from(run.rate_hz)) as usize;
@@ -52854,7 +52840,11 @@ mod tests {
         // (`VehiclePresetDriveTests.cs` 42, the `endz` figure at 0.1 percent).
         // That figure is the pin's Second Life run's own number; the share is
         // the window this row takes from it, and the recording's end is what it
-        // is measured against.
+        // is measured against. This is the end height's live check on a host
+        // other than the one the recording was taken on, where the bit compare
+        // in the gate below does not run; on linux-x64 the gate holds the two
+        // equal to the bit, so the share there is 0 and the window is subsumed
+        // by that compare rather than witnessed by it.
         let end_share = (trace.end_z - run.lift.end_z).abs() / run.lift.end_z.abs().max(1e-6);
         assert!(
             end_share <= 0.001,
@@ -52869,8 +52859,10 @@ mod tests {
         // channels' are. The replay is the pin's own loop over the pin's own
         // scenario, with the pin's own clock, water and terrain, so on the
         // platform the recording was taken on every field of every sample the
-        // replay reads the recording's own bits; on another platform the
-        // envelope above is what the row sets.
+        // replay reads the recording's own bits, and every aggregate figure the
+        // run produces is bit-compared here and nowhere else: off this gate the
+        // row sets the per-sample envelope, the inequalities, the two bands and
+        // the positional window, and nothing in this block.
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
                 assert_eq!(
@@ -52883,10 +52875,22 @@ mod tests {
                 ("the peak height", trace.peak_z, run.lift.peak_z),
                 ("the end height", trace.end_z, run.lift.end_z),
                 ("the end's offset", trace.offset_end, run.lift.offset_end),
+                ("the peak's offset", trace.offset_peak, run.lift.offset_peak),
+                ("the overshoot", trace.overshoot, run.lift.overshoot),
                 (
                     "the tail's worst offset",
                     trace.tail_max_offset,
                     run.lift.tail_max_offset,
+                ),
+                (
+                    "the tail's range",
+                    trace.tail_z_range,
+                    run.lift.tail_z_range,
+                ),
+                (
+                    "the tail's worst vertical speed",
+                    trace.tail_max_vertical_speed,
+                    run.lift.tail_max_vertical_speed,
                 ),
                 ("the top speed", trace_speed, run.top_speed),
             ];
