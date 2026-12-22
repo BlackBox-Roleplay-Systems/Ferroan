@@ -705,6 +705,30 @@ impl LoginStores for ServiceStores {
 mod tests {
     use super::*;
 
+    /// How many times a limit id has refused in this process, read from
+    /// `ferroan_diag::metrics()` — the same shape as the launch tests' helper
+    /// (`launch.rs`).
+    fn limit_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The list-bound unit test and the three route batteries below share
+    /// this mutex: libtest runs their bodies in parallel against one
+    /// process-global diagnostics state, and these are the binary's only
+    /// movers of the `login.list-bytes` counter — its single `refuse` site is
+    /// `list_bytes` — so each holds the guard for its whole body. A refusal
+    /// landing between another test's snapshot and its re-read would satisfy
+    /// a delta that read never earned.
+    static LIST_BOUND_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
     fn grid_region(host: Option<&str>, port: Option<i32>) -> GridRegion {
         GridRegion {
             region_id: Uuid::parse_str("00000000-0000-4000-8000-0000000000c2").unwrap(),
@@ -946,9 +970,11 @@ mod tests {
     /// The bound's measurement: the friends row's 24 fixed bytes beside the
     /// name's length, the gesture row's 138 fixed bytes beside its four
     /// strings', the folder row's 52 fixed bytes beside the name's, and the
-    /// refusal past the cap on the id's own report.
-    #[test]
-    fn the_list_bound_measures_the_rows_as_held_and_refuses_past_it() {
+    /// refusal past the cap on the id's own report. Async and guarded because
+    /// its three refusals move the counter the route batteries read.
+    #[tokio::test]
+    async fn the_list_bound_measures_the_rows_as_held_and_refuses_past_it() {
+        let _guard = LIST_BOUND_SERIAL.lock().await;
         let friend = FriendInfo {
             principal_id: uuid_of(0xaa),
             friend: "abc".to_string(),
@@ -1197,9 +1223,11 @@ mod tests {
         /// first to fire — its cumulative text measurement counts the
         /// 36-byte principal text the adapter's fixed 24 does not — and the
         /// login bound stands behind it as the second layer `D-Q36g1`
-        /// records.
+        /// records, the counter delta at the refusal witnessing the login
+        /// bound's stillness while the store's refusal arrives.
         #[tokio::test]
         async fn the_friends_method_answers_the_rows_and_refuses_past_any_bound() {
+            let _guard = LIST_BOUND_SERIAL.lock().await;
             let harness = MethodHarness::new().await;
             let principal = uuid_of(0x40);
             for (name, flags) in [("friend-a", 5), ("friend-b", 3)] {
@@ -1240,7 +1268,13 @@ mod tests {
                 .store_friend(&crowded.to_string(), &second, 0)
                 .await
                 .expect("store the second");
+            let before = limit_hits(ferroan_diag::LOGIN_LIST_BYTES);
             assert!(harness.stores.friends(crowded).await.is_err());
+            assert_eq!(
+                limit_hits(ferroan_diag::LOGIN_LIST_BYTES),
+                before,
+                "the friends refusal is the store's, the login bound still as D-Q36g1 records"
+            );
         }
 
         /// A gesture item whole: the store's filter reads `assetType` 21 and
@@ -1282,13 +1316,18 @@ mod tests {
         }
 
         /// The gestures method refuses a list past the login bound through
-        /// the method itself — the trip the bound exists for, which dropping
-        /// the `list_bytes` call would leave green — and answers a stored
-        /// gesture's row whole under it. The trip row's text rides
-        /// `creatorID`, the one item column the store does not cut
+        /// the method itself — the trip the bound exists for, and one
+        /// dropping the `list_bytes` call reddens rather than leaves green:
+        /// the inventory store's row bound measures at 64 MiB
+        /// (`MAX_ROW_BYTES`) and so never arrives first on the trip row, the
+        /// refusal is the login bound's, and the counter delta below reads it
+        /// off the diagnostics state. The friends route is the registered
+        /// contrast, its store's bound dominating there. The trip row's text
+        /// rides `creatorID`, the one item column the store does not cut
         /// (`inventory/store.rs` 67-68).
         #[tokio::test]
         async fn the_gestures_method_refuses_past_the_bound_and_maps_one_under_it() {
+            let _guard = LIST_BOUND_SERIAL.lock().await;
             let harness = MethodHarness::new().await;
             let loud = uuid_of(0x50);
             harness
@@ -1314,7 +1353,13 @@ mod tests {
                 ))
                 .await
                 .expect("store the big item");
+            let before = limit_hits(ferroan_diag::LOGIN_LIST_BYTES);
             assert!(harness.stores.active_gestures(loud).await.is_err());
+            assert_eq!(
+                limit_hits(ferroan_diag::LOGIN_LIST_BYTES),
+                before + 1,
+                "the gestures refusal is the login bound's"
+            );
 
             let quiet = uuid_of(0x53);
             harness
@@ -1364,9 +1409,12 @@ mod tests {
         /// folders `CreateUserInventory` creates under it, and `None` for the
         /// principal the store holds nothing for. The trip folder's name goes
         /// in through the raw connection: the store's write path cuts a folder
-        /// name to 64 UTF-16 units and the read does not cut.
+        /// name to 64 UTF-16 units and the read does not cut, and the store's
+        /// row bound measures at 64 MiB, so the refusal that arrives is the
+        /// login bound's as the counter delta below witnesses.
         #[tokio::test]
         async fn the_skeleton_method_refuses_past_the_bound_and_answers_none_for_nothing() {
+            let _guard = LIST_BOUND_SERIAL.lock().await;
             let harness = MethodHarness::new().await;
             let full = uuid_of(0x60);
             sqlx::query(
@@ -1380,7 +1428,13 @@ mod tests {
             .execute(&harness.raw_inventory)
             .await
             .expect("seed the folder");
+            let before = limit_hits(ferroan_diag::LOGIN_LIST_BYTES);
             assert!(harness.stores.inventory_skeleton(full).await.is_err());
+            assert_eq!(
+                limit_hits(ferroan_diag::LOGIN_LIST_BYTES),
+                before + 1,
+                "the skeleton refusal is the login bound's"
+            );
 
             let created = uuid_of(0x62);
             harness
