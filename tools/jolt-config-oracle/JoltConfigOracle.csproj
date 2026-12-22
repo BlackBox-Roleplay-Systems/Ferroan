@@ -65,7 +65,31 @@
     <Compile Remove="ShapeTypeOracle.cs" />
     <Compile Remove="ForcesOracle.cs" />
     <Compile Remove="PushScaleOracle.cs" />
+    <Compile Remove="AngularLockOracle.cs" />
     <Compile Remove="AngularTargetOracle.cs" />
+    <!-- The boat recorder (Q161). It runs the harness's own boat scenario and
+         reads the run's Summary; only the record project references the harness. -->
+    <Compile Remove="BoatOracle.cs" />
+    <Compile Remove="ScriptForceOracle.cs" />
+    <!-- The carturn recorder (Q162). Same reason: it runs the harness's carturn
+         scenario and reads the run's Summary. -->
+    <Compile Remove="CarTurnOracle.cs" />
+    <!-- The car recorder (Q165). Same reason: it runs the harness's car scenario
+         and reads the run's Summary, and the ground branch's own words off the
+         run's step provider while it is live. -->
+    <Compile Remove="CarOracle.cs" />
+    <!-- The attract recorders (Q164). Same reason: they run the harness's
+         attract scenarios and read the run's Summary. -->
+    <Compile Remove="AttractOracle.cs" />
+    <!-- The airplane recorder (Q167). Same reason: it runs the harness's
+         airplane scenario held up by buoyancy 1 and released at the hold, and
+         reads the run's Summary and the controller's effective parameter set. -->
+    <Compile Remove="AirplaneOracle.cs" />
+    <Compile Remove="CastRayTerrainOracle.cs" />
+    <!-- The balloon recorder (Q169). Same reason: it runs the harness's balloon
+         scenario and reads the run's Summary, the scene's gravity and the
+         controller's effective parameter set. -->
+    <Compile Remove="BalloonOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

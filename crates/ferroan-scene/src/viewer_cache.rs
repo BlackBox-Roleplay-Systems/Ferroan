@@ -40,13 +40,32 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Five minutes, in `DateTime` ticks. The comparison is strict `>`.
 pub(crate) const CACHE_CLEAR_TICKS: i64 = 3_000_000_000;
 
+/// The ticks from the `DateTime` epoch (year 0001) to the Unix epoch (1970).
+/// Every ticks value in the crate carries it: the clock [`utc_ticks`] reads,
+/// and an instant from a seconds-domain source enters it through
+/// [`unix_secs_ticks`].
+const EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+
+/// One second in `DateTime` ticks.
+const TICKS_PER_SECOND: i64 = 10_000_000;
+
 /// `DateTime.UtcNow.Ticks` for the cache clock.
 pub(crate) fn utc_ticks() -> i64 {
-    const EPOCH_TICKS: i64 = 621_355_968_000_000_000;
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     EPOCH_TICKS.saturating_add(i64::try_from(unix.as_nanos() / 100).unwrap_or(i64::MAX))
+}
+
+/// A Unix-seconds instant in the ticks [`utc_ticks`] reads — `Scene.m_unixStartTime`'s
+/// seconds domain (`wall_now().secs`) moved onto the clock the `Rezzed` stamps
+/// and the cache read. The autoreturn sweep measures a startup-admitted box's
+/// age against the region start (Q707), and the two sides of that difference
+/// must share an epoch: the raw product of seconds and ticks-per-second sits
+/// some five and a half thousand years before any `DateTime.UtcNow`, which
+/// would age every restored box out of the region on the first sweep.
+pub(crate) fn unix_secs_ticks(secs: i64) -> i64 {
+    EPOCH_TICKS.saturating_add(secs.saturating_mul(TICKS_PER_SECOND))
 }
 
 /// One region's cache clock: the ticks `HasGroupChanged` stamps and the ticks
@@ -173,5 +192,49 @@ mod tests {
         ] {
             assert!(!view.cachable_at(now));
         }
+    }
+
+    /// The seconds-to-ticks conversion the autoreturn sweep reads the region
+    /// start through (Q707). The sweep's age is `utc_ticks()` minus the
+    /// converted start, so the property that matters is the difference: a
+    /// start `seconds` back reads `seconds × 10_000_000` ticks back on the
+    /// clock `utc_ticks` reads. The raw product without the epoch offset sits
+    /// some five and a half thousand years before now — the mistake the frame
+    /// tests caught — and every restored box reads as eons old.
+    #[test]
+    fn a_region_start_reads_back_on_the_utc_ticks_clock() {
+        // The two constants anchored to the reference, not to themselves: the
+        // ticks from `DateTime(1,1,1)` to the Unix epoch (719162 days of
+        // 10_000_000 ticks) and the ticks in one second. The assertions below
+        // take their expected values from the module's own constants, so a
+        // wrong constant would move every ticks value in the crate and leave
+        // them green — these two literals are what reddens it.
+        assert_eq!(EPOCH_TICKS, 621_355_968_000_000_000);
+        assert_eq!(TICKS_PER_SECOND, 10_000_000);
+
+        let secs = 1_700_000_000;
+        assert_eq!(
+            unix_secs_ticks(secs) - EPOCH_TICKS,
+            secs * TICKS_PER_SECOND,
+            "the conversion is the epoch offset plus the scaled seconds"
+        );
+        assert_eq!(
+            unix_secs_ticks(secs + 60) - unix_secs_ticks(secs),
+            60 * TICKS_PER_SECOND,
+            "the difference of two instants is the elapsed seconds"
+        );
+
+        let now_secs = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+        let age = utc_ticks() - unix_secs_ticks(now_secs - 30);
+        assert!(
+            (30 * TICKS_PER_SECOND..=35 * TICKS_PER_SECOND).contains(&age),
+            "a start 30 seconds ago reads {age} ticks back, not eons"
+        );
     }
 }

@@ -1010,6 +1010,291 @@ fn text_field(text: &str, max: usize, limit: &'static str) -> Vec<u8> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Q665 (P5.34): accept and decline — the module's other three arms
+// ---------------------------------------------------------------------------
+
+/// `InstantMessageDialog.InventoryAccepted`, read from the OpenMetaverse build
+/// Tranquillity ships (`fixtures/give/cases.json`, the `enums` block, extended
+/// by Q665 with the four task dialogs).
+pub const DIALOG_INVENTORY_ACCEPTED: u8 = 5;
+/// `InstantMessageDialog.InventoryDeclined`.
+pub const DIALOG_INVENTORY_DECLINED: u8 = 6;
+/// `InstantMessageDialog.TaskInventoryAccepted`.
+pub const DIALOG_TASK_INVENTORY_ACCEPTED: u8 = 10;
+/// `InstantMessageDialog.TaskInventoryDeclined`.
+pub const DIALOG_TASK_INVENTORY_DECLINED: u8 = 11;
+
+/// The decline's first refusal, `SendAgentAlertMessage` at 351: the
+/// principal's `GetFolderForType(agentID, FolderType.Trash)` answered null.
+pub const TRASH_NOT_FOUND: &str = "Trash folder not found";
+/// The decline's second refusal, at 358: `im.imSessionID` is the zero uuid, so
+/// the copy the offer named cannot be found.
+pub const ITEM_OR_FOLDER_NOT_FOUND: &str = "Item or folder not found";
+
+/// `im.binaryBucket == null || im.binaryBucket.Length < 16` (296-297): a
+/// shorter task-accept bucket returns and moves nothing.
+pub const TASK_BUCKET_MIN: usize = 16;
+
+/// The circuit-decoded accept or decline message (Q665), as
+/// `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) builds the
+/// `GridInstantMessage` the module's arms read.
+///
+/// The acceptor is not here: the circuit's `NeedValidateIDs` check has already
+/// refused a packet whose `AgentData.AgentID` is not the session's, so the
+/// acceptor is the authenticated agent the circuit posts the packet as, as
+/// [`InventoryOffer::sender`] is, and [`TerrainFrame::response_item`] adds it
+/// (`crates/ferroan-scene/src/frame.rs`). `giver` is `MessageBlock.ToAgentID`:
+/// the accept and decline messages are addressed back to the offer's sender,
+/// which is who the module forwards them to (283, 392).
+///
+/// `bucket` is the packet's `BinaryBucket` as decoded, bounded by the same
+/// 256 KiB decoded-packet ceiling [`OfferPacket::bucket`] carries. The task
+/// accept reads its first sixteen bytes as the destination folder (300); the
+/// decline's forward hands the whole thing to the giver unchanged (392). The
+/// frame reads it on the frame thread and the job carries it no further than
+/// the forward needs.
+#[derive(Clone, Debug)]
+pub struct ResponsePacket {
+    /// `MessageBlock.ToAgentID` — the offer's giver and the forward's address.
+    pub giver: Uuid,
+    /// `MessageBlock.Dialog`, one of the four above.
+    pub dialog: u8,
+    /// `Util.FieldToString(MessageBlock.FromAgentName)` (9132), as the
+    /// circuit decodes it for [`OfferPacket::from_name`].
+    pub from_name: String,
+    /// `Utils.BytesToString(MessageBlock.Message)` (9133).
+    pub message: String,
+    /// `MessageBlock.Position`.
+    pub position: [f32; 3],
+    /// `MessageBlock.FromGroup`.
+    pub from_group: bool,
+    /// `MessageBlock.Offline != 0` (`LLClientView.cs` 9143), the pin's handler
+    /// reading the byte as the `bool` its constructor takes and that constructor
+    /// writing 1 or 0 (`GridInstantMessage.cs` 88-91) — so this is 0 or 1 and
+    /// never the viewer's raw byte, which the encoder's `im.offline` write
+    /// (1193) would then carry. The offer's rewrite forces 0 (256, 262).
+    pub offline: u8,
+    /// `MessageBlock.ID` — the session id, which the offer's message set to
+    /// the copy's id (243) and the viewer echoes back.
+    pub session: Uuid,
+    /// `MessageBlock.BinaryBucket`, as decoded.
+    pub bucket: Vec<u8>,
+}
+
+/// What the module's three arms decide before they read the inventory service
+/// (274-401). The accept arm reads no service at all — its
+/// `IInventoryService invService = scene.InventoryService` (279) is assigned
+/// and never used — so [`Response::Accept`] is the frame's to forward at once.
+/// The decline and the task accept each read the service, so they wait on the
+/// region's response worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// `InventoryAccepted` with a zero session id (276-278): the module
+    /// returns. Nothing is forwarded and nothing moves.
+    AcceptZero,
+    /// `InventoryAccepted` (280-290): forward the message to the giver, and
+    /// leave the copy where it was put. No second copy, no service read.
+    Accept,
+    /// `InventoryDeclined` or `TaskInventoryDeclined` (344-401): move the copy
+    /// to Trash. `user` is the arm's own forward test, `im.dialog ==
+    /// InstantMessageDeclined` (387): only the user decline forwards, and the
+    /// task decline shares the trash move and does not.
+    Decline { user: bool },
+    /// `TaskInventoryAccepted` with a bucket shorter than sixteen bytes or a
+    /// zero destination folder id (296-301): the module returns. The comment
+    /// at 300 keeps the old code's reading that a zero folder id is not a
+    /// valid destination.
+    TaskSkip,
+    /// `TaskInventoryAccepted` (303-341): move the copy the session id names
+    /// into the destination folder the bucket names. No message back.
+    TaskMove { destination: Uuid },
+    /// A dialog the module's `switch` falls through to its `default: break`
+    /// (402-404): nothing happens. The circuit posts only the four dialogs
+    /// above, so this is unreachable in practice.
+    Unhandled,
+}
+
+/// The bucket's decision for the four dialogs, `InventoryTransferModule.cs`
+/// 274-341. A dialog the circuit does not post reaches the module's
+/// `default: break` (402-404) and does nothing; [`Response::Unhandled`] is
+/// that fall-through, unreachable because the circuit gates on the four.
+pub fn plan_response(packet: &ResponsePacket) -> Response {
+    match packet.dialog {
+        DIALOG_INVENTORY_ACCEPTED => {
+            if packet.session.is_nil() {
+                Response::AcceptZero
+            } else {
+                Response::Accept
+            }
+        }
+        DIALOG_INVENTORY_DECLINED => Response::Decline { user: true },
+        DIALOG_TASK_INVENTORY_DECLINED => Response::Decline { user: false },
+        DIALOG_TASK_INVENTORY_ACCEPTED => {
+            if packet.bucket.len() < TASK_BUCKET_MIN {
+                return Response::TaskSkip;
+            }
+            // 300: `new UUID(im.binaryBucket, 0)` — the sixteen bytes at
+            // offset 0, in the hyphenated text's own order.
+            let mut raw = [0u8; 16];
+            raw.copy_from_slice(&packet.bucket[..TASK_BUCKET_MIN]);
+            let destination = Uuid::from_bytes(raw);
+            if destination.is_nil() {
+                Response::TaskSkip
+            } else {
+                Response::TaskMove { destination }
+            }
+        }
+        _ => Response::Unhandled,
+    }
+}
+
+/// The one dialog [`plan_response`] does not name, the module's
+/// `default: break` (402-404). The circuit posts only the four dialogs above,
+/// so this is unreachable in practice and the frame treats it as nothing.
+impl Response {
+    /// Whether the arm is one the frame can settle without the service: the
+    /// accept's forward (280-290) and both returns (276-278, 296-301).
+    pub fn is_pure(&self) -> bool {
+        matches!(
+            self,
+            Response::AcceptZero | Response::Accept | Response::TaskSkip | Response::Unhandled
+        )
+    }
+}
+
+/// The forward's fields, as [`response_message`] rebuilds the message the
+/// module hands the giver (283, 392). The session id and the dialog are the
+/// job's, not these; the timestamp is the second the message was admitted,
+/// which is when `HandlerImprovedInstantMessage` stamped the pin's own
+/// `GridInstantMessage` (`GridInstantMessage.cs` 101-102, `addTimestamp` true).
+#[derive(Clone, Debug)]
+pub struct ForwardMessage {
+    pub from_name: String,
+    pub message: String,
+    pub position: [f32; 3],
+    pub from_group: bool,
+    pub offline: u8,
+    /// The packet's bucket, forwarded unchanged. Empty for the declines a
+    /// viewer sends without one; the encoder's `var2` writes at most the
+    /// wire's 65,535 bytes, as the pin's own u16 length prefix does.
+    pub bucket: Vec<u8>,
+    pub timestamp: u32,
+}
+
+/// One admitted decline or task accept, as the region's response worker takes
+/// it (Q665). The accept never queues — [`Response::Accept`] is the frame's to
+/// forward at once — so a job is always a dialog the worker moves.
+#[derive(Clone, Debug)]
+pub struct ResponseJob {
+    /// The acceptor: the inventory reads and the move's writes are theirs, and
+    /// their viewer is owed the move's packets and the decline's alerts.
+    pub actor: Uuid,
+    /// The giver, the forward's address (388-392).
+    pub giver: Uuid,
+    /// The dialog: [`DIALOG_INVENTORY_DECLINED`],
+    /// [`DIALOG_TASK_INVENTORY_DECLINED`] or
+    /// [`DIALOG_TASK_INVENTORY_ACCEPTED`].
+    pub dialog: u8,
+    /// `im.imSessionID` — the copy's id, which the offer's message named (243)
+    /// and the viewer echoed back. Zero reaches the worker only for a decline,
+    /// which alerts [`ITEM_OR_FOLDER_NOT_FOUND`] after the trash read (355).
+    pub session: Uuid,
+    /// The task accept's destination folder (300), read from the bucket at
+    /// plan time. `None` for a decline, whose destination is the Trash folder
+    /// the worker reads (348).
+    pub destination: Option<Uuid>,
+    /// The forward a user decline owes (387-399), `None` for a task decline
+    /// and a task accept, which forward nothing. The frame builds it for every
+    /// user decline; whether the giver is a presence there (388), as the pin's
+    /// `scene.GetScenePresence(new UUID(im.toAgentID))` decides, is settled
+    /// when the frame delivers it.
+    pub forward: Option<ForwardMessage>,
+}
+
+/// The worker's answer, posted back to the frame.
+#[derive(Clone, Debug)]
+pub enum ResponseOutcome {
+    /// A refusal the module alerts to the acceptor (351, 358): the trash is
+    /// missing, or the session id is zero. The alert ends the arm — no move
+    /// and no forward, as the pin's `return` does.
+    Alert(String),
+    /// The move the arm made, as the packets the acceptor's viewer is owed:
+    /// the item's `SendInventoryItemCreateUpdate(item, 0)` (371, 325) and/or
+    /// the folder's `SendBulkUpdateInventory(folder, folder.ID)` walk (384,
+    /// 339). Both empty when the item or folder was already in place, or is
+    /// missing — the pin sends nothing then — and a user decline still
+    /// forwards, because the forward (387) sits outside both branches.
+    Moved {
+        /// `SendInventoryItemCreateUpdate`'s item, with the folder the move
+        /// put it in; `None` when the item branch did not move or send.
+        create_update: Option<crate::create_update::CreateUpdateItem>,
+        /// The folder branch's bulk walk, each packet already carrying the
+        /// acceptor's agent id and the transaction the pin passed
+        /// (`folder.ID`, 384, 339). Empty unless the folder branch ran.
+        bulk: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    },
+    /// The folder branch's move ran but its delivery stopped: the bulk walk hit
+    /// a collection the service refused, which is the pin's null dereference at
+    /// `LLClientView.cs` 2738 throwing out of the module. The packets and the
+    /// forward are skipped, as the pin's throw skips 384-399; the move the
+    /// service already took (`MoveFolder`, 382) stays with the acceptor.
+    Stopped,
+}
+
+/// `SendInstantMessage` (`LLClientView.cs` 1167-1256) for a forwarded accept
+/// or user decline: the message the module hands the giver unchanged.
+///
+/// This is the same encoding [`instant_message`] writes for the offer's
+/// recipient, with the arms' own differences: the dialog is the message's own
+/// (5 or 6, not the rewritten 4), the session id is the one the packet carried
+/// (the copy's id, never zero on a forward — 276-278 and 355-359 return
+/// before one), the offline byte is the viewer's and not forced to 0, and the
+/// bucket is the packet's and not a rewrite. `AgentData`'s session id is zero
+/// (1183) and the agent id is the acceptor's, who sent the message.
+///
+/// The session-id branch at 1195-1199 — `(fromAgentID ^ toAgentID)` when the
+/// session id is zero — is unreachable on a forward: both arms return on a
+/// zero session id before they forward. The four estate bytes are the
+/// commented-out block at 1244-1247, which [`instant_message`] leaves to the
+/// packet's own default [`EstateBlock`](ferroan_protocol::msgs::improved_instant_message::EstateBlock)
+/// and `omitted_trailing_blocks`.
+pub fn response_message(
+    job: &ResponseJob,
+    forward: &ForwardMessage,
+    region_id: Uuid,
+    parent_estate_id: u32,
+) -> ImprovedInstantMessage {
+    let mut bucket = forward.bucket.clone();
+    // The encoder's var2 truncates at the wire's u16 length; the pin writes
+    // the same truncated length and copies the whole bucket (1232-1238), so a
+    // bucket past 65,535 bytes is malformed on the pin and cut here. Nothing
+    // a viewer's accept or decline carries approaches it.
+    bucket.truncate(usize::from(u16::MAX));
+    ImprovedInstantMessage {
+        agent_data: AgentData {
+            agent_id: job.actor,
+            session_id: Uuid::nil(),
+        },
+        message_block: MessageBlock {
+            from_group: forward.from_group,
+            to_agent_id: job.giver,
+            parent_estate_id,
+            region_id,
+            position: glam::Vec3::from(forward.position),
+            offline: forward.offline,
+            dialog: job.dialog,
+            id: job.session,
+            timestamp: forward.timestamp,
+            from_agent_name: text_field(&forward.from_name, NAME_MAX, IM_VIEWER_NAME_BYTES),
+            message: text_field(&forward.message, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES),
+            binary_bucket: bucket,
+        },
+        estate_block: Default::default(),
+        omitted_trailing_blocks: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1625,6 +1910,23 @@ mod replay {
     fn folder_item_b() -> Uuid {
         pinned("000000000083")
     }
+    /// Q665: the other agent the rig owns (`tools/give-oracle/Program.cs` 54),
+    /// the owner of the copy in the `CopyOwnedByOther` cases.
+    fn other() -> Uuid {
+        pinned("000000000003")
+    }
+    /// Q665: the copy the offer's give left behind, the Trash folder the
+    /// decline moves it under, and the destination folder the task accept's
+    /// bucket names (`tools/give-oracle/Program.cs` 309-311).
+    fn copy() -> Uuid {
+        pinned("0000000000a0")
+    }
+    fn trash_folder() -> Uuid {
+        pinned("0000000000a1")
+    }
+    fn dest_folder() -> Uuid {
+        pinned("0000000000a2")
+    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1646,6 +1948,10 @@ mod replay {
         text: TextCuts,
         field_to_string: FieldToStringCuts,
         cases: Vec<Case>,
+        /// Q665 (P5.34): the accept and decline arms' recordings, one per
+        /// response case — what the pinned module decided, moved, sent and
+        /// walked for each shape of the acceptor's answer.
+        responses: Vec<ResponseRecorded>,
     }
 
     /// The recording's `uuid` block, written by `tools/give-oracle/Program.cs`'s
@@ -1860,6 +2166,52 @@ mod replay {
         folders: Vec<RecordedFolder>,
         folder_items: Vec<RecordedFolderItem>,
         bulk_folder: Option<Vec<RecordedPacket>>,
+    }
+
+    /// Q665: one recorded accept or decline input beside what the pinned
+    /// module produced for it — the fixture's `responses` section.
+    #[derive(Deserialize)]
+    struct ResponseRecorded {
+        input: ResponseInput,
+        expected: ResponseExpected,
+    }
+
+    /// One response input, as `tools/give-oracle/Program.cs`'s `ResponseCase`
+    /// records it: the dialog, the copy's state, and the inventory behind it.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResponseInput {
+        name: String,
+        dialog: u8,
+        giver_present: bool,
+        copy_is_folder: bool,
+        missing_copy: bool,
+        already_in_place: bool,
+        missing_trash: bool,
+        zero_session: bool,
+        missing_destination: bool,
+        zero_destination: bool,
+        short_bucket: bool,
+        copy_owned_by_other: bool,
+    }
+
+    /// What the pinned module produced: its own call order, the alerts, the
+    /// moves, the item the item branch handed the viewer, the folder walk's
+    /// transaction and packets, and the forward as the giver received it —
+    /// `forwarded` when the giver is a presence, `transferred` when the
+    /// module's off-region branch carried it.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResponseExpected {
+        calls: Vec<String>,
+        agent_alerts: Vec<String>,
+        moved: Vec<String>,
+        create_updates: Vec<RecordedFolderItem>,
+        callback_ids: Vec<u32>,
+        bulk_transaction: Option<String>,
+        bulk_folder: Option<Vec<RecordedPacket>>,
+        forwarded: Vec<RecordedMessage>,
+        transferred: Vec<RecordedMessage>,
     }
 
     /// `DescribeFolder` of the C# oracle: one folder copy the scene stored.
@@ -2346,6 +2698,22 @@ mod replay {
             Some(&DIALOG_INVENTORY_OFFERED),
             "the dialog the pin names InventoryOffered"
         );
+        // Q665: the four dialogs the circuit posts a response on, which the
+        // module's own switch answers (`InventoryTransferModule.cs` 274-401).
+        // The values come from the pin's enum through the recording, so a
+        // constant that disagreed with the assembly fails here.
+        for (name, value) in [
+            ("inventoryAccepted", DIALOG_INVENTORY_ACCEPTED),
+            ("inventoryDeclined", DIALOG_INVENTORY_DECLINED),
+            ("taskInventoryAccepted", DIALOG_TASK_INVENTORY_ACCEPTED),
+            ("taskInventoryDeclined", DIALOG_TASK_INVENTORY_DECLINED),
+        ] {
+            assert_eq!(
+                enums.dialog.get(name),
+                Some(&value),
+                "the dialog the pin names {name}"
+            );
+        }
         // `FolderType` is declared over `sbyte`, so every recorded value fits
         // an `i8`, and `-1` (`None`) is one of the defined values.
         let recorded: BTreeSet<i8> = enums
@@ -2745,6 +3113,721 @@ mod replay {
             }
             assert_removed(name, expected, input);
             assert_message(name, expected, &copy, input, recipient);
+        }
+    }
+
+    /// Q665 (P5.34): every recorded accept or decline replayed through the
+    /// pure functions against the recording's own facts — `plan_response`'s
+    /// decision over the packet the circuit posts, the call order and the
+    /// moves the arms made through the service, the create-update's fields,
+    /// the folder walk's transaction and packets, and the forward's
+    /// contents. The worker's wire calls are
+    /// `crates/ferroan-region/src/response_drive.rs`'s tests and the frame's
+    /// delivery `frame.rs`'s, as the offer's split is between here and
+    /// `give_drive.rs`.
+    #[test]
+    fn every_recorded_response_replays() {
+        let fixture = fixture();
+        // The recording's exact case set, not a floor: every response shape
+        // this test compares is covered by exactly one recorded case, so a
+        // dropped or renamed case must redden the replay instead of silently
+        // dropping its comparison while the test stays green.
+        let mut names: Vec<&str> = fixture
+            .responses
+            .iter()
+            .map(|case| case.input.name.as_str())
+            .collect();
+        let mut expected = [
+            "decline-item",
+            "accept-item",
+            "task-decline-item",
+            "task-accept-item",
+            "decline-folder",
+            "task-accept-folder",
+            "decline-no-trash",
+            "decline-zero-session",
+            "decline-no-trash-zero-session",
+            "accept-zero-session",
+            "decline-item-already-in-trash",
+            "task-accept-item-already-in-destination",
+            "decline-folder-already-in-trash",
+            "decline-item-missing",
+            "task-accept-missing-destination",
+            "task-accept-zero-session",
+            "task-accept-short-bucket",
+            "task-accept-zero-destination",
+            "decline-item-giver-absent",
+            "decline-item-owned-by-other",
+            "task-accept-folder-owned-by-other",
+        ];
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected, "the recording's response case set changed");
+        // The seed constants the oracle stamps both sections with, read back
+        // out of the offer recording's plain case rather than written as
+        // literals beside this test.
+        let seed = fixture
+            .cases
+            .iter()
+            .find(|case| case.input.name == "given-plain")
+            .expect("the fixture carries the plain give");
+        let folder_code = |name: &str| {
+            fixture
+                .enums
+                .folder_type
+                .get(name)
+                .unwrap_or_else(|| panic!("the recording names FolderType.{name}"))
+                .parse::<i32>()
+                .unwrap_or_else(|error| panic!("FolderType.{name}: {error}"))
+        };
+        let trash_code = folder_code("Trash");
+        let object_code = folder_code("Object");
+        for recorded in &fixture.responses {
+            let input = &recorded.input;
+            let expected = &recorded.expected;
+            let name = input.name.as_str();
+            // The packet the circuit posts: the acceptor is the recipient —
+            // the module's `agentID` — the giver the sender, and the message
+            // fields the oracle stamped into the acceptor's reply.
+            let packet = ResponsePacket {
+                giver: sender(),
+                dialog: input.dialog,
+                from_name: "Fixture Acceptor".to_owned(),
+                message: "here".to_owned(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 0,
+                session: response_session(input),
+                bucket: response_bucket(input),
+            };
+            let planned = plan_response(&packet);
+            // The decision, against what the input's own shape says: the
+            // accept's zero session (276-278), the decline pair (344-345,
+            // with 387's forward test), the task accept's bucket returns
+            // (296-301) and its move (303-341).
+            let want = match input.dialog {
+                DIALOG_INVENTORY_ACCEPTED if input.zero_session => Response::AcceptZero,
+                DIALOG_INVENTORY_ACCEPTED => Response::Accept,
+                DIALOG_INVENTORY_DECLINED => Response::Decline { user: true },
+                DIALOG_TASK_INVENTORY_DECLINED => Response::Decline { user: false },
+                DIALOG_TASK_INVENTORY_ACCEPTED if input.short_bucket || input.zero_destination => {
+                    Response::TaskSkip
+                }
+                DIALOG_TASK_INVENTORY_ACCEPTED => Response::TaskMove {
+                    destination: dest_folder(),
+                },
+                other => panic!("{name}: the fixture carries dialog {other}"),
+            };
+            assert_eq!(planned, want, "{name}: the decision");
+            // The destination the move puts the copy under: the task accept's
+            // bucket folder, a decline's Trash.
+            let destination = if input.dialog == DIALOG_TASK_INVENTORY_ACCEPTED {
+                dest_folder()
+            } else {
+                trash_folder()
+            };
+            // The move's principal: the copy's own owner, who is the acceptor
+            // unless the case gave the copy another (370, 324, 371).
+            let owner = if input.copy_owned_by_other {
+                other()
+            } else {
+                recipient()
+            };
+            let first_call = format!("folderForType:{trash_code}");
+            match &planned {
+                Response::AcceptZero => {
+                    // 276-278: the arm returned before it read or sent
+                    // anything.
+                    assert!(
+                        expected.calls.is_empty()
+                            && expected.agent_alerts.is_empty()
+                            && expected.moved.is_empty()
+                            && expected.create_updates.is_empty()
+                            && expected.callback_ids.is_empty()
+                            && expected.bulk_transaction.is_none()
+                            && expected.bulk_folder.is_none()
+                            && expected.forwarded.is_empty()
+                            && expected.transferred.is_empty(),
+                        "{name}: the zero accept records nothing"
+                    );
+                }
+                Response::Accept => {
+                    // 274-291: no service call at all — `invService` is
+                    // assigned (280) and never used — and the forward is the
+                    // arm's only act, to the giver when the giver is there
+                    // (283-286) and to the transfer module when not (287-291).
+                    let forward_call = if input.giver_present {
+                        "recipientMessage"
+                    } else {
+                        "transferSend"
+                    };
+                    assert_eq!(
+                        expected.calls,
+                        vec![forward_call.to_owned()],
+                        "{name}: the forward is the accept's only call"
+                    );
+                    assert!(
+                        expected.agent_alerts.is_empty()
+                            && expected.moved.is_empty()
+                            && expected.create_updates.is_empty()
+                            && expected.bulk_transaction.is_none()
+                            && expected.bulk_folder.is_none(),
+                        "{name}: the accept moves nothing and reads nothing"
+                    );
+                    assert_response_message(
+                        name,
+                        input,
+                        expected,
+                        recipient(),
+                        sender(),
+                        packet.session,
+                        &packet.bucket,
+                        input.dialog,
+                    );
+                }
+                Response::Decline { user } => {
+                    // The refusals end the arm at the alert (351-353,
+                    // 356-360): no move, no packets and no forward — not even
+                    // the user decline's, whose forward (387) sits past both
+                    // returns. The trash read (348) comes before the session
+                    // check (355), so a missing trash alerts even with a zero
+                    // session.
+                    if input.missing_trash || input.zero_session {
+                        let alert = if input.missing_trash {
+                            TRASH_NOT_FOUND
+                        } else {
+                            ITEM_OR_FOLDER_NOT_FOUND
+                        };
+                        assert_eq!(
+                            expected.agent_alerts,
+                            vec![alert.to_owned()],
+                            "{name}: the refusal is the module's alert"
+                        );
+                        assert_eq!(
+                            expected.calls,
+                            vec![first_call, "agentAlert".to_owned()],
+                            "{name}: the trash read, then the alert"
+                        );
+                        assert!(
+                            expected.moved.is_empty()
+                                && expected.create_updates.is_empty()
+                                && expected.forwarded.is_empty()
+                                && expected.transferred.is_empty(),
+                            "{name}: a refusal moves and sends nothing"
+                        );
+                        continue;
+                    }
+                    assert!(
+                        expected.agent_alerts.is_empty(),
+                        "{name}: an admitted decline does not alert"
+                    );
+                    // The reads (348, 362, 376) and the shape the copy's own
+                    // state gives. The folder read (376) answers a copy that
+                    // is not an item — found or not, the call is recorded.
+                    let mut calls = vec![first_call, "getItem".to_owned()];
+                    if input.copy_is_folder || input.missing_copy {
+                        calls.push("getFolder".to_owned());
+                    }
+                    let moved: Vec<String>;
+                    if input.missing_copy {
+                        moved = Vec::new();
+                    } else if input.copy_is_folder {
+                        if !input.already_in_place {
+                            calls.push("moveFolder".to_owned());
+                            moved =
+                                vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
+                        } else {
+                            moved = Vec::new();
+                        }
+                        // The walk runs whenever the folder was found (384),
+                        // in place or not.
+                        calls.extend([
+                            "bulkUpdate".to_owned(),
+                            "bulkUpdateFolder".to_owned(),
+                            "getFolderContent".to_owned(),
+                        ]);
+                    } else {
+                        if !input.already_in_place {
+                            calls.push("moveItems".to_owned());
+                            calls.push("createUpdate".to_owned());
+                            moved = vec![format!("moveItems:{}:{}:{}", owner, copy(), destination)];
+                        } else {
+                            moved = Vec::new();
+                        }
+                    }
+                    // 387-399: only the user decline forwards, and the giver's
+                    // presence picks the route (388-400).
+                    if *user {
+                        calls.push(if input.giver_present {
+                            "recipientMessage".to_owned()
+                        } else {
+                            "transferSend".to_owned()
+                        });
+                    }
+                    assert_eq!(expected.calls, calls, "{name}: the call order");
+                    assert_eq!(expected.moved, moved, "{name}: the move");
+                    if expected.create_updates.is_empty() {
+                        assert!(
+                            input.missing_copy || input.copy_is_folder || input.already_in_place,
+                            "{name}: the item branch moved without a create-update"
+                        );
+                        assert!(
+                            expected.callback_ids.is_empty(),
+                            "{name}: no create-update, no callback"
+                        );
+                    } else {
+                        assert_eq!(
+                            expected.create_updates.len(),
+                            1,
+                            "{name}: one create-update"
+                        );
+                        assert_eq!(
+                            expected.callback_ids,
+                            vec![0],
+                            "{name}: the callback id the arm passes (371)"
+                        );
+                        assert_create_update(
+                            name,
+                            &expected.create_updates[0],
+                            copy(),
+                            destination,
+                            owner,
+                            &seed.input,
+                        );
+                    }
+                    if input.copy_is_folder && !input.missing_copy {
+                        assert_response_walk(name, expected, destination, recipient(), object_code);
+                    } else {
+                        assert!(
+                            expected.bulk_transaction.is_none() && expected.bulk_folder.is_none(),
+                            "{name}: no walk outside the folder branch"
+                        );
+                    }
+                    if *user {
+                        assert_response_message(
+                            name,
+                            input,
+                            expected,
+                            recipient(),
+                            sender(),
+                            packet.session,
+                            &packet.bucket,
+                            input.dialog,
+                        );
+                    } else {
+                        assert!(
+                            expected.forwarded.is_empty() && expected.transferred.is_empty(),
+                            "{name}: the task decline does not forward (387)"
+                        );
+                    }
+                }
+                Response::TaskSkip => {
+                    // 296-301: the arm returned before it read anything.
+                    assert!(
+                        expected.calls.is_empty()
+                            && expected.agent_alerts.is_empty()
+                            && expected.moved.is_empty()
+                            && expected.create_updates.is_empty()
+                            && expected.callback_ids.is_empty()
+                            && expected.bulk_transaction.is_none()
+                            && expected.bulk_folder.is_none()
+                            && expected.forwarded.is_empty()
+                            && expected.transferred.is_empty(),
+                        "{name}: the skip records nothing"
+                    );
+                }
+                Response::TaskMove { destination } => {
+                    assert_eq!(
+                        *destination,
+                        dest_folder(),
+                        "{name}: the bucket's destination"
+                    );
+                    if input.missing_destination || input.zero_session {
+                        // 305-313: the destination read (305) comes first,
+                        // then the silent returns — the missing destination
+                        // (307-308) before the session check (310-312), which
+                        // comes before the copy read (314).
+                        assert_eq!(
+                            expected.calls,
+                            vec!["getFolder".to_owned()],
+                            "{name}: the destination read alone"
+                        );
+                        assert!(
+                            expected.moved.is_empty()
+                                && expected.create_updates.is_empty()
+                                && expected.callback_ids.is_empty()
+                                && expected.bulk_folder.is_none()
+                                && expected.forwarded.is_empty()
+                                && expected.transferred.is_empty(),
+                            "{name}: the silent return moves and sends nothing"
+                        );
+                        continue;
+                    }
+                    assert!(
+                        expected.agent_alerts.is_empty(),
+                        "{name}: the task accept never alerts"
+                    );
+                    let mut calls = vec!["getFolder".to_owned(), "getItem".to_owned()];
+                    if input.copy_is_folder || input.missing_copy {
+                        // 330: the folder read answers a copy that is not an
+                        // item — found or not, the call is recorded.
+                        calls.push("getFolder".to_owned());
+                    }
+                    let moved: Vec<String>;
+                    if input.missing_copy {
+                        moved = Vec::new();
+                    } else if input.copy_is_folder {
+                        if !input.already_in_place {
+                            calls.push("moveFolder".to_owned());
+                            moved =
+                                vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
+                        } else {
+                            moved = Vec::new();
+                        }
+                        // 339: the walk runs whenever the folder was found,
+                        // in place or not.
+                        calls.extend([
+                            "bulkUpdate".to_owned(),
+                            "bulkUpdateFolder".to_owned(),
+                            "getFolderContent".to_owned(),
+                        ]);
+                    } else if !input.already_in_place {
+                        calls.push("moveItems".to_owned());
+                        calls.push("createUpdate".to_owned());
+                        moved = vec![format!("moveItems:{}:{}:{}", owner, copy(), destination)];
+                    } else {
+                        moved = Vec::new();
+                    }
+                    assert_eq!(expected.calls, calls, "{name}: the call order");
+                    assert_eq!(expected.moved, moved, "{name}: the move");
+                    if expected.create_updates.is_empty() {
+                        assert!(
+                            expected.callback_ids.is_empty(),
+                            "{name}: no create-update, no callback"
+                        );
+                    } else {
+                        assert_eq!(
+                            expected.create_updates.len(),
+                            1,
+                            "{name}: one create-update"
+                        );
+                        assert_eq!(
+                            expected.callback_ids,
+                            vec![0],
+                            "{name}: the callback id the arm passes (325)"
+                        );
+                        assert_create_update(
+                            name,
+                            &expected.create_updates[0],
+                            copy(),
+                            *destination,
+                            owner,
+                            &seed.input,
+                        );
+                    }
+                    if input.copy_is_folder && !input.missing_copy {
+                        assert_response_walk(
+                            name,
+                            expected,
+                            *destination,
+                            recipient(),
+                            object_code,
+                        );
+                    } else {
+                        assert!(
+                            expected.bulk_transaction.is_none() && expected.bulk_folder.is_none(),
+                            "{name}: no walk outside the folder branch"
+                        );
+                    }
+                    // 294-342 never forwards: the task accept sends no message
+                    // of either kind.
+                    assert!(
+                        expected.forwarded.is_empty() && expected.transferred.is_empty(),
+                        "{name}: the task accept sends no message"
+                    );
+                }
+                Response::Unhandled => {
+                    panic!("{name}: the fixture carries no unhandled dialog");
+                }
+            }
+        }
+    }
+
+    /// The bucket the response oracle built into the acceptor's packet
+    /// (`tools/give-oracle/Program.cs`'s `ResponseBucket`): a decline or an
+    /// accept forwards the three plain bytes unchanged; the task accept's
+    /// sixteen name the destination folder, or the short and zero shapes the
+    /// arm's own returns answer (296-301).
+    fn response_bucket(input: &ResponseInput) -> Vec<u8> {
+        if input.dialog != DIALOG_TASK_INVENTORY_ACCEPTED {
+            return vec![0x06, 0xAA, 0xBB];
+        }
+        if input.short_bucket {
+            return vec![0x06, 0xAA];
+        }
+        if input.zero_destination {
+            return vec![0; TASK_BUCKET_MIN];
+        }
+        let mut bucket = vec![0u8; TASK_BUCKET_MIN];
+        bucket.copy_from_slice(dest_folder().as_bytes());
+        bucket
+    }
+
+    /// The session id the response oracle stamped: the copy's id, or the zero
+    /// uuid the zero-session cases carry (276, 310, 355).
+    fn response_session(input: &ResponseInput) -> Uuid {
+        if input.zero_session {
+            Uuid::nil()
+        } else {
+            copy()
+        }
+    }
+
+    /// Q665: one recorded forward against the message `response_message`
+    /// rebuilds. The giver in the region received it directly (283-286,
+    /// 390-394); one outside was handed to the transfer module (287-291,
+    /// 396-400). Both are the same message — the arms forward `im`
+    /// unchanged — so the comparison is the same either way.
+    #[allow(clippy::too_many_arguments)]
+    fn assert_response_message(
+        name: &str,
+        input: &ResponseInput,
+        expected: &ResponseExpected,
+        actor: Uuid,
+        giver: Uuid,
+        session: Uuid,
+        bucket: &[u8],
+        dialog: u8,
+    ) {
+        let recorded = if input.giver_present {
+            assert!(
+                expected.transferred.is_empty(),
+                "{name}: a giver in the region is not handed to the transfer module"
+            );
+            assert_eq!(expected.forwarded.len(), 1, "{name}: one forwarded message");
+            &expected.forwarded[0]
+        } else {
+            assert!(
+                expected.forwarded.is_empty(),
+                "{name}: an absent giver is not sent to directly"
+            );
+            assert_eq!(expected.transferred.len(), 1, "{name}: one transferred");
+            &expected.transferred[0]
+        };
+        let job = ResponseJob {
+            actor,
+            giver,
+            dialog,
+            session,
+            destination: None,
+            forward: Some(ForwardMessage {
+                from_name: "Fixture Acceptor".to_owned(),
+                message: "here".to_owned(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 0,
+                bucket: bucket.to_vec(),
+                timestamp: 1_700_000_456,
+            }),
+        };
+        let forward = job.forward.as_ref().expect("the forward is built");
+        let message = response_message(&job, forward, pinned("000000000060"), 4242);
+        // The recorded message is the packet's own fields as the pin's
+        // GridInstantMessage carried them: the acceptor sent it, the giver is
+        // its address, and the dialog, session id, offline byte and bucket
+        // are the packet's and not rewrites — the offer's rewrite at
+        // 250-262 is the offer's alone.
+        assert_eq!(recorded.from_agent_id, actor.to_string(), "{name}: from");
+        assert_eq!(
+            recorded.from_agent_name, "Fixture Acceptor",
+            "{name}: the name passes through"
+        );
+        assert_eq!(recorded.to_agent_id, giver.to_string(), "{name}: to");
+        assert_eq!(
+            recorded.dialog, dialog,
+            "{name}: the dialog is carried through"
+        );
+        assert!(!recorded.from_group, "{name}: group");
+        assert_eq!(recorded.message, "here", "{name}: message");
+        assert_eq!(
+            recorded.session_id,
+            session.to_string(),
+            "{name}: the session id is the copy's"
+        );
+        assert_eq!(recorded.offline, 0, "{name}: offline");
+        assert_eq!(recorded.position, [120.0, 130.0, 25.0], "{name}: position");
+        assert_eq!(
+            recorded.binary_bucket,
+            upper_hex(bucket),
+            "{name}: the bucket is forwarded unchanged"
+        );
+        assert_eq!(
+            recorded.bucket_length,
+            bucket.len(),
+            "{name}: the bucket length"
+        );
+        assert_eq!(
+            recorded.parent_estate_id, 4242,
+            "{name}: the estate id the pin's scene carried"
+        );
+        assert_eq!(
+            recorded.region_id,
+            pinned("000000000060").to_string(),
+            "{name}: the region id"
+        );
+        assert!(recorded.timestamp_set, "{name}: the stamp is set");
+        // The Rust rebuild carries the same facts: the acceptor is the
+        // message's agent (1183's zero session id beside it), the giver its
+        // address, and the two text fields are the pinned encoder's over the
+        // recorded strings.
+        assert_eq!(
+            message.agent_data.agent_id, actor,
+            "{name}: the agent is the acceptor"
+        );
+        assert_eq!(
+            message.agent_data.session_id,
+            Uuid::nil(),
+            "{name}: the agent block's session id is zero"
+        );
+        assert_eq!(
+            message.message_block.to_agent_id, giver,
+            "{name}: the address is the giver"
+        );
+        assert_eq!(message.message_block.dialog, dialog, "{name}: the dialog");
+        assert_eq!(message.message_block.id, session, "{name}: the session id");
+        assert_eq!(
+            message.message_block.offline, 0,
+            "{name}: the offline byte passes through"
+        );
+        assert_eq!(
+            message.message_block.parent_estate_id, 4242,
+            "{name}: the estate"
+        );
+        assert_eq!(
+            message.message_block.region_id,
+            pinned("000000000060"),
+            "{name}: the region"
+        );
+        assert_eq!(
+            message.message_block.binary_bucket, bucket,
+            "{name}: the bucket"
+        );
+        assert_eq!(
+            message.message_block.timestamp, 1_700_000_456,
+            "{name}: the stamp"
+        );
+        // The pin's GridInstantMessage holds the group flag and the sender's
+        // position too — the template's `FromGroup BOOL` and `Position
+        // LLVector3` — and the rebuild copies both from the forward, so the
+        // replay compares them against the recording beside the other
+        // rebuilt fields: dropping either in `response_message` reddens here.
+        assert_eq!(
+            message.message_block.from_group, recorded.from_group,
+            "{name}: the group flag is the recording's"
+        );
+        assert_eq!(
+            message.message_block.position.to_array(),
+            recorded.position,
+            "{name}: the position is the recording's"
+        );
+        assert_eq!(
+            message.message_block.from_agent_name,
+            text_field(&recorded.from_agent_name, NAME_MAX, IM_VIEWER_NAME_BYTES),
+            "{name}: the name through the pinned cut"
+        );
+        assert_eq!(
+            message.message_block.message,
+            text_field(&recorded.message, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES),
+            "{name}: the message through the pinned cut"
+        );
+    }
+
+    /// Q665: the create-update the item branch handed the viewer (371, 325):
+    /// the copy itself — the seed constants the oracle stamped, read back out
+    /// of the offer recording's plain case — under the folder the move put it
+    /// in. Every field but the folder is the copy's own; a rewrite that
+    /// touched a mask, an id or the creation date fails here.
+    fn assert_create_update(
+        name: &str,
+        cu: &RecordedFolderItem,
+        item: Uuid,
+        folder: Uuid,
+        owner: Uuid,
+        seed: &Input,
+    ) {
+        assert_eq!(cu.item_id, item, "{name}: the moved copy");
+        assert_eq!(cu.asset_id, source_asset(), "{name}: the asset");
+        assert_eq!(cu.creator_id, creator(), "{name}: the creator");
+        assert_eq!(cu.folder, folder, "{name}: the folder the move put it in");
+        assert_eq!(
+            cu.owner, owner,
+            "{name}: the owner the move's principal was"
+        );
+        assert_eq!(cu.group_id, Uuid::nil(), "{name}: the group");
+        assert!(!cu.group_owned, "{name}: not group-owned");
+        assert_eq!(cu.name, "Copy", "{name}: the name");
+        assert_eq!(cu.description, "a description", "{name}: the description");
+        assert_eq!(cu.inv_type, seed.item_inv_type, "{name}: the inv type");
+        assert_eq!(cu.asset_type, seed.item_type, "{name}: the asset type");
+        assert_eq!(
+            cu.sale_type,
+            i32::from(seed.sale_type),
+            "{name}: the sale type"
+        );
+        assert_eq!(cu.sale_price, seed.sale_price, "{name}: the sale price");
+        assert_eq!(cu.base_mask, seed.item_base, "{name}: the base mask");
+        assert_eq!(cu.owner_mask, seed.item_current, "{name}: the owner mask");
+        assert_eq!(
+            cu.everyone_mask, seed.item_everyone,
+            "{name}: the everyone mask"
+        );
+        assert_eq!(cu.next_mask, seed.item_next, "{name}: the next mask");
+        assert_eq!(cu.group_mask, seed.item_group, "{name}: the group mask");
+        assert_eq!(cu.flags, seed.item_flags, "{name}: the flags");
+        assert_eq!(
+            cu.creation_date, 1_700_000_000,
+            "{name}: the creation date, the oracle's fixed stamp"
+        );
+    }
+
+    /// Q665: the folder branch's walk, reproduced. The copy is empty — the
+    /// case seeded nothing inside it — so the walk is the one packet its root
+    /// block makes, with the parent the move put it under, under the
+    /// transaction the arm passed: the folder's own id (384, 339).
+    fn assert_response_walk(
+        name: &str,
+        expected: &ResponseExpected,
+        destination: Uuid,
+        actor: Uuid,
+        object_code: i32,
+    ) {
+        let rows = expected
+            .bulk_folder
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: the folder branch recorded no walk"));
+        assert_eq!(
+            expected.bulk_transaction.as_deref(),
+            Some(copy().to_string().as_str()),
+            "{name}: the walk's transaction is the folder's own id"
+        );
+        let root = PushFolder {
+            id: copy(),
+            parent: destination,
+            type_: object_code as i8,
+            name: "Copy Folder".to_owned(),
+        };
+        let transaction = rows
+            .first()
+            .expect("the walk recorded a packet")
+            .transaction;
+        let packets = folder_packets(actor, &root, &mut RecordedTree(HashMap::new()), transaction);
+        assert_eq!(
+            packets.len(),
+            rows.len(),
+            "{name}: the walk sent a different number of packets than the pin recorded"
+        );
+        for (index, (got, row)) in packets.iter().zip(rows).enumerate() {
+            assert_walk_packet(name, index, row, got);
         }
     }
 

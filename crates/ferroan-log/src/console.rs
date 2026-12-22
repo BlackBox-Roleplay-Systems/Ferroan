@@ -475,7 +475,16 @@ async fn run_command(state: &ConsoleState, command: &str) {
                 })
                 .await
                 .unwrap_or_else(|_| "Command failed".into());
-                state.push_plain("Info", &output);
+                // An empty answer writes no line. The pin's console handlers are
+                // free to call `Output` or not, and the estate setters
+                // (`EstateManagementCommands.cs` 89-243, Q727) never do: they
+                // assign, save, fire the trigger and resend the handshake, and the
+                // only console text in that file is `ShowEstatesCommand`'s report.
+                // A blank scrollback row for each of the four would be text the pin
+                // does not write, so "no answer" is "no line" and not an empty one.
+                if !output.is_empty() {
+                    state.push_plain("Info", &output);
+                }
             } else {
                 state.push_plain("Info", "Invalid command");
             }

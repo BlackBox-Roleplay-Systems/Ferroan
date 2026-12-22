@@ -1,0 +1,5 @@
+# `region.avatar-packets`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.avatar-packets` | 4,096 waiting packets per viewer | `crates/ferroan-scene/src/avatars.rs` | hard | no | C# writes another avatar's full `ObjectUpdate`, its `AvatarAppearance`, `AvatarAnimation` (an avatar's own included) and `KillObject` straight onto the viewer's task outbox, which has no bound. Ferroan queues them for the viewer's circuit and refuses the next one when 4,096 are waiting. The circuit moves them onto its task outbox only while the waiting task packets and the unacknowledged reliable ones stay below 256 (`MAX_UNACKED`), so a viewer that stops acknowledging leaves them here, and this bound, not the outbox, is what grows. A kill that is refused still drops the waiting terse update for its id. The minimap's `CoarseLocationUpdate` (one every 50 frames) waits in the same queue, so a stalled viewer's lists do not pile up: a new list replaces one still waiting at the back, and the list itself is capped at C#'s 60 avatars. |

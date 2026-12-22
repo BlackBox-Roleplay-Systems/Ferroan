@@ -1,0 +1,96 @@
+# Attachments
+
+The output of [tools/attachments-oracle](../../tools/attachments-oracle/README.md)
+on Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts
+and the gate's inputs Q571b compares against, the report formats the
+attachments console commands print, and the three other commands' verdicts. The
+stack is .NET 10 (no patch recorded, see below), Nini 0.9.2.16 and OpenMetaverse
+1.2.9; the first lines of every file record the pin, the packages, the
+recording host's culture, the cited sources and the sender. No runtime line is
+recorded: no verdict consults a runtime table, so a .NET 10 patch change alters
+no byte and `verify` stays green across one.
+
+`config.txt` holds one block per variant — sixteen in all: fourteen synthetic
+and the two shipped runs, `shipped-section` on the `[Attachments]` block
+extracted from the pin's `RegionServerDefaults.ini` (1128–1137) and
+`shipped-master` on the whole file. Each block carries the escaped `section`
+text the pinned `Initialise` ran on and the `read` lines out of it:
+`read enabled` and `read wear-replaces-all`, each `true`, `false`,
+`section-absent` (the else branch's `Enabled = true` with no read at all, a
+missing or wrongly cased section) or `threw ArgumentException`, the throw's own
+`message` line following it. A read the sequence never reached — after an
+`Enabled` throw the wear read does not run — records `not-read`. Two header
+lines describe the shipped runs. Below the blocks, the gate's inputs: one
+`inventory-access` line per source — `shipped-standalone` carrying
+`BasicInventoryAccessModule` (`Standalone.ini` 22, quoted in the file) and
+`shipped-master` carrying no value, which is the empty string the master's
+absent key reads as — and the `gate-warning` line, the text `RegionLoaded` (119)
+logs when the scene holds no inventory-access module, typo included.
+
+`report.txt` records the formats first, then the cases. The `enum` lines are
+the pinned `AttachmentPoint` `ToString` per defined value, 0 through 55; the
+two duplicated values appear once per member with the one name each resolves
+to (`40` `Center`, `55` `HindRightFoot`), and the pin's own typos
+(`LefHandRing1` 41, `HIndLeftFoot` 54) are reproduced, not corrected. The
+`enum-overflow` lines prove the underlying type is a byte: 256 answers
+`Default`, 300 answers `TailTip` (44), and 100, 200 and 255 answer their own
+numbers. The `uuid` and `vec3` lines are the pinned OpenMetaverse `ToString`
+answers for the fixture's ids and positions — the report's Item ID, From Item
+ID and Position rows are those texts. The `cdl-temporary` and `cdl-from-item`
+lines are the pin's `ConsoleDisplayList` over the row sets both branches
+build, at the fixture's indent of 2. The texts the assembly writes — the
+per-presence header's prefix, the eight row keys, the total line's template and
+the all-avatars walk's own header (214) — are the pin's own literals read out
+of the embedded `AttachmentsModule.cs`, not typed into the oracle; what the
+oracle transcribes is the order and the branches around them.
+Then seven `case` blocks, each the `cmd`
+words and the single `output` text the handler assembled — the all-avatars
+walk, the two named spellings, the named miss and child (the empty output the
+pin still sends), the one-name usage and the extras-ignored name pair. Newlines
+are escaped as `\n`, as everywhere here.
+
+`commands.txt` records the four registrations — one `register` line each,
+`<Module> shared=<b> words=<…> shorthelp=<…> longhelp=<…> descriptivehelp=<…>`,
+the strings read out of the pin's `AddCommand` calls
+(`RegionLoaded` 123–150; the two scene calls carry no shared flag, so their
+`shared=false` is the `SceneBase` overload's default at 531–593, the one
+field not read off `AttachmentsModule.cs`), newlines escaped — and sixteen
+`case` blocks in one session, so the state carries across cases as it does at
+the pin. Each block carries the `cmd` words, every `out` line the command sent
+(the status command's two; the refusals and the four success outputs the pin's
+own literals and interpolated templates, read out of the handler bodies the
+sender transcribes around them, their holes filled from the session's state by
+name), the `level` it left
+and `extra-absent` or
+`extra <key> <value>` for the store it left. The header lines document the
+region console's invoker UUID and that every verdict is over the words after
+the registered ones.
+
+`config-digest.txt`, `report-digest.txt` and `commands-digest.txt` are the
+lowercase hex SHA-256 of each file's text plus a newline. The fixtures record
+no runtime line on purpose, and regenerating over the committed files leaves
+`git status` clean.
+
+The Rust side compares against these files, never a Ferroan round trip.
+`attachments_verdicts_match_the_attachments_oracle` in
+`crates/ferroan-region/src/config.rs` runs every resolvable block through the
+`[Attachments]` resolver and compares both reads verdict for verdict, requires
+the resolver to stop startup where the pin threw, requires the shipped section
+to resolve with the section's own values, asserts the gate's input reads and
+verdicts for both shipped sources and the quoted spelling, asserts the
+`gate-warning` is the port's constant, and skips exactly one variant —
+`shipped-master`, which carries no section text, only the marker — so nothing
+the pin recorded goes unchecked.
+`the_attachments_report_matches_the_report_oracle` in
+`crates/ferroan-scene/src/frame/tests/attachments.rs` seats the
+fixture's presences over the fixture's groups at the fixture's local ids and runs every case through the
+frame's own handler, comparing the recorded output byte for byte; the same
+test compares the uuid, vec3 and console-list lines against the ported
+formatters. `the_attachments_commands_match_the_commands_oracle` in the same
+file runs the sixteen cases in the fixture's order through the frame's doors
+and compares the outputs, the level and the store each left.
+`the_point_table_answers_every_recorded_value` and
+`the_warning_and_the_registrations_are_the_pins_verbatim` in
+`crates/ferroan-scene/src/attachments.rs` compare the point table and the
+registration strings against these files. The findings these rows recorded are
+[docs/found/Q571b.md](../../docs/found/Q571b.md).

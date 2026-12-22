@@ -1,0 +1,7 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+gate owner -> True
+gate manager -> True
+gate stranger -> False
+gate nil -> False

@@ -1,0 +1,3 @@
+## Inventory names and keys (Q535)
+
+Q535's six `os*` inventory getters join this scene path's other `ossl` entries — Q530's inertia calls, Q531's engine identity and volume detect and Q546's creation stamps — and each reads the task inventory of the part the call's owner names: the name-or-key read with no fallback between the two (`OsslItemByNameOrId`, `LSLSystemAPI.cs` 13951-13955), the name alone `osGetInventoryItemKey` reads, the key alone `osGetInventoryName` reads, the `Type`-column filter and the full-permission test the two list getters carry asymmetrically, the last owner falling back to the owner, and the zero key, the empty text or the empty list a part no live row carries answers (D181's null host).

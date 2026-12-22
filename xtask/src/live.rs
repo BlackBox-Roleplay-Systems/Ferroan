@@ -1195,6 +1195,7 @@ pub(crate) fn harness(
         region_log: log.to_owned(),
         require_logout_reply: false,
         neighbour: None,
+        home_console: None,
         service_probe: presence.clone(),
         metrics: None,
         after_login: None,
@@ -1212,6 +1213,10 @@ pub(crate) fn harness(
         }),
         stored_visual_params: None,
         home_ferroan: false,
+        // Q808: a fresh ledger. The grid harness replaces it with the run's
+        // shared ledger before any bot login; standalone keeps this one,
+        // and only the grid harness's post-run settle reads it.
+        login_sessions: std::sync::Arc::default(),
     })
 }
 

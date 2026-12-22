@@ -48,7 +48,10 @@
 //! each for one fixed step. Reports past `physics.contacts` are dropped. The
 //! live set stops at `physics.max-bodies`.
 
-mod pose_edit;
+// Q195 (P3.75): the module is crate-visible because the region scene's hint
+// path (native.rs) shares the repeated-set arithmetic through it; its items
+// keep their own visibility.
+pub(crate) mod pose_edit;
 use pose_edit::SupportMove;
 
 /// What the body collides with. `JoltPrim.BodyLayer`.

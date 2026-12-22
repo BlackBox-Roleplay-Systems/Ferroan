@@ -1,0 +1,64 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+ter-body 584 085d94607e5378ea6661ffa7d984f8ad6a58335b8d7070f94c31b3eaa82ecf0a
+ter-size-only 544 8ab35429dffaaf0b4fc21cfa382d3a9d09ee56aaae99a1299aa5458e51c232b8
+ter-altw-first 131096 e14abfd611d3f770dec162c79fdf5dd0000dbb07208dc3010a1f03b3d74ae80a
+ter-bad-magic 64 90240b2da7a6295a90b1fcc1da7374dc0077318431262c6a98369eaedd9df5cf
+ter-short-header 10 cc446e5202d247b03fdc9ab5cc42add9f8b417abaef94d5ecbfaac44956a1ae3
+ter-truncated 24 3ccf7b6eadf842f22e732565b372a64764aba0c306ad5d75e97ba1f093fd32a1
+ter-truncated-altw 248 e63cd6cd39d222be69c21e46b25e9bce562d5ede42f41ce7c1be2529b903d81a
+ter-tiny 490 1129d83b1fee8142bf6709ad8a77511f47485a23cdb5300c4363856b2d34c951
+ter-negative 40 d4a09996d36b5cdc42a7297a4c0ef59e70113fd3c42b889105ebcdadad88ebcd
+ter-zero-width 40 c44b171a969e912f324893890bcc6e8488fd0ef2158802245826d927ce98bcc6
+ter-rounding 552 f5e60b92383602267832c89b5921114594309118e8e9cab72d2955f5692afe58
+map ladder 16 16 2496c1b6e99c9ddb7d590d97de654f1dc4ae086fd59f0c1d930b737e938274bb
+map ties 16 16 4d15e35eb8d79fe47892140816df598d5d919916ca84df76326477174007e300
+map flat:100 16 16 8d5812ca5a743e3a773ab4a052d6f87111da0590864ad5c10f00fba574c5d253
+map flat:100.5 16 16 b0c134cc01fb9ef1f82929db1bd5af25009900450f6d906fdba052dda47973ac
+map nan 16 16 8afdafcee4a292561965a7fcf4c32b43b7855d0dafb3c4bbf8de41856bafdc14
+channel indexer discards nan cell 21 digest 88adb2f124eff29405b4035edb2206d071d9b041a15525f5ad986ca248bdc7c2
+map overflow-scale 16 16 74e5ad97e6d267256573896ba3e14da4238eebd95af8dc9cfca91a0a42a93108
+map overflow-base 16 16 348af41a41f8d06cc291088d19a351f3a2cf69cc5fc932ec1385b80cf19270ef
+map factor 16 16 b6a6fdc6030c86f6be4435056c09246d06d01171783178293cda4aa593b92ef4
+ladder-values 0:-1:-100:0.25:0.5:1:63.5:64:100:127:127.5:128:200:254:255:511:512:1000
+ladder-cells (0,0)=0 (1,3)=64 (5,8)=0.25 (8,15)=-100 (15,15)=127 (0,12)=63.5 (7,4)=511 (15,1)=1000
+ties-values 0:3.5:1.0000305:1.0000916:1.0001526:0.9999695:0.99990845:0.9998474:1.25:0.75
+ties-cells (0,0)=0 (1,3)=0 (5,8)=0.75 (8,15)=1.0000916 (15,15)=0 (0,12)=0.99990845 (7,4)=0.75 (15,1)=1.25
+loader Terragen type Terragen extension .ter supported-height 4096 tile-save false extended-tile-save false tostring Terragen
+save Terragen ladder wrote 580 bytes d4ea022fcbb050d9de566663684c13b0eafaa7cfd1575d1d4712afe90519a909
+save Terragen ladder head 544552524147454e5445525241494e20
+save Terragen ties wrote 580 bytes edfcd5843f0db0ee22d97852a1d60bc6b2e8d0952c9086d38dddba0d55a0116a
+save Terragen ties head 544552524147454e5445525241494e20
+save Terragen flat:100 wrote 580 bytes be8e5b8529563dbfb87489319db537742a60c1cd447f4bde53ae5d730e60d1e7
+save Terragen flat:100 head 544552524147454e5445525241494e20
+save Terragen flat:100.5 wrote 580 bytes 72ae965da974258db5ff6e85fc194a2f56cf0fdc9b661e5e8b26801a990f282b
+save Terragen flat:100.5 head 544552524147454e5445525241494e20
+save Terragen factor wrote 580 bytes 44a533795ae028e099285004cecd951e392076ab29c95a7e58f920afd42f308c
+save Terragen factor head 544552524147454e5445525241494e20
+save Terragen ties elevations v0=(0,0) value=0 elevation=-16384 short=-16384 v1=(1,0) value=3.5 elevation=32767 short=32767 v2=(2,0) value=1.0000305 elevation=0.5 short=0 v3=(3,0) value=1.0000916 elevation=1.5 short=2 v4=(4,0) value=1.0001526 elevation=2.5 short=2 v5=(5,0) value=0.9999695 elevation=-0.5 short=0 v6=(6,0) value=0.99990845 elevation=-1.5 short=-2 v7=(7,0) value=0.9998474 elevation=-2.5 short=-2 v8=(8,0) value=1.25 elevation=4096 short=4096 v9=(9,0) value=0.75 elevation=-4096 short=-4096
+save Terragen nan threw OverflowException: Value was either too large or too small for an Int32.
+save Terragen nan-seed threw OverflowException: Value was either too large or too small for an Int32.
+save Terragen overflow-scale threw OverflowException: Value was either too large or too small for an Int16.
+save Terragen overflow-base threw OverflowException: Value was either too large or too small for an Int16.
+save Terragen empty wrote 68 bytes ef46694bd45f141861a37d10cbe536507ae38ec56c659a998bbd83b26a36d41a
+load Terragen ter-body channel 16x16 3c7cc6bc1e9402c46aa9345dcf3d651a6c501ff957f45d07826ab2da4efefb3a cells (0,0)=16283 (1,3)=-6272.8115 (5,8)=-8291.25 (8,15)=-8291.25 (15,15)=16283 (0,12)=16283 (7,4)=-100.499985 (15,1)=-99.500015
+load Terragen pin-save channel 16x16 5867238438f22a4e5747be786ffd3354cb203c38a6dde35a79af488d98df54c9 cells (0,0)=0.0030517578 (1,3)=64.00299 (5,8)=0.25482178 (8,15)=-100 (15,15)=126.99585 (0,12)=63.49945 (7,4)=510.99548 (15,1)=999.9832
+load Terragen flat-save channel 16x16 8d5812ca5a743e3a773ab4a052d6f87111da0590864ad5c10f00fba574c5d253 cells (0,0)=100 (1,3)=100 (5,8)=100 (8,15)=100 (15,15)=100 (0,12)=100 (7,4)=100 (15,1)=100
+load Terragen flat-fractional-save channel 16x16 8d5812ca5a743e3a773ab4a052d6f87111da0590864ad5c10f00fba574c5d253 cells (0,0)=100 (1,3)=100 (5,8)=100 (8,15)=100 (15,15)=100 (0,12)=100 (7,4)=100 (15,1)=100
+load Terragen size-only channel 16x16 dfd83198dbb7981f8e4aaaba4be1868e5ee5ed7b305e44b7dd40f3686a27e6c1 cells (0,0)=34.74121 (1,3)=35.443115 (5,8)=36.862183 (8,15)=38.571167 (15,15)=39.318848 (0,12)=37.121582 (7,4)=36.28235 (15,1)=36.541748
+load Terragen altw-first channel 256x256 655b1f2f809a6a821d978c6772fe530af68d345b0a5024e76243329aab8284a5 cells (0,0)=-43 (1,3)=-40.4375 (5,8)=-33.90625 (8,15)=-27.28125 (15,15)=-20.5 (0,12)=-36.625 (7,4)=-34.09375 (15,1)=-27.9375
+load Terragen bad-magic channel 256x256 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90 cells (0,0)=0 (1,3)=0 (5,8)=0 (8,15)=0 (15,15)=0 (0,12)=0 (7,4)=0 (15,1)=0
+load Terragen short-header channel 256x256 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90 cells (0,0)=0 (1,3)=0 (5,8)=0 (8,15)=0 (15,15)=0 (0,12)=0 (7,4)=0 (15,1)=0
+load Terragen truncated EndOfStreamException: Unable to read beyond the end of the stream.
+load Terragen truncated-altw EndOfStreamException: Unable to read beyond the end of the stream.
+load Terragen tiny IndexOutOfRangeException: Index was outside the bounds of the array.
+load Terragen negative OverflowException: Arithmetic operation resulted in an overflow.
+load Terragen zero-width channel 0x5 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 cells none
+load Terragen rounding channel 16x16 4192f036234f313598c923c6f7a378470178608227e1849cd6f2f765e34c7078 cells (0,0)=-16451 (1,3)=-16483.5 (5,8)=8100.25 (8,15)=8100.25 (15,15)=-16451 (0,12)=-16451 (7,4)=-99.500015 (15,1)=-100
+module save .ter wrote 580 bytes d4ea022fcbb050d9de566663684c13b0eafaa7cfd1575d1d4712afe90519a909
+module save .ter gate 5000 wrote nothing
+module save .ter gate 4094 wrote 580 bytes aac6107d38b860ef81cfa653d63b98f433bab9066a3c47fba5b39a23cd7630ae
+module save .ter gate 4095 wrote nothing
+module load .ter loaded
+module channel after .ter load 5867238438f22a4e5747be786ffd3354cb203c38a6dde35a79af488d98df54c9
+module cells after .ter load (0,0)=0.0030517578 (1,3)=64.00299 (5,8)=0.25482178 (8,15)=-100 (15,15)=126.99585 (0,12)=63.49945 (7,4)=510.99548 (15,1)=999.9832
+module load .TER TerrainException: unable to load heightmap from file terrain.TER: no loader available for that format

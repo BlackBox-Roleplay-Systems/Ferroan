@@ -60,6 +60,24 @@ use crate::substep::SubstepAccumulator;
 #[cfg(test)]
 type StepUpGateReadout = (bool, [f32; 3], u8, u32, bool);
 
+/// The size read-out as a plain tuple — capsule half-height, capsule radius,
+/// supporting radius, the record's mass, the controller's mass, the stand
+/// half, the marker's body id, the marker's handle, the user data, the
+/// controller's id and the supporting plane's distance. Q151's test-only
+/// plumbing, on the step-up gate's precedent:
+/// `Physics::scene_character_shape` destructures the native module's
+/// `SceneCharacterShape` into this, so the test type never leaves that module.
+#[cfg(test)]
+type SizeReadout = (f32, f32, f32, f32, f32, f32, u32, u32, u32, u32, f32);
+
+/// The position read-out as a plain tuple — the controller's position, its
+/// rotation, its own linear velocity and its raw ground body id. Q150's
+/// test-only plumbing, on the size read-out's precedent:
+/// `Physics::scene_character_pose` destructures the native module's
+/// `PoseReadout` into this, so the test type never leaves that module.
+#[cfg(test)]
+type PoseReadout = ([f32; 3], [f32; 4], [f32; 3], u32);
+
 /// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
 const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
 /// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
@@ -512,6 +530,12 @@ struct Engine {
     /// The loaded `[Jolt] Gravity` and `MaxBodies` the scene is created with.
     /// `None` when the loaded gravity is not finite; the scene is then refused.
     scene_settings: Option<SceneSettings>,
+    /// The loaded `[Jolt]` vehicle settings (`JoltScene.VehicleSettings`,
+    /// `JoltScene.cs` 406) and `[Jolt] VehicleGroundGravityFactor`
+    /// (`JoltScene.cs` 85), which the scene is created with before its first
+    /// vehicle (Q161).
+    vehicle_settings: crate::vehicle_laws::VehicleSettings,
+    vehicle_ground_gravity: f32,
     collision_steps: i32,
     accumulator: Option<SubstepAccumulator>,
     total_steps: i64,
@@ -1049,6 +1073,130 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.terrain_height_at(x, y)))
     }
 
+    /// `JoltPrim.VehicleType` (`JoltPrim.cs` 2303-2332): the script's vehicle
+    /// type on a placed prim. A type that leaves the controller active registers
+    /// the prim with the per-frame drive and builds its controller; one that
+    /// leaves it inactive unwinds the registration and destroys the controller
+    /// with it (2324-2331), as the C# does. `false` for a local the scene does
+    /// not hold as a placed prim.
+    pub fn scene_vehicle_type(&self, local: u32, code: i32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_type(local, code)))
+    }
+
+    /// `JoltPrim.VehicleFloatParam` (2335-2340): a script's float vehicle
+    /// setting. A non-finite value is ignored and the stored one stays, as the
+    /// C# ignores it (`VehicleController.process_float_param`). The body wakes,
+    /// so a sleeping controller steps with it (2740-2744).
+    pub fn scene_vehicle_float(
+        &self,
+        local: u32,
+        code: i32,
+        value: f32,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_float(local, code, value)))
+    }
+
+    /// `JoltPrim.VehicleVectorParam` (2342-2347): a script's vector vehicle
+    /// setting, which is how a motor direction is set. A non-finite component is
+    /// ignored and the stored one stays.
+    pub fn scene_vehicle_vector(
+        &self,
+        local: u32,
+        code: i32,
+        value: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_vector(local, code, value)))
+    }
+
+    /// `JoltPrim.VehicleRotationParam` (2349-2354): a script's rotation vehicle
+    /// setting, the motor's reference frame.
+    pub fn scene_vehicle_rotation(
+        &self,
+        local: u32,
+        code: i32,
+        value: [f32; 4],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_rotation(local, code, value)))
+    }
+
+    /// `JoltPrim.VehicleFlags` (2356-2361): `llSetVehicleFlags`, with `remove`
+    /// telling the set and the remove apart.
+    pub fn scene_vehicle_flags(
+        &self,
+        local: u32,
+        script: i32,
+        remove: bool,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_flags(local, script, remove)))
+    }
+
+    /// A mouse drag of a vehicle (core's `SteerGrab`, `JoltPrim.Grabbed`
+    /// 1833-1843). Under InWorldz the drag's target runs in place of the
+    /// controller, so nothing steps while the drag is on (2586); under Second
+    /// Life it does not suppress it. A prim that is not a vehicle keeps nothing.
+    pub fn scene_vehicle_grabbed(&self, local: u32, grabbed: bool) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_vehicle_grabbed(local, grabbed);
+            Ok(())
+        })
+    }
+
+    /// Whether a prim is kept still, for a build-tool selection or a hold for
+    /// riders (`JoltPrim.Selected`, 1874-1881). A vehicle kept still does not
+    /// step at all (2581).
+    pub fn scene_vehicle_selected(&self, local: u32, selected: bool) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_vehicle_selected(local, selected);
+            Ok(())
+        })
+    }
+
+    /// `JoltScene.VehicleClock`'s reading for this scene's controllers, in ticks
+    /// (1e7 to the second): what a controller's motor reset clock reads
+    /// (`vehicle_step.rs`'s `VehicleController::check_reset_motors`, which
+    /// releases the motors after a gap of over a second, `VehicleController.cs`
+    /// 1644). The harness sets it before every heartbeat
+    /// (`Harness.cs` 1872, 1913-1917) so it can step faster than real time. A
+    /// region leaves the pin's field null and the pin's controllers read the
+    /// wall clock (`JoltScene.cs` 165-167, 186); nothing in a Ferroan region
+    /// calls this yet — the frame loop is the production feed once it is wired
+    /// — so until then a region's controllers read this stored clock, frozen
+    /// where the scene started it, and not the wall clock the pin's would read:
+    /// the behaviour gap `docs/found/Q161.md` records, with the probe that
+    /// proved it. A controller made before the call reads what it holds.
+    pub fn set_scene_vehicle_clock(&self, ticks: i64) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_vehicle_ticks(ticks);
+            Ok(())
+        })
+    }
+
+    /// What one vehicle's last Update left: the drive's record and the state of
+    /// its step force provider. `None` for a local the scene does not host as a
+    /// vehicle. This is the subject of the `vehiclestatus` diagnostic
+    /// (`JoltScene.VehicleStatus`, 854-866) and of the vehicle channel's tests.
+    /// The read drains the provider's collision-step count.
+    pub fn scene_vehicle_status(
+        &self,
+        local: u32,
+    ) -> Result<Option<crate::VehicleStatus>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.vehicle_status(local)))
+    }
+
+    /// Test-only: the vehicle settings and the ground-gravity fudge this
+    /// worker's region scene carries, the two `JoltScene.Initialise` reads off
+    /// the region (`JoltScene.cs` 406). They come from the loaded `[Jolt]`
+    /// section through [`Engine::from_load`], and the scene is made lazily by
+    /// [`Self::with_scene`], the only production caller of
+    /// `RegionScene::with_vehicle_settings`. Making the scene is part of the
+    /// read, as every other scene call does it.
+    #[cfg(test)]
+    pub fn scene_vehicle_settings(
+        &self,
+    ) -> Result<(crate::vehicle_laws::VehicleSettings, f32), NativeError> {
+        self.with_scene(|scene| Ok(scene.vehicle_settings()))
+    }
+
     /// Add a wood box to the same native scene that the frame heartbeat advances.
     pub fn add_scene_box(
         &self,
@@ -1094,6 +1242,71 @@ impl Physics {
         buoyancy: f32,
     ) -> Result<(), NativeError> {
         self.with_scene(move |scene| scene.set_character_buoyancy(handle, buoyancy))
+    }
+
+    /// `SetCharacterMass` (`JoltPhysicsBackend.cs` 3904-3912): the record's
+    /// own mass, which `StepCharacter` hands the controller at its next step
+    /// (4260-4262) and which a strike meets an object with. C# counts a
+    /// non-finite or a non-positive mass and leaves the stored one; the thread
+    /// API refuses it and leaves the scene unchanged. A handle the scene does
+    /// not hold answers `Body`.
+    pub fn set_scene_character_mass(&self, handle: u32, mass: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_mass(handle, mass))
+    }
+
+    /// `SetCharacterShape` (`JoltPhysicsBackend.cs` 3867-3902): the avatar's
+    /// new capsule, on its live controller and on its query marker. The
+    /// controller's swap runs at the pin's `float.MaxValue` penetration depth,
+    /// so it touches no allocator; the old shape pair leaves, the marker keeps
+    /// its body id and takes the new shape, and a radius that moved rebuilds
+    /// the controller over the new supporting plane (3893-3894). C# counts a
+    /// non-finite half-height or radius and leaves the character alone; the
+    /// thread API refuses it and leaves the scene unchanged. A refused swap
+    /// answers `Ok` as the pin's `void` does, keeping the old shape.
+    pub fn set_scene_character_shape(
+        &self,
+        handle: u32,
+        half_height: f32,
+        radius: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_shape(handle, half_height, radius))
+    }
+
+    /// `SetCharacterTransform` (`JoltPhysicsBackend.cs` 3795-3807): the
+    /// position set, which the actor's `Position` setter
+    /// (`JoltCharacter.cs` 281-293 — the teleport or direct set ScenePresence
+    /// writes) forwards while the character is valid. The controller takes the
+    /// position and the rotation and is marked `Placed`, so the next step
+    /// reads the placed set-out; the velocity is carried, not cleared — the
+    /// un-bury that clears it is [`Self::reground_scene_character`]. C# counts
+    /// a non-finite position or an unusable orientation and leaves the
+    /// character alone; the thread API refuses it and leaves the scene
+    /// unchanged. A handle the scene does not hold answers `Body`.
+    pub fn set_scene_character_transform(
+        &self,
+        handle: u32,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_transform(handle, position, orientation))
+    }
+
+    /// `ReGroundCharacter` (`JoltPhysicsBackend.cs` 3819-3839): snap the
+    /// capsule to `position` and clear what the step carries — the
+    /// controller's velocity and the record's moved velocity — so a
+    /// just-lifted avatar does not bring its accumulated fall speed into the
+    /// next step. The actor's `ReGround` law (`character.rs`) zeroes its own
+    /// two velocity fields and forwards here while the character is valid;
+    /// the scene's post-terrain-edit pass reaches the same call. C# counts a
+    /// non-finite position and leaves the character alone; the thread API
+    /// refuses it and leaves the scene unchanged. A handle the scene does not
+    /// hold answers `Body`.
+    pub fn reground_scene_character(
+        &self,
+        handle: u32,
+        position: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.re_ground_character(handle, position))
     }
 
     /// The drain's character readout (`BuildCharacterState`, 4079) in step
@@ -1160,6 +1373,63 @@ impl Physics {
         allow: bool,
     ) -> Result<(), NativeError> {
         self.with_scene(move |scene| scene.set_character_allow_outside(handle, allow))
+    }
+
+    /// Test read-out: the record's and the controller's shape state for one
+    /// character (3867-3912), or `None` when the scene holds no such
+    /// character. Q151's size recording reflects the same fields off the pin's
+    /// record and controller (`avatar-size.txt`), so its `before_*` and
+    /// `after_*` lines compare against what the port carries instead of
+    /// against a second derivation of the two methods inside the test. The
+    /// read-out is destructured into a plain tuple — capsule half-height,
+    /// capsule radius, supporting radius, the record's mass, the controller's
+    /// mass, the stand half, the marker's body id, the marker's handle, the
+    /// user data, the controller's id and the supporting plane's distance —
+    /// the same way as the step-up gate's, so the native module's test type
+    /// never leaves it.
+    #[cfg(test)]
+    pub fn scene_character_shape(&self, handle: u32) -> Result<Option<SizeReadout>, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(scene.read_character_shape(handle).map(|read| {
+                (
+                    read.capsule_half_height,
+                    read.capsule_radius,
+                    read.support_radius,
+                    read.mass,
+                    read.controller_mass,
+                    read.stand_half,
+                    read.marker_body,
+                    read.marker_handle,
+                    read.user_data,
+                    read.controller_id,
+                    read.support_plane_distance,
+                )
+            }))
+        })
+    }
+
+    /// Test read-out: the controller's pose for one character — position,
+    /// rotation, its own linear velocity and its raw ground body id — or
+    /// `None` when the scene holds no such character. Q150's position
+    /// recording reflects the same fields off the pin's controller
+    /// (`avatar-position.txt`), so its transform writes, the velocity a set
+    /// carries and a reground clears, and its ground comparisons read back
+    /// through this instead of through a second derivation of 3795-3807 and
+    /// 3819-3839 inside the test. Destructured into a plain tuple the way the
+    /// size and gate read-outs are, so the native module's test type never
+    /// leaves it.
+    #[cfg(test)]
+    pub fn scene_character_pose(&self, handle: u32) -> Result<Option<PoseReadout>, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(scene.read_character_pose(handle).map(|read| {
+                (
+                    read.position,
+                    read.rotation,
+                    read.linear_velocity,
+                    read.ground,
+                )
+            }))
+        })
     }
 
     /// Test read-out: the `ExtendedUpdateSettings` the last step handed
@@ -1280,6 +1550,35 @@ impl Physics {
                 })
                 .count())
         })
+    }
+
+    /// `PhysicsActor.MovedByKeyframedMotion` (`JoltPrim.Kinematic.cs`
+    /// 101–126): the hint that keyframed motion is moving a part now. Core
+    /// plays llSetKeyframedMotion: the hint goes on before the motion and off
+    /// at its last tick, and the pose sets in between go through
+    /// [`Self::scene_prim_keyframed_pose`]. `false` answers every refusal the
+    /// pin makes silently — a part the scene does not hold, a welded child or
+    /// a root with children, a physical, phantom or volume-detect part,
+    /// `[Jolt] KeyframedMotionCarriesRiders` off, and a hint state already
+    /// the one asked for. Q195 (P3.75); the recording is
+    /// `fixtures/jolt-record/shuttle-keyframed-0.txt`.
+    pub fn scene_prim_keyframed(&self, local: u32, on: bool) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_keyframed(local, on)))
+    }
+
+    /// The Position set on a moving support (`JoltPrim.cs` 1059 →
+    /// `NoteKinematicPose`, `JoltPrim.Kinematic.cs` 172–189): the pose is
+    /// recorded for the next heartbeat's covered time, and the body itself is
+    /// left to the step the heartbeat runs. `false` answers a pose that is not
+    /// a number, a part the scene does not hold or that is not a moving
+    /// support, and a pose equal to the one the object cache holds. Q195
+    /// (P3.75).
+    pub fn scene_prim_keyframed_pose(
+        &self,
+        local: u32,
+        position: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.note_prim_pose(local, position)))
     }
 
     /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
@@ -1603,6 +1902,27 @@ impl Physics {
         self.with_scene(move |scene| scene.add_angular_force(local, torque, push))
     }
 
+    /// `JoltPrim.LockAngularMotion` for one placed part (`JoltPrim.cs`
+    /// 2150–2155, Pin9): one of the six axis-lock and unlock controls. A
+    /// child forwards to its root, and the root masks the byte with 0x0E
+    /// (`axisSelect`'s 0x02 X, 0x04 Y, 0x08 Z, set = locked), stores it and
+    /// writes it to the body: a locked axis gets an infinite inertia, so a
+    /// fixed backend impulse that would spin a free body does not spin a
+    /// locked one, and locking stops a turning body (`SetBodyRotationLocks`'
+    /// zero rule, `JoltPhysicsBackend.cs` 2511–2514). The byte survives the
+    /// part's next body — a rebuild, a re-place or a physicality toggle
+    /// re-applies it (`JoltPrim.cs` 650–651, 894–895).
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_force`].
+    pub fn lock_scene_prim_angular_motion(
+        &self,
+        local: u32,
+        axislocks: u8,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.lock_angular_motion(local, axislocks))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -1759,7 +2079,16 @@ impl Physics {
                 let result = (|| {
                     if engine.scene.is_none() {
                         let settings = engine.scene_settings.ok_or(NativeError::Bounds)?;
-                        engine.scene = Some(RegionScene::new(settings)?);
+                        let mut scene = RegionScene::new(settings)?;
+                        // Q161: the region's vehicle settings and the
+                        // ground-gravity fudge, read once as
+                        // `JoltScene.Initialise` reads them (`JoltScene.cs`
+                        // 406), before any vehicle is registered.
+                        scene.with_vehicle_settings(
+                            engine.vehicle_settings.clone(),
+                            engine.vehicle_ground_gravity,
+                        );
+                        engine.scene = Some(scene);
                     }
                     work(engine.scene.as_mut().ok_or(NativeError::System)?)
                 })();
@@ -1828,6 +2157,8 @@ impl Engine {
         );
         Self {
             scene: None,
+            vehicle_settings: crate::vehicle_laws::VehicleSettings::from_config(&loaded.config),
+            vehicle_ground_gravity: loaded.config.vehicle_ground_gravity_factor,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
                 .ok()
                 .map(|settings| {
@@ -1848,6 +2179,13 @@ impl Engine {
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
                         // angular request to (`JoltPrim.cs` 1771).
                         .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
+                        // `[Jolt] KeyframedMotionCarriesRiders`
+                        // (`JoltConfig.cs` 141): the hint arm of
+                        // `KinematicWanted` (`JoltPrim.Kinematic.cs`
+                        // 137–139) — Q195 (P3.75).
+                        .with_keyframed_motion_carries_riders(
+                            loaded.config.keyframed_motion_carries_riders,
+                        )
                 }),
             collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
@@ -3248,6 +3586,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The worker's region scene carries the loaded `[Jolt]` vehicle settings
+    /// and the ground-gravity fudge, the two `JoltScene.Initialise` reads off
+    /// the region (`JoltScene.cs` 406). [`Physics::with_scene`] is the only
+    /// production caller of `RegionScene::with_vehicle_settings`, and every
+    /// vehicle-channel test in `native.rs` builds its scene and calls that
+    /// method itself, so this is the only test that reaches the line a region
+    /// runs. `VehicleSettings::default()` is SecondLife with the documented
+    /// presets and a ground gravity of 1.0, which is what a scene made without
+    /// the loaded section answers; the shipped section here is InWorldz with the
+    /// legacy presets, and the other region's differs in the behaviour, the
+    /// effective presets, the fudge and one numeric key, so no default reaches
+    /// any of them by accident.
+    #[test]
+    fn the_loaded_jolt_section_reaches_the_scene_the_thread_makes() {
+        let shipped = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n")
+            .expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        // The scene is made by the first call that needs it, and the settings
+        // are read as it is made.
+        assert!(
+            !physics.scene_exists().expect("the read"),
+            "a started worker holds no scene"
+        );
+        physics
+            .sync_scene_prims(Vec::new(), Vec::new())
+            .expect("the scene");
+        assert!(
+            physics.scene_exists().expect("the read"),
+            "the sync made one"
+        );
+        let (settings, ground) = physics.scene_vehicle_settings().expect("the read");
+        assert_eq!(
+            settings.behaviour,
+            jolt_config::VehicleBehaviour::InWorldz,
+            "the shipped `[Jolt] VehicleBehaviour`, not the Rust default's SecondLife"
+        );
+        assert_eq!(
+            settings.presets,
+            jolt_config::VehiclePresetSet::Legacy,
+            "the effective presets under it, not the default's Documented"
+        );
+        assert_eq!(
+            ground, 1.0,
+            "the shipped `[Jolt] VehicleGroundGravityFactor`"
+        );
+        // A region whose own section differs in every one of them.
+        let other = Config::parse(concat!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+            "VehicleBehaviour = SecondLife\n",
+            "VehicleGroundGravityFactor = 0.5\n",
+            "VehicleRestSpeed = 0.75\n",
+        ))
+        .expect("ini");
+        let region = Physics::start(&other, 1.0 / 11.0).expect("thread");
+        region
+            .sync_scene_prims(Vec::new(), Vec::new())
+            .expect("the scene");
+        let (settings, ground) = region.scene_vehicle_settings().expect("the read");
+        assert_eq!(
+            settings.behaviour,
+            jolt_config::VehicleBehaviour::SecondLife,
+            "the region's own `[Jolt] VehicleBehaviour`"
+        );
+        assert_eq!(
+            settings.presets,
+            jolt_config::VehiclePresetSet::Documented,
+            "SecondLife with `[Jolt] VehiclePresets` unset is the documented set"
+        );
+        assert_eq!(
+            ground, 0.5,
+            "the region's own `[Jolt] VehicleGroundGravityFactor`"
+        );
+        assert!(
+            (settings.rest_speed - 0.75).abs() <= f32::EPSILON,
+            "a numeric vehicle key travels too: rest speed reads {}",
+            settings.rest_speed
+        );
     }
 
     #[test]

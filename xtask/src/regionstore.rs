@@ -17,8 +17,20 @@ use crate::asset_oracle::{
     reference_root,
 };
 use crate::oracle_reference::prepare;
+use ferroan_db::{Backend, Pool};
+use ferroan_scene::{
+    DefaultParcel, ObjectStoreKind, open_objects, remove_group, save_groups,
+    store_default_parcel_if_absent,
+};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const LABEL: &str = "regionstore";
+/// The one region-write fixture group the Q717 reopen proofs read at runtime:
+/// the `flags` lines of `fixtures/region-write/cases/flags.txt`. The gate
+/// names it because the pairing check cannot see a group whose file and digest
+/// were removed together.
+const PROOF_GROUP: &str = "flags";
 const ARTIFACTS: &str = ".scratch/regionstore-oracle/artifacts";
 const PROJECT: &str = "tools/regionstore-oracle/RegionStoreOracle.csproj";
 const DLL: &str = "bin/RegionStoreOracle/release/RegionStoreOracle.dll";
@@ -29,6 +41,25 @@ const SETTINGS_DUMP: &str = "fixtures/regionstore/settings.json";
 const XML_DUMP: &str = "fixtures/regionstore/objects-xml.json";
 const XML_READ_DUMP: &str = "fixtures/regionstore/objects-xml-read.json";
 const MYSQL_DUMP: &str = "fixtures/regionstore/objects-mysql.json";
+/// The Q75 object-write swap fixture (P2.9b): the raw cells the pin's own
+/// store path leaves for its region of the fixture group. `cross` re-writes
+/// that region, loads it through Ferroan, writes a second region and compares
+/// the cells, the pin's own load of both regions and both removals. The ids
+/// the oracle bakes into the fixture are mirrored below and named in
+/// `tools/regionstore-oracle/Program.cs`.
+const OBJECT_WRITES_DUMP: &str = "fixtures/regionstore/object-writes-mysql.txt";
+const SWAP_REGION_A: &str = "00000000-0000-0000-0000-000000000751";
+const SWAP_REGION_B: &str = "00000000-0000-0000-0000-000000000752";
+const SWAP_PARCEL: &str = "00000000-0000-0000-0000-0000000000c1";
+const SWAP_OWNER: &str = "00000000-0000-0000-0000-000000000210";
+const SWAP_CLAIM: i32 = 1_700_000_000;
+/// A third region and a second parcel id, used only by the default parcel's
+/// guard step below: region C lives in the swap's second database, and the
+/// decoy parcel is what Ferroan's own writer seeds there first, so the real
+/// default parcel offered afterwards differs from the standing row in the one
+/// column `land` is keyed on.
+const SWAP_REGION_C: &str = "00000000-0000-0000-0000-000000000753";
+const SWAP_PARCEL_DECOY: &str = "00000000-0000-0000-0000-0000000000c2";
 const POSTGRES_DUMP: &str = "fixtures/regionstore/objects-postgres.json";
 const UNREADABLE_ROOT_SQL: &str = "fixtures/regionstore/unreadable-root.sql";
 const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root.json";
@@ -60,6 +91,64 @@ fn regionstore_run() -> RegionstoreRun {
 
 pub fn generate() -> ExitCode {
     dispatch(true)
+}
+
+/// Writes `fixtures/regionstore/object-writes-mysql.txt`: the raw cells the
+/// pin's own MySQL store path leaves for the Q75 swap fixture region. The
+/// command does not start a server or the live harness; `cross` re-runs the
+/// write, compares it with this file and then compares Ferroan's region.
+pub fn mysql_writes() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pinned = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ports = regionstore_run();
+    let mysql = match start_mysql(&ports) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (ado, _rust) = mysql_urls(ports.mysql_port);
+    let code = mysql_writes_inner(&root, &dll, &ado, &pinned);
+    drop(mysql);
+    code
+}
+
+fn mysql_writes_inner(root: &Path, dll: &Path, ado: &str, pin: &str) -> ExitCode {
+    if run_oracle(
+        dll,
+        "mysql-object-store",
+        &["mysql-object-store", ado, SWAP_REGION_A],
+    )
+    .is_none()
+    {
+        return ExitCode::FAILURE;
+    }
+    let dump = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_A, pin],
+    ) {
+        Some(text) => text,
+        None => return ExitCode::FAILURE,
+    };
+    let path = root.join(OBJECT_WRITES_DUMP);
+    if let Err(error) = fs::write(&path, dump) {
+        eprintln!("{LABEL}: could not write {}: {error}", path.display());
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: wrote {OBJECT_WRITES_DUMP}");
+    ExitCode::SUCCESS
 }
 
 #[cfg(target_os = "linux")]
@@ -873,17 +962,56 @@ fn postgres_tests(root: &Path, dll: &Path, connection: &str, ado: &str) -> bool 
 }
 
 fn mysql_urls(port: u16) -> (String, String) {
+    mysql_urls_in(port, "ferroan")
+}
+
+/// The same container's two connection strings for one database name. The
+/// swap's region B writes `ferroan_b`: the schema keys `prims`, `primshapes`
+/// and `land` on the object UUID alone and carries no region in the key, so
+/// one database cannot hold two regions of the fixture ids without the
+/// second write replacing the first's rows.
+fn mysql_urls_in(port: u16, database: &str) -> (String, String) {
     let csharp = format!(
-        "Server=127.0.0.1;Port={port};Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
+        "Server=127.0.0.1;Port={port};Database={database};User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
     );
     let rust = format!(
-        "Server=127.0.0.1;Port={port};Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None"
+        "Server=127.0.0.1;Port={port};Database={database};User ID=ferroan;Password=ferroan;SslMode=None"
     );
     (csharp, rust)
 }
 
+/// Creates the swap's second database on the running container. The image
+/// creates only `ferroan`, and the `ferroan` user needs the grant to reach
+/// the new one; root over the container's own socket is the credential the
+/// readiness ping already uses.
+fn create_swap_database(name: &str) -> Result<(), String> {
+    let sql = "CREATE DATABASE IF NOT EXISTS ferroan_b; GRANT ALL PRIVILEGES ON ferroan_b.* TO 'ferroan'@'%';";
+    let status = Command::new("docker")
+        .args([
+            "exec",
+            name,
+            "mysql",
+            "--user=root",
+            "--password=ferroan",
+            "--execute",
+            sql,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("could not run docker: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not create the swap database (docker exec exited with {status})"
+        ))
+    }
+}
+
 fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> ExitCode {
     let (csharp, rust_url) = mysql_urls(ports.mysql_port);
+    let (csharp_b, rust_url_b) = mysql_urls_in(ports.mysql_port, "ferroan_b");
     if run_oracle(dll, "mysql-seed", &["mysql-seed", &csharp]).is_none() {
         return ExitCode::FAILURE;
     }
@@ -905,11 +1033,300 @@ fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> Ex
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: MySQL oracle dump matches {MYSQL_DUMP}");
+    if !mysql_object_swap(
+        root,
+        dll,
+        &csharp,
+        &rust_url,
+        &csharp_b,
+        &rust_url_b,
+        pin,
+        &ports.mysql_name,
+    ) {
+        return ExitCode::FAILURE;
+    }
     if mysql_tests(root, dll, &rust_url, &csharp) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// The Q75 swap (P2.9b), in the shape Q74's persist swap gave SQLite: the
+/// pin writes its own fixture region through `StoreObject`,
+/// `StorePrimInventory` and `StoreLandObject`; Ferroan loads that region and
+/// writes a second one through `save_groups` and
+/// `store_default_parcel_if_absent`. Four observations must agree: the pin's
+/// raw cells against the committed fixture, Ferroan's raw cells against the
+/// pin's (region text normalized), the pin's own load of both regions, and
+/// both removals. Region B lives in its own database on the same container:
+/// the schema keys `prims`, `primshapes` and `land` on the object UUID alone,
+/// so two regions of the fixture ids in one database would leave the second
+/// write's rows standing for the first, and each removal would delete the
+/// other side's.
+#[allow(clippy::too_many_arguments)]
+fn mysql_object_swap(
+    root: &Path,
+    dll: &Path,
+    ado: &str,
+    rust_url: &str,
+    ado_b: &str,
+    rust_url_b: &str,
+    pin: &str,
+    container: &str,
+) -> bool {
+    if let Err(error) = create_swap_database(container) {
+        eprintln!("{LABEL}: {error}");
+        return false;
+    }
+    if run_oracle(dll, "mysql-schema", &["mysql-schema", ado_b]).is_none() {
+        return false;
+    }
+    if run_oracle(
+        dll,
+        "mysql-object-store",
+        &["mysql-object-store", ado, SWAP_REGION_A],
+    )
+    .is_none()
+    {
+        return false;
+    }
+    let dump_a = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_A, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    let committed = match fs::read_to_string(root.join(OBJECT_WRITES_DUMP)) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{LABEL}: could not read {OBJECT_WRITES_DUMP}: {error}");
+            return false;
+        }
+    };
+    if dump_a != committed {
+        eprintln!("{LABEL}: MySQL object dump differs from {OBJECT_WRITES_DUMP}");
+        keep_fresh(root, "object-writes-mysql.fresh.txt", &dump_a);
+        return false;
+    }
+    println!("{LABEL}: the pin's object cells match {OBJECT_WRITES_DUMP}");
+    let load_a = match run_oracle(dll, "mysql-load", &["mysql-load", ado, SWAP_REGION_A, pin]) {
+        Some(text) => text,
+        None => return false,
+    };
+    let root_part = match block_on(mysql_rewrite(rust_url, rust_url_b)) {
+        Ok(uuid) => uuid,
+        Err(error) => {
+            eprintln!("{LABEL}: Ferroan's MySQL rewrite failed: {error}");
+            return false;
+        }
+    };
+    let dump_b = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado_b, SWAP_REGION_B, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    if dump_b.replace(SWAP_REGION_B, SWAP_REGION_A) != dump_a {
+        eprintln!("{LABEL}: Ferroan's MySQL cells differ from the pin's");
+        keep_fresh(root, "object-writes-mysql-ferroan.fresh.txt", &dump_b);
+        return false;
+    }
+    println!("{LABEL}: Ferroan's writes leave the pin's cells");
+    let load_b = match run_oracle(
+        dll,
+        "mysql-load",
+        &["mysql-load", ado_b, SWAP_REGION_B, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    if load_b.replace(SWAP_REGION_B, SWAP_REGION_A) != load_a {
+        eprintln!("{LABEL}: the pin reads what Ferroan wrote differently than what it wrote");
+        keep_fresh(root, "object-writes-mysql-load-ferroan.fresh.json", &load_b);
+        return false;
+    }
+    println!("{LABEL}: the pin reads what Ferroan wrote as it reads what it wrote");
+    if run_oracle(
+        dll,
+        "mysql-object-remove",
+        &["mysql-object-remove", ado, SWAP_REGION_A],
+    )
+    .is_none()
+    {
+        return false;
+    }
+    if let Err(error) = block_on(mysql_remove(rust_url_b, root_part)) {
+        eprintln!("{LABEL}: Ferroan's MySQL removal failed: {error}");
+        return false;
+    }
+    let removed_a = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_A, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    let removed_b = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado_b, SWAP_REGION_B, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    if removed_b.replace(SWAP_REGION_B, SWAP_REGION_A) != removed_a {
+        eprintln!("{LABEL}: the two removals leave different regions behind");
+        keep_fresh(
+            root,
+            "object-writes-mysql-removed-ferroan.fresh.txt",
+            &removed_b,
+        );
+        return false;
+    }
+    println!("{LABEL}: both removals leave the same region behind");
+    if let Err(error) = block_on(mysql_default_parcel_guard(rust_url_b)) {
+        eprintln!("{LABEL}: the default parcel's guard write failed: {error}");
+        return false;
+    }
+    let guarded = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado_b, SWAP_REGION_C, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    let land_rows = dump_row_count(&guarded, "land");
+    if land_rows != Some(1) || !guarded.contains(SWAP_PARCEL_DECOY) {
+        eprintln!(
+            "{LABEL}: the default parcel's guard did not leave the seeded row alone ({} land row(s) for region C)",
+            land_rows.map_or_else(|| "none readable".to_owned(), |n| n.to_string())
+        );
+        keep_fresh(root, "object-writes-mysql-guard.fresh.txt", &guarded);
+        return false;
+    }
+    println!("{LABEL}: the default parcel's guard leaves a seeded row alone");
+    true
+}
+
+/// Gives the swap's second database a third region whose `land` row already
+/// exists, so the default parcel's `COUNT` guard is exercised at all: the
+/// swap's own two calls run on a freshly migrated database, where the count is
+/// zero either way and an implementation that dropped `if count == 0` would
+/// write the same cells over the same UUID and leave the same dump. Ferroan's
+/// writer seeds region C with a decoy parcel first, then the swap's real
+/// default parcel is offered to that same region; `land` is keyed on the parcel
+/// UUID alone and the two differ in it, so a dropped guard inserts a second row
+/// instead of skipping.
+async fn mysql_default_parcel_guard(rust_url_b: &str) -> Result<(), String> {
+    let pool = open_swap_pool(rust_url_b).await?;
+    let region_c = swap_uuid(SWAP_REGION_C)?;
+    let owner = swap_uuid(SWAP_OWNER)?;
+    let decoy = DefaultParcel {
+        id: swap_uuid(SWAP_PARCEL_DECOY)?,
+        owner,
+        claim_date: SWAP_CLAIM,
+        local_id: 1,
+    };
+    let parcel = DefaultParcel {
+        id: swap_uuid(SWAP_PARCEL)?,
+        owner,
+        claim_date: SWAP_CLAIM,
+        local_id: 1,
+    };
+    store_default_parcel_if_absent(&pool, region_c, &decoy)
+        .await
+        .map_err(|error| error.to_string())?;
+    store_default_parcel_if_absent(&pool, region_c, &parcel)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(())
+}
+
+/// The `# <table> rows: N` count the oracle's raw dump prints above each
+/// table's rows.
+fn dump_row_count(dump: &str, table: &str) -> Option<usize> {
+    let prefix = format!("# {table} rows:");
+    let line = dump.lines().find(|line| line.starts_with(&prefix))?;
+    line.get(prefix.len()..)
+        .and_then(|rest| rest.trim().parse::<usize>().ok())
+}
+
+/// Loads region A through the public load path and writes region B through
+/// Ferroan's writers in the swap's second database, the default parcel twice.
+/// The dump then shows region B ending with one `land` row: that is the end
+/// state and not proof of the `COUNT` guard, since an unconditional `REPLACE`
+/// on the same parcel UUID would leave the same cells. Returns the loaded
+/// root's id for the removal step.
+async fn mysql_rewrite(rust_url: &str, rust_url_b: &str) -> Result<Uuid, String> {
+    let region_a = swap_uuid(SWAP_REGION_A)?;
+    let region_b = swap_uuid(SWAP_REGION_B)?;
+    let groups = open_objects(rust_url, region_a, ObjectStoreKind::Mysql)
+        .await
+        .map_err(|error| error.to_string())?;
+    if groups.len() != 1 {
+        return Err(format!(
+            "region A loaded {} groups, expected one",
+            groups.len()
+        ));
+    }
+    let root = groups
+        .first()
+        .and_then(|group| group.parts.first())
+        .map(|part| part.uuid)
+        .ok_or_else(|| "region A's linkset has no root".to_owned())?;
+    let pool = open_swap_pool(rust_url_b).await?;
+    save_groups(&pool, region_b, &groups)
+        .await
+        .map_err(|error| error.to_string())?;
+    let parcel = DefaultParcel {
+        id: swap_uuid(SWAP_PARCEL)?,
+        owner: swap_uuid(SWAP_OWNER)?,
+        claim_date: SWAP_CLAIM,
+        local_id: 1,
+    };
+    store_default_parcel_if_absent(&pool, region_b, &parcel)
+        .await
+        .map_err(|error| error.to_string())?;
+    store_default_parcel_if_absent(&pool, region_b, &parcel)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(root)
+}
+
+async fn mysql_remove(rust_url: &str, root: Uuid) -> Result<(), String> {
+    let pool = open_swap_pool(rust_url).await?;
+    remove_group(&pool, swap_uuid(SWAP_REGION_B)?, root)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(())
+}
+
+async fn open_swap_pool(rust_url: &str) -> Result<Pool, String> {
+    Pool::open(Backend::Mysql, rust_url, &["RegionStore"])
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn swap_uuid(text: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(text).map_err(|error| format!("uuid {text}: {error}"))
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(future)
 }
 
 /// `ado` is the C# connection string the terrain tests hand the oracle.
@@ -1139,6 +1556,226 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The `.txt` names `directory` holds, sorted, `folder` naming it in a
+/// refusal. Q796 split the one `cases.txt` into one file per group, so the
+/// gate reads the folder rather than a name it would have to keep in step
+/// with the oracle's groups.
+fn group_file_names(directory: &Path, folder: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    let entries =
+        fs::read_dir(directory).map_err(|error| format!("could not read {folder}: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("could not read a {folder} entry: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().extension().and_then(|ext| ext.to_str()) != Some("txt") {
+            return Err(format!("{folder}/{name} is not a .txt file"));
+        }
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err(format!("{folder} holds no group file"));
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Pin the region-write fixture the reopen proofs read at runtime: the bytes
+/// of every group file under `fixtures/region-write/cases/` must hash to the
+/// digest of the same name under `fixtures/region-write/digests/`, the two
+/// folders must pair one for one, and `revision.txt` must record the pin
+/// `docs/REFERENCES.md` carries. Q796 replaced the single `cases.txt` and
+/// `digest.txt` this used to read with one file and one digest per group, so
+/// the pairing is checked across both folders: a group file with no digest, a
+/// digest with no group file and the pre-Q796 single-file recording sitting
+/// beside them are all refused, and the `flags` group the proofs read must be
+/// present in both folders — a pair removed together would otherwise pair
+/// cleanly with nothing to compare against. A mismatch means a stale,
+/// hand-edited or another pin's fixture, and the proofs' viewer-side expected
+/// values stop being the pin's recorded answer; the gate refuses it with a
+/// printed reason instead of consuming it quietly.
+fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
+    let fail = |reason: String| -> ExitCode {
+        eprintln!("{LABEL}: {reason}");
+        ExitCode::FAILURE
+    };
+    let fixture = root.join("fixtures/region-write");
+    for stale in ["cases.txt", "digest.txt"] {
+        if fixture.join(stale).exists() {
+            return Err(fail(format!(
+                "fixtures/region-write/{stale} is the pre-Q796 single-file recording; remove it and regenerate with `cargo xtask region-write generate`"
+            )));
+        }
+    }
+    let cases = fixture.join("cases");
+    let digests = fixture.join("digests");
+    let names = match group_file_names(&cases, "fixtures/region-write/cases") {
+        Ok(names) => names,
+        Err(error) => return Err(fail(error)),
+    };
+    let digest_names = match group_file_names(&digests, "fixtures/region-write/digests") {
+        Ok(digest_names) => digest_names,
+        Err(error) => return Err(fail(error)),
+    };
+    // The group these proofs read. The pairing below cannot catch it missing:
+    // a group file and its digest removed *together* pair cleanly with
+    // nothing left to compare them against, and the proofs would then die on
+    // `flags_row`'s file-read panic after an oracle build instead of here,
+    // with a printed reason. The gate therefore names the group it needs
+    // rather than learning the whole set from the folders, which it cannot do
+    // without committing the list of group names — the shared list Q796
+    // removed. `cargo xtask region-write verify` is what catches a group
+    // missing from both folders in general: it iterates the groups it
+    // recomputed from the pin, so no committed list has to keep step.
+    let proof = format!("{PROOF_GROUP}.txt");
+    if !names.contains(&proof) || !digest_names.contains(&proof) {
+        return Err(fail(format!(
+            "fixtures/region-write does not carry the {PROOF_GROUP} group the reopen proofs read at runtime: cases/{proof} and digests/{proof} must both be there — regenerate with `cargo xtask region-write generate` at the pin"
+        )));
+    }
+    if digest_names != names {
+        return Err(fail(format!(
+            "fixtures/region-write/cases and fixtures/region-write/digests do not pair one for one (cases: {}; digests: {})",
+            names.join(", "),
+            digest_names.join(", ")
+        )));
+    }
+    for name in &names {
+        let bytes = match fs::read(cases.join(name)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(fail(format!(
+                    "could not read fixtures/region-write/cases/{name}: {error}"
+                )));
+            }
+        };
+        let expected = match fs::read_to_string(digests.join(name)) {
+            Ok(text) => text.trim().to_owned(),
+            Err(error) => {
+                return Err(fail(format!(
+                    "could not read fixtures/region-write/digests/{name}: {error}"
+                )));
+            }
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != expected {
+            return Err(fail(format!(
+                "fixtures/region-write/cases/{name} does not match fixtures/region-write/digests/{name} ({actual} against {expected}); the proofs' viewer-side expected values are the pin's recording only while the file is the committed one — restore it, or regenerate it with `cargo xtask region-write generate` at the pin"
+            )));
+        }
+    }
+    let references = match fs::read_to_string(root.join("docs/REFERENCES.md")) {
+        Ok(text) => text,
+        Err(error) => return Err(fail(format!("could not read docs/REFERENCES.md: {error}"))),
+    };
+    let pinned = match pinned_revision(&references) {
+        Ok(pin) => pin,
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read the pin from docs/REFERENCES.md: {error}"
+            )));
+        }
+    };
+    let recorded = match fs::read_to_string(root.join("fixtures/region-write/revision.txt")) {
+        Ok(text) => text.trim().to_owned(),
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/revision.txt: {error}"
+            )));
+        }
+    };
+    if recorded != pinned {
+        return Err(fail(format!(
+            "fixtures/region-write/revision.txt records {recorded}, not the pin {pinned} that docs/REFERENCES.md carries"
+        )));
+    }
+    Ok(())
+}
+
+/// Q717 (P5.13g): the region-settings reopen proofs. Builds the region-store
+/// oracle and runs the two `regionwrite_reopen` tests in `ferroan-region`
+/// against it: a viewer region-info write whose row the pin's own loader
+/// reopens, and a pin-written decoy row Ferroan reopens and its viewer sees.
+/// The judge on the store side is the pin's `settings-read`/`settings-store`;
+/// on the viewer side it is the region-write fixture's `flags` lines, the
+/// pin's `HandleRegionInfoRequest` block for the same values.
+///
+/// The proof requires the harness's own lines for both tests and their
+/// run sentinels, the way the D180 load proof does: both tests skip green
+/// without the oracle environment, so a skip must not read as a pass.
+///
+/// The gate pins the viewer-side judge before it runs: the proofs read the
+/// region-write fixture's `cases/flags.txt` lines at runtime, so the gate
+/// checks every group file's bytes against the digest of its own name under
+/// `fixtures/region-write/digests/` (Q796 split the recording one file per
+/// group) and the recorded revision against the pin `docs/REFERENCES.md`
+/// carries, and refuses a stale, hand-edited or another pin's fixture with a
+/// printed reason — the way the store side asserts the dump's own pin before
+/// a single cell is compared.
+pub fn reopen() -> ExitCode {
+    let root = crate::repo_root();
+    if let Err(code) = pin_fixture(&root) {
+        return code;
+    }
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(root)
+        .env("FERROAN_REGIONSTORE", "1")
+        .env("FERROAN_REGIONSTORE_ORACLE", &dll)
+        .args([
+            "test",
+            "-p",
+            "ferroan-region",
+            "--lib",
+            "regionwrite_reopen",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-region --lib regionwrite_reopen");
+    match command.output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !output.status.success() {
+                eprintln!("{LABEL}: the reopen proofs exited with {}", output.status);
+                eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                return ExitCode::FAILURE;
+            }
+            let proof_ran = stdout
+                .contains("regionwrite_reopen_viewer_write_pin_reads_the_same_flags ... ")
+                && stdout
+                    .contains("regionwrite_reopen_pin_written_row_viewer_sees_the_same_flags ... ")
+                && stdout.contains("regionwrite reopen: the viewer write ran")
+                && stdout.contains("regionwrite reopen: the pin-written row ran")
+                && stdout.contains("test result: ok. 2 passed");
+            if proof_ran {
+                print!("{stdout}");
+                ExitCode::SUCCESS
+            } else {
+                eprintln!(
+                    "{LABEL}: the reopen proofs did not run — their output lacks a test's own line, a run sentinel or the two-pass count:"
+                );
+                eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("{LABEL}: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn verify_fixture(root: &Path, dll: &Path) -> ExitCode {
     let mut command = Command::new("cargo");
     command
@@ -1195,6 +1832,299 @@ fn oracle_stdout(dll: &Path, args: &[&str]) -> Option<String> {
         Err(error) => {
             eprintln!("{LABEL}: could not run dotnet: {error}");
             None
+        }
+    }
+}
+
+/// The gate's refusals, one test per shape the reopen proofs must not
+/// consume. Q796 split the recording into one case file and one digest per
+/// group, and the gate grew a refusal per new shape: a non-`.txt` entry, an
+/// empty folder, the two folders not pairing one for one, the `flags` pair the
+/// proofs read gone from either folder, and the pre-Q796 single-file recording
+/// back beside them. A hand-run mutation battery proved each one bites
+/// ([docs/found/Q796.md](../../docs/found/Q796.md)); these tests keep it
+/// biting, because a later refactor of `pin_fixture` or `group_file_names` can
+/// drop a refusal with no other CI signal — the missing `flags` pair refusal
+/// is itself a regression this item found only by hand. The refusal tests
+/// drive the real functions on a temporary root shaped like the committed
+/// fixture, never a copy of the gate's logic; the last two drive them on the
+/// committed tree itself, because on a pull request nothing else exercises
+/// the gate against what is committed.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_testkit::TempDir;
+    use std::path::PathBuf;
+
+    /// The pin the synthetic `docs/REFERENCES.md` row carries and the
+    /// `revision.txt` beside it must repeat, so the gate's pin check sees the
+    /// committed tree's own consistent pair.
+    const TEST_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    fn write(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// A root shaped like the committed fixture: the `flags` group the reopen
+    /// proofs read plus one more group, each case file's SHA-256 beside it
+    /// under `digests/`, and a `revision.txt` repeating the pin the synthetic
+    /// `docs/REFERENCES.md` row carries. Every refusal test starts from here
+    /// and changes one thing.
+    fn committed_root(label: &str) -> (PathBuf, TempDir) {
+        let dir = TempDir::new(&format!("ferroan-q796-{label}"));
+        let root = dir.path().to_path_buf();
+        write(
+            &root.join("docs/REFERENCES.md"),
+            &format!("| `OpenSim-Tranquillity` | `develop` | `{TEST_PIN}` |\n"),
+        );
+        for (group, body) in [
+            (PROOF_GROUP, "flags water 12\n"),
+            ("water260", "water 260\n"),
+        ] {
+            write(
+                &root
+                    .join("fixtures/region-write/cases")
+                    .join(format!("{group}.txt")),
+                body,
+            );
+            write(
+                &root
+                    .join("fixtures/region-write/digests")
+                    .join(format!("{group}.txt")),
+                &sha256_hex(body.as_bytes()),
+            );
+        }
+        write(&root.join("fixtures/region-write/revision.txt"), TEST_PIN);
+        (root, dir)
+    }
+
+    #[test]
+    fn the_committed_shape_passes_the_gate() {
+        let (root, _dir) = committed_root("shape");
+        assert!(
+            pin_fixture(&root).is_ok(),
+            "the gate must accept the committed shape"
+        );
+    }
+
+    #[test]
+    fn a_flipped_digest_byte_is_refused() {
+        let (root, _dir) = committed_root("flipped-digest");
+        let path = root.join("fixtures/region-write/digests/flags.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut chars = text.chars();
+        let first = chars.next().unwrap();
+        let flipped: String = std::iter::once(if first == '0' { '1' } else { '0' })
+            .chain(chars)
+            .collect();
+        assert_ne!(flipped, text, "the mutation must change the digest");
+        write(&path, &flipped);
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a digest that does not match its case file must be refused"
+        );
+    }
+
+    #[test]
+    fn a_case_file_without_a_digest_is_refused() {
+        let (root, _dir) = committed_root("case-without-digest");
+        write(
+            &root.join("fixtures/region-write/cases/extra.txt"),
+            "extra\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a case file with no digest beside it must be refused"
+        );
+    }
+
+    #[test]
+    fn a_digest_without_a_case_file_is_refused() {
+        let (root, _dir) = committed_root("digest-without-case");
+        let body = "extra\n";
+        write(
+            &root.join("fixtures/region-write/digests/extra.txt"),
+            &sha256_hex(body.as_bytes()),
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a digest with no case file beside it must be refused"
+        );
+    }
+
+    #[test]
+    fn a_non_txt_entry_is_refused() {
+        let (root, _dir) = committed_root("non-txt-entry");
+        write(
+            &root.join("fixtures/region-write/cases/notes.md"),
+            "# notes\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a non-.txt entry in the cases folder must be refused"
+        );
+    }
+
+    #[test]
+    fn an_empty_folder_is_refused() {
+        let (root, _dir) = committed_root("empty-cases");
+        for group in [PROOF_GROUP, "water260"] {
+            fs::remove_file(
+                root.join("fixtures/region-write/cases")
+                    .join(format!("{group}.txt")),
+            )
+            .unwrap();
+        }
+        assert!(
+            pin_fixture(&root).is_err(),
+            "an empty cases folder must be refused"
+        );
+
+        let (root, _dir) = committed_root("empty-digests");
+        for group in [PROOF_GROUP, "water260"] {
+            fs::remove_file(
+                root.join("fixtures/region-write/digests")
+                    .join(format!("{group}.txt")),
+            )
+            .unwrap();
+        }
+        assert!(
+            pin_fixture(&root).is_err(),
+            "an empty digests folder must be refused"
+        );
+    }
+
+    #[test]
+    fn the_pre_split_single_file_recording_is_refused() {
+        let (root, _dir) = committed_root("stale-cases-txt");
+        write(
+            &root.join("fixtures/region-write/cases.txt"),
+            "flags water 12\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the pre-Q796 cases.txt beside the folders must be refused"
+        );
+
+        let (root, _dir) = committed_root("stale-digest-txt");
+        write(&root.join("fixtures/region-write/digest.txt"), "00\n");
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the pre-Q796 digest.txt beside the folders must be refused"
+        );
+    }
+
+    #[test]
+    fn the_proof_group_missing_from_either_folder_is_refused() {
+        let (root, _dir) = committed_root("flags-cases-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/cases/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from cases must be refused"
+        );
+
+        let (root, _dir) = committed_root("flags-digests-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/digests/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from digests must be refused"
+        );
+
+        // Both gone pairs cleanly with nothing left to compare against, which
+        // is the regression the gate's named group refuses and the pairing
+        // check alone cannot see.
+        let (root, _dir) = committed_root("flags-both-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/cases/{PROOF_GROUP}.txt")))
+            .unwrap();
+        fs::remove_file(root.join(format!("fixtures/region-write/digests/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from both folders must be refused"
+        );
+    }
+
+    #[test]
+    fn group_file_names_refuses_a_non_txt_entry_with_its_reason() {
+        let dir = TempDir::new("ferroan-q796-group-names");
+        let cases = dir.path().join("cases");
+        fs::create_dir_all(&cases).unwrap();
+        fs::write(cases.join("flags.txt"), "flags water 12\n").unwrap();
+        fs::write(cases.join("notes.md"), "# notes\n").unwrap();
+        let error = group_file_names(&cases, "fixtures/region-write/cases").unwrap_err();
+        assert!(error.contains("notes.md"), "{error}");
+        assert!(error.contains("not a .txt"), "{error}");
+    }
+
+    #[test]
+    fn group_file_names_refuses_an_empty_folder_with_its_reason() {
+        let dir = TempDir::new("ferroan-q796-group-empty");
+        let cases = dir.path().join("cases");
+        fs::create_dir_all(&cases).unwrap();
+        let error = group_file_names(&cases, "fixtures/region-write/cases").unwrap_err();
+        assert!(error.contains("holds no group file"), "{error}");
+    }
+
+    /// The committed tree the gate must accept. Every refusal test above
+    /// builds a synthetic root, so without this one a corrupted, hand-edited
+    /// or half-regenerated committed group file leaves `cargo test` green —
+    /// and on a pull request nothing else looks: the live workflow's
+    /// `region-write verify` step does not run on PRs, and the reopen gate
+    /// runs only when someone runs `cargo xtask regionstore reopen`.
+    #[test]
+    fn the_committed_tree_passes_the_gate() {
+        let result = pin_fixture(&crate::repo_root());
+        assert!(
+            result.is_ok(),
+            "the committed fixtures/region-write tree must pass the reopen gate: {result:?}"
+        );
+    }
+
+    /// The two `flags` rows the reopen proofs consume from the committed
+    /// `cases/flags.txt`: `flags_row` in
+    /// `crates/ferroan-region/src/region_info_write.rs` finds
+    /// `flags cap_write_alt -> ` and `flags reopen_decoy -> ` by prefix and
+    /// refuses a token without `=` rather than truncating a recorded value a
+    /// space split. The proofs skip green without the oracle environment, so
+    /// plain `cargo test` would never read the lines; a row missing, empty or
+    /// carrying a space-split token fails here. The parse mirrors
+    /// `flags_row`, which this crate cannot call — it is test code of
+    /// another crate — so the contract, not the function, is what is copied.
+    #[test]
+    fn the_committed_flags_file_carries_the_rows_the_proofs_consume() {
+        let path = crate::repo_root().join("fixtures/region-write/cases/flags.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        for name in ["cap_write_alt", "reopen_decoy"] {
+            let prefix = format!("flags {name} -> ");
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the committed flags file carries no line starting `{prefix}`, which the reopen proofs read"
+                    )
+                });
+            for token in line[prefix.len()..].split(' ') {
+                assert!(
+                    token.contains('='),
+                    "the `flags {name}` row carries a token without `=`: {token:?}"
+                );
+            }
         }
     }
 }

@@ -1194,22 +1194,23 @@ mod tests {
     }
 
     /// The ceilings the two production calls pass, read out of
-    /// `docs/LIMITS.md` for both ids: an edit that moves a constant off the row
-    /// the refusal reports fails here, in either direction, and so does a row
-    /// whose value no longer matches the code that enforces it.
+    /// `docs/limits/<id>.md` for both ids: an edit that moves a constant off the
+    /// row the refusal reports fails here, in either direction, and so does a
+    /// row whose value no longer matches the code that enforces it.
     #[test]
     fn the_local_ceiling_constants_match_their_rows() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/LIMITS.md");
-        let text =
-            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/limits"));
         for (id, constant) in [
             (ferroan_diag::IAR_LOCAL_FILE_BYTES, MAX_LOCAL_FILE_BYTES),
             (ferroan_diag::IAR_FETCH_BYTES, MAX_FETCH_BYTES),
         ] {
+            let path = dir.join(format!("{id}.md"));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             let row = text
                 .lines()
                 .find(|line| line.starts_with(&format!("| `{id}`")))
-                .unwrap_or_else(|| panic!("docs/LIMITS.md has no {id} row"));
+                .unwrap_or_else(|| panic!("docs/limits/{id}.md has no {id} row"));
             let value = row
                 .split('|')
                 .nth(2)

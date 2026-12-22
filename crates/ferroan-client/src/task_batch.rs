@@ -68,7 +68,11 @@ pub struct TaskPackets {
     /// `ObjectUpdateCached` bodies, reliable and not zero-coded. Each holds at
     /// most [`PROBES_PER_PACKET`] records.
     pub probes: Vec<Vec<u8>>,
-    pub terse: Vec<Vec<u8>>,
+    /// Terse blocks with their texture-entry sections (Q604): each pair is
+    /// the block and the `TextureEntry` field body behind it, empty for an
+    /// avatar block and for a prim block whose queued word carried no
+    /// `Textures` bit.
+    pub terse: Vec<(Vec<u8>, Vec<u8>)>,
     pub materials: Vec<Vec<u8>>,
     /// Reliable unencoded `ObjectAnimation` bodies, after terse and before materials.
     pub animations: Vec<Vec<u8>>,
@@ -91,7 +95,7 @@ pub struct TaskBatch {
     full: Option<FullPackets>,
     compressed: Option<FullPackets>,
     probes: Vec<ProbeRecord>,
-    terse: Vec<Vec<u8>>,
+    terse: Vec<(Vec<u8>, Vec<u8>)>,
     materials: Vec<Vec<u8>>,
     animations: Vec<Vec<u8>>,
     kills: Vec<u32>,
@@ -149,14 +153,22 @@ impl TaskBatch {
 
     /// An avatar block costs 63 bytes. A prim block without a texture entry costs 47.
     pub fn push_terse(&mut self, block: &[u8]) {
+        self.push_terse_with_texture(block, &[]);
+    }
+
+    /// A prim block whose queued word carried `Textures` (Q604): the block
+    /// and the texture-entry section behind it. The pin charges ~150 for a
+    /// textured prim block (`LLClientView.cs` 5274-5277, "aprox"); Ferroan
+    /// charges the block's exact bytes, 47 plus the section.
+    pub fn push_terse_with_texture(&mut self, block: &[u8], texture_entry: &[u8]) {
         self.slots -= 1;
         let body = if block.len() == AVATAR_TERSE_LEN {
             63
         } else {
-            47
+            47 + texture_entry.len() as i32
         };
         self.budget -= body + if self.terse.is_empty() { 18 } else { 0 };
-        self.terse.push(block.to_vec());
+        self.terse.push((block.to_vec(), texture_entry.to_vec()));
     }
 
     pub fn push_full(&mut self, block: &ObjectData, animation_count: Option<usize>) {
@@ -765,7 +777,47 @@ mod tests {
             );
         }
         assert_eq!(received, [(1, compressible), (3, vec![7])]);
-        assert_eq!(terse, vec![vec![9; AVATAR_TERSE_LEN]]);
+        assert_eq!(terse, vec![(vec![9; AVATAR_TERSE_LEN], Vec::new())]);
+    }
+
+    #[test]
+    fn a_textured_prim_block_is_charged_the_block_plus_its_section() {
+        // The pin charges a textured prim its "aprox" 150
+        // (LLClientView.cs 5274-5277); Ferroan charges the exact bytes —
+        // 47 for the prim block plus the section behind it — and the
+        // callback's first terse packet carries the extra 18. The charge
+        // decides when a batch splits, so it is asserted byte for byte:
+        // reverting to the flat 47 reddens both the arithmetic and the
+        // room check below.
+        let mut batch = TaskBatch::new(7, 1000, 4, 1.0);
+        let block = vec![9; 44]; // the pin's prim block, PRIM_TERSE_LEN
+        let section = vec![5; 64];
+        batch.push_terse_with_texture(&block, &section);
+        assert_eq!(batch.terse, vec![(block, section)]);
+        assert_eq!(batch.budget(), 1000 - 47 - 64 - 18);
+        // A second block in the same callback carries no extra 18 and is
+        // charged its own section.
+        let second = vec![9; 44];
+        let second_section = vec![5; 8];
+        batch.push_terse_with_texture(&second, &second_section);
+        assert_eq!(batch.budget(), 1000 - 47 - 64 - 18 - 47 - 8);
+        assert_eq!(batch.slots, 2);
+        // A tight budget refuses what the exact charge leaves no room for:
+        // the first packet's 47 + 64 + 18 spend 129 of 128, while the
+        // flat-47 charge would leave 63 and admit the block.
+        let mut tight = TaskBatch::new(7, 128, 4, 1.0);
+        tight.push_terse_with_texture(&[9; 44], &[5; 64]);
+        assert!(!tight.has_room(), "the exact charge spent the budget");
+        // The other side of the same arithmetic (Q604): a word without the
+        // `Textures` bit drains no section, so the prim block is charged its
+        // flat 47 and nothing else. `push_terse` is that path, and no test
+        // above reaches it with a prim block - every one of them pushes an
+        // avatar block, which takes the 63 branch - so a charge that grew a
+        // per-block floor instead of the section would pass all of them.
+        let mut plain = TaskBatch::new(7, 1000, 4, 1.0);
+        plain.push_terse(&[9; 44]);
+        assert_eq!(plain.budget(), 1000 - 47 - 18);
+        assert_eq!(plain.terse, vec![(vec![9; 44], Vec::new())]);
     }
 
     #[test]

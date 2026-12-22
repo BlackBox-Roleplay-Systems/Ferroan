@@ -807,18 +807,57 @@ namespace OpenSim.Region.OptionalModules.World.NPC
         public UUID profileImage { get; set; }
         public string Born { get; set; }
 
+        /// <summary>
+        /// Q630: the chat the pinned module handed this avatar, in call order.
+        ///
+        /// `NPCModule.Say`, `Shout` and `Whisper` (NPCModule.cs 294-362) call
+        /// `NPCAvatar.Say`, `Shout` and `Whisper` (NPCAvatar.cs 138-156), and
+        /// each of those names the `ChatTypeEnum` it forwards to
+        /// `SendOnChatFromClient` (255-278) with. NPCAvatar.cs is not compiled
+        /// into this oracle — the real one implements `IClientAPI`, whose whole
+        /// surface the recording never reaches — so what these record is the
+        /// module's own call and the type the avatar's method names, not a
+        /// transcription of the avatar's body. The trim, the empty channel-0
+        /// drop and the null-handler return are `NPCAvatar.cs` 257-262 and are
+        /// cited lines, not recordings; docs/found/Q630.md names them as such.
+        /// </summary>
+        public List<NpcChatCall> Chats { get; } = new();
+
         public void Say(int channel, string message)
-        {
-        }
+            => Chats.Add(new NpcChatCall(channel, message, ChatTypeEnum.Say));
 
         public void Shout(int channel, string message)
-        {
-        }
+            => Chats.Add(new NpcChatCall(channel, message, ChatTypeEnum.Shout));
 
         public void Whisper(int channel, string message)
-        {
-        }
+            => Chats.Add(new NpcChatCall(channel, message, ChatTypeEnum.Whisper));
+
+        /// <summary>`NPCAvatar.Broadcast` (158-161): channel 0 and
+        /// `ChatTypeEnum.Broadcast`. Nothing in the tree calls it and
+        /// `NPCModule` has no route to it, so no scenario drives it; it is
+        /// here so the double carries the method the row cites.</summary>
+        public void Broadcast(string message)
+            => Chats.Add(new NpcChatCall(0, message, ChatTypeEnum.Broadcast));
 
         public bool Touch(UUID objectID) => false;
+    }
+
+    /// <summary>
+    /// One chat the pinned `NPCModule` handed an `NPCAvatar`: the channel it
+    /// passed, the text it passed and the type the avatar's method forwards to
+    /// `SendOnChatFromClient` with (NPCAvatar.cs 143-156). Q630.
+    /// </summary>
+    public sealed class NpcChatCall
+    {
+        public NpcChatCall(int channel, string text, ChatTypeEnum kind)
+        {
+            Channel = channel;
+            Text = text;
+            Kind = kind;
+        }
+
+        public int Channel { get; }
+        public string Text { get; }
+        public ChatTypeEnum Kind { get; }
     }
 }
