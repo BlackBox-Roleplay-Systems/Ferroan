@@ -67,6 +67,7 @@ use crate::live;
 /// console parser keeps a double-quoted run as one parameter
 /// (`CommandConsole.cs` 662-718), which `show region name` requires
 /// (`GridService.cs` 976-990).
+#[cfg(target_os = "linux")]
 const HG_REGION_NAME: &str = "Ferroan HG";
 /// The second grid's name and nick, for `[GridInfoService]` — what
 /// `/get_grid_info` answers with.
@@ -82,13 +83,18 @@ const HG_ESTATE_OWNER: &str = "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947";
 /// The second grid's region location, one tile east of the first grid's
 /// neighbour. The grids are independent; the coordinates only keep the two
 /// runs from reusing a location in a report.
+#[cfg(target_os = "linux")]
 const HG_X: u32 = 1002;
+#[cfg(target_os = "linux")]
 const HG_Y: u32 = 1000;
 /// The provisioned account's name and address. The region's `[Estates]`
 /// section already carries this name and address for the first grid; the
 /// second grid's account matches them.
+#[cfg(target_os = "linux")]
 const HG_ACCOUNT_FIRST: &str = "Test";
+#[cfg(target_os = "linux")]
 const HG_ACCOUNT_LAST: &str = "User";
+#[cfg(target_os = "linux")]
 const HG_ACCOUNT_EMAIL: &str = "test@example.invalid";
 
 /// The connectors the second grid's `[ServiceList]` adds for hypergrid, in
