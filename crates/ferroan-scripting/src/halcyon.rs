@@ -41,25 +41,30 @@
 // 93-155, 371-395, 405-710, 777-799) and the FrameworkText.cs 62-96 escape. The
 // source's own port note (HalcyonStringCodec.cs 39-47) records that Halcyon ran on
 // .NET Framework 4.7.1 and that the Framework behaviour is reproduced where .NET 10
-// differs; the port keeps that, raising each Framework message directly. The named
-// arms for gzip, ascii-zip and aes belong to P4.F1.14c/d, which depend on this
-// row's alphabet encode and decode; until those land, those names reach the default
-// arm here. Q350 (P4.F1.14b) added the hash arm (HalcyonStringCodec.cs 184-224) and
+// differs; the port keeps that, raising each Framework message directly. Q350
+// (P4.F1.14b) added the hash arm (HalcyonStringCodec.cs 184-224) and
 // CodecUtil.Hash (877-905), so the hash names no longer reach the default arm; the
 // hash input's Encoding.UTF8.GetBytes is framework_text.rs's utf8_encode, and the
 // null a bad output codec answers is the outcome the engine's kill path speaks.
+// Q351 (P4.F1.14c) added the gzip and ascii-zip arms (HalcyonStringCodec.cs
+// 156-183, gzipCompress/gzipDecompress 712-724 and the 15-bit bodies 799-874);
+// the gzip compressor is the port of FrameworkGzip.cs and ZlibDeflate.cs in
+// framework_gzip.rs and zlib_deflate.rs, each with its own notice file, and the
+// two arms do not share a compressor. The aes arms belong to P4.F1.14d, which
+// depends on this row's alphabet encode and decode; until it lands that name
+// reaches the default arm here.
 // Ferroan changes: UTF-16 code units stand in for C# chars, the
 // throws are CodecError variants whose Display carries the Framework text, and the
 // three script.codec bounds are Ferroan refusals the reference does not make.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MIT
 
-//! Phlox's `iwStringCodec` alphabets, validate and hashes (P4.F1.14 and P4.F1.14b,
-//! Q349 and Q350).
+//! Phlox's `iwStringCodec` alphabets, validate, gzip, ascii-zip and hashes (P4.F1.14,
+//! P4.F1.14b and P4.F1.14c, Q349, Q350 and Q351).
 //!
 //! [`iw_string_codec`] is Halcyon's codec entry point (HalcyonStringCodec.cs 93): a
 //! length sleep, an optional `input codec` that decodes the string to bytes first, then
-//! the `ascii`, empty, hash and default arms. The default arm's alphabets are `base16`,
+//! the `ascii`, gzip, ascii-zip, empty, hash and default arms. The default arm's alphabets are `base16`,
 //! `uuid`, `base64`, `base64-safe`, `base4096` and `base4k`; an unknown name shouts and
 //! returns the empty string. The hash arm (`md5` and the `sha` names, 184-224) runs for
 //! every operation, reads an `output codec` (default `base16`) and a `nonce`
@@ -69,7 +74,15 @@
 //! or `None`, the reference's null, when the output codec is one `Encode` does not know.
 //! That null is the one answer the VM refuses to push: the engine's kill path stops the
 //! script on it, after the arm's shout has gone out (see [`string_codec_entry`]).
-//! A throw that leaves the call is a [`CodecError`] whose
+//! The gzip arm (156-178) reads an `output codec` (default `base4096`, first matching
+//! pair winning), compresses the source's `Encoding.Unicode` bytes through
+//! [`framework_gzip`] and answers the alphabet's text, or inflates a decode's bytes back
+//! through it; a bad output codec shouts `Bad codec for gzip compression: ` plus the
+//! value verbatim and returns empty, and a null alphabet decode is the
+//! `ArgumentNullException` golden 714 records. The ascii-zip arm (179-183) shares no
+//! compressor: [`ascii_compress`] and [`ascii_decompress`] are the 15-bit packing of
+//! Halcyon's own, the plan's sentence for the row. A throw that leaves the call is a
+//! [`CodecError`] whose
 //! `Display` is the .NET Framework message the script owner saw when the script stopped;
 //! the caught `ascii` decode error instead shouts and returns empty. [`CodecHost`] is
 //! Halcyon's `IHost`: `ls_error` shouts on the debug channel and takes the 15 ms chat
@@ -93,10 +106,11 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 
 use ferroan_diag::{
-    Kind, SCRIPT_CODEC_DECODE_UNITS, SCRIPT_CODEC_LIST_ENTRIES, SCRIPT_CODEC_NAME_UNITS,
-    SCRIPT_CODEC_RESULT_UNITS, SCRIPT_CODEC_SOURCE_UNITS, refuse,
+    Kind, SCRIPT_CODEC_DECODE_UNITS, SCRIPT_CODEC_INFLATE_BYTES, SCRIPT_CODEC_LIST_ENTRIES,
+    SCRIPT_CODEC_NAME_UNITS, SCRIPT_CODEC_RESULT_UNITS, SCRIPT_CODEC_SOURCE_UNITS, refuse,
 };
 
+use crate::framework_gzip;
 use crate::framework_text::{self, UriEscapeError};
 use crate::functions::{lsl_float_text, lsl_rotation_text, lsl_vector_text};
 use crate::scene::ListValue;
@@ -130,11 +144,22 @@ const CODEC_RESULT_UNITS: u64 = 524_288;
 /// its last-result-wins answer and an earlier pair's throw, and the largest recorded
 /// input-codec case decodes 10 units.
 const CODEC_DECODE_UNITS: u64 = 4_194_304;
+/// Bytes the gzip decode's stream may inflate before [`over_budget`] refuses it. The
+/// reference bounds none of it: `FrameworkGzip.Decompress` copies into a `MemoryStream`
+/// with no cap (`FrameworkGzip.cs` 108-138), so a small gzip stream can name gigabytes.
+/// The cap is the result bound in bytes — [`CODEC_RESULT_UNITS`] UTF-16 units at two
+/// bytes per unit, the size the inflated text would hold — so the decode answers exactly
+/// what a result at the cap can carry and no more is ever materialised. The largest
+/// decoded gzip output in the pin's golden vectors is 131,072 bytes (`size` group's
+/// 65,536-unit inputs), so the bound refuses no vector. The pin has no such refusal, so
+/// the recording does not carry it.
+const CODEC_INFLATE_BYTES: u64 = 1_048_576;
 
-/// The route every `script.codec` bound reports on, refusal or cut: the five
-/// unit and entry bounds refuse through [`over_budget`], and the parked shout's
-/// buffer cut reports through `ferroan_codec_shout_take` in `executor.rs`, which
-/// reads this route from here so one string names the codec's readouts.
+/// The route every `script.codec` bound reports on, refusal or cut: the unit,
+/// entry and inflate bounds refuse through [`over_budget`], and the parked
+/// shout's buffer cut reports through `ferroan_codec_shout_take` in
+/// `executor.rs`, which reads this route from here so one string names the
+/// codec's readouts.
 pub(crate) const ROUTE: &str = "script.codec";
 
 /// The CRLF Framework puts between a message and its parameter name
@@ -276,6 +301,15 @@ pub enum CodecError {
     NonParsableAtEnd,
     /// `int.Parse` on the four characters after an `ascii` decode's `\u`.
     InputNotCorrectFormat,
+    /// A `FrameworkGzip` raise the pin's outer catch carries as the Framework
+    /// wording (82-89): the gzip decode's corrupt-stream family, each message a
+    /// `Messages` const ([`framework_gzip`]'s `InflateError::Invalid`).
+    InvalidData(&'static str),
+    /// Halcyon's `new MemoryStream(null)` when the gzip decode's alphabet decode
+    /// answers null (`HalcyonStringCodec.cs` 722): the pin raises
+    /// `ArgumentNullException("buffer", "Buffer cannot be null.")`, the text
+    /// golden vector 714 records.
+    BufferNull,
     /// `Convert.ToByte` past 255; unreachable from the two-character pairs
     /// `DecodeBase16` reads, carried for the reference's completeness.
     OverflowByte,
@@ -315,6 +349,10 @@ impl std::fmt::Display for CodecError {
                 )
             }
             Self::InputNotCorrectFormat => write!(f, "Input string was not in a correct format."),
+            Self::InvalidData(message) => write!(f, "{message}"),
+            Self::BufferNull => {
+                write!(f, "Buffer cannot be null.{CRLF}Parameter name: buffer")
+            }
             Self::OverflowByte => {
                 write!(
                     f,
@@ -1411,9 +1449,9 @@ pub fn iw_string_codec(
         i += 2;
     }
 
-    // 124-396: the switch on the lowered codec name. The gzip, ascii-zip, aes-key and
-    // aes cases (156-183, 225-370) belong to P4.F1.14c/d and are not carried here; until
-    // they land those names reach the default arm, as they did in Q349's port.
+    // 124-396: the switch on the lowered codec name. The aes-key and aes cases
+    // (225-370) belong to P4.F1.14d and are not carried here; until it lands that name
+    // reaches the default arm, as it did in Q349's port.
     if eq_ascii(&codec, b"ascii") {
         // 126-155
         if input.is_empty() {
@@ -1441,6 +1479,66 @@ pub fn iw_string_codec(
             } else {
                 "INVALID"
             })));
+        }
+        Ok(Some(Vec::new()))
+    } else if eq_ascii(&codec, b"gzip") {
+        // 156-178: the gzip arm. An empty string returns as it is before the codec
+        // scan runs, so an empty input with a bad output codec answers empty with no
+        // shout.
+        if input.is_empty() {
+            return Ok(Some(input.to_vec()));
+        }
+        let mut out_codec = ascii_units("base4096");
+        if extra.len() >= 2 && extra.len().is_multiple_of(2) {
+            let mut j = 0;
+            while j < extra.len() {
+                // The key and value are script-supplied and the value is echoed verbatim
+                // into the shout below, so both are bounded before the copy — the same
+                // charge the entry's input-codec scan made for every item of this list
+                // before the switch ran, which is why this re-read needs no bound of its
+                // own: it copies items already charged.
+                let key = get_lsl_string_item(extra, j);
+                let k = lower(&key);
+                if eq_ascii(&k, b"output codec") {
+                    out_codec = get_lsl_string_item(extra, j + 1);
+                    // The first matching pair wins: the loop breaks (169), where the
+                    // hash arm's does not. Golden vector 716 holds the difference —
+                    // ["Output Codec","base64","output codec","base16"] answers base64.
+                    break;
+                }
+                j += 2;
+            }
+        }
+        if !has_codec(&out_codec) {
+            // 171-174: the shout names the value verbatim, not lowered — the scan
+            // lowered the key only.
+            let mut message = ascii_units("Bad codec for gzip compression: ");
+            message.extend_from_slice(&out_codec);
+            host.ls_error(&message);
+            return Ok(Some(Vec::new()));
+        }
+        if operation == OP_ENCODE {
+            gzip_compress(input, &out_codec)
+        } else if operation == OP_DECODE {
+            gzip_decompress(input, &out_codec).map(Some)
+        } else {
+            // 176-178: no other operation is named, so the arm falls out of the
+            // switch to the empty return at 397, as the ascii arm's does.
+            Ok(Some(Vec::new()))
+        }
+    } else if eq_ascii(&codec, b"ascii-zip") {
+        // 179-183: the ascii-zip arm. An empty string returns as it is (180); every
+        // other operation than encode and decode falls out of the switch to the empty
+        // return at 397 — validate (golden vector 850) included, the arm having no
+        // branch for it.
+        if input.is_empty() {
+            return Ok(Some(input.to_vec()));
+        }
+        if operation == OP_ENCODE {
+            let text = ascii_compress(input)?;
+            return Ok(Some(text));
+        } else if operation == OP_DECODE {
+            return Ok(Some(ascii_decompress(input)?));
         }
         Ok(Some(Vec::new()))
     } else if is_hash_name(&codec) {
@@ -1604,6 +1702,195 @@ fn hash(
     };
     encode_bytes(Some(&digest), out_codec)
 }
+
+/// `CodecUtil.gzipCompress` (HalcyonStringCodec.cs 713-717): the source's
+/// `Encoding.Unicode` bytes — a lone surrogate the replacement U+FFFD, as
+/// [`unicode_get_bytes`] carries (golden vector 549's family, and the
+/// substitution `fixtures/codec-golden/README.md` records for golden 138) —
+/// through [`framework_gzip::compress`], then `CodecUtil.Encode`'s text. The
+/// answer is the reference's own `Option`: `Encode` answers null only for an
+/// output codec its switch does not know (477-478), which the arm's `HasCodec`
+/// test rules out, so the `None` here is the port's structure and not a state
+/// the recording reaches; the engine's null-kill path would carry one.
+///
+/// The work is bounded twice over and needs no bound of its own: the source is
+/// at [`CODEC_SOURCE_UNITS`], so the input to the compressor is at most twice
+/// that in bytes, and [`encode_bytes`] checks the text it builds against
+/// [`CODEC_RESULT_UNITS`] inside its own loops.
+fn gzip_compress(source: &[u16], out_codec: &[u16]) -> Result<Option<Vec<u16>>, CodecError> {
+    let bytes = unicode_get_bytes(source);
+    let compressed = framework_gzip::compress(&bytes);
+    encode_bytes(Some(&compressed), out_codec)
+}
+
+/// `CodecUtil.gzipDecompress` (719-723): the alphabet decode first — a null
+/// answer is Halcyon's `new MemoryStream(null)`, which the pin raises as
+/// `ArgumentNullException("buffer", "Buffer cannot be null.")` (722, golden
+/// vector 714) and the outer catch carries as the Framework text (82-89) —
+/// then [`framework_gzip::decompress`], whose output is
+/// `Encoding.Unicode.GetString`. The inflated bytes are the one outside size
+/// this arm materialises before any result bound could see them, so
+/// [`CODEC_INFLATE_BYTES`] bounds them and the refusal reports through
+/// ferroan-diag; a corrupt stream's message is [`CodecError::InvalidData`].
+fn gzip_decompress(source: &[u16], out_codec: &[u16]) -> Result<Vec<u16>, CodecError> {
+    let bytes = match decode(source, out_codec)? {
+        Some(b) => b,
+        None => return Err(CodecError::BufferNull),
+    };
+    let inflated =
+        framework_gzip::decompress(&bytes, CODEC_INFLATE_BYTES as usize).map_err(|error| {
+            match error {
+                framework_gzip::InflateError::Invalid(message) => CodecError::InvalidData(message),
+                framework_gzip::InflateError::OverBudget(observed) => over_budget(
+                    SCRIPT_CODEC_INFLATE_BYTES,
+                    CODEC_INFLATE_BYTES,
+                    observed as u64,
+                ),
+            }
+        })?;
+    Ok(unicode_get_string(&inflated))
+}
+
+/// `CodecUtil.AsciiCompress` (829-852): the source through [`string_to_ascii`]
+/// (`StringToAscii`, 777-786 — every character above 127 becomes its `\uXXXX`
+/// text, a lone surrogate included, so no unit is ever lost to a replacement
+/// and golden vector 863's `lone \ud800 surrogate` encodes the six escape
+/// characters), a trailing space when the text is odd, then each pair of
+/// characters packed as `c1 << 7 | c2` into one [`encode_15bits_to_char`], and
+/// the `=` the odd text leaves appended last (851).
+///
+/// No bound is needed here, and the arithmetic says so: [`string_to_ascii`]
+/// answers a text at most [`CODEC_RESULT_UNITS`] plus the six units its last
+/// unchecked character push can add, and this loop halves it and appends at
+/// most the one `=` — at most half the result cap plus four, inside the cap
+/// whatever the source holds. The reservation is the whole answer, so nothing
+/// grows past it.
+///
+/// This arm shares nothing with `gzip`: the 15-bit packing is Halcyon's own
+/// (adapted from public-domain code by Becky Pippen, 799-800) and the plan's
+/// own sentence for the row — the two operations do not share a compressor.
+fn ascii_compress(source: &[u16]) -> Result<Vec<u16>, CodecError> {
+    if source.is_empty() {
+        return Ok(source.to_vec());
+    }
+    let mut text = string_to_ascii(source)?;
+    let mut empty_end = false;
+    if text.len() % 2 == 1 {
+        text.push(b' ' as u16);
+        empty_end = true;
+    }
+    let mut encoded: Vec<u16> = Vec::with_capacity(text.len() / 2 + 1);
+    let mut i = 0;
+    while i < text.len() {
+        let num = char_to_int(&text, i as i32) << 7 | char_to_int(&text, (i + 1) as i32);
+        encoded.extend_from_slice(&encode_15bits_to_char(num));
+        i += 2;
+    }
+    if empty_end {
+        encoded.push(b'=' as u16);
+    }
+    Ok(encoded)
+}
+
+/// `CodecUtil.AsciiDecompress` (854-874): every character through
+/// [`decode_char_to_15bits`] back to the two characters `(char)(cInt15 >> 7)`
+/// and `(char)(cInt15 & 0x7f)` — an arithmetic shift and a truncating cast, so
+/// a character the encode never wrote decodes to the units above, as golden
+/// vectors 885 to 895 record. The final `=` drops the last character the odd
+/// text's padding wrote (858-863); a lone `=` drops from an empty result,
+/// which `StringBuilder.Length--` raises as the Framework
+/// `ArgumentOutOfRangeException` [`CodecError::LengthNegative`] carries (golden
+/// vector 884). The reservation is clamped to the result cap the way the
+/// encoders' are, and the doubling is charged against [`CODEC_RESULT_UNITS`]:
+/// this is the one decode arm whose result grows past its source — two units
+/// per source unit — so the bound the encoders answer to is the bound this
+/// answers to too. The in-loop [`ensure_result_room`] stops the build inside
+/// the cap and the post-loop [`check_result_units`] keeps the answer strictly
+/// inside it, the pair the encoders carry: the largest recorded decode is the
+/// 65,536-unit input's 131,070 units, inside the cap, so the bound refuses no
+/// vector.
+fn ascii_decompress(source: &[u16]) -> Result<Vec<u16>, CodecError> {
+    if source.is_empty() {
+        return Ok(source.to_vec());
+    }
+    let len = source.len();
+    let reserve = (len * 2).min(CODEC_RESULT_UNITS as usize + 1);
+    let mut result: Vec<u16> = Vec::with_capacity(reserve);
+    let mut i = 0;
+    while i < len {
+        if i == len - 1 && source[i..] == [b'=' as u16] {
+            match result.pop() {
+                Some(_) => {}
+                None => return Err(CodecError::LengthNegative),
+            }
+            break;
+        }
+        ensure_result_room(result.len())?;
+        let c_int15 = decode_char_to_15bits(source[i]);
+        result.push((c_int15 >> 7) as u16);
+        result.push((c_int15 & 0x7f) as u16);
+        i += 1;
+    }
+    check_result_units(result.len())?;
+    Ok(result)
+}
+
+/// `encode15BitsToChar` (801-811): the packed pair as one character, the pair
+/// plus 0x1000 (806) being the code point the escapes carry. The `%XX%XX%XX`
+/// form is that code point's UTF-8 written as three escapes — the leads run
+/// 0xE1-0xE8 over a code point of 0x1000-0x8FFF, always BMP, always one unit —
+/// and [`unescape_data_string`] decodes it the way `Uri.UnescapeDataString`
+/// does, so the character is that code point's. The out-of-range answer is the
+/// U+FFFD the literal at 803 holds; [`ascii_compress`]'s escaped text never
+/// reaches it (its characters are all at or below 127, so `num` never passes
+/// 0x3FFF), and the branch is carried as the reference carries it.
+fn encode_15bits_to_char(num: i32) -> Vec<u16> {
+    if num < 0 || num >= 0x8000 {
+        return vec![0xFFFD];
+    }
+    let num = num + 0x1000;
+    let mut escaped = Vec::with_capacity(9);
+    push_percent_hex(&mut escaped, (0xE0 + (num >> 12)) as u8);
+    push_percent_hex(&mut escaped, (0x80 + ((num >> 6) & 0x3F)) as u8);
+    push_percent_hex(&mut escaped, (0x80 + (num & 0x3F)) as u8);
+    unescape_data_string(&escaped)
+}
+
+/// One `%XX` escape of `value`, the `ToString("X")` form (806-809).
+fn push_percent_hex(out: &mut Vec<u16>, value: u8) {
+    out.push(b'%' as u16);
+    out.push(HEX_UPPER[(value >> 4) as usize] as u16);
+    out.push(HEX_UPPER[(value & 0xF) as usize] as u16);
+}
+
+/// `charToInt` (813-819): the character at an index, a negative index counted
+/// from the end, and an index at or past either end the 0. [`ascii_compress`]
+/// only ever passes its own loop's in-range pair, so the wrap and the 0 are
+/// carried as the reference carries them and no call site reaches them.
+fn char_to_int(src: &[u16], index: i32) -> i32 {
+    let mut index = index;
+    if index < 0 {
+        index = src.len() as i32 + index;
+    }
+    if index.abs() >= src.len() as i32 {
+        return 0;
+    }
+    src[index as usize] as i32
+}
+
+/// `decodeCharTo15Bits` (821-827): the three six-bit fields of one character
+/// back to the packed pair, less 0x1000. `Convert.ToChar(ch)` over the
+/// one-character string the decode slices reads that character's code unit —
+/// the golden vectors settle it on both runtimes: 885's `A` reads 65 and 888's
+/// lone high surrogate reads 0xD800. A character the encode never wrote
+/// answers a negative pair, and the caller's casts are what golden 885 to 895
+/// record.
+fn decode_char_to_15bits(unit: u16) -> i32 {
+    let t = unit as i32;
+    ((((t >> 12) & 0xFF) & 0x1F) << 12) + ((((t >> 6) & 0xFF) & 0x3F) << 6) + ((t & 0xFF) & 0x3F)
+        - 0x1000
+}
+
 // ── The engine binding (Q349's review FIX) ───────────────────────────────────
 //
 // The port above is the codec; this is the call a script makes. The review's
@@ -2070,6 +2357,8 @@ mod tests {
                 "System.ArgumentOutOfRangeException"
             }
             CodecError::NullReference => "System.NullReferenceException",
+            CodecError::InvalidData(_) => "System.IO.InvalidDataException",
+            CodecError::BufferNull => "System.ArgumentNullException",
             CodecError::UriTooLong | CodecError::UriBadString => "System.UriFormatException",
             CodecError::OverBudget { .. } | CodecError::Untranscodable => "Ferroan refusal",
         }
@@ -2806,6 +3095,198 @@ mod tests {
             checked, 5,
             "cases.txt read {checked} vectors, the fixture holds five"
         );
+    }
+
+    /// Q351: the pin's own golden vectors for this row's two arms — every vector of
+    /// the `gzip`, `gzipx`, `gzipc:*` and `azip` groups with a literal input, which
+    /// is all 272 of them — committed as `fixtures/codec-golden/gzip-cases.txt` in
+    /// the recording's own line format, so the recording's reader parses them and
+    /// the comparison below is the walk's. Each expected answer is Halcyon's code
+    /// on .NET Framework 4.8.1's, not this port's: the gzip arm's first-match-wins
+    /// codec scan and the odd-length skip, the lone surrogate's substitution before
+    /// the compressor (golden 549), the corrupt-stream messages, the null-decode
+    /// kill text (714), the first-member-only and truncated-stream answers (the
+    /// gzipx group), the ascii-zip 15-bit packing, its astral pair (860) and its
+    /// lone `=` throw (884), and the shout and the 15 ms a bad output codec takes
+    /// (707, 708). A compressor that wrote different bytes, a scan that kept the
+    /// last pair or ran on an odd list, or a substitution that replaced or passed
+    /// the surrogate through answers differently and goes red here. The count is
+    /// asserted so a dropped or extra line cannot thin the coverage silently.
+    #[test]
+    fn the_gzip_and_ascii_zip_golden_vectors_match_the_pin() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/codec-golden/gzip-cases.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let cases = parse_recording(&text);
+        assert_eq!(
+            cases.len(),
+            272,
+            "the fixture read {} cases, the gzip and ascii-zip groups hold 272",
+            cases.len()
+        );
+        for case in &cases {
+            let mut host = RecordingHost::default();
+            let result =
+                iw_string_codec(&mut host, &case.input, &case.codec, case.op, &case.params);
+            match &case.exception {
+                Some((ty, message)) => {
+                    let err = match result {
+                        Ok(ret) => panic!(
+                            "golden {} {} returned {ret:?}, the pin threw {ty}",
+                            case.n, case.name
+                        ),
+                        Err(err) => err,
+                    };
+                    assert_eq!(
+                        framework_type(&err),
+                        ty.as_str(),
+                        "golden {} {} type",
+                        case.n,
+                        case.name
+                    );
+                    let got: Vec<u16> = err.to_string().encode_utf16().collect();
+                    assert_eq!(got, *message, "golden {} {} message", case.n, case.name);
+                }
+                None => {
+                    assert!(!case.ret_null, "golden {} carries a null answer", case.n);
+                    let ret = match result {
+                        Ok(Some(ret)) => ret,
+                        Ok(None) => panic!(
+                            "golden {} {} answered null, the pin answered a string",
+                            case.n, case.name
+                        ),
+                        Err(err) => panic!(
+                            "golden {} {} threw {err}, the pin answered a string",
+                            case.n, case.name
+                        ),
+                    };
+                    match &case.ret_digest {
+                        Some((len, sha)) => {
+                            assert_eq!(ret.len(), *len, "golden {} {} length", case.n, case.name);
+                            assert_eq!(
+                                sha256_utf16le(&ret),
+                                sha.as_str(),
+                                "golden {} {} digest",
+                                case.n,
+                                case.name
+                            );
+                        }
+                        None => {
+                            let want = case
+                                .ret
+                                .as_ref()
+                                .unwrap_or_else(|| panic!("golden {} has no result", case.n));
+                            assert_eq!(ret, *want, "golden {} {}", case.n, case.name);
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                host.errors, case.errors,
+                "golden {} {} errors",
+                case.n, case.name
+            );
+            let sleep = host.sleeps.last().copied().unwrap_or(0);
+            assert_eq!(sleep, case.sleep, "golden {} {} sleep", case.n, case.name);
+        }
+    }
+
+    /// Q351's inflate bound: the reference decompresses with no cap
+    /// (`FrameworkGzip.cs` 108-138 copies into a `MemoryStream`), so a small
+    /// stream can name gigabytes, and the gzip decode materialises the whole
+    /// answer before any result bound could see it. A stream of 2 MiB of zeros
+    /// compresses to a few KiB and is refused past the cap with the cap's id;
+    /// the control under the cap answers its text whole, so the bound refuses
+    /// past the cap and not at it. Removing the cap's check answers `Ok` for
+    /// both and the first half goes red; halving the cap reddens the control.
+    #[test]
+    fn the_inflate_bound_refuses_a_stream_past_the_cap() {
+        let params = [
+            CodecParam::Str(ascii_units("output codec")),
+            CodecParam::Str(ascii_units("base16")),
+        ];
+        let decode = |input: &[u16]| {
+            let mut host = RecordingHost::default();
+            let result = iw_string_codec(
+                &mut host,
+                input,
+                &ascii_units("gzip"),
+                0, /* OP_DECODE */
+                &params,
+            );
+            (result, host)
+        };
+
+        let over = vec![0u8; CODEC_INFLATE_BYTES as usize + 4096];
+        let compressed = framework_gzip::compress(&over);
+        let text = encode_base16(&compressed).expect("base16 of a compressible stream");
+        assert!(
+            compressed.len() < 16 * 1024,
+            "the {}-byte stream did not compress small, the test proves nothing",
+            compressed.len()
+        );
+        let (result, host) = decode(&text);
+        match result {
+            Err(CodecError::OverBudget { id, observed }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_INFLATE_BYTES);
+                assert!(
+                    observed <= CODEC_INFLATE_BYTES,
+                    "the refusal observed {observed}, past the cap it reports on"
+                );
+            }
+            other => panic!(
+                "the {}-MiB stream answered {other:?}, the cap should refuse it",
+                CODEC_INFLATE_BYTES / (1024 * 1024)
+            ),
+        }
+        assert!(host.errors.is_empty(), "a refusal is not a shout");
+
+        let under = vec![0u8; CODEC_INFLATE_BYTES as usize - 4096];
+        let compressed = framework_gzip::compress(&under);
+        let text = encode_base16(&compressed).expect("base16 of a compressible stream");
+        let (result, _host) = decode(&text);
+        let got = result
+            .expect("the under-cap stream threw")
+            .expect("the under-cap stream answered null");
+        assert_eq!(
+            got.len(),
+            under.len() / 2,
+            "the under-cap stream did not answer its text whole"
+        );
+    }
+
+    /// Q351's result bound on the one decode arm whose answer doubles its
+    /// source: [`ascii_decompress`] writes two units per source unit, so a
+    /// source one unit past half the cap answers a result one unit past the cap
+    /// and is refused under the result id, while a source under it answers
+    /// whole. What this test pins is the post-loop [`check_result_units`]:
+    /// removing it answers `Ok` for the edge and goes red. The in-loop
+    /// [`ensure_result_room`] is the memory guard the encoders' loops carry —
+    /// it stops the build inside the cap on a source far past this edge, and
+    /// its removal is not observable through an answer, both checks refusing
+    /// it; the edge is what only the post-check catches. The largest recorded
+    /// decode (131,070 units) is far inside the cap.
+    #[test]
+    fn the_ascii_zip_decode_charges_the_result_bound() {
+        let codec = ascii_units("ascii-zip");
+        let over = vec![b'a' as u16; (CODEC_RESULT_UNITS as usize) / 2 + 1];
+        let mut host = RecordingHost::default();
+        let result = iw_string_codec(&mut host, &over, &codec, 0, &[]);
+        match result {
+            Err(CodecError::OverBudget { id, .. }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
+            }
+            other => panic!("the past-cap decode answered {other:?}"),
+        }
+        assert!(host.errors.is_empty(), "a refusal is not a shout");
+
+        let under = vec![b'a' as u16; (CODEC_RESULT_UNITS as usize) / 2 - 1];
+        let mut host = RecordingHost::default();
+        let got = iw_string_codec(&mut host, &under, &codec, 0, &[])
+            .expect("the under-cap decode threw")
+            .expect("the under-cap decode answered null");
+        assert_eq!(got.len(), CODEC_RESULT_UNITS as usize - 2);
     }
 
     /// The dev-time full comparison (docs/found/Q349.md). Every simple in-scope golden vector —
