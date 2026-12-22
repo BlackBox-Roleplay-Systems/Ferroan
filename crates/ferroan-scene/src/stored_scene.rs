@@ -119,6 +119,17 @@ fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i3
         .map(|item| (item.perms_granter, item.perms_mask))
 }
 
+/// The name of the one script item the given rows hold under `item_id` (Q495),
+/// the same row and the same `Type == 10` test [`script_item_grant`] reads and
+/// the pin's `GetInventorySelf` (`LSLSystemAPI.cs` 527-555) applies before
+/// `llGetScriptName` (1850) answers the item's `Name`.
+fn script_item_name(items: &[InventoryItem], item_id: Uuid) -> Option<String> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
+        .map(|item| item.name.clone())
+}
+
 /// The OSSL gate's item facts off the row the given item id names (Q533's
 /// review round): the four `TaskInventoryItem` fields the pin's
 /// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
@@ -1896,6 +1907,26 @@ pub(crate) enum ScriptFieldEdit {
     Text { text: String, color: u32 },
     /// `llSetTouchText`: the context-menu touch label.
     TouchText { text: String },
+    /// `llSetObjectName` (Q495): the part's name, already cut by the pin's
+    /// `CapPrimName` (`LSLSystemAPI.cs` 1821-1825) to 63 UTF-16 units before it
+    /// reaches here. `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
+    /// 699-718) stores that value **uncapped** in `osUTF8LargeName`, the field
+    /// its getter at 697 serves, and keeps a second 63-unit copy in
+    /// `osUTF8Name`; Ferroan's stored `name` is the large field, cut only when
+    /// the property block is encoded (`object_properties.rs`), so no cut runs
+    /// here and the caller's cap is the whole of it.
+    Name { name: String },
+    /// `llSetObjectDesc` (Q495): the part's description, handed over as the
+    /// script wrote it and cut here. `SceneObjectPart.Description`'s setter
+    /// (`SceneObjectPart.cs` 1156-1157) applies `osUTF8(value, 127)` for every
+    /// writer, so this is the row's one description bound; the LSL body's
+    /// `CapPrimDesc` (`LSLSystemAPI.cs` 1832-1840) is the same 127 UTF-8 bytes
+    /// with a split character dropped whole, and a handler applying it too —
+    /// one that does not report, which is the shape this handler carried before
+    /// the cut moved here — would leave the value inside this bound and the
+    /// truncation unreported. An empty one is stored as the pin stores null and
+    /// read back as the empty string.
+    Description { desc: String },
     /// `llSetSitText`: the context-menu sit label.
     SitText { text: String },
     /// `PrimSetClickAction`, the PAY fallback already applied by the frame
@@ -3477,6 +3508,38 @@ impl StoredScene {
             }
         }
         script_item_grant(&entry.snapshot.items, item_id)
+    }
+
+    /// The name of the inventory row the addressed part holds under `item_id`,
+    /// when that row is a script item (Q495): `GetInventorySelf`
+    /// (`LSLSystemAPI.cs` 527-555 at Pin10) reads the host's task inventory
+    /// under `m_itemID` and answers the row only when `item.Type == 10`, the
+    /// LSLText asset type, and `llGetScriptName` (1850) answers that row's
+    /// `Name`. `None` when the part is hidden or unknown, holds no such row,
+    /// or holds one that is not a script item — the pin's null item, whose
+    /// caller answers the empty string. The resolution is
+    /// [`Self::script_item_facts`]'s: runtime first, then the posed overlay
+    /// over the admitted snapshot, then the snapshot, and the asset-type test
+    /// is [`script_item_grant`]'s, as the pin's is the same `Type == 10`.
+    pub(crate) fn script_item_name(&self, local_id: u32, item_id: Uuid) -> Option<String> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return script_item_name(&prim.part.items, item_id);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return script_item_name(&posed.part.items, item_id);
+            }
+        }
+        script_item_name(&entry.snapshot.items, item_id)
     }
 
     /// The OSSL gate's item facts for one inventory row of the addressed
@@ -5612,6 +5675,26 @@ impl StoredScene {
                     "SitName",
                     text.clone(),
                     crate::object_properties::SIT_LIMIT,
+                );
+                (0, true)
+            }
+            // Q495's two: `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
+            // 699-718) and `Description`'s (1152-1158) both schedule nothing,
+            // so neither write carries a CRC step and both push the part's
+            // object properties, which is what `llSetObjectName` and
+            // `llSetObjectDesc`'s `SendPropertiesToAllClients` run
+            // (`LSLSystemAPI.cs` 1803, 1812). The name is stored as the cap
+            // left it — the pin's large-name field is uncapped — and the
+            // description through the same 127-byte cut its setter applies.
+            ScriptFieldEdit::Name { name } => {
+                part.name = name.clone();
+                (0, true)
+            }
+            ScriptFieldEdit::Description { desc } => {
+                part.description = crate::object_properties::cut_stored_text(
+                    "Description",
+                    desc.clone(),
+                    crate::object_properties::DESCRIPTION_LIMIT,
                 );
                 (0, true)
             }
