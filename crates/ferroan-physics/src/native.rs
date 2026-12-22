@@ -51755,8 +51755,12 @@ mod tests {
         samples: Vec<AirplaneSample>,
     }
 
-    /// `VehFloatParam.Buoyancy` (`VehicleParamCodes.cs` 95), the code the
-    /// channel's hold-up rides on.
+    /// The buoyancy wire code the channel's hold-up rides on, 27:
+    /// `Vehicle.BUOYANCY` in the enum the harness's `Run.SetFloat` sends
+    /// (`VehicleConstants.cs` 120, the copy the module keeps at
+    /// `VehicleParamCodes.cs` 95, through `SetFloat` at `Harness.cs` 647-652),
+    /// and the slot the recording reads back as `VehFloatParam.Buoyancy`
+    /// (`VehicleProperties.cs` 89).
     const AIRPLANE_BUOYANCY: i32 = 27;
 
     /// One `key=value` figure of the airplane recording's summary or turn line.
@@ -51984,8 +51988,8 @@ mod tests {
     /// configuration, then the box placed, registered as the recording's
     /// vehicle type and held up by the recorded buoyancy. The world is not
     /// built here - `airplane_steps` builds it once, ahead of the warm-up, in
-    /// the order `Harness.Run` runs it (`InitialiseWithoutScene` 1873-1877,
-    /// the warm-up `Simulate` 1885-1896, then `Setup` 1897).
+    /// the order `Harness.Run` runs it (`InitialiseWithoutScene` 1876,
+    /// the warm-up `Simulate` 1891-1896, then `Setup` 1897).
     fn airplane_configure(
         scene: &mut RegionScene,
         run: &AirplaneRun,
@@ -52164,7 +52168,7 @@ mod tests {
         let steps = run.collision_steps;
         let beat = 1.0 / f64::from(run.rate_hz);
         run_scene_with(settings, move |scene| {
-            // The world, as `InitialiseWithoutScene` makes it (1877), and the
+            // The world, as `InitialiseWithoutScene` makes it (1876), and the
             // clock the vehicle drive reads (1872) - both ahead of the
             // warm-up.
             let config = crate::jolt_config::JoltConfig::default();
@@ -52175,7 +52179,7 @@ mod tests {
             scene.set_height_map(&map)?;
             scene.set_water_height(run.water)?;
             scene.set_vehicle_ticks(harness_ticks(-beat * 0.5));
-            // The warm-up step (1885-1896), with no body in the scene: `Setup`
+            // The warm-up step (1891-1896), with no body in the scene: `Setup`
             // has not run, so nothing falls during it.
             scene.update(heartbeat, steps)?;
             // `Setup` (1897): the box, its vehicle and the channel's hold-up.
@@ -52207,8 +52211,9 @@ mod tests {
                     );
                 }
                 scene.set_vehicle_ticks(harness_ticks(now));
-                // `DrainPendingActivation` (2809) runs ahead of `StepVehicles`,
-                // so the placed body enters the step already awake.
+                // `DrainPendingActivation` (`JoltScene.cs` 2811) runs ahead of
+                // `StepVehicles` (2819), so the placed body enters the step
+                // already awake.
                 scene.activate_more();
                 scene.update(heartbeat, steps)?;
                 out.push(airplane_sample(scene, local, run.terrain_level)?);
@@ -52261,7 +52266,7 @@ mod tests {
             .collect();
         let top_speed = speeds.iter().copied().fold(0.0f32, f32::max);
         // The steady window, on the recorded times: the harness reads `s.T`
-        // (`Harness.cs` 2121), and the replay's own sample times are the
+        // (`Harness.cs` 2120), and the replay's own sample times are the
         // recording's - the loop reads the same bodies at the same heartbeats.
         let mut steady_sum = 0.0f64;
         let mut steady_h_sum = 0.0f64;

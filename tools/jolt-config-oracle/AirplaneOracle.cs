@@ -3,7 +3,7 @@
 
 // Q167 (P3.23a): the airplane recording. It runs the harness's own `airplane`
 // scenario (Harness.cs 992-1004: VEHICLE_TYPE_AIRPLANE with its presets, a
-// 6 x 6 x 0.5 m box 40 m above level ground at (30, 128), motor <15,0,0> held
+// 3 x 3 x 0.5 m box 40 m above level ground at (30, 128), motor <15,0,0> held
 // for the whole run) at physics rate 0 - one physics step per 1/11 s heartbeat,
 // six solver collision steps inside each - on the deterministic linux-x64 joltc
 // the pin records (origin Rebuilt, joltc 886e0886, Jolt e77f1755), with the
@@ -50,9 +50,18 @@
 // recorded as part of the run's effective set rather than assumed: the
 // recording's `vehicle_floats` line carries `Buoyancy` as the controller
 // answers it after the override, and `AirplaneWatch.Confirm` refuses to record
-// a run whose buoyancy is not the 1 this channel holds the vehicle up with. The
-// replay issues the same set through the same calls and holds its own
-// controller to these words.
+// a run whose buoyancy is not the 1 this channel holds the vehicle up with.
+//
+// The replay issues the calls the harness made and no others - the type call
+// that installed the legacy airplane set these words are, and the buoyancy
+// override (`native.rs`'s `airplane_configure`) - so both sides reach the same
+// effective set by the same route, and `record-verify` pins the set itself
+// byte for byte against a fresh run of the pin. The words this run's law does
+// not read are carried as evidence of that set and are not re-issued: a set
+// call clamps where the preset's own write did not (the attract channel's
+// `HOVER_TIMESCALE` 300 against this recording's 1000, `VehicleController.cs`
+// 587 against 4039), so re-issuing the recorded words would put the replay on
+// a route the pin never took.
 //
 // What the recording carries beside the pose, per the row's "record the
 // measured numbers":
