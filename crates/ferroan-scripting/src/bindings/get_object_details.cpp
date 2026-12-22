@@ -14,8 +14,10 @@
 // The four script-accounting codes the row's split moved to Q772 — 9
 // (`OBJECT_RUNNING_SCRIPT_COUNT`), 11 (`OBJECT_SCRIPT_MEMORY`), 12
 // (`OBJECT_SCRIPT_TIME`) and 10001 (`IW_OBJECT_SCRIPT_MEMORY_USED`), all
-// read through `ScriptTotal` (11389-11416) — are not implemented here, and
-// docs/found/Q496.md records them and the exclusion. The frame thread
+// read through `ScriptTotal` (11389-11416) — are answered by the frame's
+// handler from the per-item engine accounting Q772 publishes through the
+// shared run-time state; docs/found/Q772.md records the engine's side and
+// docs/found/Q496.md the split that moved the four here. The frame thread
 // answers this call (D39): the handler in crates/ferroan-scene/src/frame.rs
 // resolves the key and walks the parameters.
 //

@@ -1,0 +1,3 @@
+hit	iwGetLinkInventoryCreator(0, "Q432dNote2")
+miss	iwGetLinkInventoryCreator(0, "Q432dAbsent")
+oob	iwGetLinkInventoryCreator(5, "Q432dAbsent")

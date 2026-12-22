@@ -25,7 +25,11 @@
 //! `!IsDeleted` needs no test of its own: a group the pin marks deleted is
 //! removed from the scene's entities, and Ferroan's admitted groups and runtime
 //! parts are removed with it. `IsAttachment` is read from the registry
-//! [`crate::StoredScene::is_attachment`] answers, passed in as `attached`.
+//! [`crate::StoredScene::is_attachment`] answers, passed in as `attached`, for
+//! both walks: an admitted group by its root's local id and a runtime record by
+//! its own [`LivePrim::root`], the key the attachment sets use. That is the
+//! shape [`super::properties::select_over`] reads the same fact in, so the two
+//! walks that share the rebuild's filters cannot disagree about one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -67,10 +71,11 @@ pub struct OwnerEntry {
 /// `shadowed` holds the roots of admitted groups the runtime set has taken
 /// over, so those groups count through the live records instead (Q71).
 ///
-/// `attached` answers `SceneObjectGroup.IsAttachment` for an admitted group's
-/// root local id; a runtime part carries the same answer on its own record,
-/// because [`crate::StoredScene::count_inputs`] reads it from the same
-/// registry while it walks.
+/// `attached` answers `SceneObjectGroup.IsAttachment` for a root local id, and
+/// both walks read it through it: an admitted group by `root.local_id` and a
+/// runtime record by its [`LivePrim::root`]. [`crate::StoredScene::count_inputs`]
+/// answers the same registry as the `attached` set it returns, so the fact is
+/// read once and not carried on the record twice.
 pub(crate) fn object_owners(
     map: &ParcelMap,
     groups: &[ObjectGroup],
@@ -100,7 +105,10 @@ pub(crate) fn object_owners(
         );
     }
     for prim in live {
-        if prim.attachment {
+        // `EventManagerOnParcelPrimCountUpdate` 1205's `!sog.IsAttachment`, read
+        // off the registry for the runtime record's root as it is for an
+        // admitted group's.
+        if attached(prim.root) {
             continue;
         }
         add_owner(
@@ -259,21 +267,16 @@ mod tests {
         }
     }
 
-    fn live(
-        position: [f32; 3],
-        owner: Uuid,
-        group: Uuid,
-        parts: i32,
-        attachment: bool,
-    ) -> LivePrim {
+    fn live(root: u32, position: [f32; 3], owner: Uuid, group: Uuid, parts: i32) -> LivePrim {
         LivePrim {
+            root,
+            local_id: root,
             position,
             owner,
             group,
             parts,
             temporary: false,
             selected: false,
-            attachment,
         }
     }
 
@@ -349,8 +352,8 @@ mod tests {
     fn an_attachment_leaves_both_walks() {
         let map = ParcelMap::test_cover(ALICE, 0);
         let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0)];
-        let live = [live([20.0, 20.0, 0.0], CLUB, Uuid::nil(), 3, true)];
-        let attached = |root: u32| root == 7;
+        let live = [live(21, [20.0, 20.0, 0.0], CLUB, Uuid::nil(), 3)];
+        let attached = |root: u32| root == 7 || root == 21;
         let owners = object_owners(
             &map,
             &groups,
@@ -360,16 +363,44 @@ mod tests {
             &attached,
         );
         // The same test at 1205 excludes the stored attachment, and the live
-        // walk reads the same flag off the record `StoredScene::count_inputs`
-        // fills from its attachment registry.
+        // walk reads the same registry through the same predicate for its own
+        // root — as `select_over` does for the selection's walk.
         assert!(owners.is_empty(), "{owners:?}");
+
+        // Each half of the predicate is load-bearing on its own: attach only the
+        // stored root and the runtime record still lands, attach only the
+        // runtime root and the stored group still lands.
+        let only_stored = |root: u32| root == 7;
+        assert!(
+            !object_owners(
+                &map,
+                &groups,
+                &live,
+                &HashMap::new(),
+                &HashSet::new(),
+                &only_stored
+            )
+            .is_empty()
+        );
+        let only_live = |root: u32| root == 21;
+        assert!(
+            !object_owners(
+                &map,
+                &groups,
+                &live,
+                &HashMap::new(),
+                &HashSet::new(),
+                &only_live
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn a_shadowed_root_counts_through_the_live_record() {
         let map = ParcelMap::test_cover(ALICE, 0);
         let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0)];
-        let live = [live([10.0, 10.0, 0.0], CLUB, Uuid::nil(), 3, false)];
+        let live = [live(21, [10.0, 10.0, 0.0], CLUB, Uuid::nil(), 3)];
         let shadowed = HashSet::from([7]);
         let owners = object_owners(&map, &groups, &live, &HashMap::new(), &shadowed, &nothing);
         // Q71: the runtime set took the group over through a link or a delink,
@@ -391,7 +422,7 @@ mod tests {
             placed(BOB, Uuid::nil(), [300.0, 300.0, 0.0], 1, 7, 0),
             placed(CLUB, Uuid::nil(), [-1.0, 10.0, 0.0], 1, 8, 0),
         ];
-        let live = [live([300.0, 10.0, 0.0], ALICE, Uuid::nil(), 4, false)];
+        let live = [live(22, [300.0, 10.0, 0.0], ALICE, Uuid::nil(), 4)];
         let owners = object_owners(
             &map,
             &groups,
@@ -416,7 +447,7 @@ mod tests {
             placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0),
             placed(ALICE, Uuid::nil(), [20.0, 20.0, 0.0], 1, 20, 0),
         ];
-        let live = [live([30.0, 30.0, 0.0], BOB, Uuid::nil(), 3, false)];
+        let live = [live(23, [30.0, 30.0, 0.0], BOB, Uuid::nil(), 3)];
         let owners = object_owners(
             &map,
             &groups,
@@ -456,8 +487,8 @@ mod tests {
             placed(CLUB, Uuid::nil(), [40.0, 40.0, 0.0], 4, 40, 0),
         ];
         let live = [
-            live([30.0, 30.0, 0.0], BOB, Uuid::nil(), 3, false),
-            live([50.0, 50.0, 0.0], ALICE, Uuid::nil(), 5, false),
+            live(24, [30.0, 30.0, 0.0], BOB, Uuid::nil(), 3),
+            live(25, [50.0, 50.0, 0.0], ALICE, Uuid::nil(), 5),
         ];
         let owners = object_owners(
             &map,

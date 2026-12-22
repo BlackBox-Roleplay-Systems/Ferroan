@@ -1,0 +1,5 @@
+# `friends.row-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `friends.row-bytes` | 1 MiB of column text per `Friends` read | `crates/ferroan-services/src/friends/store.rs` | hard | no | Same read. A row is at most 36 + 255 + 16 + 32 + 16 characters at the pin's schema, so the row count normally trips first; this bound catches a few very wide rows. The measurement runs in SQL, as the inventory and avatar stores do: each read carries the byte lengths of the five text sources its row keeps — `a.PrincipalID`, `a.Friend`, `a.Flags`, `a.Offered`, and `TheirFlags`, which `b.Flags` builds and which a missing reverse row answers as `-1` — as one column the backend measures, the running total sums the same measurement, and every measured column is projected under a `CASE WHEN` that answers NULL once the row's own total passes the bound, so a cell past it reaches neither the driver nor a Rust `String` and the read is refused on the measured total instead of on copied text. |

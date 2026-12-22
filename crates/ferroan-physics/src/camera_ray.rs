@@ -661,6 +661,7 @@ mod tests {
             link_root: 42,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         // Four metres tall before its rotation, lying along Y after it.
         let Some(log) = crate::analytic_shape(0, 16, no_cuts(), [1.0, 1.0, 4.0]) else {
@@ -680,6 +681,7 @@ mod tests {
             link_root: 43,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         let detector = crate::ScenePrim {
             local: 44,
@@ -695,6 +697,7 @@ mod tests {
             link_root: 44,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         let placed = physics
             .sync_scene_prims(Vec::new(), vec![wall, log, detector])
@@ -781,6 +784,7 @@ mod tests {
             link_root: 0,
             friction: 0.6,
             restitution: 0.5,
+            rotation_axis_locks: 0,
         };
         let at = |local: u32, x: f32| crate::ScenePrim {
             local,
@@ -1038,6 +1042,7 @@ mod tests {
                 link_root: t[1].parse().expect("local"),
                 friction: 0.6,
                 restitution: 0.5,
+                rotation_axis_locks: 0,
             });
         }
         assert_eq!(prims.len(), 7);
@@ -1289,6 +1294,7 @@ mod tests {
                 link_root: shape[at("link")].parse().expect("link"),
                 friction: 0.6,
                 restitution: bits(shape[at("restitution")]),
+                rotation_axis_locks: 0,
             });
         }
         prims

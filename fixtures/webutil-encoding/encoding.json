@@ -1,0 +1,462 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "mode": "webutil-encoding",
+  "runtime": ".NET 10.0.15",
+  "method": "System.Net.WebUtility.UrlEncode per character over U\u002B0020..U\u002B007E and the recorded literals, and UrlDecode over the recorded cases, on the installed runtime; the pin calls both at GroupsChangeNotice.cs 112, 114 and 124.",
+  "encode": [
+    {
+      "input": " ",
+      "output": "\u002B"
+    },
+    {
+      "input": "!",
+      "output": "!"
+    },
+    {
+      "input": "\u0022",
+      "output": "%22"
+    },
+    {
+      "input": "#",
+      "output": "%23"
+    },
+    {
+      "input": "$",
+      "output": "%24"
+    },
+    {
+      "input": "%",
+      "output": "%25"
+    },
+    {
+      "input": "\u0026",
+      "output": "%26"
+    },
+    {
+      "input": "\u0027",
+      "output": "%27"
+    },
+    {
+      "input": "(",
+      "output": "("
+    },
+    {
+      "input": ")",
+      "output": ")"
+    },
+    {
+      "input": "*",
+      "output": "*"
+    },
+    {
+      "input": "\u002B",
+      "output": "%2B"
+    },
+    {
+      "input": ",",
+      "output": "%2C"
+    },
+    {
+      "input": "-",
+      "output": "-"
+    },
+    {
+      "input": ".",
+      "output": "."
+    },
+    {
+      "input": "/",
+      "output": "%2F"
+    },
+    {
+      "input": "0",
+      "output": "0"
+    },
+    {
+      "input": "1",
+      "output": "1"
+    },
+    {
+      "input": "2",
+      "output": "2"
+    },
+    {
+      "input": "3",
+      "output": "3"
+    },
+    {
+      "input": "4",
+      "output": "4"
+    },
+    {
+      "input": "5",
+      "output": "5"
+    },
+    {
+      "input": "6",
+      "output": "6"
+    },
+    {
+      "input": "7",
+      "output": "7"
+    },
+    {
+      "input": "8",
+      "output": "8"
+    },
+    {
+      "input": "9",
+      "output": "9"
+    },
+    {
+      "input": ":",
+      "output": "%3A"
+    },
+    {
+      "input": ";",
+      "output": "%3B"
+    },
+    {
+      "input": "\u003C",
+      "output": "%3C"
+    },
+    {
+      "input": "=",
+      "output": "%3D"
+    },
+    {
+      "input": "\u003E",
+      "output": "%3E"
+    },
+    {
+      "input": "?",
+      "output": "%3F"
+    },
+    {
+      "input": "@",
+      "output": "%40"
+    },
+    {
+      "input": "A",
+      "output": "A"
+    },
+    {
+      "input": "B",
+      "output": "B"
+    },
+    {
+      "input": "C",
+      "output": "C"
+    },
+    {
+      "input": "D",
+      "output": "D"
+    },
+    {
+      "input": "E",
+      "output": "E"
+    },
+    {
+      "input": "F",
+      "output": "F"
+    },
+    {
+      "input": "G",
+      "output": "G"
+    },
+    {
+      "input": "H",
+      "output": "H"
+    },
+    {
+      "input": "I",
+      "output": "I"
+    },
+    {
+      "input": "J",
+      "output": "J"
+    },
+    {
+      "input": "K",
+      "output": "K"
+    },
+    {
+      "input": "L",
+      "output": "L"
+    },
+    {
+      "input": "M",
+      "output": "M"
+    },
+    {
+      "input": "N",
+      "output": "N"
+    },
+    {
+      "input": "O",
+      "output": "O"
+    },
+    {
+      "input": "P",
+      "output": "P"
+    },
+    {
+      "input": "Q",
+      "output": "Q"
+    },
+    {
+      "input": "R",
+      "output": "R"
+    },
+    {
+      "input": "S",
+      "output": "S"
+    },
+    {
+      "input": "T",
+      "output": "T"
+    },
+    {
+      "input": "U",
+      "output": "U"
+    },
+    {
+      "input": "V",
+      "output": "V"
+    },
+    {
+      "input": "W",
+      "output": "W"
+    },
+    {
+      "input": "X",
+      "output": "X"
+    },
+    {
+      "input": "Y",
+      "output": "Y"
+    },
+    {
+      "input": "Z",
+      "output": "Z"
+    },
+    {
+      "input": "[",
+      "output": "%5B"
+    },
+    {
+      "input": "\\",
+      "output": "%5C"
+    },
+    {
+      "input": "]",
+      "output": "%5D"
+    },
+    {
+      "input": "^",
+      "output": "%5E"
+    },
+    {
+      "input": "_",
+      "output": "_"
+    },
+    {
+      "input": "\u0060",
+      "output": "%60"
+    },
+    {
+      "input": "a",
+      "output": "a"
+    },
+    {
+      "input": "b",
+      "output": "b"
+    },
+    {
+      "input": "c",
+      "output": "c"
+    },
+    {
+      "input": "d",
+      "output": "d"
+    },
+    {
+      "input": "e",
+      "output": "e"
+    },
+    {
+      "input": "f",
+      "output": "f"
+    },
+    {
+      "input": "g",
+      "output": "g"
+    },
+    {
+      "input": "h",
+      "output": "h"
+    },
+    {
+      "input": "i",
+      "output": "i"
+    },
+    {
+      "input": "j",
+      "output": "j"
+    },
+    {
+      "input": "k",
+      "output": "k"
+    },
+    {
+      "input": "l",
+      "output": "l"
+    },
+    {
+      "input": "m",
+      "output": "m"
+    },
+    {
+      "input": "n",
+      "output": "n"
+    },
+    {
+      "input": "o",
+      "output": "o"
+    },
+    {
+      "input": "p",
+      "output": "p"
+    },
+    {
+      "input": "q",
+      "output": "q"
+    },
+    {
+      "input": "r",
+      "output": "r"
+    },
+    {
+      "input": "s",
+      "output": "s"
+    },
+    {
+      "input": "t",
+      "output": "t"
+    },
+    {
+      "input": "u",
+      "output": "u"
+    },
+    {
+      "input": "v",
+      "output": "v"
+    },
+    {
+      "input": "w",
+      "output": "w"
+    },
+    {
+      "input": "x",
+      "output": "x"
+    },
+    {
+      "input": "y",
+      "output": "y"
+    },
+    {
+      "input": "z",
+      "output": "z"
+    },
+    {
+      "input": "{",
+      "output": "%7B"
+    },
+    {
+      "input": "|",
+      "output": "%7C"
+    },
+    {
+      "input": "}",
+      "output": "%7D"
+    },
+    {
+      "input": "~",
+      "output": "%7E"
+    },
+    {
+      "input": "",
+      "output": ""
+    },
+    {
+      "input": "\u00E9",
+      "output": "%C3%A9"
+    },
+    {
+      "input": "A-B_C.D~E!F(G)H*I\u0027J",
+      "output": "A-B_C.D%7EE!F(G)H*I%27J"
+    },
+    {
+      "input": "uuid;http://grid.example:8002/;Visiting Person",
+      "output": "uuid%3Bhttp%3A%2F%2Fgrid.example%3A8002%2F%3BVisiting\u002BPerson"
+    }
+  ],
+  "decode": [
+    {
+      "input": "a%2Cb",
+      "output": "a,b"
+    },
+    {
+      "input": "a\u002Bb",
+      "output": "a b"
+    },
+    {
+      "input": "a%2cb",
+      "output": "a,b"
+    },
+    {
+      "input": "%zz",
+      "output": "%zz"
+    },
+    {
+      "input": "%",
+      "output": "%"
+    },
+    {
+      "input": "%2",
+      "output": "%2"
+    },
+    {
+      "input": "%%41",
+      "output": "%A"
+    },
+    {
+      "input": "x%y",
+      "output": "x%y"
+    },
+    {
+      "input": "%C3",
+      "output": "\uFFFD"
+    },
+    {
+      "input": "%FF%FE",
+      "output": "\uFFFD\uFFFD"
+    },
+    {
+      "input": "%c3%a9",
+      "output": "\u00E9"
+    },
+    {
+      "input": "a%00b",
+      "output": "a\u0000b"
+    },
+    {
+      "input": "",
+      "output": ""
+    },
+    {
+      "input": "uuid%3Bhttp%3A%2F%2Fgrid.example%3A8002%2F%3BVisiting\u002BPerson",
+      "output": "uuid;http://grid.example:8002/;Visiting Person"
+    }
+  ]
+}

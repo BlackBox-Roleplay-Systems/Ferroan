@@ -56,8 +56,9 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::backend::GroupsStoreBackend;
 use super::model::{GroupData, RoleData, RoleMembershipData, omv_uuid, parse_u64};
-use super::store::{GroupsStore, StoreError};
+use super::store::StoreError;
 
 /// `GroupRules.AllPowers` (`GroupRules.cs` 42), the viewer's `GP_ALL_POWERS`.
 pub const ALL_POWERS: u64 = u64::MAX;
@@ -189,7 +190,7 @@ impl Rules {
     /// ability here, as it answers none at the pin. An existing group with an
     /// empty agent id reads no roles (66).
     pub async fn for_agent(
-        store: &GroupsStore,
+        store: &GroupsStoreBackend,
         group_id: Uuid,
         agent_id: &str,
     ) -> Result<Self, StoreError> {
@@ -232,7 +233,11 @@ impl Rules {
     /// and reusing the group and the role list `for_agent` already read. A
     /// missing group or an empty agent id reads no roles, so the powers are
     /// zero.
-    pub async fn for_other(&self, store: &GroupsStore, agent_id: &str) -> Result<Self, StoreError> {
+    pub async fn for_other(
+        &self,
+        store: &GroupsStoreBackend,
+        agent_id: &str,
+    ) -> Result<Self, StoreError> {
         if !self.exists || agent_id.is_empty() {
             return Ok(Self::new(
                 self.exists,

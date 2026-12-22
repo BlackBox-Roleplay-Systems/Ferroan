@@ -1,0 +1,380 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "regionSize": 256,
+  "handle": 281474976776192,
+  "agent": "66666666-6666-6666-6666-666666666666",
+  "cases": [
+    {
+      "name": "section-absent",
+      "config": "",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": false,
+        "subscribed": false,
+        "reply": null
+      }
+    },
+    {
+      "name": "shipped-section",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": null
+      }
+    },
+    {
+      "name": "key-absent",
+      "config": "[Dwell]\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": null
+      }
+    },
+    {
+      "name": "comment-only",
+      "config": "[Dwell]\n    ;; nothing set\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": null
+      }
+    },
+    {
+      "name": "other-module",
+      "config": "[Dwell]\n    DwellModule = SampleDwellModule\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": false,
+        "subscribed": false,
+        "reply": null
+      }
+    },
+    {
+      "name": "empty-value",
+      "config": "[Dwell]\n    DwellModule =\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": false,
+        "subscribed": false,
+        "reply": null
+      }
+    },
+    {
+      "name": "key-case-miss",
+      "config": "[Dwell]\n    dwellmodule = SampleDwellModule\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": null
+      }
+    },
+    {
+      "name": "section-case-miss",
+      "config": "[dwell]\n    DwellModule = DefaultDwellModule\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": false,
+        "subscribed": false,
+        "reply": null
+      }
+    },
+    {
+      "name": "startup-copy",
+      "config": "[Startup]\n    DwellModule = DefaultDwellModule\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": false,
+        "subscribed": false,
+        "reply": null
+      }
+    },
+    {
+      "name": "modules-copy",
+      "config": "[Modules]\n    DwellModule = DefaultDwellModule\n",
+      "parcels": [],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": false,
+        "subscribed": false,
+        "reply": null
+      }
+    },
+    {
+      "name": "dwell-sent",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [
+        {
+          "localId": 1,
+          "dwell": 90,
+          "rects": [
+            [
+              0,
+              0,
+              63,
+              63
+            ]
+          ]
+        }
+      ],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": {
+          "localId": 1,
+          "parcelId": "00000100-0000-0100-fc00-0000fc000000",
+          "dwell": 90
+        }
+      }
+    },
+    {
+      "name": "two-parcels-west",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [
+        {
+          "localId": 1,
+          "dwell": 45.5,
+          "rects": [
+            [
+              0,
+              0,
+              31,
+              63
+            ]
+          ]
+        },
+        {
+          "localId": 2,
+          "dwell": 90,
+          "rects": [
+            [
+              32,
+              0,
+              63,
+              63
+            ]
+          ]
+        }
+      ],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": {
+          "localId": 1,
+          "parcelId": "00000100-0000-0100-7c00-0000fc000000",
+          "dwell": 45.5
+        }
+      }
+    },
+    {
+      "name": "two-parcels-east",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [
+        {
+          "localId": 1,
+          "dwell": 45.5,
+          "rects": [
+            [
+              0,
+              0,
+              31,
+              63
+            ]
+          ]
+        },
+        {
+          "localId": 2,
+          "dwell": 90,
+          "rects": [
+            [
+              32,
+              0,
+              63,
+              63
+            ]
+          ]
+        }
+      ],
+      "request": {
+        "localId": 2
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": {
+          "localId": 2,
+          "parcelId": "00000100-0000-0100-fc00-0000fc000000",
+          "dwell": 90
+        }
+      }
+    },
+    {
+      "name": "l-shape",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [
+        {
+          "localId": 1,
+          "dwell": 30.5,
+          "rects": [
+            [
+              0,
+              0,
+              0,
+              63
+            ],
+            [
+              0,
+              0,
+              31,
+              0
+            ]
+          ]
+        }
+      ],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": {
+          "localId": 1,
+          "parcelId": "00000100-0000-0100-7c00-000000000000",
+          "dwell": 30.5
+        }
+      }
+    },
+    {
+      "name": "empty-bitmap",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [
+        {
+          "localId": 1,
+          "dwell": 75,
+          "rects": []
+        }
+      ],
+      "request": {
+        "localId": 1
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": {
+          "localId": 1,
+          "parcelId": "00000100-0000-0100-0000-000000000000",
+          "dwell": 75
+        }
+      }
+    },
+    {
+      "name": "missing-parcel",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [
+        {
+          "localId": 1,
+          "dwell": 90,
+          "rects": [
+            [
+              0,
+              0,
+              63,
+              63
+            ]
+          ]
+        }
+      ],
+      "request": {
+        "localId": 99
+      },
+      "replayable": true,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": null
+      }
+    },
+    {
+      "name": "null-land-data",
+      "config": "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n\n",
+      "parcels": [
+        {
+          "localId": 1,
+          "dwell": 90,
+          "rects": [
+            [
+              0,
+              0,
+              63,
+              63
+            ]
+          ]
+        }
+      ],
+      "request": {
+        "localId": 1
+      },
+      "replayable": false,
+      "observed": {
+        "registered": true,
+        "subscribed": true,
+        "reply": null
+      }
+    }
+  ]
+}

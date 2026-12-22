@@ -328,7 +328,7 @@ mod tests {
                 }
                 ViewerUpdate::Probe { .. }
                 | ViewerUpdate::Terse(_)
-                | ViewerUpdate::PrimTerse(_) => {}
+                | ViewerUpdate::PrimTerse { .. } => {}
             }
         }
         (kills, fulls)
@@ -456,7 +456,7 @@ mod tests {
                 ViewerUpdate::Probe { local_id, .. } => out.push((local_id, "probe")),
                 ViewerUpdate::Full { part, .. } => out.push((part.local_id, "full")),
                 ViewerUpdate::Kill { local_id } => out.push((local_id, "kill")),
-                ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {}
+                ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse { .. } => {}
             }
         }
         out

@@ -1,0 +1,680 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "input": {
+        "name": "just-after-threshold-leaves",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 30.5,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "stranger"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 1,
+            "objectName": "stranger",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "just-before-threshold-stays",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 29.5,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "owner-match-stays",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "own",
+            "owner": "landOwner",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "group-match-stays",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": true,
+        "objects": [
+          {
+            "tag": "groupbox",
+            "owner": "stranger",
+            "group": "group",
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "zero-parcel-group-escape-leaves",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": "zero",
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "stranger"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 1,
+            "objectName": "stranger",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "box-group-on-zero-parcel-group-leaves",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": "other",
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "stranger"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 1,
+            "objectName": "stranger",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "clean-time-zero-stays",
+        "otherCleanTime": 0,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "negative-clean-time-past-age-leaves",
+        "otherCleanTime": -5,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 1,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "stranger"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 1,
+            "objectName": "stranger",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "negative-clean-time-future-rezzed-stays",
+        "otherCleanTime": -5,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": -10,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "live-sitter-stays",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "sitterbox",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": "user"
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "npc-sitter-leaves",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "npcbox",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": "npc"
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "npcbox"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 1,
+            "objectName": "npcbox",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "deleted-sitter-leaves",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "deadbox",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": "deleted"
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "deadbox"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 1,
+            "objectName": "deadbox",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "group-deeded-target-is-last-owner",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "lastOwner": "agent",
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "deeded"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000001",
+            "count": 1,
+            "objectName": "deeded",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "temporary-stays",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "temp",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": true,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "attachment-never-subscribed",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "attach",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": true,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "no-parcel-stays",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "off",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": true,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [],
+        "returns": []
+      }
+    },
+    {
+      "input": {
+        "name": "two-boxes-one-owner-count-merges",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "two1",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          },
+          {
+            "tag": "two2",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "two1"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          },
+          {
+            "clientNull": true,
+            "tags": [
+              "two2"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 2,
+            "objectName": "two1",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "mixed-scene-one-pass",
+        "otherCleanTime": 30,
+        "landOwner": "landOwner",
+        "landHasGroup": false,
+        "objects": [
+          {
+            "tag": "own",
+            "owner": "landOwner",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          },
+          {
+            "tag": "sitterbox",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": false,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": "user"
+          },
+          {
+            "tag": "temp",
+            "owner": "stranger",
+            "group": null,
+            "lastOwner": null,
+            "ageMinutes": 90,
+            "temporary": true,
+            "attachment": false,
+            "offParcel": false,
+            "sitter": null
+          }
+        ]
+      },
+      "expected": {
+        "derez": [
+          {
+            "clientNull": true,
+            "tags": [
+              "stranger"
+            ],
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "action": "Return",
+            "destinationId": "00000000-0000-0000-0000-000000000000",
+            "addToReturns": false
+          }
+        ],
+        "returns": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000003",
+            "count": 1,
+            "objectName": "stranger",
+            "location": "32, 40, 22",
+            "reason": "parcel autoreturn"
+          }
+        ]
+      }
+    }
+  ]
+}

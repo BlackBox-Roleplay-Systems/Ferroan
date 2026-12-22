@@ -24,14 +24,21 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from
-//   Source/OpenSim.Services.Connectors/Experience/ExperienceServicesConnector.cs (55–315)
+//   Source/OpenSim.Services.Connectors/Experience/ExperienceServicesConnector.cs (55–315 for Q641, 317–519 for Q642)
+//   Source/OpenSim.Region.ClientStack.LindenCaps/ExperienceModule.cs (113–116 and 353–438 for Q644's permission cache: `OnNewClient`, `GetExperiencePermission`, `SetExperiencePermissions`' service-and-cache half and `GetAllowedExperiences`/`GetBlockedExperiences`)
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/RemoteExperienceServiceConnector.cs (37–40)
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/LocalExperienceServiceConnector.cs (38–54)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The form builder, the reply reader and the request deadline are the pins'
 // `ServerUtils` and `SynchronousRestFormsRequester` as `ferroan-http` already
 // ports them; the URI is checked without DNS, as the region's other service
-// URIs are. The key-value calls at 317–519 are P5.53 (Q642), not this row.
+// URIs are. The seven key-value calls at 317–519 are P5.53 (Q642); the
+// served handler they call, and the 128 MiB quota it reports, are
+// `crates/ferroan-services`'s and were not changed here. The permission cache
+// at 25, 113–116 and 353–438 is P5.52 (Q644): the pin's module owns it, and
+// Ferroan carries it on the connector handle because that is the one object
+// the caps chain and the login path already share — `docs/found/Q644.md`
+// records the difference.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -61,6 +68,36 @@
 //! (`cargo xtask experience connector-generate|connector-verify`,
 //! `tools/estate-experience-oracle`).
 //!
+//! The client also carries the permission cache Q644 ports:
+//! `m_ExperiencePermissions` (25) as [`PermissionCache`], filled at connect by
+//! [`fill_permissions`] (`OnNewClient` 113–116), read by [`permission`]
+//! (355–365) and the two list reads (406–438), and written by
+//! [`set_permissions`] (367–387, the service-and-cache half). The pin's module
+//! owns the dictionary; the handle carries it because the caps chain and the
+//! login path share it — [docs/found/Q644.md](../../../docs/found/Q644.md)
+//! records the difference and the two bounds the cache carries
+//! ([`region.experience-permission-cache`](../../../docs/limits/region.experience-permission-cache.md),
+//! [`region.experience-permission-rows`](../../../docs/limits/region.experience-permission-rows.md)).
+//! The capture is `fixtures/experience/preferences.json`
+//! (`cargo xtask experience preferences-generate|preferences-verify`).
+//!
+//! The seven key-value calls are the connector's 317–519 (P5.53, Q642), all
+//! one `METHOD=accesskvdatabase` post whose `ACTION` names the operation.
+//! They answer the service's own result text — `success`, `exists`,
+//! `missing`, `mismatch`, `full`, `error`, `failed`, and `Failure` when the
+//! service's store failed and its handler caught it — rather than a Rust
+//! enum, because that text is what the pinned connector returns and what a
+//! script's return code is built from. Their capture is
+//! `fixtures/experience/connector-kv.json` from the same pinned connector and
+//! service (`cargo xtask experience connector-kv-generate|connector-kv-verify`),
+//! and the parse rules the service cannot produce — `int.Parse` on the count
+//! it answers, the ordinal `== "success"` compare, and `GetKeys` taking every
+//! value of the reply rather than only the `key_i` ones — are pinned against
+//! `fixtures/experience/replies-kv.json`
+//! (`cargo xtask experience reply-kv-generate|reply-kv-verify`). The row
+//! calls that service; it does not implement the served handler, and the
+//! length checks a script applies before the call stay on P4.S5.
+//!
 //! The service writes bare ids and `True` and `False`, so the three parse
 //! rules it exercises are pinned a second way: `fixtures/experience/replies.json`
 //! answers the same connector with hand-made documents whose ids are padded,
@@ -76,6 +113,7 @@
 //! (the served service refuses it the same way), and neither shipped include
 //! sets an `AuthType`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -84,6 +122,10 @@ use ferroan_http::{Field, FieldMap, FormOptions, HttpError, post_form_with};
 use ferroan_services::experience::{
     ExperienceInfo, ExperiencePermission, ExperienceService, StoreError, open_local_service,
 };
+// The acceptance .NET's `int.Parse` shares, already reused by this crate's
+// save path (`appearance_save.rs`); the key-value count reads go through it
+// rather than through a second transcription of the same rule.
+use ferroan_services::parse_i32;
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
@@ -97,6 +139,33 @@ const MAX_EXPERIENCE_REPLY: usize = 1024 * 1024;
 /// token (WebUtil.cs 1282), and the region's other service calls take the
 /// same deadline.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The agent entries [`PermissionCache`] keeps. The pin's
+/// `m_ExperiencePermissions` (25) caps nothing and never removes an agent
+/// entry; this is the bound [`region.experience-permission-cache`](../../../docs/limits/region.experience-permission-cache.md)
+/// records, at the count `presence.cache-entries` and `griduser.cache-entries`
+/// keep, reported on the route of the write that admitted the fresh agent.
+const MAX_CACHED_AGENTS: usize = 4096;
+
+/// The rows one agent entry keeps. The pin's per-agent dictionary caps
+/// nothing: an `OnNewClient` fill (113-116) stores every pair the service
+/// reply carries and `SetExperiencePermissions` (367-387) adds one row per
+/// successful service write. The reply itself is inside the connector's
+/// 1 MiB (`http.response-bytes`), and `experience.list-rows` bounds the
+/// in-process service's store reads — neither covers the shipped remote
+/// connector — so this is the bound
+/// [`region.experience-permission-rows`](../../../docs/limits/region.experience-permission-rows.md)
+/// records, at the count `experience.list-rows` keeps.
+const MAX_CACHED_ROWS_PER_AGENT: usize = 4096;
+
+/// The routes the cache's limit reports carry: the connect-time fill
+/// (`OnNewClient` 113-116) and the service write
+/// (`SetExperiencePermissions` 367-387). Every bound the cache reports —
+/// the agent entries and the rows of one entry — reports on the route of
+/// the write that hit it, so the readout names the caller a drop came
+/// from.
+const ROUTE_FILL: &str = "on-new-client";
+const ROUTE_WRITE: &str = "set-experience-permissions";
 
 /// What a call answers when the pinned connector's call would throw, when
 /// the local service's store fails, or when no connector is registered.
@@ -130,9 +199,18 @@ pub enum ExperienceClientError {
 /// `Off` answers every read with [`ExperienceClientError::Disabled`]; the
 /// first consumer decides what that means for the region, as C#'s module
 /// system leaves the interface unregistered.
+///
+/// The client also carries the permission cache Q644 ports
+/// ([`PermissionCache`], the pin's `m_ExperiencePermissions` 25). The pin's
+/// module owns that dictionary; Ferroan carries it here because the connector
+/// handle is the one object the caps chain and the login path already share —
+/// `main.rs` clones `config.experience` into [`ExperienceCaps`] and
+/// `SimulationState` clones the same field — so a clone of this client is a
+/// view of the same cache, and `docs/found/Q644.md` records the difference.
 #[derive(Clone)]
 pub struct ExperienceClient {
     source: Option<Source>,
+    cache: Arc<PermissionCache>,
 }
 
 #[derive(Clone)]
@@ -178,7 +256,10 @@ impl ExperienceClient {
     /// config starts here; `RegionConfig::resolve_experience` replaces it
     /// with the opened client during startup.
     pub fn off() -> Self {
-        Self { source: None }
+        Self {
+            source: None,
+            cache: Arc::new(PermissionCache::default()),
+        }
     }
 
     /// Region setup: [`select`](Self::select), then the local connector's
@@ -211,7 +292,10 @@ impl ExperienceClient {
                 }
             },
         };
-        Ok(Self { source })
+        Ok(Self {
+            source,
+            cache: Arc::new(PermissionCache::default()),
+        })
     }
 
     /// The gating of the two connectors, synchronous, as C#'s module
@@ -259,6 +343,111 @@ impl ExperienceClient {
             Some(Source::Remote(remote)) => remote.fetch_permissions(agent).await,
             Some(Source::Local(local)) => Ok(local.service.permissions(agent).await?),
         }
+    }
+
+    // ---- the permission cache (Q644) ----
+    //
+    // `OnNewClient` 113-116 and the module methods over `m_ExperiencePermissions`
+    // (25) that read and write it. The pin's module owns the dictionary; these
+    // ride the connector handle because that is the object the caps chain and
+    // the login path share (the struct's doc). `GetExperiencePermission` is
+    // 355-365, `SetExperiencePermissions`' service-and-cache half 367-387 (its
+    // `!allow` script branch, 377-384, is P5.52a, Q721), and the two list reads
+    // are `GetAllowedExperiences` 406-421 and `GetBlockedExperiences` 423-438.
+
+    /// `OnNewClient` 113-116: fill the agent's cache entry from the service.
+    /// The login path calls this once an agent is accepted, as the pin's
+    /// `TriggerOnNewClient` runs inside `CreateAgent`'s own handling
+    /// (LocalSimulationConnector.cs 195 → Scene.cs 3466) and before its answer.
+    /// A failed fill logs and leaves the cache as it was: the pin's
+    /// `EventManager.TriggerOnNewClient` catches the delegate's throw and
+    /// continues (EventManager.cs 1322-1331), so the assignment at 115 never
+    /// ran — an agent filled before keeps its old entry and one never filled
+    /// stays unseen, answering the empty lists and `None` below.
+    pub async fn fill_permissions(&self, agent: Uuid) {
+        match self.fetch_experience_permissions(agent).await {
+            Ok(rows) => self.cache.set_agent(agent, rows),
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: [EXPERIENCE]: the permission fill for {agent} failed and \
+                     the cache keeps what it held: {error}"
+                );
+            }
+        }
+    }
+
+    /// `GetExperiencePermission` 355-365: `Allowed` or `Blocked` for the
+    /// experience the agent's entry holds, and `None` for an experience the
+    /// entry does not hold and for an agent the cache never saw.
+    pub fn permission(&self, agent: Uuid, experience: Uuid) -> ExperiencePermission {
+        self.cache.permission(agent, experience)
+    }
+
+    /// `GetAllowedExperiences` 406-421: the `true` rows of the agent's entry,
+    /// in entry order; the empty list for an agent the cache never saw.
+    pub fn allowed_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.cache.allowed(agent)
+    }
+
+    /// `GetBlockedExperiences` 423-438: the `false` rows, in entry order; the
+    /// empty list for an agent the cache never saw.
+    pub fn blocked_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.cache.blocked(agent)
+    }
+
+    /// `SetExperiencePermissions` 367-387, the service-and-cache half: the
+    /// write goes to the service first, and the cache takes the new value only
+    /// when the service answered `updated` (370), creating the agent's entry
+    /// when it has none (372-373). The remote connector folds every call and
+    /// parse failure into `false` (as [`update_experience_permissions`] does),
+    /// and a local store failure reaches the caller as the error C# lets
+    /// through. The `!allow` branch at 377-384 — the scene-presence lookup and
+    /// `UpdateScriptExperiencePerms`, which clears `PermsGranter` and
+    /// `PermsMask` and posts `experience_permissions_denied` — is P5.52a
+    /// (Q721) and is not this row's.
+    pub async fn set_permissions(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        allow: bool,
+    ) -> Result<bool, ExperienceClientError> {
+        let permission = if allow {
+            ExperiencePermission::Allowed
+        } else {
+            ExperiencePermission::Blocked
+        };
+        let updated = self
+            .update_experience_permissions(agent, experience, permission)
+            .await?;
+        if updated {
+            self.cache.set(agent, experience, allow);
+        }
+        Ok(updated)
+    }
+
+    /// `ForgetExperiencePermissions` 389-404: the cache read is the gate, so an
+    /// agent the entry does not hold — or an agent the cache never saw — posts
+    /// nothing and answers `false` (391-394, 403). A held row writes the
+    /// service with `ExperiencePermission.None`, which the connector spells
+    /// `forget` (99-110, 105), and the row leaves the entry only on that
+    /// write's `true` (396-399); a refused write leaves it as it was. The
+    /// remote read folds a call or parse failure into `false` and a local store
+    /// failure reaches the caller, as [`set_permissions`] does.
+    pub async fn forget_permissions(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+    ) -> Result<bool, ExperienceClientError> {
+        if !self.cache.holds(agent, experience) {
+            return Ok(false);
+        }
+        let updated = self
+            .update_experience_permissions(agent, experience, ExperiencePermission::None)
+            .await?;
+        if updated {
+            self.cache.forget(agent, experience);
+        }
+        Ok(updated)
     }
 
     /// `UpdateExperiencePermissions` (99–110): the write's answer. The
@@ -364,6 +553,329 @@ impl ExperienceClient {
             Some(Source::Remote(remote)) => remote.groups(groups).await,
             Some(Source::Local(local)) => Ok(local.service.experiences_for_groups(groups).await?),
         }
+    }
+
+    /// `GetKeyValue` (317–347): the value under `key`, or the null the pin
+    /// answers for a key the experience does not hold, for a reply whose
+    /// `result` is not the ordinal `success`, and for a `success` that
+    /// carries no `value`.
+    pub async fn get_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<Option<String>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_key_value(experience, key).await,
+            Some(Source::Local(local)) => Ok(local.service.value(experience, key).await?),
+        }
+    }
+
+    /// `CreateKeyValue` (349–374): the service's own result text — `success`,
+    /// `exists`, `full`, `error`, or `Failure` when the served handler caught
+    /// a store error and answered its failure document. The local arm lets
+    /// the store's failure through, as C#'s local connector does; the remote
+    /// arm reads the document the served handler answers instead.
+    pub async fn create_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+    ) -> Result<String, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.create_key_value(experience, key, value).await,
+            Some(Source::Local(local)) => Ok(local
+                .service
+                .create_value(experience, key, value)
+                .await?
+                .to_owned()),
+        }
+    }
+
+    /// `UpdateKeyValue` (376–403): the service's result text — `success`,
+    /// `mismatch`, `missing`, `full`, `error`, or `Failure`. `check` posts
+    /// `CHECK=TRUE` or `FALSE` and `ORIGINAL` only carries `original` when
+    /// it is true; the pin still writes the `ORIGINAL` key either way, and an
+    /// empty value goes out as the bare key with no `=`, as
+    /// `BuildQueryString` (ServerUtils.cs 398–410) writes every empty value.
+    pub async fn update_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+        check: bool,
+        original: &str,
+    ) -> Result<String, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => {
+                remote
+                    .update_key_value(experience, key, value, check, original)
+                    .await
+            }
+            Some(Source::Local(local)) => Ok(local
+                .service
+                .update_value(experience, key, value, check, original)
+                .await?
+                .to_owned()),
+        }
+    }
+
+    /// `DeleteKey` (405–429): `success`, `missing`, `failed`, or `Failure`.
+    pub async fn delete_key(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<String, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.delete_key(experience, key).await,
+            Some(Source::Local(local)) => {
+                Ok(local.service.delete_key(experience, key).await?.to_owned())
+            }
+        }
+    }
+
+    /// `GetKeyCount` (431–460): the number of keys, and 0 for any reply that
+    /// is not the ordinal `success` or carries no `count`. A `count` that is
+    /// not an integer is the throw `int.Parse` makes, which reaches the
+    /// caller as [`ExperienceClientError::Reply`].
+    pub async fn get_key_count(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_key_count(experience).await,
+            Some(Source::Local(local)) => Ok(local.service.key_count(experience).await?),
+        }
+    }
+
+    /// `GetKeys` (462–487): every value of the reply, in reply order, which
+    /// for the served handler is the `key_i` fields and for a failure
+    /// document is the single text `Failure` — the pin filters on no key
+    /// name (480–482). An empty reply is the empty array.
+    pub async fn get_keys(
+        &self,
+        experience: Uuid,
+        start: i32,
+        count: i32,
+    ) -> Result<Vec<String>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_keys(experience, start, count).await,
+            Some(Source::Local(local)) => Ok(local.service.keys(experience, start, count).await?),
+        }
+    }
+
+    /// `GetSize` (489–518): the store's byte size for the experience, and 0
+    /// for any reply that is not the ordinal `success` or carries no `count`.
+    /// The quota the service compares that size with is its own 128 MiB
+    /// constant (`ExperienceService.cs` 21), which this row does not
+    /// restate: the call reports what the service answers.
+    pub async fn get_size(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_size(experience).await,
+            Some(Source::Local(local)) => Ok(local.service.size(experience).await?),
+        }
+    }
+}
+
+/// `m_ExperiencePermissions` (25): one entry per agent that connected, each a
+/// map of experience id to allow. The pin's value is a
+/// `Dictionary<UUID, bool>`, whose enumeration is insertion order while no
+/// entry is removed — and nothing on the read path removes one — so each
+/// agent's rows are kept here as a `Vec` in insertion order, and
+/// `GetAllowedExperiences` and `GetBlockedExperiences` enumerate it in that
+/// order, as the cap's `foreach` does (406-438, 1476-1504). A replace keeps
+/// the row's place (the pin's indexer set at 375 does) and an append goes
+/// last.
+///
+/// Both dimensions are bounded where the pin's are not: the agent entries by
+/// [`MAX_CACHED_AGENTS`] and the rows of one entry by
+/// [`MAX_CACHED_ROWS_PER_AGENT`], each reporting through its own limit id on
+/// the route of the write that hit it.
+/// `docs/limits/region.experience-permission-cache.md` and
+/// `docs/limits/region.experience-permission-rows.md` record both.
+#[derive(Default)]
+struct PermissionCache {
+    inner: std::sync::Mutex<CacheInner>,
+}
+
+#[derive(Default)]
+struct CacheInner {
+    /// Agent id to its rows, in insertion order.
+    agents: HashMap<Uuid, Vec<(Uuid, bool)>>,
+    /// The agent ids in the order they were first filled, for the eviction.
+    /// Held in step with `agents`: every insert pushes one id and every
+    /// eviction pops one, so the two lengths are equal and the front is the
+    /// soonest-connected agent still held.
+    order: std::collections::VecDeque<Uuid>,
+}
+
+impl PermissionCache {
+    /// `OnNewClient` 113-116's assignment: the agent's entry is replaced
+    /// wholesale, in the place the agent first took (a re-fill of an agent
+    /// already held does not move it to the back, as the pin's indexer set on
+    /// an existing key does not). A fill past [`MAX_CACHED_ROWS_PER_AGENT`]
+    /// keeps the reply's first rows — the reply's scan order is the
+    /// insertion order the lists enumerate — and reports the bound with the
+    /// count the fill carried; the pin's dictionary keeps every row the reply
+    /// has, and the truncation is the deviation
+    /// `region.experience-permission-rows` records.
+    fn set_agent(&self, agent: Uuid, mut rows: Vec<(Uuid, bool)>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.admit(&mut inner, agent, ROUTE_FILL);
+        if rows.len() > MAX_CACHED_ROWS_PER_AGENT {
+            let observed = rows.len() as u64;
+            rows.truncate(MAX_CACHED_ROWS_PER_AGENT);
+            ferroan_diag::drop_bound(
+                ferroan_diag::EXPERIENCE_PERMISSION_ROWS,
+                ferroan_diag::Kind::Hard,
+                MAX_CACHED_ROWS_PER_AGENT as u64,
+                observed,
+                ROUTE_FILL,
+            );
+        }
+        inner.agents.insert(agent, rows);
+    }
+
+    /// The 372-373 "make sure the agent has an entry" step, with the cap: a
+    /// fresh agent past [`MAX_CACHED_AGENTS`] evicts the soonest-connected
+    /// entry first, and the eviction reports the limit on the write's route.
+    /// The evicted agent's next read answers as an agent the cache never saw —
+    /// the empty lists and `None` the pin answers for one (406-438, 355-365).
+    /// The write half grows an entry one row per successful service write and
+    /// the pin's indexer caps nothing, so a write that would add a fresh
+    /// distinct row past [`MAX_CACHED_ROWS_PER_AGENT`] is not stored — the
+    /// service write's answer untouched — and reports the bound.
+    fn set(&self, agent: Uuid, experience: Uuid, allow: bool) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.admit(&mut inner, agent, ROUTE_WRITE);
+        let rows = inner.agents.entry(agent).or_default();
+        match rows.iter().position(|(id, _)| *id == experience) {
+            Some(index) => rows[index].1 = allow,
+            None if rows.len() >= MAX_CACHED_ROWS_PER_AGENT => {
+                let observed = (rows.len() + 1) as u64;
+                ferroan_diag::drop_bound(
+                    ferroan_diag::EXPERIENCE_PERMISSION_ROWS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_CACHED_ROWS_PER_AGENT as u64,
+                    observed,
+                    ROUTE_WRITE,
+                );
+            }
+            None => rows.push((experience, allow)),
+        }
+    }
+
+    /// `ForgetExperiencePermissions` 391-394's two `ContainsKey` tests: the
+    /// agent the cache never saw, and the entry that does not hold the row,
+    /// both answer false and post nothing (403).
+    fn holds(&self, agent: Uuid, experience: Uuid) -> bool {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        inner
+            .agents
+            .get(&agent)
+            .is_some_and(|rows| rows.iter().any(|(id, _)| *id == experience))
+    }
+
+    /// The 398 removal, on the service write's `true`: the row leaves the
+    /// entry and the rows around it keep their place, as a `Dictionary.Remove`
+    /// leaves the others. An entry left empty stays an entry — the pin's inner
+    /// dictionary stays too — and answers as one with no rows everywhere, so
+    /// the two are indistinguishable on every read (355-365, 406-438).
+    fn forget(&self, agent: Uuid, experience: Uuid) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(rows) = inner.agents.get_mut(&agent) {
+            rows.retain(|(id, _)| *id != experience);
+        }
+    }
+
+    /// Evict until a fresh `agent` fits, then queue it at the back. An agent
+    /// already held keeps its place and its order entry. The eviction is the
+    /// bound being hit, so it reports the limit with the count this admission
+    /// would have made, on the route of the write that admitted the agent —
+    /// the fill and the write share this step, and the readout has to say
+    /// which caller a drop came from.
+    fn admit(&self, inner: &mut CacheInner, agent: Uuid, route: &str) {
+        if inner.agents.contains_key(&agent) {
+            return;
+        }
+        if inner.agents.len() >= MAX_CACHED_AGENTS {
+            let observed = (inner.agents.len() + 1) as u64;
+            while inner.agents.len() >= MAX_CACHED_AGENTS {
+                // `order` and `agents` are kept in step, so the front is
+                // always a held agent and the loop ends with room.
+                let Some(victim) = inner.order.pop_front() else {
+                    break;
+                };
+                inner.agents.remove(&victim);
+            }
+            ferroan_diag::drop_bound(
+                ferroan_diag::EXPERIENCE_PERMISSION_CACHE,
+                ferroan_diag::Kind::Hard,
+                MAX_CACHED_AGENTS as u64,
+                observed,
+                route,
+            );
+        }
+        inner.order.push_back(agent);
+    }
+
+    /// `GetExperiencePermission` 355-365.
+    fn permission(&self, agent: Uuid, experience: Uuid) -> ExperiencePermission {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match inner
+            .agents
+            .get(&agent)
+            .and_then(|rows| rows.iter().find(|(id, _)| *id == experience))
+        {
+            Some((_, true)) => ExperiencePermission::Allowed,
+            Some((_, false)) => ExperiencePermission::Blocked,
+            _ => ExperiencePermission::None,
+        }
+    }
+
+    /// `GetAllowedExperiences` 406-421: the `true` rows in entry order, or the
+    /// empty list for an agent the cache never saw (420).
+    fn allowed(&self, agent: Uuid) -> Vec<Uuid> {
+        self.list(agent, true)
+    }
+
+    /// `GetBlockedExperiences` 423-438: the `false` rows in entry order, or the
+    /// empty list for an agent the cache never saw (437).
+    fn blocked(&self, agent: Uuid) -> Vec<Uuid> {
+        self.list(agent, false)
+    }
+
+    fn list(&self, agent: Uuid, want: bool) -> Vec<Uuid> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        inner
+            .agents
+            .get(&agent)
+            .into_iter()
+            .flatten()
+            .filter(|(_, allow)| *allow == want)
+            .map(|(id, _)| *id)
+            .collect()
     }
 }
 
@@ -581,6 +1093,152 @@ impl Remote {
         let reply = self.post(fields).await?;
         id_list(&reply)
     }
+
+    /// 317–519: the seven key-value calls, one `POST /experience` each. None
+    /// of them catches: a failed call throws in C# and is
+    /// [`ExperienceClientError::Http`] here, as Q641's reads are, and only
+    /// `update_permission`'s `doSimplePost` fold (152–180) belongs to a
+    /// method outside this range.
+    ///
+    /// 320, 352, 379, 408, 434, 465 and 492 all post the same three fields
+    /// first, in that order, and then the call's own.
+    fn kv_fields(action: &str, experience: Uuid) -> FieldMap {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("accesskvdatabase".into()));
+        fields.insert("ACTION".into(), Field::Str(action.to_owned()));
+        fields.insert("EXPERIENCE".into(), Field::Str(experience.to_string()));
+        fields
+    }
+
+    /// 333, 366, 395, 421, 446, 504: `replyData["result"].ToString()`, which
+    /// every one of the seven reads through a `ContainsKey` guard first.
+    fn kv_result(reply: &FieldMap) -> Option<String> {
+        reply.get("result").map(reply_text)
+    }
+
+    /// 446–455 and 504–513, the two calls that answer a number: the `count`
+    /// under the ordinal `success`, through `int.Parse`, and 0 for any other
+    /// reply, for a `success` with no `count`, and for an empty one. The
+    /// parse is `ferroan_services::parse_i32`, the acceptance .NET's integer
+    /// parsers share and the one `crates/ferroan-region`'s save path already
+    /// reuses; a text it refuses is the `FormatException` or
+    /// `OverflowException` the pin lets reach the caller.
+    fn kv_count(reply: &FieldMap) -> Result<i32, ExperienceClientError> {
+        match Self::kv_result(reply) {
+            Some(result) if result == "success" => match reply.get("count") {
+                Some(count) => parse_i32(&reply_text(count)).ok_or_else(|| {
+                    ExperienceClientError::Reply("a count is not an integer".into())
+                }),
+                None => Ok(0),
+            },
+            _ => Ok(0),
+        }
+    }
+
+    /// 317–347: the `GET` form, then the value under the ordinal `success`.
+    async fn get_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<Option<String>, ExperienceClientError> {
+        let mut fields = Self::kv_fields("GET", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        let reply = self.post(fields).await?;
+        // 335 compares the raw text, so a `Success` is not this arm, and 337
+        // reads `value` only inside it: a `success` with no `value` key falls
+        // through to the null at 346 like every other reply.
+        Ok(match Self::kv_result(&reply) {
+            Some(result) if result == "success" => reply.get("value").map(reply_text),
+            _ => None,
+        })
+    }
+
+    /// 349–374: the `CREATE` form and the service's own result text, or the
+    /// `error` at 373 for a reply with no `result` key.
+    async fn create_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+    ) -> Result<String, ExperienceClientError> {
+        let mut fields = Self::kv_fields("CREATE", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        fields.insert("VALUE".into(), Field::Str(value.to_owned()));
+        let reply = self.post(fields).await?;
+        Ok(Self::kv_result(&reply).unwrap_or_else(|| "error".to_owned()))
+    }
+
+    /// 376–403: the `UPDATE` form. `CHECK` is the pin's own `TRUE` or `FALSE`
+    /// (384) and `ORIGINAL` is written either way, empty when the check is
+    /// off (385), which `BuildQueryString` posts as the bare key.
+    async fn update_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+        check: bool,
+        original: &str,
+    ) -> Result<String, ExperienceClientError> {
+        let mut fields = Self::kv_fields("UPDATE", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        fields.insert("VALUE".into(), Field::Str(value.to_owned()));
+        fields.insert(
+            "CHECK".into(),
+            Field::Str(if check { "TRUE" } else { "FALSE" }.to_owned()),
+        );
+        // 385 writes the key either way and the empty value goes out as the
+        // bare key with no `=`, as `BuildQueryString` (ServerUtils.cs
+        // 398-410) writes every empty value.
+        let posted = if check { original } else { "" };
+        fields.insert("ORIGINAL".into(), Field::Str(posted.to_owned()));
+        let reply = self.post(fields).await?;
+        Ok(Self::kv_result(&reply).unwrap_or_else(|| "error".to_owned()))
+    }
+
+    /// 405–429: the `DELETE` form and the service's result text, or the
+    /// `error` at 428.
+    async fn delete_key(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<String, ExperienceClientError> {
+        let mut fields = Self::kv_fields("DELETE", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        let reply = self.post(fields).await?;
+        Ok(Self::kv_result(&reply).unwrap_or_else(|| "error".to_owned()))
+    }
+
+    /// 431–460: the `COUNT` form and [`kv_count`].
+    async fn get_key_count(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        let fields = Self::kv_fields("COUNT", experience);
+        let reply = self.post(fields).await?;
+        Self::kv_count(&reply)
+    }
+
+    /// 462–487: the `GETKEYS` form, then **every** value of the reply in
+    /// order. 480–482 filters on no key name and tests no `result`, so the
+    /// served handler's failure document answers the one-element list holding
+    /// its `Failure` text, and a reply carrying both a `result` and keys
+    /// answers the result text among them.
+    async fn get_keys(
+        &self,
+        experience: Uuid,
+        start: i32,
+        count: i32,
+    ) -> Result<Vec<String>, ExperienceClientError> {
+        let mut fields = Self::kv_fields("GETKEYS", experience);
+        fields.insert("START".into(), Field::Str(start.to_string()));
+        fields.insert("COUNT".into(), Field::Str(count.to_string()));
+        let reply = self.post(fields).await?;
+        Ok(reply.values().map(reply_text).collect())
+    }
+
+    /// 489–518: the `SIZE` form and [`kv_count`].
+    async fn get_size(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        let fields = Self::kv_fields("SIZE", experience);
+        let reply = self.post(fields).await?;
+        Self::kv_count(&reply)
+    }
 }
 
 /// 73–93: the `uuid_i`/`perm_i` scan. The loop ends at the first index
@@ -662,7 +1320,11 @@ fn id_list(reply: &FieldMap) -> Result<Vec<Uuid>, ExperienceClientError> {
 /// permission. `ferroan_scene::omv_uuid` answers nil for a failure, and nil
 /// is a reply value here, so the connector needs the difference (the same
 /// choice `ferroan_services`'s `groups/model.rs` makes for its strict parse).
-fn omv_try_parse_id(text: &str) -> Option<Uuid> {
+///
+/// `pub(crate)` because the caps module Q643 ports reads ids through the same
+/// rule: `ExperienceQueryGetHandler` 899 and the two `IsExperience*` handlers
+/// 1161 and 1197 call `UUID.TryParse` on a query value.
+pub(crate) fn omv_try_parse_id(text: &str) -> Option<Uuid> {
     let trimmed = text.trim_matches(' ');
     if matches!(trimmed.len(), 32 | 36) {
         Uuid::parse_str(trimmed).ok()
@@ -697,7 +1359,11 @@ fn omv_try_parse_id(text: &str) -> Option<Uuid> {
 /// compact body and still answers the id, and `agent interior space`,
 /// `agent interior space compact`, `agent interior tab`, `agent space for a
 /// digit` and `group interior space` each throw.
-fn omv_parse_id(text: &str) -> Option<Uuid> {
+///
+/// `pub(crate)` because the caps module Q643 ports reads ids through the same
+/// rule: `GetExperienceInfoGetHandler` 1316 calls the static `UUID.Parse` on
+/// each `public_id` query value, and `None` here is the throw.
+pub(crate) fn omv_parse_id(text: &str) -> Option<Uuid> {
     // Only U+0020 is skipped: a leading tab, newline or any other space
     // throws in the pin, so this is not `trim_start` and not
     // `char::is_whitespace`.
@@ -851,6 +1517,47 @@ mod tests {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../fixtures/experience/replies.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], json!("loopback"));
+        fixture
+    }
+
+    /// `fixtures/experience/connector-kv.json` with its pin (Q642): the seven
+    /// key-value calls' forms, the service's reply bytes and the connector's
+    /// own answers, recorded by `cargo xtask experience
+    /// connector-kv-generate`. A second capture and not more cases in
+    /// [`connector_fixture`], because that file's case count and byte size are
+    /// quoted in five documents and regenerating them would make those quotes
+    /// stale.
+    fn connector_kv_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/connector-kv.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], json!("mysql"));
+        fixture
+    }
+
+    /// `fixtures/experience/replies-kv.json` with its pin (Q642): the same
+    /// seven calls answering hand-made documents, recorded by `cargo xtask
+    /// experience reply-kv-generate`. No store runs, so this is where the
+    /// ordinal `success` compare, the `int.Parse` of the count and `GetKeys`'
+    /// "every value" rule are told apart from the readings a capture of the
+    /// real service cannot reach.
+    fn replies_kv_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/replies-kv.json"
         );
         let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(
@@ -1066,6 +1773,165 @@ mod tests {
         task.abort();
     }
 
+    /// Every recorded key-value case (Q642, P5.53): the client posts the
+    /// pinned connector's `METHOD=accesskvdatabase` form to the stub, which
+    /// answers the pinned service's reply bytes, and both the form and the
+    /// parsed answer equal the capture's. The capture records what the row
+    /// names — `GET`, `CREATE`, `UPDATE`, `DELETE`, `COUNT`, `GETKEYS` and
+    /// `SIZE`, `missing` and `exists` among them — and two answers the served
+    /// handler gives only when its store failed: the `Failure` document read
+    /// as a write's result text, and `GetKeys` answering it as a one-element
+    /// list because 480–482 filters on no key name and tests no `result`.
+    #[tokio::test]
+    async fn the_kv_capture_pins_every_form_and_answer_the_row_names() {
+        let fixture = connector_kv_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 32, "the recorded case count");
+
+        // The row names seven actions and two result texts. A capture that
+        // missed one of them would still pass the loop below, so each is
+        // required to be present before the loop runs.
+        let mut calls: Vec<&str> = Vec::new();
+        let mut answers: Vec<String> = Vec::new();
+        for case in cases {
+            calls.push(case["call"].as_str().expect("a call"));
+            match &case["result"] {
+                Value::String(text) => answers.push(text.clone()),
+                Value::Null => {}
+                other => answers.push(other.to_string()),
+            }
+        }
+        for call in [
+            "getkeyvalue",
+            "createkeyvalue",
+            "updatekeyvalue",
+            "deletekey",
+            "getkeycount",
+            "getkeys",
+            "getsize",
+        ] {
+            assert!(
+                calls.contains(&call),
+                "the capture records no {call} case: {calls:?}"
+            );
+        }
+        for answer in ["success", "exists", "missing", "Failure"] {
+            assert!(
+                answers.iter().any(|text| text == answer),
+                "the capture records no {answer:?} answer, which the row names: {answers:?}"
+            );
+        }
+
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        assert!(client.enabled());
+        for case in cases {
+            let label = case["label"].as_str().expect("a label");
+            stub.set_reply(&hex_decode(case["reply"].as_str().expect("a reply")));
+            let outcome = call(&client, case, label).await;
+            let bodies = stub.take_bodies();
+            assert_eq!(
+                bodies.len(),
+                1,
+                "{label}: the client posted {} forms",
+                bodies.len()
+            );
+            assert_eq!(
+                bodies[0],
+                case["form"].as_str().expect("a form"),
+                "{label}: the form differs from the pinned connector's"
+            );
+            if case["threw"].as_bool().expect("a threw flag") {
+                // The seven calls let every throw reach the caller, and the
+                // only parse in the range is `int.Parse` of the count, so the
+                // recorded type must be one of the two it throws.
+                let threw_type = case["threw_type"].as_str().expect("a threw type");
+                assert!(
+                    matches!(threw_type, "FormatException" | "OverflowException"),
+                    "{label}: the recorded throw {threw_type} is not one the pinned parse throws"
+                );
+                assert!(
+                    matches!(outcome, Err(ExperienceClientError::Reply(_))),
+                    "{label}: the pinned connector threw {threw_type} and Ferroan answered {outcome:?}"
+                );
+            } else {
+                let answer = outcome.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    answer, case["result"],
+                    "{label}: the answer differs from the pinned connector's"
+                );
+            }
+        }
+        task.abort();
+    }
+
+    /// Every recorded hand-made key-value reply (Q642, P5.53). The pinned
+    /// service writes a lower-case `success`, an integer `count` and only
+    /// `key_i` fields, so none of this capture's readings is observable
+    /// through it: the ordinal `== "success"` compare at 335, 448 and 506
+    /// against a case-folded one, the `ContainsKey("value")` guard at 337,
+    /// `int.Parse` at 452 and 510 against a parse that answers 0 or truncates,
+    /// and `GetKeys` at 480–482 against a rule that kept only the `key_i`
+    /// fields. Each wrong reading answers a different value here and the case
+    /// below goes red on it.
+    #[tokio::test]
+    async fn the_kv_replies_pin_the_parse_rules_the_service_cannot_reach() {
+        let fixture = replies_kv_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 33, "the recorded case count");
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        assert!(client.enabled());
+        let mut threw_count = 0;
+        for case in cases {
+            let label = case["label"].as_str().expect("a label");
+            stub.set_reply(&hex_decode(case["reply"].as_str().expect("a reply")));
+            let outcome = call(&client, case, label).await;
+            let bodies = stub.take_bodies();
+            assert_eq!(
+                bodies.len(),
+                1,
+                "{label}: the client posted {} forms",
+                bodies.len()
+            );
+            assert_eq!(
+                bodies[0],
+                case["form"].as_str().expect("a form"),
+                "{label}: the form differs from the pinned connector's"
+            );
+            if case["threw"].as_bool().expect("a threw flag") {
+                threw_count += 1;
+                // The three are the count's own parse: `FormatException` for a
+                // text that is not an integer, `1,024` among them because
+                // `NumberStyles.Integer` takes no group separator, and
+                // `OverflowException` past the Int32 range.
+                let threw_type = case["threw_type"].as_str().expect("a threw type");
+                assert!(
+                    matches!(threw_type, "FormatException" | "OverflowException"),
+                    "{label}: the recorded throw {threw_type} is not one the pinned parse throws"
+                );
+                assert!(
+                    matches!(outcome, Err(ExperienceClientError::Reply(_))),
+                    "{label}: the pinned connector threw {threw_type} and Ferroan answered {outcome:?}"
+                );
+            } else {
+                let answer = outcome.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    answer, case["result"],
+                    "{label}: the answer differs from the pinned connector's"
+                );
+            }
+        }
+        // The capture is only worth its runs if its throws are real: a harness
+        // that recorded no throw at all would leave `int.Parse` unpinned.
+        assert_eq!(threw_count, 3, "the recorded throw count");
+        task.abort();
+    }
+
     /// One recorded call through the client, its answer as a JSON value.
     async fn call(
         client: &ExperienceClient,
@@ -1115,8 +1981,68 @@ mod tests {
                 .get_experiences_for_groups(&ids(input, "groups", label))
                 .await
                 .map(ids_answer),
+            // Q642's seven, whose answers are the service's own text, the
+            // stored value, the two numbers and the key list.
+            "getkeyvalue" => client
+                .get_key_value(id(input, "experience", label), text(input, "key", label))
+                .await
+                .map(|value| value.map_or(Value::Null, Value::String)),
+            "createkeyvalue" => client
+                .create_key_value(
+                    id(input, "experience", label),
+                    text(input, "key", label),
+                    text(input, "value", label),
+                )
+                .await
+                .map(Value::String),
+            "updatekeyvalue" => client
+                .update_key_value(
+                    id(input, "experience", label),
+                    text(input, "key", label),
+                    text(input, "value", label),
+                    input["check"]
+                        .as_bool()
+                        .unwrap_or_else(|| panic!("{label}: check is not a flag")),
+                    text(input, "original", label),
+                )
+                .await
+                .map(Value::String),
+            "deletekey" => client
+                .delete_key(id(input, "experience", label), text(input, "key", label))
+                .await
+                .map(Value::String),
+            "getkeycount" => client
+                .get_key_count(id(input, "experience", label))
+                .await
+                .map(|count| json!(count)),
+            "getkeys" => client
+                .get_keys(
+                    id(input, "experience", label),
+                    number(input, "start", label),
+                    number(input, "count", label),
+                )
+                .await
+                .map(|keys| Value::Array(keys.into_iter().map(Value::String).collect())),
+            "getsize" => client
+                .get_size(id(input, "experience", label))
+                .await
+                .map(|count| json!(count)),
             other => panic!("{label}: unrecorded call {other}"),
         }
+    }
+
+    /// One recorded input string, borrowed from the case rather than copied.
+    fn text<'a>(input: &'a Value, key: &str, label: &str) -> &'a str {
+        input[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: {key} is not text"))
+    }
+
+    /// One recorded input integer, which the key-window cases carry.
+    fn number(input: &Value, key: &str, label: &str) -> i32 {
+        input[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{label}: {key} is not a number")) as i32
     }
 
     fn id(input: &Value, key: &str, label: &str) -> Uuid {
@@ -1352,6 +2278,169 @@ mod tests {
                 .unwrap()
                 .contains(&(experience, true))
         );
+    }
+
+    /// The local connector's seven key-value methods over a real migrated
+    /// MySQL store (Q642, P5.53). This is the arm neither capture reaches: a
+    /// capture of the pinned connector always selects the *remote* connector,
+    /// because that is what the region's ini names, so a dispatch wired to the
+    /// wrong service method — `get_size` answering the key count, `get_keys`
+    /// answering the values, `delete_key` answering the create's — stays green
+    /// under both captures and reddens only here. The service's own key-value
+    /// answers are Q640's capture's, replayed by `ferroan-services`; what this
+    /// pins is that the client's local arm reaches each of them.
+    ///
+    /// `experience_kv` has no foreign key to `experiences`
+    /// (`Experience.migrations` 33–38), so no info row is written and none is
+    /// left behind, and the keys the run creates are deleted at the end. The
+    /// size assertion is the byte one and not the character one: the value the
+    /// store holds at that point is `très`, four characters and five UTF-8
+    /// bytes, so a store that counted characters would answer 9 where the pin's
+    /// `SUM(LENGTH(key) + LENGTH(value))` answers 10. Both checked updates are
+    /// load-bearing and in that order — the stale original answers `mismatch`
+    /// whichever way the arm treats `original`, so it is the second one, which
+    /// passes the stored value back and answers `success`, that pins the
+    /// argument reaching the service at all. Skips, saying so, when
+    /// `FERROAN_EXPERIENCE_ADO_MYSQL` is unset.
+    #[tokio::test]
+    async fn the_local_connector_key_value_round_trips_over_mysql() {
+        let Ok(ado) = std::env::var("FERROAN_EXPERIENCE_ADO_MYSQL") else {
+            eprintln!("FERROAN_EXPERIENCE_ADO_MYSQL unset; local key-value connector skipped");
+            return;
+        };
+        let mut config = Config::default();
+        config.set(
+            "Modules",
+            "ExperienceService",
+            "LocalExperienceServicesConnector",
+        );
+        config.set(
+            "ExperienceService",
+            "LocalServiceModule",
+            "OpenSim.Services.ExperienceService.dll:ExperienceService",
+        );
+        config.set(
+            "ExperienceService",
+            "StorageProvider",
+            "OpenSim.Data.MySQL.dll:MySqlExperienceData",
+        );
+        config.set(
+            "ExperienceService",
+            "ConnectionString",
+            &without_pooling(&ado),
+        );
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(client.enabled(), "the local service did not load");
+        // An id of this run: the store keeps earlier runs' rows, and this one
+        // leaves none of its own.
+        let experience = Uuid::new_v4();
+        assert_eq!(
+            client.get_key_value(experience, "alpha").await.unwrap(),
+            None,
+            "a key the experience does not hold"
+        );
+        assert_eq!(client.get_key_count(experience).await.unwrap(), 0);
+        assert_eq!(client.get_size(experience).await.unwrap(), 0);
+        assert!(client.get_keys(experience, 0, 10).await.unwrap().is_empty());
+        assert_eq!(
+            client
+                .create_key_value(experience, "alpha", "one")
+                .await
+                .unwrap(),
+            "success"
+        );
+        assert_eq!(
+            client
+                .create_key_value(experience, "alpha", "two")
+                .await
+                .unwrap(),
+            "exists",
+            "the second create of a held key"
+        );
+        assert_eq!(
+            client
+                .get_key_value(experience, "alpha")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("one"),
+            "the create did not replace the held value"
+        );
+        assert_eq!(
+            client
+                .update_key_value(experience, "alpha", "été", false, "")
+                .await
+                .unwrap(),
+            "success"
+        );
+        assert_eq!(
+            client
+                .get_key_value(experience, "alpha")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("été"),
+            "the unchecked update did not write"
+        );
+        assert_eq!(
+            client
+                .update_key_value(experience, "alpha", "x", true, "one")
+                .await
+                .unwrap(),
+            "mismatch",
+            "the checked update with a stale original"
+        );
+        // The case above answers `mismatch` whichever way the local arm treats
+        // `original`: the store holds `été`, so a dropped or blanked argument
+        // still leaves `stored != original` and the service still refuses. This
+        // one passes the stored value back and answers `success` only if the
+        // argument reached the service at all, and it writes a value of the same
+        // byte length so the size below still tells bytes from characters.
+        assert_eq!(
+            client
+                .update_key_value(experience, "alpha", "très", true, "été")
+                .await
+                .unwrap(),
+            "success",
+            "the checked update whose original is the value the store holds"
+        );
+        assert_eq!(
+            client
+                .get_key_value(experience, "alpha")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("très"),
+            "the checked update did not write the new value"
+        );
+        assert_eq!(client.get_key_count(experience).await.unwrap(), 1);
+        assert_eq!(
+            client.get_size(experience).await.unwrap(),
+            10,
+            "the pin's SUM(LENGTH(key) + LENGTH(value)) counts bytes: \
+             `alpha` is 5 and `très` is 5, where the characters would be 5 and 4"
+        );
+        assert_eq!(
+            client.get_keys(experience, 0, 10).await.unwrap(),
+            vec!["alpha".to_string()]
+        );
+        assert_eq!(
+            client.get_keys(experience, 1, 10).await.unwrap(),
+            Vec::<String>::new(),
+            "a start past the last key"
+        );
+        assert_eq!(
+            client.delete_key(experience, "alpha").await.unwrap(),
+            "success"
+        );
+        assert_eq!(
+            client.delete_key(experience, "alpha").await.unwrap(),
+            "missing",
+            "the second delete of a gone key"
+        );
+        assert_eq!(client.get_key_count(experience).await.unwrap(), 0);
+        assert_eq!(client.get_size(experience).await.unwrap(), 0);
+        assert!(client.get_keys(experience, 0, 10).await.unwrap().is_empty());
     }
 
     /// Ferroan refuses `Pooling` and `Maximum Pool Size`; the C# oracle keeps
@@ -2194,6 +3283,7 @@ mod tests {
             source: Some(Source::Local(Local {
                 service: Arc::new(ExperienceService::new(ExperienceStore::new(pool))),
             })),
+            cache: Arc::new(PermissionCache::default()),
         };
         assert!(
             client.enabled(),
@@ -2247,5 +3337,319 @@ mod tests {
         // a leftover into the failure, with its path.
         closer.close().await;
         dir.assert_removed();
+    }
+
+    // ---- the permission cache (Q644) ----
+
+    fn perm_agent(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    /// A service reply in the shape `FetchExperiencePermissions`'s scan reads:
+    /// `uuid_<i>` and `perm_<i>` pairs under a `ServerResponse`.
+    fn permission_rows_doc(pairs: &[(Uuid, bool)]) -> String {
+        let mut rows = String::from("<?xml version=\"1.0\"?>\n<ServerResponse>\n");
+        for (index, (id, allow)) in pairs.iter().enumerate() {
+            rows.push_str(&format!(
+                "  <uuid_{index}>{id}</uuid_{index}>\n  <perm_{index}>{allow}</perm_{index}>\n"
+            ));
+        }
+        rows.push_str("</ServerResponse>");
+        rows
+    }
+
+    /// The insertion order the pin's `Dictionary<UUID, bool>` enumeration
+    /// gives while no entry is removed: a fresh row goes last and a replaced
+    /// row keeps its place (the indexer set at 375), so both list reads
+    /// (406-438) enumerate in that order. A cache that popped and re-pushed a
+    /// replaced row would enumerate it last and go red on the blocked list.
+    /// The `set_agent` at the end is `OnNewClient` 113-116's assignment: the
+    /// entry is replaced wholesale, not merged.
+    #[test]
+    fn the_cache_keeps_entry_order_and_replaces_a_row_in_place() {
+        let cache = PermissionCache::default();
+        let agent = perm_agent(9);
+        let (first, second, third) = (perm_agent(1), perm_agent(2), perm_agent(3));
+        cache.set_agent(agent, vec![(first, true), (second, false)]);
+        cache.set(agent, third, true);
+        assert_eq!(cache.allowed(agent), vec![first, third]);
+        assert_eq!(cache.blocked(agent), vec![second]);
+        cache.set(agent, first, false);
+        assert_eq!(cache.allowed(agent), vec![third]);
+        assert_eq!(cache.blocked(agent), vec![first, second]);
+        cache.set_agent(agent, vec![(third, true)]);
+        assert_eq!(cache.allowed(agent), vec![third]);
+        assert_eq!(cache.blocked(agent), Vec::<Uuid>::new());
+    }
+
+    /// 355-365: `Allowed` and `Blocked` from the cache, and `None` for both an
+    /// experience the entry does not hold and an agent the cache never saw.
+    /// The never-seen answer is the one the pin itself gives for an agent
+    /// absent from `m_ExperiencePermissions`, and it is what a cold cache
+    /// answers for every read.
+    #[test]
+    fn permission_answers_allowed_blocked_and_the_two_nones() {
+        let cache = PermissionCache::default();
+        let (agent, seen, unseen, other) =
+            (perm_agent(9), perm_agent(1), perm_agent(2), perm_agent(3));
+        cache.set_agent(agent, vec![(seen, true)]);
+        assert_eq!(cache.permission(agent, seen), ExperiencePermission::Allowed);
+        assert_eq!(cache.permission(agent, unseen), ExperiencePermission::None);
+        assert_eq!(cache.permission(other, seen), ExperiencePermission::None);
+        cache.set(agent, other, false);
+        assert_eq!(
+            cache.permission(agent, other),
+            ExperiencePermission::Blocked
+        );
+    }
+
+    /// `OnNewClient` 113-116 through the connector: a fill replaces the agent's
+    /// entry with the service's reply, and a fill that fails leaves the cache
+    /// exactly as it was — the pin's `EventManager` catches the delegate's
+    /// throw and continues (EventManager.cs 1317-1331). A fill that ran after
+    /// the first login would be the only writer here, so a lazy-fill
+    /// implementation that read the service per call would fail the
+    /// failed-fill case too.
+    #[tokio::test]
+    async fn the_fill_replaces_the_entry_and_a_failure_leaves_the_cache() {
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        let (agent, first, second, third) =
+            (perm_agent(9), perm_agent(1), perm_agent(2), perm_agent(3));
+        stub.set_reply(permission_rows_doc(&[(first, true), (second, false)]).as_bytes());
+        client.fill_permissions(agent).await;
+        assert_eq!(
+            client.permission(agent, first),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(
+            client.permission(agent, second),
+            ExperiencePermission::Blocked
+        );
+        // The failed fill: the service answers 500, the connector folds it
+        // into an error, and the cache keeps what it held.
+        stub.set_status(500);
+        stub.set_reply(permission_rows_doc(&[(third, true)]).as_bytes());
+        client.fill_permissions(agent).await;
+        assert_eq!(
+            client.permission(agent, first),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(client.permission(agent, third), ExperiencePermission::None);
+        // A successful re-fill replaces the entry wholesale: the rows the
+        // first fill left are gone, and the third is in.
+        stub.set_status(200);
+        client.fill_permissions(agent).await;
+        assert_eq!(client.permission(agent, first), ExperiencePermission::None);
+        assert_eq!(
+            client.permission(agent, third),
+            ExperiencePermission::Allowed
+        );
+        let bodies = stub.take_bodies();
+        assert_eq!(bodies.len(), 3, "one posted form per fill");
+        for body in &bodies {
+            assert!(
+                body.contains("METHOD=getpermissions") && body.contains("agent_id"),
+                "the fill posted the connector's getpermissions form, got {body}"
+            );
+        }
+        task.abort();
+    }
+
+    fn limit_hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn permission_cache_drop_hits() -> u64 {
+        limit_hits("region.experience-permission-cache", "drop")
+    }
+
+    fn rows_drop_hits() -> u64 {
+        limit_hits("region.experience-permission-rows", "drop")
+    }
+
+    /// The bound `docs/limits/region.experience-permission-cache.md` records:
+    /// 4096 agent entries, the soonest-connected evicted when the 4097th
+    /// arrives, and the eviction reported through `drop_bound`'s counter on
+    /// the admitting write's route. Both write paths admit through the same
+    /// step, and the cold write (372-373) goes first here, so its line is the
+    /// id's first report and the ring keeps the route the readout carries —
+    /// `set-experience-permissions`, the point of passing the route with the
+    /// admission at all. A fill past the cap evicts the same way; its report
+    /// is the counter's in this test, the minute's second line for the id
+    /// being the log throttle's. The evicted agent reads as an agent the
+    /// cache never saw — the answers the pin itself gives for an agent absent
+    /// from its dictionary (355-365, 406-438) — and a re-fill of an agent
+    /// already held neither evicts nor reports.
+    #[test]
+    fn the_agent_cap_evicts_the_soonest_connected_and_reports() {
+        let cache = PermissionCache::default();
+        let (oldest, second, held, writer) = (
+            perm_agent(0),
+            perm_agent(1),
+            perm_agent(2),
+            perm_agent(5000),
+        );
+        let (row, next, spare, written) = (
+            perm_agent(42),
+            perm_agent(43),
+            perm_agent(44),
+            perm_agent(45),
+        );
+        let before = permission_cache_drop_hits();
+        for agent in 0..MAX_CACHED_AGENTS as u128 {
+            cache.set_agent(perm_agent(agent), vec![]);
+        }
+        cache.set(oldest, row, true);
+        cache.set(second, next, true);
+        cache.set(held, spare, true);
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before,
+            "filling the cap is not a hit"
+        );
+        assert_eq!(cache.permission(oldest, row), ExperiencePermission::Allowed);
+        // The cold write's admission: the soonest-connected entry goes, and
+        // the eviction reports on the write's route — the id's first report,
+        // so the ring keeps the line.
+        cache.set(writer, written, true);
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before + 1,
+            "the write's admission reports the bound once"
+        );
+        assert!(
+            ferroan_diag::render().contains(
+                "region.experience-permission-cache hard drop configured=4096 observed=4097 route=set-experience-permissions"
+            ),
+            "the write's eviction reports on the write route"
+        );
+        assert_eq!(
+            cache.permission(oldest, row),
+            ExperiencePermission::None,
+            "the write's admission evicts the soonest-connected entry"
+        );
+        assert!(cache.allowed(oldest).is_empty());
+        assert_eq!(
+            cache.permission(held, spare),
+            ExperiencePermission::Allowed,
+            "the eviction leaves a held agent alone"
+        );
+        assert_eq!(
+            cache.permission(writer, written),
+            ExperiencePermission::Allowed
+        );
+        // The fill past the cap: the next soonest-connected entry goes and
+        // the counter reports again — the minute's second line for the id is
+        // the log throttle's, so this eviction's readout is the counter's.
+        cache.set_agent(perm_agent(u128::MAX), vec![]);
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before + 2,
+            "the fill's eviction reports the bound again"
+        );
+        assert_eq!(
+            cache.permission(second, next),
+            ExperiencePermission::None,
+            "the fill's eviction takes the next soonest-connected entry"
+        );
+        // A re-fill of a held agent keeps its place and does not report.
+        cache.set_agent(held, vec![]);
+        cache.set(held, oldest, true);
+        assert_eq!(
+            cache.permission(held, oldest),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before + 2,
+            "a held agent neither evicts nor reports"
+        );
+    }
+
+    /// The bound `docs/limits/region.experience-permission-rows.md` records:
+    /// 4096 rows per agent entry, the pin's per-agent dictionary capping
+    /// nothing. The fill past the bound goes first here, so its truncation
+    /// line is the id's first report and the ring keeps the route the
+    /// readout carries — `on-new-client`. A write past the bound is not
+    /// stored — the service write's answer untouched — and reports on the
+    /// write's route; its report is the counter's in this test, the minute's
+    /// second line for the id being the log throttle's. A dropped row reads
+    /// as one the entry does not hold (355-365, 406-438), and a re-write of a
+    /// held row replaces it in place without reporting.
+    #[test]
+    fn the_row_bound_keeps_a_full_entry_from_growing() {
+        let cache = PermissionCache::default();
+        let agent = perm_agent(9);
+        let rows: Vec<(Uuid, bool)> = (0..MAX_CACHED_ROWS_PER_AGENT as u128)
+            .map(|i| (perm_agent(1000 + i), true))
+            .collect();
+        let first = rows[0].0;
+        let (overflow, extra) = (perm_agent(500_000), perm_agent(500_001));
+        let before = rows_drop_hits();
+        // The fill past the bound: the entry keeps the reply's first rows in
+        // the reply's order and the excess reports on the fill's route — the
+        // id's first report, so the ring keeps the line.
+        let mut over = rows.clone();
+        over.push((extra, true));
+        cache.set_agent(agent, over);
+        assert_eq!(
+            rows_drop_hits(),
+            before + 1,
+            "the truncated fill reports once"
+        );
+        assert!(
+            ferroan_diag::render().contains(
+                "region.experience-permission-rows hard drop configured=4096 observed=4097 route=on-new-client"
+            ),
+            "the fill's truncation reports on the fill route"
+        );
+        assert_eq!(cache.permission(agent, extra), ExperiencePermission::None);
+        assert_eq!(cache.allowed(agent).len(), MAX_CACHED_ROWS_PER_AGENT);
+        // A refill at the bound exactly is not a hit.
+        cache.set_agent(agent, rows.clone());
+        assert_eq!(
+            rows_drop_hits(),
+            before + 1,
+            "a refill at the bound reports nothing"
+        );
+        // The write past the bound: not stored, reported on the write's
+        // route — the minute's second line for the id is the log throttle's,
+        // so this readout is the counter's.
+        cache.set(agent, overflow, true);
+        assert_eq!(rows_drop_hits(), before + 2, "the refused row reports");
+        assert_eq!(
+            cache.permission(agent, overflow),
+            ExperiencePermission::None
+        );
+        assert_eq!(cache.allowed(agent).len(), MAX_CACHED_ROWS_PER_AGENT);
+        // A re-write of a held row replaces it in place and does not report.
+        cache.set(agent, first, false);
+        assert_eq!(
+            cache.permission(agent, first),
+            ExperiencePermission::Blocked
+        );
+        assert_eq!(
+            rows_drop_hits(),
+            before + 2,
+            "a held row neither grows nor reports"
+        );
+        // The wholesale replacement undoes the in-place flip.
+        cache.set_agent(agent, rows);
+        assert_eq!(
+            cache.permission(agent, first),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(
+            rows_drop_hits(),
+            before + 2,
+            "a replacement at the bound reports nothing"
+        );
     }
 }
