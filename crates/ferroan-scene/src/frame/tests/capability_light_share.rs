@@ -457,7 +457,10 @@ fn the_frame_door_carries_the_spec_and_answers_the_report() {
 /// The oracle's `Convert.ToHexString` read back to bytes, for the one field
 /// the recording carries as hex.
 fn hex_bytes(hex: &str) -> Vec<u8> {
-    assert!(hex.len() % 2 == 0, "the recorded field is whole bytes");
+    assert!(
+        hex.len().is_multiple_of(2),
+        "the recorded field is whole bytes"
+    );
     (0..hex.len() / 2)
         .map(|index| {
             u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)
