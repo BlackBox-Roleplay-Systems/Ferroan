@@ -15218,9 +15218,9 @@ impl Scene {
     }
 
     /// The posed overlay as positions alone, the shape the forced selection
-    /// (Q705) and the object-owners recount read: `posed_roots` also carries the
-    /// owner and group an admitted root moved to, which the parcel tallies
-    /// overlay and these two walks place by position only.
+    /// (Q705) reads: `posed_roots` also carries the owner and group an admitted
+    /// root moved to, which [`Self::prim_tally`] and [`Self::owner_tally`]
+    /// overlay and this walk places by position only.
     fn posed_positions(&self) -> HashMap<u32, [f32; 3]> {
         self.objects
             .posed_roots()
@@ -15254,13 +15254,16 @@ impl Scene {
     /// (1205), not `PrimCountModule`'s, so a `TemporaryOnRez` group counts
     /// here and not in [`Self::prim_tally`]; [`crate::parcels::object_owners`]
     /// carries that difference and cites it, as the `select_over` walk the
-    /// forced selection reads does for the same two filters.
+    /// forced selection reads does for the same two filters. The overlay is the
+    /// whole [`StoredScene::posed_roots`] record and not
+    /// [`Self::posed_positions`], because the reply's owner is the one a buy
+    /// left on the group (Q656) and its group bit reads the group beside it.
     fn owner_tally(&self) -> HashMap<Uuid, crate::parcels::ParcelOwners> {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
         };
         let (_selected, live, shadowed, _attached) = self.tally_inputs();
-        let posed = self.posed_positions();
+        let posed = self.objects.posed_roots();
         crate::parcels::object_owners(
             parcels,
             &self.groups,

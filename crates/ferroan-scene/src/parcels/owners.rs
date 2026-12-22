@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
-use super::properties::LivePrim;
+use super::properties::{LivePrim, PosedRoot};
 use super::{Parcel, ParcelMap};
 use crate::objects::ObjectGroup;
 
@@ -64,10 +64,17 @@ pub struct OwnerEntry {
 /// The recount over one parcel: [`ParcelOwners`] for every parcel an object
 /// lands on.
 ///
-/// The inputs are the same three the [`super::properties::prim_counts`] walk
-/// takes, and the position rule is the same one: an admitted group reads the
-/// posed overlay where the frame has a pose for its root and the stored
-/// `GroupPosition` otherwise, and a runtime part reads its own position.
+/// The inputs are the ones the [`super::properties::prim_counts`] walk takes,
+/// and the overlay rule is the same one: an admitted group reads the posed
+/// overlay where the frame has a pose for its root and the stored
+/// `GroupPosition`, `OwnerID` and `GroupID` otherwise, and a runtime part reads
+/// its own position.
+///
+/// The overlay carries the owner and the group and not only the position,
+/// because `SendLandObjectOwners` reads `obj.OwnerID` and `obj.GroupID` off the
+/// group it holds (1807-1829) and a buy leaves the buyer there:
+/// `SceneObjectGroup.SetOwner` writes no taint, so the stored snapshot would
+/// still answer the seller (`StoredScene::buy_original`, Q656).
 /// `shadowed` holds the roots of admitted groups the runtime set has taken
 /// over, so those groups count through the live records instead (Q71).
 ///
@@ -80,7 +87,7 @@ pub(crate) fn object_owners(
     map: &ParcelMap,
     groups: &[ObjectGroup],
     live: &[LivePrim],
-    posed: &HashMap<u32, [f32; 3]>,
+    posed: &HashMap<u32, PosedRoot>,
     shadowed: &HashSet<u32>,
     attached: &dyn Fn(u32) -> bool,
 ) -> HashMap<Uuid, ParcelOwners> {
@@ -92,15 +99,19 @@ pub(crate) fn object_owners(
         if shadowed.contains(&root.local_id) || attached(root.local_id) {
             continue;
         }
+        // `SendLandObjectOwners` 1811 and 1828 read the owner and the group off
+        // the group in `primsOverMe`, which a buy has already re-owned, so the
+        // overlay answers for both and the stored part only where there is no
+        // pose. The position rule beside it is `AddObject`'s.
+        let overlay = posed.get(&root.local_id);
         add_owner(
             &mut tally,
             map,
-            posed
-                .get(&root.local_id)
-                .copied()
+            overlay
+                .map(|posed| posed.position)
                 .unwrap_or(root.group_position),
-            root.owner_id,
-            root.group_id,
+            overlay.map(|posed| posed.owner).unwrap_or(root.owner_id),
+            overlay.map(|posed| posed.group).unwrap_or(root.group_id),
             i32::try_from(group.parts.len()).unwrap_or(i32::MAX),
         );
     }
@@ -528,7 +539,16 @@ mod tests {
         let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 1, 7, 0)];
 
         let mut posed = HashMap::new();
-        posed.insert(7, [200.0, 10.0, 0.0]);
+        posed.insert(
+            7,
+            PosedRoot {
+                position: [200.0, 10.0, 0.0],
+                // The same owner and group the stored part carries, so what
+                // this reads is the position and nothing else.
+                owner: BOB,
+                group: Uuid::nil(),
+            },
+        );
         let owners = object_owners(&map, &groups, &[], &posed, &HashSet::new(), &nothing);
         // The recount keys an object by where it is now, not where it was
         // stored, so a moved root lands on the parcel it is over.
@@ -560,6 +580,70 @@ mod tests {
             }]
         );
         assert!(!owners.contains_key(&east), "{owners:?}");
+    }
+
+    /// A bought root answers the buyer. `SendLandObjectOwners` reads
+    /// `obj.OwnerID` and `obj.GroupID` off the group in `primsOverMe`
+    /// (1811-1829), and a buy re-owns that group without writing any taint, so
+    /// the overlay is the only place the new owner is — `buy_original` leaves
+    /// it there, Q656 — and the stored part still carries the seller.
+    #[test]
+    fn a_bought_root_answers_the_buyer_and_the_group_it_now_carries() {
+        let map = crate::parcels::test_parcel_rects(&[rect(ALICE, 0, 256, "one")]);
+        let at = [10.0, 10.0];
+        // Stored: BOB's solo, deeded to nobody.
+        let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 1, 7, 0)];
+
+        // The buy left the buyer on the root and the packet-less group id with
+        // it (`SceneObjectGroup.SetOwner` 3918-3944 passes
+        // `remoteClient.ActiveGroupId`, zero by default; here ALICE is deeded to
+        // herself so both halves of the group rule are exercised).
+        let mut posed = HashMap::new();
+        posed.insert(
+            7,
+            PosedRoot {
+                position: [10.0, 10.0, 0.0],
+                owner: ALICE,
+                group: ALICE,
+            },
+        );
+        let owners = object_owners(&map, &groups, &[], &posed, &HashSet::new(), &nothing);
+        let parcel = owners
+            .get(&id_at(&map, at))
+            .expect("the object is over a parcel");
+        // 1811-1822: one row, the buyer's. The seller has none, so the reply
+        // carries no block for them.
+        assert_eq!(
+            parcel.owners,
+            vec![OwnerEntry {
+                owner: ALICE,
+                parts: 1
+            }]
+        );
+        // 1828-1829: `obj.OwnerID.Equals(obj.GroupID)` now holds, so the buyer
+        // is in the deeded list the reply's `IsGroupOwned` reads.
+        assert_eq!(parcel.groups, vec![ALICE]);
+
+        // With no pose the stored owner answers, and a solo is not in the list.
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+        );
+        let parcel = owners
+            .get(&id_at(&map, at))
+            .expect("the object is over a parcel");
+        assert_eq!(
+            parcel.owners,
+            vec![OwnerEntry {
+                owner: BOB,
+                parts: 1
+            }]
+        );
+        assert!(parcel.groups.is_empty(), "{:?}", parcel.groups);
     }
 
     #[test]
