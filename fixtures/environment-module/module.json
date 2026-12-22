@@ -3573,8 +3573,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4562721,
-            "t_after": 1797912540.4568388,
+            "t_before": 1797943743.8870084,
+            "t_after": 1797943743.8875844,
             "output": 1,
             "composition_ok": null
           }
@@ -3692,8 +3692,8 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797912540.4579768,
-            "t_after": 1797912540.4579778,
+            "t_before": 1797943743.8886795,
+            "t_after": 1797943743.8886805,
             "output": 0,
             "composition_ok": null
           }
@@ -3851,9 +3851,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797912540.4590805,
-            "t_after": 1797912540.459082,
-            "output": 0.03753187879920006,
+            "t_before": 1797943743.8897512,
+            "t_after": 1797943743.8897524,
+            "output": 0.204436793923378,
             "composition_ok": null
           },
           {
@@ -3865,8 +3865,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4591637,
-            "t_after": 1797912540.460579,
+            "t_before": 1797943743.8898327,
+            "t_after": 1797943743.891258,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3883,8 +3883,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.460709,
-            "t_after": 1797912540.4609218,
+            "t_before": 1797943743.8913958,
+            "t_after": 1797943743.8916085,
             "output": [
               0,
               0,
@@ -3902,8 +3902,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4610603,
-            "t_after": 1797912540.461218,
+            "t_before": 1797943743.8917396,
+            "t_after": 1797943743.8918936,
             "output": [
               1,
               0,
@@ -3920,8 +3920,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4612932,
-            "t_after": 1797912540.4614303,
+            "t_before": 1797943743.8919752,
+            "t_after": 1797943743.8921218,
             "output": [
               0,
               0,
@@ -4054,8 +4054,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4626937,
-            "t_after": 1797912540.4626997,
+            "t_before": 1797943743.893398,
+            "t_after": 1797943743.893404,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4072,8 +4072,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4628508,
-            "t_after": 1797912540.462854,
+            "t_before": 1797943743.8935375,
+            "t_after": 1797943743.893541,
             "output": [
               0,
               0,
@@ -4206,12 +4206,12 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797912540.4631732,
-            "t_after": 1797912540.4634504,
+            "t_before": 1797943743.8938327,
+            "t_after": 1797943743.89412,
             "output": [
-              0.08628344535827637,
-              0.9917782545089722,
-              -0.09450522810220718
+              0.3212285041809082,
+              0.7701358795166016,
+              -0.5510926246643066
             ],
             "composition_ok": true
           },
@@ -4224,13 +4224,13 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797912540.4635606,
-            "t_after": 1797912540.4635632,
+            "t_before": 1797943743.8942375,
+            "t_after": 1797943743.8942409,
             "output": [
               0,
-              0.0641164630651474,
-              0.6728650331497192,
-              0.7369815111160278
+              0.3390163779258728,
+              0.47376537322998047,
+              0.8127817511558533
             ],
             "composition_ok": true
           }
@@ -4378,8 +4378,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4637501,
-            "t_after": 1797912540.4637525,
+            "t_before": 1797943743.894458,
+            "t_after": 1797943743.8944604,
             "output": [
               0,
               0,
@@ -4396,8 +4396,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.463755,
-            "t_after": 1797912540.4637563,
+            "t_before": 1797943743.8944676,
+            "t_after": 1797943743.8944693,
             "output": [
               0,
               0,
@@ -4415,8 +4415,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.463758,
-            "t_after": 1797912540.4637594,
+            "t_before": 1797943743.8944707,
+            "t_after": 1797943743.894472,
             "output": [
               0,
               0,
@@ -4433,8 +4433,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.463766,
-            "t_after": 1797912540.4637673,
+            "t_before": 1797943743.894474,
+            "t_after": 1797943743.8944752,
             "output": [
               0,
               0,
@@ -4724,9 +4724,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797912540.4640107,
-            "t_after": 1797912540.464067,
-            "output": 0.037532225251197815,
+            "t_before": 1797943743.8947215,
+            "t_after": 1797943743.8947685,
+            "output": 0.20443713665008545,
             "composition_ok": null
           },
           {
@@ -4738,8 +4738,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.46408,
-            "t_after": 1797912540.464106,
+            "t_before": 1797943743.894772,
+            "t_after": 1797943743.8947954,
             "output": 14400,
             "composition_ok": null
           },
@@ -4752,8 +4752,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4641092,
-            "t_after": 1797912540.4641273,
+            "t_before": 1797943743.894798,
+            "t_after": 1797943743.8948157,
             "output": 0,
             "composition_ok": null
           },
@@ -4766,8 +4766,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.46413,
-            "t_after": 1797912540.464167,
+            "t_before": 1797943743.8948247,
+            "t_after": 1797943743.8948636,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4784,8 +4784,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4641695,
-            "t_after": 1797912540.4642024,
+            "t_before": 1797943743.8948665,
+            "t_after": 1797943743.8948977,
             "output": [
               0,
               0,
@@ -4803,8 +4803,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.464212,
-            "t_after": 1797912540.464244,
+            "t_before": 1797943743.8949003,
+            "t_after": 1797943743.89493,
             "output": [
               1,
               0,
@@ -4821,8 +4821,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4642467,
-            "t_after": 1797912540.4642763,
+            "t_before": 1797943743.8949323,
+            "t_after": 1797943743.8949604,
             "output": [
               0,
               0,
@@ -4840,8 +4840,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.4643023,
-            "t_after": 1797912540.4643264,
+            "t_before": 1797943743.8949943,
+            "t_after": 1797943743.89502,
             "output": 111,
             "composition_ok": null
           },
@@ -4854,8 +4854,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797912540.464341,
-            "t_after": 1797912540.4643586,
+            "t_before": 1797943743.8950348,
+            "t_after": 1797943743.8950624,
             "output": 222,
             "composition_ok": null
           },
@@ -4868,8 +4868,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797912540.464362,
-            "t_after": 1797912540.464452,
+            "t_before": 1797943743.8950655,
+            "t_after": 1797943743.8951557,
             "output": 14400,
             "composition_ok": null
           },
@@ -4882,8 +4882,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797912540.4644637,
-            "t_after": 1797912540.4644916,
+            "t_before": 1797943743.8951683,
+            "t_after": 1797943743.8951948,
             "output": 0,
             "composition_ok": null
           },
@@ -4896,8 +4896,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797912540.4644945,
-            "t_after": 1797912540.4645317,
+            "t_before": 1797943743.8951976,
+            "t_after": 1797943743.895234,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4914,8 +4914,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797912540.4645343,
-            "t_after": 1797912540.4645696,
+            "t_before": 1797943743.895237,
+            "t_after": 1797943743.895271,
             "output": [
               0,
               0,
@@ -4933,8 +4933,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797912540.4645722,
-            "t_after": 1797912540.464605,
+            "t_before": 1797943743.8952737,
+            "t_after": 1797943743.895305,
             "output": [
               1,
               0,
@@ -4951,8 +4951,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797912540.4646144,
-            "t_after": 1797912540.4646497,
+            "t_before": 1797943743.8953142,
+            "t_after": 1797943743.8953483,
             "output": [
               0,
               0,
@@ -5609,6 +5609,284 @@
             },
             "block": [
               "000080400000184200008042000080400000803E000000400000004000000040CDCCCC3E0000003F8FC2F53CCDCC4C3E0AD7233D6666863F3D0AD7BE7B148E3FE17A94BF822DED499A6CF61CCB896DF54F42CDF40000803E0000803E0AD7A33E0000803F5C8F423E8FC2F53DAE47613E5C8FC23E0000803F3333333FEC51383ECDCC4C3F8FC2753EB81E853E9A99993E9A99993E5A643B3E3333B33E3333B33E3333B33E0000803F0000003FCDCCCC3D9A9919BE0000803F0000000085EBD13E85EBD13E85EBD13E0000803F0000803F14AE073F0000803F713D8A3E3D0AD73E0000803F14AE073F8FC2F53DCDCC4C3E0AD7233C4506000001"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "spec": {
+        "name": "lightshare-water-fog-density",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": false,
+        "asset_body": null,
+        "asset_body_hex": null,
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": [],
+        "light_share": [
+          {
+            "kind": "water-fog-density",
+            "asset_type": 0
+          }
+        ]
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": null,
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": []
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": [],
+        "light_share": [
+          {
+            "kind": "water-fog-density",
+            "word_in": {
+              "water_color": [
+                4,
+                38,
+                64
+              ],
+              "water_fog_density_exponent": 10,
+              "underwater_fog_modifier": 0.25,
+              "reflection_wavelet_scale": [
+                2,
+                2,
+                2
+              ],
+              "fresnel_scale": 0.4000000059604645,
+              "fresnel_offset": 0.5,
+              "refract_scale_above": 0.029999999329447746,
+              "refract_scale_below": 0.20000000298023224,
+              "blur_multiplier": 0.03999999910593033,
+              "big_wave_direction": [
+                1.0499999523162842,
+                -0.41999998688697815
+              ],
+              "little_wave_direction": [
+                1.1100000143051147,
+                -1.159999966621399
+              ],
+              "normal_map_texture": "822ded49-9a6c-f61c-cb89-6df54f42cdf4",
+              "horizon": [
+                0.25,
+                0.25,
+                0.3199999928474426,
+                0.3199999928474426
+              ],
+              "haze_horizon": 0.1899999976158142,
+              "blue_density": [
+                0.11999999731779099,
+                0.2199999988079071,
+                0.3799999952316284,
+                0.3799999952316284
+              ],
+              "haze_density": 0.699999988079071,
+              "density_multiplier": 0.18000000715255737,
+              "distance_multiplier": 0.800000011920929,
+              "max_altitude": 1605,
+              "sun_moon_color": [
+                0.23999999463558197,
+                0.25999999046325684,
+                0.30000001192092896,
+                0.30000001192092896
+              ],
+              "sun_moon_position": 0.31700000166893005,
+              "ambient": [
+                0.3499999940395355,
+                0.3499999940395355,
+                0.3499999940395355,
+                0.3499999940395355
+              ],
+              "east_angle": 0,
+              "sun_glow_focus": 0.10000000149011612,
+              "sun_glow_size": 1.75,
+              "scene_gamma": 1,
+              "star_brightness": 0,
+              "cloud_color": [
+                0.4099999964237213,
+                0.4099999964237213,
+                0.4099999964237213,
+                0.4099999964237213
+              ],
+              "cloud_xy_density": [
+                1,
+                0.5299999713897705,
+                1
+              ],
+              "cloud_coverage": 0.27000001072883606,
+              "cloud_scale": 0.41999998688697815,
+              "cloud_detail_xy_density": [
+                1,
+                0.5299999713897705,
+                0.11999999731779099
+              ],
+              "cloud_scroll_x": 0.20000000298023224,
+              "cloud_scroll_x_lock": false,
+              "cloud_scroll_y": 0.009999999776482582,
+              "cloud_scroll_y_lock": false,
+              "draw_classic_clouds": true
+            },
+            "density": 1024,
+            "word_out": {
+              "water_color": [
+                4,
+                38,
+                64
+              ],
+              "water_fog_density_exponent": 32,
+              "underwater_fog_modifier": 0.25,
+              "reflection_wavelet_scale": [
+                2,
+                2,
+                2
+              ],
+              "fresnel_scale": 0.4000000059604645,
+              "fresnel_offset": 0.5,
+              "refract_scale_above": 0.029999999329447746,
+              "refract_scale_below": 0.20000000298023224,
+              "blur_multiplier": 0.03999999910593033,
+              "big_wave_direction": [
+                1.0499999523162842,
+                -0.41999998688697815
+              ],
+              "little_wave_direction": [
+                1.1100000143051147,
+                -1.159999966621399
+              ],
+              "normal_map_texture": "822ded49-9a6c-f61c-cb89-6df54f42cdf4",
+              "horizon": [
+                0.25,
+                0.25,
+                0.3199999928474426,
+                1
+              ],
+              "haze_horizon": 0.1899999976158142,
+              "blue_density": [
+                0.11999999731779099,
+                0.2199999988079071,
+                0.3799999952316284,
+                1
+              ],
+              "haze_density": 0.699999988079071,
+              "density_multiplier": 0.18000000715255737,
+              "distance_multiplier": 0.800000011920929,
+              "max_altitude": 1605,
+              "sun_moon_color": [
+                0.23999999463558197,
+                0.25999999046325684,
+                0.30000001192092896,
+                0.30000001192092896
+              ],
+              "sun_moon_position": 0.18299999833106995,
+              "ambient": [
+                0.3499999940395355,
+                0.3499999940395355,
+                0.3499999940395355,
+                1
+              ],
+              "east_angle": 0.5,
+              "sun_glow_focus": 0.10000000149011612,
+              "sun_glow_size": -0.15000000596046448,
+              "scene_gamma": 1,
+              "star_brightness": 0,
+              "cloud_color": [
+                0.4099999964237213,
+                0.4099999964237213,
+                0.4099999964237213,
+                1
+              ],
+              "cloud_xy_density": [
+                1,
+                0.5299999713897705,
+                1
+              ],
+              "cloud_coverage": 0.27000001072883606,
+              "cloud_scale": 0.41999998688697815,
+              "cloud_detail_xy_density": [
+                1,
+                0.5299999713897705,
+                0.11999999731779099
+              ],
+              "cloud_scroll_x": 0.20000000298023224,
+              "cloud_scroll_x_lock": false,
+              "cloud_scroll_y": 0.009999999776482582,
+              "cloud_scroll_y_lock": false,
+              "draw_classic_clouds": true
+            },
+            "block": [
+              "000080400000184200008042000000420000803E000000400000004000000040CDCCCC3E0000003F8FC2F53CCDCC4C3E0AD7233D6666863F3D0AD7BE7B148E3FE17A94BF822DED499A6CF61CCB896DF54F42CDF40000803E0000803E0AD7A33E0000803F5C8F423E8FC2F53DAE47613E5C8FC23E0000803F3333333FEC51383ECDCC4C3F8FC2753EB81E853E9A99993E9A99993E5A643B3E3333B33E3333B33E3333B33E0000803F0000003FCDCCCC3D9A9919BE0000803F0000000085EBD13E85EBD13E85EBD13E0000803F0000803F14AE073F0000803F713D8A3E3D0AD73E0000803F14AE073F8FC2F53DCDCC4C3E0AD7233C4506000001"
             ]
           }
         ]

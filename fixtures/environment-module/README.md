@@ -60,7 +60,7 @@ skipped, whatever 242's gate then did. The replay presets the port the same
 way per phase and answers the same rule (205 and 241 reset to 0, a skipped
 reset keeps the preset).
 
-The 49 cases, in file order:
+The 50 cases, in file order:
 
 - **Cap gate (1–5).** `cap-absent` (no `[ClientStack.LindenCaps]` section:
   `Initialise` returns with no log line), `cap-key-absent` (section, no key:
@@ -132,7 +132,7 @@ The 49 cases, in file order:
   two numbers differ so a swapped answer fails, and the six position forms at
   (5, 0, 500) — the moon pair on a cell whose sun and moon rotations differ,
   so the recording tells the moon paths from the sun paths).
-- **Light share (39–49).** Q569d's group, each case carrying a fake
+- **Light share (39–50).** Q569d's group, each case carrying a fake
   `IClientAPI` beside the four gate dependencies so a send can be recorded:
   `lightshare-no-row` (no region environment — `MakeLightShareData` answers
   `null` at 859-860, and `SendLightShare` 908-914 turns a null param into
@@ -148,6 +148,7 @@ The 49 cases, in file order:
   colours come back exact and `sun_moon_position` does not, 0.317 in against
   0.183 out, because `convertToAngles` and `convertFromAngles` are not
   inverses at that value),
+  `lightshare-water-fog-density` ([TB406](../../docs/tranquillity-bugs/tb406-the-water-fog-density-round-trip.md)'s pair, recorded off the coincidence: the same round trip at exponent 10, whose density 1024 is neither of the two sqrt and log2 agree on, 4 and 16 — recording `word_in`, the water frame's own density the pin's `Pow` at `ViewerEnvironment.cs` 217 left, `word_out`'s exponent 32 where a `Log2` port answers 10, and the block's exponent bytes `00000042`, little-endian `32.0f`),
   `lightshare-max-altitude-cast` (the sixteen shapes of
   `ViewerEnvironment.cs` 313's `(ushort)sky.max_y`, each placed in the sky
   frame the pin's own lookup at 296-299 reads and run through the pin's

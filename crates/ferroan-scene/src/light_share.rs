@@ -306,10 +306,12 @@ impl ViewerEnvironment {
                 ls.water_color[1] / 256.0,
                 ls.water_color[2] / 256.0,
             ],
-            // `MathF.Pow(2.0f, exponent)`. Rust's `powf` and the CLR's are
-            // both within an ulp of the exact answer but not measured equal on
-            // every input; the recorded fixture is the arbiter for the one
-            // fixed environment it carries.
+            // `MathF.Pow(2.0f, exponent)` (217). Rust's `powf` and the CLR's
+            // are both within an ulp of the exact answer but not measured
+            // equal on every input; the recorded fixture is the arbiter: the
+            // round trip case carries the default word's exponent 4, and the
+            // fog-density case carries exponent 10 with the pin's own density
+            // 1024 recorded beside it.
             water_fog_density: 2.0f32.powf(ls.water_fog_density_exponent),
             under_water_fog_mod: ls.underwater_fog_modifier,
             norm_scale: ls.reflection_wavelet_scale,
@@ -420,6 +422,14 @@ impl ViewerEnvironment {
                 water.water_fog_color[1] * 256.0,
                 water.water_fog_color[2] * 256.0,
             ];
+            // `MathF.Sqrt` at 281, and not the `log2` the `Pow` at 217
+            // inverts: the pin's own pair is not an involution, and sqrt(d)
+            // equals log2(d) only at d = 4 and d = 16 — the default word's
+            // exponent 4 raises exactly 16, so the round trip case cannot
+            // tell the two apart. TB406; the fixture's
+            // `lightshare-water-fog-density` case records the pin's answer
+            // off the coincidence — density 1024 in, exponent 32 out, where
+            // a log2 port answers 10 — and the replay compares it.
             ls.water_fog_density_exponent = water.water_fog_density.sqrt();
             ls.underwater_fog_modifier = water.under_water_fog_mod;
             ls.reflection_wavelet_scale = water.norm_scale;

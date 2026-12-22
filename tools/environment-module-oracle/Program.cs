@@ -390,10 +390,12 @@ static class Program
         // MakeLightShareData (857-906) writes for one fixed environment and
         // answers null for no row, the two sends SendLightShare (908-914)
         // makes, the round trip FromLightShare and ToLightShare (318-348)
-        // runs on the pin's own default word, and the default-asset bodies
-        // GetDefaultAssetData (809-844) and GetDefaultAsset (846-855)
-        // answer. The block is recorded as hex and the word field by field,
-        // because the replay compares the port's own bytes and fields
+        // runs on the pin's own default word, the same round trip runs again
+        // at exponent 10, off the coincidence that hides the fog-density pair
+        // (TB406), and the default-asset bodies GetDefaultAssetData
+        // (809-844) and GetDefaultAsset (846-855) answer. The block is
+        // recorded as hex and the word field by field, because the replay
+        // compares the port's own bytes and fields
         // against them and not against a restatement. The send's invoice is
         // a UUID.Random() per send, so the recording carries the flag that
         // it is not the zero UUID and not the value.
@@ -416,6 +418,18 @@ static class Program
         new() { Name = "lightshare-roundtrip", PresetFramets = true, LightShare =
             [
                 new() { Kind = "roundtrip" },
+            ] },
+        // TB406's pair, recorded off the coincidence: the same round trip at
+        // an exponent whose density is neither of the two sqrt and log2 agree
+        // on. Every environment the fixture carried before this case sat on a
+        // coincidence point — the default word's exponent 4 raises 16, and
+        // sqrt(16) equals log2(16) — so nothing before it could tell the
+        // pin's `MathF.Sqrt` at ViewerEnvironment.cs 281 from a `Log2` port.
+        // Exponent 10 raises 1024, and the recording tells them apart: 32
+        // against 10, in the frame's own density, the word and the block.
+        new() { Name = "lightshare-water-fog-density", PresetFramets = true, LightShare =
+            [
+                new() { Kind = "water-fog-density" },
             ] },
         // The `(ushort)sky.max_y` cast at ViewerEnvironment.cs 313 over the
         // sixteen shapes, run through the pin's own compiled ToLightShare:
@@ -1059,6 +1073,39 @@ static class Program
                         ["block"] = Blocks(module.MakeLightShareData()),
                     };
                 }
+            case "water-fog-density":
+                {
+                    // TB406's pair, recorded off the coincidence. The exponent
+                    // is a constant of the case, as the cast shapes are: 10
+                    // raises the water fog density to 1024 with the pin's own
+                    // `MathF.Pow(2.0f, ...)` at 217 — neither of the two
+                    // densities sqrt and log2 agree on (4 and 16) — and
+                    // `ToLightShare`'s `MathF.Sqrt` at 281 answers it back as
+                    // 32, where a `Log2` port answers 10. The recorded density
+                    // is the water frame's own answer, read out of the stored
+                    // row after the pin's `FromLightShare` ran, so the `Pow`
+                    // step is recorded and not computed by the reader; the
+                    // guard aborts the run when the water lookup at 275-279
+                    // would miss, so no recorded answer is one the `Sqrt` at
+                    // 281 did not produce.
+                    RegionLightShareData word = new();
+                    word.waterFogDensityExponent = 10f;
+                    module.FromLightShare(word);
+                    DayCycle cycle = (DayCycle)CycleField.GetValue(module.GetRegionEnvironment());
+                    if (cycle.waterTrack.Count == 0
+                        || !cycle.waterframes.TryGetValue(cycle.waterTrack[0].frameName, out WaterData water))
+                        throw new InvalidOperationException(
+                            "the water track ToLightShare reads is empty, so the density would not run");
+                    RegionLightShareData back = module.ToLightShare();
+                    return new JsonObject
+                    {
+                        ["kind"] = probe.Kind,
+                        ["word_in"] = WordJson(word),
+                        ["density"] = (double)water.waterFogDensity,
+                        ["word_out"] = WordJson(back),
+                        ["block"] = Blocks(module.MakeLightShareData()),
+                    };
+                }
             case "max-altitude-cast":
                 {
                     // The cast the port mirrors is ViewerEnvironment.cs 313's
@@ -1296,7 +1343,9 @@ static class Program
     /// list — the 249-byte block, the two sends, the round trip and the
     /// default-asset bodies — plus the sixteen shapes of
     /// <c>ViewerEnvironment.ToLightShare</c>'s <c>(ushort)sky.max_y</c> cast,
-    /// which the port's table replays.
+    /// which the port's table replays, and the fog-density round trip at an
+    /// exponent off the coincidence, which records the pin's <c>Sqrt</c>
+    /// answer where a <c>Log2</c> port would differ (TB406).
     /// </summary>
     sealed class LightShareProbe
     {

@@ -2994,6 +2994,68 @@ mod pin_replay {
                             "{probe_name}: the block is not the stored word's"
                         );
                     }
+                    "water-fog-density" => {
+                        // TB406's pair, recorded off the coincidence: the
+                        // word in is the default's with the recorded
+                        // exponent 10, which raises the water fog density to
+                        // 1024 — neither of the two densities sqrt and log2
+                        // agree on (4 and 16) — and the pin's `MathF.Sqrt`
+                        // at 281 answers it back as 32, where a `Log2` port
+                        // answers 10. The recorded density is the pin's own
+                        // `Pow` (217) answer read out of the stored water
+                        // frame, so both halves of the pair are checked on
+                        // the port's own path: the density through its
+                        // `from_light_share`, the exponent, the word and the
+                        // 249-byte block through its `to_light_share` and
+                        // block writer.
+                        let word = RegionLightShareData {
+                            water_fog_density_exponent:
+                                probe["word_in"]["water_fog_density_exponent"]
+                                    .as_f64()
+                                    .expect("the recorded word in carries the exponent")
+                                    as f32,
+                            ..RegionLightShareData::default()
+                        };
+                        assert_word(&probe["word_in"], &word, &format!("{probe_name}: word_in"));
+                        capture_async(module.from_light_share(&pool, &word)).await;
+                        let recorded_density =
+                            probe["density"].as_f64().expect("the recorded density") as f32;
+                        let environment = module.get_region_environment().unwrap_or_else(|| {
+                            panic!("{probe_name}: the port stored no environment")
+                        });
+                        let frame = environment
+                            .cycle
+                            .water_track
+                            .first()
+                            .unwrap_or_else(|| panic!("{probe_name}: the water track is empty"))
+                            .frame_name
+                            .clone();
+                        let (_, water) = environment
+                            .cycle
+                            .water_frames
+                            .iter()
+                            .find(|(name, _)| *name == frame)
+                            .unwrap_or_else(|| panic!("{probe_name}: no {frame} frame"));
+                        assert_eq!(
+                            water.water_fog_density, recorded_density,
+                            "{probe_name}: the port's density is not the pin's"
+                        );
+                        let ported = module.to_light_share();
+                        assert_word(
+                            &probe["word_out"],
+                            &ported,
+                            &format!("{probe_name}: word_out"),
+                        );
+                        let blocks = probe["block"].as_array().unwrap_or_else(|| {
+                            panic!("{probe_name}: the block after the round trip")
+                        });
+                        assert_eq!(blocks.len(), 1, "{probe_name}: one block");
+                        assert_eq!(
+                            blocks[0].as_str().unwrap(),
+                            hex_upper(&light_share_block(&ported)),
+                            "{probe_name}: the block is not the stored word's"
+                        );
+                    }
                     "max-altitude-cast" => {
                         // ViewerEnvironment.cs 313's `(ushort)sky.max_y` over
                         // the sixteen recorded shapes, driven through the
