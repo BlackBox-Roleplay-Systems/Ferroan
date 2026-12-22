@@ -58,7 +58,10 @@
 //! The completions run in the pin's order — the store answers first, then
 //! the refresh the store asked for: [`reset_environment`] is
 //! `ResetEnvironmentSettings`'s 250-257 and 256, and [`from_light_share`]
-//! is 318-328. The cap handlers that call the push group at the module's
+//! is 318-328. Both completions honour the 252-253 and 320-321 guards
+//! first: a disabled module's store methods answer before their refreshes,
+//! so a disabled completion walks nobody, sends nothing and answers the
+//! empty report. The cap handlers that call the push group at the module's
 //! other five sites (427, 435, 630, 641 and 781, with the second arguments
 //! P5.80f's row maps) and the LSL and OSSL entries reach the same dispatch;
 //! the AdvEnv branch's estate call is pending under P5.13b whatever the
@@ -184,6 +187,13 @@ pub async fn windlight_refresh(
 /// a consumer that spawns can await the completion whole. The pin's order
 /// is the store's answer and then 256's refresh, with nothing between the
 /// two reading the row.
+///
+/// The 252-253 guard is the completion's first answer: the pin's
+/// `ResetEnvironmentSettings` returns before the store and 256's refresh,
+/// so a disabled module neither walks nor sends. The guard is read under
+/// the store's own lock — `enabled` cannot move while the lock is held,
+/// because no other caller can take it — and a refused completion answers
+/// the empty report, the walk that did not run.
 pub async fn reset_environment(
     frame: &TerrainFrame,
     caps: &CapsRegistry,
@@ -191,9 +201,20 @@ pub async fn reset_environment(
     pool: &Pool,
     region_uuid: Uuid,
 ) -> Result<RefreshReport, TerrainError> {
-    {
+    // 252-253 answers before the store and 256's refresh, so the guard is
+    // read under the store's own lock: a disabled module neither walks nor
+    // sends, and the empty report is the walk that did not run.
+    let store_ran = {
         let mut module = environment.lock().await;
-        module.reset_environment_settings(pool, region_uuid).await;
+        if !module.enabled() {
+            false
+        } else {
+            module.reset_environment_settings(pool, region_uuid).await;
+            true
+        }
+    };
+    if !store_ran {
+        return Ok(RefreshReport::default());
     }
     windlight_refresh(frame, caps, environment, 0, true).await
 }
@@ -207,7 +228,10 @@ pub async fn reset_environment(
 ///
 /// The lock, the order and the `Send` shape are
 /// [`reset_environment`]'s: the store answers under the guard, then 327's
-/// refresh runs.
+/// refresh runs. The 320-321 enabled guard answers here as 252-253 does
+/// there: a disabled module's `FromLightShare` returns before the store
+/// and 327's refresh, so the completion reads the guard under the store's
+/// lock and a refused one answers the empty report.
 pub async fn from_light_share(
     frame: &TerrainFrame,
     caps: &CapsRegistry,
@@ -215,9 +239,20 @@ pub async fn from_light_share(
     pool: &Pool,
     light_share: &RegionLightShareData,
 ) -> Result<RefreshReport, TerrainError> {
-    {
+    // 320-321 answers before the store and 327's refresh, as 252-253 does
+    // for the reset: the guard is read under the store's own lock, and the
+    // empty report is the walk that did not run.
+    let store_ran = {
         let mut module = environment.lock().await;
-        module.from_light_share(pool, light_share).await;
+        if !module.enabled() {
+            false
+        } else {
+            module.from_light_share(pool, light_share).await;
+            true
+        }
+    };
+    if !store_ran {
+        return Ok(RefreshReport::default());
     }
     windlight_refresh(frame, caps, environment, 0, true).await
 }
@@ -613,6 +648,59 @@ mod tests {
         assert_eq!(messages[0].method_data.method, b"Windlight".to_vec());
         assert_eq!(messages[0].param_list.len(), 1);
         assert_eq!(messages[0].param_list[0].parameter, expected);
+        pool.close().await;
+    }
+
+    /// A disabled module's two completions (252-253 and 320-321 answering
+    /// before the store and the refresh): the guard is the pin's first
+    /// word, so a refused completion walks nobody, sends nothing, stores
+    /// nothing and answers the empty report — the walk that did not run.
+    #[tokio::test]
+    async fn the_disabled_module_completions_walk_nobody_and_send_nothing() {
+        let (_dir, connection) = copied_store();
+        let pool = Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let frame = frame();
+        let feed = seated(&frame, LEGACY_AGENT).await;
+        let caps = registry();
+        let mut disabled = EnvironmentModule::new(REGION, "Q569d seam".to_owned());
+        disabled.initialise(Some("localhost.example"));
+        assert!(
+            !disabled.enabled(),
+            "the cap gate disables on another value"
+        );
+        let environment = Arc::new(Mutex::new(disabled));
+        let report = reset_environment(&frame, &caps, &environment, &pool, REGION)
+            .await
+            .unwrap();
+        assert_eq!(
+            report,
+            RefreshReport::default(),
+            "252-253 answered before 256"
+        );
+        let report = from_light_share(
+            &frame,
+            &caps,
+            &environment,
+            &pool,
+            &RegionLightShareData::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report,
+            RefreshReport::default(),
+            "320-321 answered before 327"
+        );
+        assert!(
+            environment.lock().await.region_environment().is_none(),
+            "neither store half ran"
+        );
+        assert!(
+            generic_messages(&feed).is_empty(),
+            "the disabled module sends nothing"
+        );
         pool.close().await;
     }
 }
