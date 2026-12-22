@@ -1407,8 +1407,13 @@ async fn stage_estate(
             if let Some(access) = stored_estate.as_ref() {
                 map.set_estate(access.owner, access.managers.clone(), access.tax_free);
             }
-            let staff = simulation.staff_gate();
-            map.set_administrator(Arc::new(move |agent| staff.is_administrator(agent)));
+            // Two rules, one gate: 1731's `Permissions.IsGod` for the force
+            // owner and 2398's `sp.IsGod` for the mark, which are different
+            // predicates in the pin and disagree for a grid god who has not
+            // turned god mode on (`StaffGate::is_god_mode`). The mark's
+            // pre-check reads the second one, so what this installs and
+            // what it refuses are the same answer.
+            install_agent_rules(map, &simulation.staff_gate());
         }
         install_region_values(
             frame,

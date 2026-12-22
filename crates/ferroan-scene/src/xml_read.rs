@@ -1047,6 +1047,7 @@ pub fn blank_part() -> ObjectPart {
         sale_type: 0,
         material: 3,
         collision_sound: Uuid::nil(),
+        collision_sound_type: 0,
         collision_sound_volume: 0.0,
         volume_detect: false,
         media_url: String::new(),

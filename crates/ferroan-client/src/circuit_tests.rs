@@ -1033,6 +1033,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelBuyPass { .. }
             | SceneCall::ModifyTerrain(_)
             | SceneCall::ParcelSelectObjects { .. }
+            | SceneCall::ParcelGodForceOwner { .. }
+            | SceneCall::ParcelGodMark { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -6632,6 +6634,113 @@ async fn the_return_objects_packet_forwards_both_lists() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 2, "the return mismatch posted nothing");
+}
+
+/// Q706's two god parcel packets. The force owner forwards the parcel's local
+/// id and the packet's new owner, which `HandleParcelGodForceOwner`
+/// (LLClientView.cs 10957-10961) reads from `Data.LocalID` and `Data.OwnerID`
+/// and nothing else; the mark forwards its local id alone, because
+/// `HandleParcelGodMarkAsContent` (8911-8920) reads no id of its own and
+/// invokes the handler with `c.m_agentId`. A mismatched agent or session drops
+/// both at the generic check before either arm runs. The two local ids differ,
+/// so a packet answered with the other's id is visible.
+#[tokio::test]
+async fn the_god_parcel_packets_forward() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // The matching force owner: both fields forward.
+    let mut force = ferroan_protocol::msgs::ParcelGodForceOwner::default();
+    force.agent_data.agent_id = expect.agent_id;
+    force.agent_data.session_id = expect.session_id;
+    force.data.owner_id = Uuid::from_u128(0xa2);
+    force.data.local_id = 11;
+    let bytes = wire(&force, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelGodForceOwner { local_id, owner } => {
+                assert_eq!(*local_id, 11);
+                assert_eq!(*owner, Uuid::from_u128(0xa2));
+            }
+            other => panic!("expected a god force-owner post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops it at the generic check. The arm re-reads the
+    // ids as the pin's handler does, but no packet that passes the generic
+    // check can fail that re-read, so it is a backstop rather than a second
+    // gate and no case reaches it.
+    let mut foreign_force = ferroan_protocol::msgs::ParcelGodForceOwner::default();
+    foreign_force.agent_data.agent_id = expect.agent_id;
+    foreign_force.agent_data.session_id = Uuid::from_u128(99);
+    foreign_force.data.owner_id = Uuid::from_u128(0xa2);
+    foreign_force.data.local_id = 11;
+    let bytes = wire(&foreign_force, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the force-owner mismatch posted nothing");
+    }
+
+    // The matching mark: its local id alone.
+    let mut mark = ferroan_protocol::msgs::ParcelGodMarkAsContent::default();
+    mark.agent_data.agent_id = expect.agent_id;
+    mark.agent_data.session_id = expect.session_id;
+    mark.parcel_data.local_id = 12;
+    let bytes = wire(&mark, 3, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2);
+        match &calls[1] {
+            SceneCall::ParcelGodMark { local_id } => assert_eq!(*local_id, 12),
+            other => panic!("expected a god mark post, got {other:?}"),
+        }
+    }
+
+    // A mismatched agent drops it too, the same generic check.
+    let mut foreign_mark = ferroan_protocol::msgs::ParcelGodMarkAsContent::default();
+    foreign_mark.agent_data.agent_id = Uuid::from_u128(98);
+    foreign_mark.agent_data.session_id = expect.session_id;
+    foreign_mark.parcel_data.local_id = 12;
+    let bytes = wire(&foreign_mark, 4, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the mark mismatch posted nothing");
 }
 
 // ---- Q651: the access and ban list packets ----
