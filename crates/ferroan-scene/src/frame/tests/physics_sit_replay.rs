@@ -318,7 +318,7 @@ fn each_status_composes_what_the_pin_composes() {
         let AvatarPacket::Full(full) = &packets[1] else {
             panic!("expected the seated block, got {:?}", packets[1]);
         };
-        assert_eq!(full.velocity, [0.0, 0.0, 0.0], "3744–3745 zero both");
+        assert_eq!(full.velocity, [0.0, 0.0, 0.0], "3743–3744 zero both");
         assert!(scene.presences[&agent].seat.is_some());
         assert_eq!(
             scene.presences[&agent].body.sit_animation(),

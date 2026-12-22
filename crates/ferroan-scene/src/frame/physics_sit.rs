@@ -60,8 +60,8 @@
 //! refuses with its own alert (3731–3736); otherwise it runs the composition —
 //! `RemoveFromPhysicalScene`, the zeroed velocities, `AddSittingAvatar`, the
 //! parent and id, the child/root camera and offset composition (3755–3778),
-//! `SendSitResponse`, `SendAvatarDataToAllAgents`, the `sitAnimation` the status
-//! picks and `SetMovementAnimations("SIT")` (3785–3790).
+//! `SendSitResponse` (3780–3781), `SendAvatarDataToAllAgents` (3783), the
+//! `sitAnimation` the status picks and `SetMovementAnimations("SIT")` (3785–3790).
 //!
 //! The pin's two trailing script-side effects are not here, and both are
 //! deferrals this module continues rather than starts.
@@ -177,13 +177,13 @@ struct SeatGeometry {
     /// `part.LocalId` (3750's `ParentID`).
     local: u32,
     /// `part.ParentGroup.UUID`, which `SendSitResponse` names as the seated
-    /// object (3557, 3783) — the linkset root's own.
+    /// object (3557, 3780) — the linkset root's own.
     group_uuid: Uuid,
     /// `sit_response_values`'s composition of 3755–3778: the seat offset
-    /// (`m_pos`, 3782), the packet rotation and the two camera offsets.
+    /// (`m_pos`, 3776), the packet rotation and the two camera offsets.
     values: crate::sit::SitResponseValues,
-    /// `m_bodyRot` (3781): the orientation after the child's composition and
-    /// before the root's (3780), which is what the presence keeps.
+    /// `m_bodyRot` (3775): the orientation after the child's composition and
+    /// before the root's (3778), which is what the presence keeps.
     body_rotation: [f32; 4],
     /// The seated `AbsolutePosition` the getter derives from `m_pos` and the
     /// root's rotation (786–822), which the pose tracks.
@@ -405,10 +405,10 @@ impl Scene {
         } else {
             crate::obb::quat_mul(root.rotation, part.rotation)
         };
-        // 3780–3781: `Orientation = RootPart.RotationOffset * Orientation` and
-        // then `m_bodyRot = Orientation`, so the presence keeps the orientation
-        // after the child's composition (3775's `part.RotationOffset *
-        // Orientation`) and before the root's, and the packet carries the
+        // 3775–3778: `m_bodyRot = Orientation` before `Orientation =
+        // RootPart.RotationOffset * Orientation`, so the presence keeps the
+        // orientation after the child's composition (3757's `part.RotationOffset
+        // * Orientation`) and before the root's, and the packet carries the
         // root-composed one `sit_response_values` returns.
         let body_rotation = if is_root {
             orientation
@@ -443,13 +443,13 @@ impl Scene {
         // 3740–3741: `m_movingToTarget` ends, which also clears the control
         // flags and settles the animator.
         avatar.body.halt_command();
-        // 3744–3745: `Velocity` and `m_AngularVelocity` zero.
+        // 3743–3744: `Velocity` and `m_AngularVelocity` zero.
         avatar.body.zero_velocities();
         // 3747: `AddSittingAvatar`. A part with no sit target records no claim
         // in Ferroan's stand-in, as the engine seat's does not either; the
         // sitter list the pin keeps has no stored stand-in of its own.
         // 3749–3750: `ParentPart` and `ParentID`, which the seat and the block
-        // carry, and 3781–3782: `m_bodyRot` and `m_pos`. The tracked world
+        // carry, and 3775–3776: `m_bodyRot` and `m_pos`. The tracked world
         // position is the one the seated `AbsolutePosition` getter derives.
         avatar.seat = Some(crate::sit::ObjectSeat {
             part: geometry.uuid,
@@ -472,7 +472,7 @@ impl Scene {
             avatar.body.sit_on_object();
         }
         // The presence borrow ends here; the response and the broadcast take
-        // the scene afresh. 3783–3784: `SendSitResponse` names the linkset root
+        // the scene afresh. 3780–3781: `SendSitResponse` names the linkset root
         // as the seated object (3557's `part.ParentGroup.UUID`).
         let response = ferroan_protocol::msgs::AvatarSitResponse {
             sit_object: ferroan_protocol::msgs::avatar_sit_response::SitObject {
@@ -488,7 +488,7 @@ impl Scene {
             },
         };
         self.send(&agent, AvatarPacket::SitResponse(response));
-        // 3787: `SendAvatarDataToAllAgents`.
+        // 3783: `SendAvatarDataToAllAgents`.
         self.send_avatar_data_to_all(agent);
     }
 

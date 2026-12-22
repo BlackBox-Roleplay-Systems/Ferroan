@@ -24,7 +24,7 @@ pinned by `fixtures/jolt-record/sit-ray.txt` and P3.25 — 2 for
 is the bool kind 2 answers and 0 for the two void calls. `seated` is
 `sp.ParentPart != null` and `sitting` is `part.GetSittingAvatarsCount()` after
 the call. The `pos` and `rot` columns are the presence's `OffsetPosition`
-(`m_pos`, 3782) and `Rotation` (`m_bodyRot`, 3781), `world` the seated
+(`m_pos`, 3776) and `Rotation` (`m_bodyRot`, 3775), `world` the seated
 `AbsolutePosition` the getter derives (786–822), `parented` whether
 `sp.ParentID` is the seat part's own LocalId (3750) and `sit_animation`
 `sp.sitAnimation` (292). Floats are the round-trippable `R` format; the header

@@ -5,8 +5,8 @@
 // own `ScenePresence.PhysicsSit` (3673-3701) and `ScenePresence.PhysicsSitResponse`
 // (3716-3793) at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` over a real
 // TestScene presence and a real part, and records what the pin wrote: the three
-// alerts' `Util.StringToBytes256` bytes, the seat offset (`m_pos`, 3782), the
-// rotation (`m_bodyRot`, 3781), the seated `AbsolutePosition` the getter derives
+// alerts' `Util.StringToBytes256` bytes, the seat offset (`m_pos`, 3776), the
+// rotation (`m_bodyRot`, 3775), the seated `AbsolutePosition` the getter derives
 // (786-822), `sitAnimation` (3785-3788), `ParentID` (3750), the sitting-avatar
 // count (`AddSittingAvatar`, 3747) and `PhysicsActor` — the observables the
 // pin's own `TestSitAndStandWithNoSitTarget`
