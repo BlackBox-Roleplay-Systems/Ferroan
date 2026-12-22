@@ -4565,6 +4565,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_handoff_runner_carries_exactly_the_documented_pair() {
+        // The run_linux guard refuses --hg by runner class, and the docs
+        // name the scenarios that class carries. This pins the two together:
+        // a later row taking the Handoff runner reddens here instead of
+        // drifting from the docs unnoticed.
+        let handoff: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .filter(|scenario| scenario.runner == ferroan_bot::register::Runner::Handoff)
+            .map(|scenario| scenario.name)
+            .collect();
+        assert_eq!(
+            handoff,
+            ["store-handoff", "prim-load"],
+            "the Handoff runner's scenarios drifted from the documented pair"
+        );
+    }
+
+    #[test]
     fn hop_griduser_comparison_rejects_a_moved_position() {
         let user = "4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55";
         let row = format!(
