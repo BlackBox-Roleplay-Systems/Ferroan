@@ -86,6 +86,19 @@ not inside a resolvable work tree prints on stderr that the check was skipped
 and refuses nothing, because a copy unpacked outside any repository has no tree
 to compare against. Put the scratch directory on the build disk either way.
 
+Four of the script's checks do not read the library, and those four are
+exercised by a committed probe rather than only by the runs this record carries:
+xtask/src/jolt_native.rs slices the cache read-back, the option checks over it,
+the instruction guard and the in-tree scratch guard out of
+build-deterministic.sh, drives them under bash over a slice of the
+CMakeCache.txt one of these builds wrote - that slice passing on its own and
+seven perturbations of it refusing with their own messages - and over one
+synthetic objdump line per pattern the guard carries, and cargo xtask check runs
+it. Ten wrong implementations of the four guards are required to turn it red,
+each with the pin that names it. The symbol floor and the hash check at the foot
+of this file read the library, and the source-commit check reads two checkouts,
+so those three stay with the runs this record carries.
+
 Toolchain that produced the recorded bytes, as the script prints it on every
 run (measured 22 December 2026, on the ten rebuilds this record's SHA-256 was
 re-produced from):

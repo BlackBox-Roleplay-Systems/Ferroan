@@ -56,6 +56,19 @@ instruction guard's list is a list of mnemonics rather than an enumeration of
 the ISA; the script's comment above it carries the measurement of what it does
 not name.
 
+Four of those checks are exercised by a committed probe rather than only by the
+runs this record carries. [`xtask/src/jolt_native.rs`](../../xtask/src/jolt_native.rs)
+slices the cache read-back, the option checks over it, the instruction guard and
+the in-tree scratch guard out of the script, drives them under `bash` over a
+slice of the recorded `CMakeCache.txt` - the recorded cache itself has to pass,
+and seven perturbations of it have to refuse with their own messages - and over
+one synthetic `objdump -d` line per pattern the guard carries, and `cargo xtask
+check` runs it; ten wrong implementations of the four guards are required to
+turn it red, each with the pin that names it. The symbol floor and the hash
+check at the end read the library itself, and the source-commit check reads two
+checkouts, so those three stay with the runs `PROVENANCE.txt` and
+[docs/found/Q153.md](../../docs/found/Q153.md) carry.
+
 ## How the C# side consumes it
 
 Pin10's loader checks the native's SHA-256 against the builds it records, and
