@@ -1556,7 +1556,14 @@ mod tests {
 
         let body = lines(&state, &id).await;
         // The answer is echoed as input, `Output(cmdinput, String.Empty, false,
-        // false, true)` at 309, and the handler's own line follows it.
+        // false, true)` at 309, and the handler's own line follows it at
+        // `Info`. This assertion is the guard on that level: the pin writes
+        // `String.Empty` for every `Output` (224–225, with 270 and 276 passing
+        // it and 309 for the echo), so the oracle's mirror test does not
+        // compare the handler's line against the recording — the divergence is
+        // an unasserted known gap recorded in
+        // `docs/testing/oracles/console-prompt.md` — and this unit test is
+        // where `run_command`'s level is the thing under change.
         assert!(
             body.contains(&line(3, "", false, false, true, "y")),
             "{body}"

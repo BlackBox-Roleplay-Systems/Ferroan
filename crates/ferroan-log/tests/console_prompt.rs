@@ -425,16 +425,27 @@ fn compare(console: &Console, case: &Value, collected: &[Line]) -> Vec<Line> {
             Some(""),
             "{context}: the pin's level"
         );
-        // The level is the one field the two cannot agree on. The pin writes
-        // `String.Empty` for every `Output` (`RemoteConsole.cs` 224–225, 270 and
-        // 276), and Ferroan's command handler output carries `Info` — a divergence
-        // that predates this item and that `crates/ferroan-region/src/status.rs`
-        // 1701 holds for `monitor report`. The console's own lines, the question
-        // and the answer echo, carry the pin's empty level on both sides.
+        // The level is compared against the recording for the console's own
+        // lines — the question and the answer echo — and not at all for the
+        // handler's own line. The pin writes `String.Empty` for every `Output`
+        // (`RemoteConsole.cs` 224–225, with 270 and 276 passing it and 309 for
+        // the echo), and Ferroan's `run_command` writes the handler's line at
+        // `Info` — a divergence that predates this item and that
+        // `crates/ferroan-region/src/status.rs` 1701 holds for `monitor report`.
+        // Asserting Ferroan's own `Info` here would take the one field the two
+        // sides differ on from the code under test instead of the reference, so
+        // the handler's line compares no level and the divergence is an
+        // unasserted known gap recorded in
+        // `docs/testing/oracles/console-prompt.md` and `docs/found/Q804.md`.
+        // The guard on Ferroan's side is the crate's own unit test,
+        // `a_question_is_put_on_the_console_and_the_next_post_answers_it`,
+        // where `run_command`'s level is the thing under change.
         if ours.prompt || ours.input {
-            assert_eq!(ours.level, "", "{context}: the console's own line");
-        } else {
-            assert_eq!(ours.level, "Info", "{context}: Ferroan's handler line");
+            assert_eq!(
+                theirs["level"].as_str(),
+                Some(ours.level.as_str()),
+                "{context}: level"
+            );
         }
     }
     // What the handler received, which is the channel's whole point: the typed
