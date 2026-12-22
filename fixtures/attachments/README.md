@@ -38,7 +38,11 @@ numbers. The `uuid` and `vec3` lines are the pinned OpenMetaverse `ToString`
 answers for the fixture's ids and positions — the report's Item ID, From Item
 ID and Position rows are those texts. The `cdl-temporary` and `cdl-from-item`
 lines are the pin's `ConsoleDisplayList` over the row sets both branches
-build, at the fixture's indent of 2. Then seven `case` blocks, each the `cmd`
+build, at the fixture's indent of 2. The texts the table prints — the header's
+prefix, the eight row keys and the total line's template — are the pin's own
+literals read out of the embedded `AttachmentsModule.cs`, not typed into the
+oracle; what the oracle transcribes is the order and the branches around them.
+Then seven `case` blocks, each the `cmd`
 words and the single `output` text the handler assembled — the all-avatars
 walk, the two named spellings, the named miss and child (the empty output the
 pin still sends), the one-name usage and the extras-ignored name pair. Newlines

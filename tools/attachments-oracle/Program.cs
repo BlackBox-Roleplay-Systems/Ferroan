@@ -310,15 +310,20 @@ static class AttachmentsOracle
     static string _logUsage;
     static string _showUsage;
     static string _parameterError;
+    static string _reportPrefix;
+    static string _totalFormat;
+    static string[] _reportLabels;
 
-    /// The pin's `AttachmentsModule.cs`, read once from its embedded
-    /// resource. The gate's warning literal (119), the four registrations'
-    /// strings (`RegionLoaded` 123-150) and the three refusal texts the
-    /// handlers send are read out of its own bytes, so a pin move that edits,
-    /// moves or multiplies any of them fails the run instead of recording a
-    /// stale transcription. The handler bodies around the refusals stay
-    /// transcriptions, and so do the interpolated outputs they format at
-    /// runtime.
+    /// The pin's `AttachmentsModule.cs`, read once from its embedded resource.
+    /// The gate's warning literal (119), the four registrations' strings
+    /// (`RegionLoaded` 123-150), the three refusal texts the handlers send and
+    /// the report's own strings (`GetAttachmentsReport` 223-251) are read out
+    /// of its own bytes, so a pin move that edits, moves or multiplies any of
+    /// them fails the run instead of recording a stale transcription. The
+    /// handler bodies around the refusals stay transcriptions, and so do the
+    /// interpolated outputs they format at runtime; the report's row order,
+    /// its Temporary branch and the total line's place before the table are
+    /// transcriptions too, being control flow rather than text.
     static string ModuleSource()
     {
         if (_moduleSource == null)
@@ -344,6 +349,28 @@ static class AttachmentsOracle
     /// success reply (281) passes over.
     static string ParameterError() =>
         _parameterError ??= RefusalLiteral("HandleSetAutoGrantAttachPerms(", "SendConsoleOutput(agentID, ", 2);
+
+    /// The definition, not a call site. `HandleShowAttachmentsCommand`
+    /// (179-221) calls the report builder above its own text, so the bare
+    /// name would find the caller's window first and read the wrong literals.
+    const string ReportSignature = "static void GetAttachmentsReport(";
+
+    /// `GetAttachmentsReport`'s (223-251) three plain texts, read out of the
+    /// embedded source the way the refusals are: the `Append` prefix, the
+    /// `AppendFormat` total template and the eight `AddRow` keys in source
+    /// order, each anchor's occurrence count checked and the keys mapped
+    /// positionally the way the registrations' five strings are. What stays
+    /// transcribed is the control flow around them — the row order, the
+    /// Temporary branch, the total line's place before the table — which is
+    /// no text and cannot be read out of a literal.
+    static string ReportPrefix() =>
+        _reportPrefix ??= LiteralsAfter(ReportSignature, "sb.Append(", 1)[0];
+
+    static string TotalFormat() =>
+        _totalFormat ??= LiteralsAfter(ReportSignature, "sb.AppendFormat(", 1)[0];
+
+    static string[] ReportLabels() =>
+        _reportLabels ??= LiteralsAfter(ReportSignature, "ct.AddRow(", 8).ToArray();
 
     /// One argument of an `AddCommand` call: the text of a string literal
     /// with its escapes decoded and `+`-joined pieces concatenated, the
@@ -617,12 +644,25 @@ static class AttachmentsOracle
     /// occurrence of `callPattern` inside the handler's window contributes
     /// one plain string literal — an occurrence whose argument is a variable
     /// or an interpolated literal passes over, since those format at
-    /// runtime. The count must be `expected` and all the texts equal, so a
-    /// pair that disagrees fails the run. The window runs from the
-    /// signature's body brace to its match, stepping over string and
-    /// character literals so interpolated braces inside them do not end it
-    /// early.
+    /// runtime. All the texts must be equal, so a pair that disagrees fails
+    /// the run.
     static string RefusalLiteral(string signature, string callPattern, int expected)
+    {
+        List<string> texts = LiteralsAfter(signature, callPattern, expected);
+        foreach (string text in texts)
+            if (text != texts[0])
+                throw new InvalidOperationException($"{signature}'s refusal literals disagree");
+        return texts[0];
+    }
+
+    /// Every plain string literal directly following one occurrence of
+    /// `callPattern` inside the method whose declaration holds `signature`,
+    /// in source order, with the count checked against `expected`. The
+    /// window runs from the signature's body brace to its match, stepping
+    /// over string and character literals so interpolated braces inside them
+    /// do not end it early. The report's strings and the refusals are read
+    /// through this one reader, so both fail the same way on a pin move.
+    static List<string> LiteralsAfter(string signature, string callPattern, int expected)
     {
         string source = ModuleSource();
         int start = source.IndexOf(signature, StringComparison.Ordinal);
@@ -673,11 +713,9 @@ static class AttachmentsOracle
             at = source.IndexOf(callPattern, at + callPattern.Length, StringComparison.Ordinal);
         }
         if (texts.Count != expected)
-            throw new InvalidOperationException($"{signature} sends {texts.Count} refusal literals, expected {expected}");
-        foreach (string text in texts)
-            if (text != texts[0])
-                throw new InvalidOperationException($"{signature}'s refusal literals disagree");
-        return texts[0];
+            throw new InvalidOperationException(
+                $"{signature} sends {texts.Count} literals after {callPattern}, expected {expected}");
+        return texts;
     }
 
     static void AppendInventoryAccess(StringBuilder text, string variant, string value)
@@ -989,11 +1027,15 @@ static class AttachmentsOracle
     /// `GetAttachmentsReport` (223-251) over one doubled presence: the header,
     /// the rows every attachment contributes to one list in insertion order,
     /// the total line — which the pin appends before the table — and the
-    /// table itself, laid out by the pin's own `ConsoleDisplayList`.
+    /// table itself, laid out by the pin's own `ConsoleDisplayList`. The
+    /// header's prefix, the eight row keys and the total template are the
+    /// pin's own literals read out of the embedded source; what is
+    /// transcribed is the order and the branches around them.
     /// </summary>
     static void GetAttachmentsReport(FixturePresence sp, StringBuilder sb)
     {
-        sb.Append("Attachments for ");
+        string[] labels = ReportLabels();
+        sb.Append(ReportPrefix());
         sb.AppendLine(sp.Name);
 
         ConsoleDisplayList ct = new();
@@ -1004,19 +1046,19 @@ static class AttachmentsOracle
         {
             FixtureAttachment attachmentObject = attachmentObjects[i];
             ct.Indent = 2;
-            ct.AddRow("Attachment Name", attachmentObject.Name);
-            ct.AddRow("Local ID", attachmentObject.LocalId);
-            ct.AddRow("Item ID", attachmentObject.ItemId);
+            ct.AddRow(labels[0], attachmentObject.Name);
+            ct.AddRow(labels[1], attachmentObject.LocalId);
+            ct.AddRow(labels[2], attachmentObject.ItemId);
             if (attachmentObject.FromItemId.IsZero())
-                ct.AddRow("Temporary", "");
+                ct.AddRow(labels[3], "");
             else
-                ct.AddRow("From Item ID", attachmentObject.FromItemId);
-            ct.AddRow("Attach Point", (AttachmentPoint)attachmentObject.Point);
-            ct.AddRow("Prims", attachmentObject.Prims);
-            ct.AddRow("Position", attachmentObject.Pos + "\n");
+                ct.AddRow(labels[4], attachmentObject.FromItemId);
+            ct.AddRow(labels[5], (AttachmentPoint)attachmentObject.Point);
+            ct.AddRow(labels[6], attachmentObject.Prims);
+            ct.AddRow(labels[7], attachmentObject.Pos + "\n");
             totalprims += attachmentObject.Prims;
         }
-        sb.AppendFormat("--Total Attachment prims for {0} : {1}\n\n", sp.Name, totalprims);
+        sb.AppendFormat(TotalFormat(), sp.Name, totalprims);
 
         ct.AddToStringBuilder(sb);
     }
@@ -1027,18 +1069,19 @@ static class AttachmentsOracle
     /// </summary>
     static string TableFor(FixtureAttachment attachment)
     {
+        string[] labels = ReportLabels();
         ConsoleDisplayList ct = new();
         ct.Indent = 2;
-        ct.AddRow("Attachment Name", attachment.Name);
-        ct.AddRow("Local ID", attachment.LocalId);
-        ct.AddRow("Item ID", attachment.ItemId);
+        ct.AddRow(labels[0], attachment.Name);
+        ct.AddRow(labels[1], attachment.LocalId);
+        ct.AddRow(labels[2], attachment.ItemId);
         if (attachment.FromItemId.IsZero())
-            ct.AddRow("Temporary", "");
+            ct.AddRow(labels[3], "");
         else
-            ct.AddRow("From Item ID", attachment.FromItemId);
-        ct.AddRow("Attach Point", (AttachmentPoint)attachment.Point);
-        ct.AddRow("Prims", attachment.Prims);
-        ct.AddRow("Position", attachment.Pos + "\n");
+            ct.AddRow(labels[4], attachment.FromItemId);
+        ct.AddRow(labels[5], (AttachmentPoint)attachment.Point);
+        ct.AddRow(labels[6], attachment.Prims);
+        ct.AddRow(labels[7], attachment.Pos + "\n");
         StringBuilder sb = new();
         ct.AddToStringBuilder(sb);
         return sb.ToString();

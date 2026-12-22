@@ -38,9 +38,10 @@ as a single one — `Source/OpenSim.Framework.Console/ConsoleDisplayList.cs`,
 the table layout the report rows are printed by — and embeds the pin's shipped
 `RegionServerDefaults.ini`, `config-include/Standalone.ini` and
 `Avatar/Attachments/AttachmentsModule.cs` as resources, so the shipped
-`[Attachments]` block, the shipped `[Modules] InventoryAccessModule` key,
-the gate's warning line, the four registrations' strings and the three
-refusal texts run from the pin's own bytes and not from transcriptions. The
+`[Attachments]` block, the shipped `[Modules] InventoryAccessModule` key, the
+gate's warning line, the four registrations' strings, the three refusal texts
+and every text the report assembly writes run from the pin's own bytes and not
+from transcriptions. The
 `RequireFerroanRef` target fails the build when the root
 lacks `AttachmentsModule.cs`, and `xtask` still checks that the root's
 `OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and is clean before
@@ -75,14 +76,22 @@ per member with the one name each resolves to, and the pin's own typos
 (`LefHandRing1` 41, `HIndLeftFoot` 54) reproduced rather than corrected. The
 fixture ids' `UUID.ToString` and `Vector3.ToString`, and the pin's
 `ConsoleDisplayList` over the row sets both branches build, are the pinned
-types' own answers. The assembled report text for the seven cases — the row
-order, the Temporary/From Item branch, the total line before the table, the
-all-avatars walk's child skip — is transcribed in
+types' own answers. The assembled report text for the seven cases is built in
 `Program.cs` from the cited lines (`HandleShowAttachmentsCommand` 179–221,
 `GetAttachmentsReport` 223–251, `SceneGraph.GetScenePresence` 1027–1037 and
-`ForEachRootScenePresence` 1449–1466) over the doubled fixture; the one-name
-rule's refusal text is the pin's own literal, read out of the handler's body
-(183). Every format primitive the assembly uses is the pin's, not a
+`ForEachRootScenePresence` 1449–1466) over the doubled fixture. What is
+transcribed is the control flow and nothing else: the row order, the
+Temporary/From Item branch, the total line before the table and the all-avatars
+walk's child skip. Every text the assembly writes is read out of the embedded
+source instead — the header's `Append` prefix, the eight `AddRow` keys in
+source order and the `AppendFormat` total template, each anchor's occurrence
+count checked and the keys mapped positionally the way the registrations' five
+strings are — and so is the one-name rule's refusal text, out of the handler's
+body (183). Regenerating after that change left all three fixtures
+byte-identical, which is the measure that the extraction reproduces the audited
+transcription and that the positional mapping is the pin's own order; asking
+the reader for seven keys instead of eight fails the run naming the eight it
+found. Every format primitive the assembly uses is the pin's, not a
 transcription. The presence-name fold is the pinned
 `StringComparison.CurrentCultureIgnoreCase` itself.
 
@@ -100,7 +109,9 @@ whole dependency web; their three refusal texts are the exceptions, read out
 of the bodies' own literals — the log and show handlers' plain `Output`
 (164, 183) and the set handler's equal `SendConsoleOutput` pair (268, 275),
 the count checked and the pair required to agree — while the interpolated
-success outputs stay transcriptions, since they format at runtime. The only
+success outputs stay transcriptions: the reader throws on a `$`-prefixed
+literal by design, so their static parts would need a second reader, and the
+values in their holes are the handler's own runtime state. The only
 pinned runtime primitive the bodies use is `int.TryParse`, whose admitted and
 refused texts are recorded per case. The extra-setting store
 follows `Scene.StoreExtraSetting` (6776–6792) with the same-value skip, minus
