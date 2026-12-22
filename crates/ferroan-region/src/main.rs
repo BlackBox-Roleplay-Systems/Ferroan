@@ -6193,21 +6193,19 @@ mod tests {
         // and the reopened row must answer these bytes.
         let mut distinct = vec![0xff_u8; 512];
         distinct[0] = 0xFE;
-        let hex: String = distinct
-            .iter()
-            .map(|byte| format!("{byte:02X}"))
-            .collect();
+        let hex: String = distinct.iter().map(|byte| format!("{byte:02X}")).collect();
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
         )
         .await
         .unwrap();
-        let updated =
-            sqlx::query(&format!("UPDATE land SET Bitmap = x'{hex}' WHERE RegionUUID = ?1"))
-                .bind(region.to_string())
-                .execute(&pool)
-                .await
-                .unwrap();
+        let updated = sqlx::query(&format!(
+            "UPDATE land SET Bitmap = x'{hex}' WHERE RegionUUID = ?1"
+        ))
+        .bind(region.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
         assert_eq!(updated.rows_affected(), 1, "the fixture holds one land row");
         ferroan_db::close_sqlx_pool(&pool).await;
 
