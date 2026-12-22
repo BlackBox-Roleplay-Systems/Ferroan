@@ -461,8 +461,10 @@ impl Scene {
         let position = [px, py, z];
         if in_region {
             // 2229-2234: core's object-entry check, then the rez check when the
-            // move changes parcel.
-            if !self.can_object_entry(local_id, position) {
+            // move changes parcel. The pin passes `false` here — a group moved
+            // inside its region did not enter one, so the same-parcel
+            // exemption runs (Q78's third argument).
+            if !self.can_object_entry(local_id, position, false) {
                 return no;
             }
             if let Some(parcels) = &self.parcels {

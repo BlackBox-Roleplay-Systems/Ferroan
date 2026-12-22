@@ -980,6 +980,106 @@ pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
     map
 }
 
+/// One band of parcels for [`test_parcel_media_bands`]: the integer-metre X
+/// range a parcel covers across every Y, the parcel's own id and owner, and
+/// the nine `LandData` fields Q491's four calls read and write.
+///
+/// [`ParcelBand`] carries the five fields the region identity replay (Q459)
+/// needs and no media field, and a band that added them there would re-wrap
+/// every literal that replay builds; this is the row's own builder, gated the
+/// same way, and its only caller is Q491's parcel media and music replay.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct ParcelMediaBand {
+    /// Inclusive lower bound in integer metres.
+    pub min_x: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_x: i32,
+    /// `LandData.GlobalID` (`LandData.cs` 335), the id the pin's receiver
+    /// filter compares `ScenePresence.currentParcelUUID` against
+    /// (`LSLSystemAPI.cs` 11030).
+    pub id: Uuid,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// `LandData.GroupID`.
+    pub group: Uuid,
+    /// `LandData.IsGroupOwned`, which `HasParcelPowers` (11154) reads.
+    pub group_owned: bool,
+    /// `LandData.Flags`. The oracle's two bands both carry
+    /// `ParcelFlags.AllowOtherScripts` (0x2): a band the part rezzes in must
+    /// allow scripts on another owner's land or `PhloxEngine.ParcelAllowsScripts`
+    /// (1487-1494) starts the script paused, and the recording's region-start
+    /// section reads that grant.
+    pub flags: u32,
+    /// `LandData.MediaURL` (516).
+    pub media_url: String,
+    /// `LandData.MediaID` (501).
+    pub media_id: Uuid,
+    /// `LandData.MediaAutoScale` (486).
+    pub media_auto_scale: u8,
+    /// `LandData.MediaType` (528).
+    pub media_type: String,
+    /// `LandData.MediaDescription` (729).
+    pub media_description: String,
+    /// `LandData.MediaWidth` (199).
+    pub media_width: i32,
+    /// `LandData.MediaHeight` (183).
+    pub media_height: i32,
+    /// `LandData.MediaLoop` (167).
+    pub media_loop: bool,
+    /// `LandData.MusicURL`, the field `llSetParcelMusicURL` writes and
+    /// `llGetParcelMusicURL` reads.
+    pub music_url: String,
+}
+
+/// A test fixture builder, not a region input: the same banded region
+/// [`test_parcel_bands`] builds, carrying the media fields Q491's row reads
+/// and writes. Each band's parcel is `LandData` at its own `id` and owner, so
+/// a lookup by position answers the band the position falls in and the pin's
+/// `currentParcelUUID == landData.GlobalID` filter has an id to compare.
+/// Nothing outside the bands is a parcel, which is the branch
+/// `HasParcelPowers`'s `parcel?.LandData` reads (`LSLSystemAPI.cs` 11151).
+#[cfg(test)]
+pub fn test_parcel_media_bands(bands: &[ParcelMediaBand]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let rows = map.cells.len() / map.width;
+    for (index, band) in bands.iter().enumerate() {
+        // The cell index the map stores is one past the parcel's position, and
+        // zero means no parcel (`at_cell` subtracts one and refuses zero).
+        let id = (index + 1) as u32;
+        let mut parcel = Parcel::estate_land(band.owner, 1);
+        parcel.local_id = id as i32;
+        parcel.id = band.id;
+        parcel.group = band.group;
+        parcel.group_owned = band.group_owned;
+        parcel.flags = band.flags;
+        parcel.media_url = band.media_url.clone();
+        parcel.media_id = band.media_id;
+        parcel.media_auto_scale = band.media_auto_scale;
+        parcel.media_type = band.media_type.clone();
+        parcel.media_description = band.media_description.clone();
+        parcel.media_size = [band.media_width, band.media_height];
+        parcel.media_loop = band.media_loop;
+        // `Parcel::music_url` is an `Arc<str>` since Q696's retype while the
+        // band's own field stays the `String` the recording's bytes decode
+        // into, so the fixture shares the band's text into the field.
+        parcel.music_url = Arc::from(band.music_url.as_str());
+        map.parcels.push(parcel);
+        let first = (band.min_x / 4).max(0) as usize;
+        let last = ((band.max_x - 1) / 4).clamp(0, map.width as i32 - 1) as usize;
+        let cells = Arc::make_mut(&mut map.cells);
+        for row in 0..rows {
+            for column in first..=last {
+                cells[row * map.width + column] = id;
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
 /// One rectangle of parcels for [`test_parcel_rects`]: the integer-metre box a
 /// parcel covers and the `LandData` values its row carries.
 #[cfg(test)]

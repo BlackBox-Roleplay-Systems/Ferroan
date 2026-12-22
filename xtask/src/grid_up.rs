@@ -87,6 +87,8 @@ fn up_linux(bind: Ipv4Addr) -> Result<String, String> {
         rust_assets: None,
         proxies: None,
         passwords: vec![password.clone(), chat.clone()],
+        hg_robust: None,
+        hg_region: None,
         _state: state,
     };
 
@@ -180,6 +182,7 @@ fn up_linux(bind: Ipv4Addr) -> Result<String, String> {
                 login_only: true,
                 name,
                 uuid,
+                estate_owner: live::ESTATE_OWNER,
                 x,
                 y,
                 http_bind: bind,
