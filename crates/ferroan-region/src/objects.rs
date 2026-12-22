@@ -62,7 +62,7 @@ pub fn spawn_backup_writer(
 
 /// Whether a region with this object store queues and writes prim backups.
 /// SQLite has always written; MySQL writes since Q75 (P2.9b); PostgreSQL is
-/// the unported remainder of that row and still refuses. The startup gate in
+/// Q75b, split out of that row, and still refuses. The startup gate in
 /// `main.rs` reads the same predicate.
 pub fn writes_object_backup(kind: ObjectStoreKind) -> bool {
     matches!(kind, ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql)
@@ -164,7 +164,7 @@ mod tests {
     const REGION: &str = "11111111-1111-1111-1111-111111111111";
 
     /// SQLite has always written its backup, MySQL writes since Q75, and
-    /// PostgreSQL — the unported remainder of P2.9b — still refuses. The
+    /// PostgreSQL — Q75b, split out of P2.9b — still refuses. The
     /// startup gate in `main.rs` reads this same predicate, so a flip here
     /// reddens this test rather than silently dropping batches.
     #[test]

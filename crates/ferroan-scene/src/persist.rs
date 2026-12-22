@@ -49,8 +49,8 @@
 //!
 //! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
 //! runs the same batch through [`crate::persist_mysql`], which ports
-//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths; PostgreSQL is the
-//! unported remainder of P2.9b and every entry point refuses it.
+//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths; PostgreSQL is Q75b,
+//! split out of P2.9b, and every entry point refuses it.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
