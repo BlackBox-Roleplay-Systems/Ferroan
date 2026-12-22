@@ -116,12 +116,14 @@
 //!
 //! [`open`] gates the section the way the pin's connector constructor does
 //! and [`http`] dispatches the two serving modes of
-//! `BaseHttpServer`'s login path. Until the native service is mounted over
-//! the five Ferroan services, the
-//! process refuses a grid that enables the connector: the pin's Robust
-//! serves the three registrations around a null service when the module will
-//! not load, and this build refuses the startup instead, so
-//! `docs/found/Q36a.md` records the difference.
+//! `BaseHttpServer`'s login path. The native service is mounted:
+//! `ferroan-robust` serves the pin's module over [`adapter::ServiceStores`],
+//! the eight Ferroan services behind the seam (Q36g1), and refuses the
+//! startup for any other module, any of the seven service sections the seam
+//! requires, a friends or library key the grid cannot serve, or a root path
+//! sharing the login root. The pin's Robust serves the three registrations
+//! around a null service when a module will not load; this build refuses
+//! instead, so `docs/found/Q36a.md` records the difference.
 
 pub mod adapter;
 pub mod buddy;

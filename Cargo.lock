@@ -743,6 +743,7 @@ dependencies = [
  "ferroan-log",
  "ferroan-services",
  "flate2",
+ "reqwest",
  "serde_json",
  "tokio",
  "tracing",
