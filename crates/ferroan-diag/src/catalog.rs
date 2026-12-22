@@ -591,11 +591,11 @@ pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 /// One wait in a runtime region stop that ran past its bound
 /// (`region.stop-bound`, Q805). The bound is
 /// `ferroan_region::region_stop::STOP_BOUND`, five seconds, and the route names
-/// the step. Seven routes report this id, and the comment names all seven
-/// because the first cut of this file named five — `save-queue` and `save-join`
-/// were bounded by a later commit on the same row, and a catalog that
-/// understates what an id reports sends a reader of a readout looking for a
-/// step that is not there: `admissions`
+/// the step. Seven routes of the stop report this id, and the comment names all
+/// seven because the first cut of this file named five — `save-queue` and
+/// `save-join` were bounded by a later commit on the same row, and a catalog
+/// that understates what an id reports sends a reader of a readout looking for
+/// a step that is not there: `admissions`
 /// (`SimulationState::abort_every_admission`), `staged-closes`
 /// (`child_drive::close_staged_after_stop`), `chat-route` (`StartChat::close`'s
 /// join of the delivery thread), `save-collect` (the frame's `force_backup`

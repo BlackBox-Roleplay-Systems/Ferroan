@@ -764,10 +764,12 @@ mod tests {
         }
     }
 
-    /// The `region.stop-bound` counter is process-global and four tests in this
-    /// module cross the bound inside one run, so they take this lock and compare
-    /// exact deltas. A total would otherwise be reachable by another test's
-    /// crossing, which is not the claim these assertions make.
+    /// The `region.stop-bound` counter is process-global, so every test in this
+    /// module that crosses the bound inside one run takes this lock and compares
+    /// exact deltas rather than a total: another test's crossing would otherwise
+    /// be reachable from the assertion, which is not the claim the assertion
+    /// makes. No count is written here, because this round's own five crossings
+    /// proved a count goes stale the moment the next test is added.
     static BOUND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// The `region.stop-bound` drop count, read from the diagnostics' own metrics
@@ -1196,11 +1198,13 @@ mod tests {
         assert!(door_closed(&region).await);
     }
 
-    /// The other three routes, on a writer that never takes anything: with a
-    /// queue of one and no reader, the first send fits and its answer crosses,
-    /// the second send waits on the full queue, and the writer never exits. Each
-    /// of the three must report, and the stop must still answer `Stopped` — a
-    /// bound that fires is a report, not an abandonment.
+    /// The routes a writer that never takes anything leaves, on a queue of one
+    /// and no reader: the first send fits and its answer crosses, the second
+    /// send waits on the full queue — and a send that crossed returns before the
+    /// answer behind it, so that answer is not a fourth crossing — and the
+    /// writer never exits. Each of the three must report, and the stop must
+    /// still answer `Stopped` — a bound that fires is a report, not an
+    /// abandonment.
     ///
     /// And the writer must be *gone* when it answers. `save-join`'s bound drops
     /// its wait, and dropping a `JoinHandle` detaches the task behind it, so a
