@@ -717,6 +717,22 @@ struct RuntimeObjects {
     /// a new group around a delinked part starts without them, so a commit
     /// supplies them and a solo drops them (Q71).
     link_meta: HashMap<u32, (Uuid, Option<String>)>,
+    /// `FromItemID` a ground detach zeroed on an admitted root
+    /// (`AttachmentsModule.cs` 866), keyed by the root's local id. An admitted
+    /// group's metadata is its immutable startup row and carries no
+    /// group-level field to write, so the pin's clear lands as an overlay of
+    /// its own — the shape `StoredScene::set_sale`'s `sale` and `text` already
+    /// give a write onto an admitted part. The two readers of the admitted
+    /// row, `StoredScene::group_meta` and `StoredScene::snapshot_group`,
+    /// consult it, so the frame's read, the viewer replies, a crossing, a take,
+    /// a buy copy and the backup all carry the cleared id and no store puts
+    /// the deleted inventory row back. No commit site retires it: a link commit
+    /// or a solo carries the pair forward in the metadata its caller reads from
+    /// `group_meta`. `remove_group` does, on the arm that drops a runtime group
+    /// and on the arm that drops an admitted one, because local ids come from
+    /// one region-wide allocator and are never reused, so an entry that
+    /// outlived its root could only mark the next group handed that id. (Q571d)
+    from_item_zeroed: HashSet<u32>,
     /// Selection for admitted parts. Their groups stay immutable.
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
@@ -7310,9 +7326,10 @@ impl StoredScene {
 
     /// The inventory metadata of the group that contains `root` now: a runtime
     /// prim carries what its commit supplied — the linkset metadata or the
-    /// solo's own — and an admitted group its startup metadata. A runtime solo
-    /// a delink made around a part passes the nil metadata a fresh C# group
-    /// starts with (Q71).
+    /// solo's own — and an admitted group its startup metadata, less a
+    /// `FromItemID` a ground detach zeroed (866), which the `from_item_zeroed`
+    /// overlay carries over the row. A runtime solo a delink made around a
+    /// part passes the nil metadata a fresh C# group starts with (Q71).
     pub(crate) fn group_meta(&self, root: u32) -> (Uuid, Option<String>) {
         {
             let runtime = self.runtime();
@@ -7327,7 +7344,14 @@ impl StoredScene {
         if let Some(&index) = self.by_local_id.get(&root)
             && let Some(stored) = self.groups.get(self.parts[index].group)
         {
-            return (stored.from_item_id, stored.rez_parameter.clone());
+            // The row is immutable, so a clear the detach raised lands in the
+            // overlay and is read here ahead of it (Q571d).
+            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
+                Uuid::nil()
+            } else {
+                stored.from_item_id
+            };
+            return (from_item_id, stored.rez_parameter.clone());
         }
         (Uuid::nil(), None)
     }
@@ -7488,6 +7512,7 @@ impl StoredScene {
                     runtime.windows.remove(id);
                     runtime.rezzed.remove(id);
                     runtime.link_meta.remove(id);
+                    runtime.from_item_zeroed.remove(id);
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
@@ -7572,6 +7597,8 @@ impl StoredScene {
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
         runtime.rezzed.remove(&root_local_id);
+        // The admitted root's cleared item id leaves with the group (Q571d).
+        runtime.from_item_zeroed.remove(&root_local_id);
         runtime.physics_dirty.insert(root_local_id);
         true
     }
@@ -8120,26 +8147,36 @@ impl StoredScene {
 
     /// `so.FromItemID = UUID.Zero` (`AttachmentsModule.cs` 866): the group's
     /// inventory item id leaves and its rez parameter stays, the pin clearing
-    /// the one field and not the pair. A runtime group carries the pair in
-    /// its link metadata, which is where the write lands ([`Self::group_meta`]
-    /// reads the same entry). An admitted group's metadata is its startup
-    /// row, `EditBack::Stored` carries parts and updates but no group-level
-    /// field, and `group_meta` falls through to that row whenever
-    /// `runtime.parts` does not hold the root — so a clear over an admitted
-    /// root answers false and changes nothing. The first sentence of that
-    /// account used to end "and no attachment is admitted at this part
-    /// (Q571a)", which the detach fixture falsifies: a wear puts an attachment
-    /// on an admitted group, and that is the scene
-    /// `fixtures/attachments/detach.txt` records, so the pin's 866 write has
-    /// no counterpart here for exactly the case the row is about. The
-    /// divergence is in docs/found/Q571d.md. (Q571d)
+    /// the one field and not the pair. A runtime group carries the pair in its
+    /// link metadata, which is where the write lands ([`Self::group_meta`]
+    /// reads the same entry). An admitted group's metadata is its immutable
+    /// startup row and `EditBack::Stored` carries parts and updates with no
+    /// group-level field, so the write lands as the `from_item_zeroed` overlay
+    /// instead — the shape [`Self::set_sale`] gives a write onto an admitted
+    /// root — and [`Self::group_meta`] and [`Self::snapshot_group`] both read
+    /// it ahead of the row. That is what makes the clear visible to the frame's
+    /// own read at `AttachmentsModule.cs` 842, to the two viewer replies and
+    /// to every later store of the group, so a backup, a crossing, a take or a
+    /// copy cannot put back the item id whose inventory row the 891 delete
+    /// already took. An earlier account of this door ended "and no attachment
+    /// is admitted at this part (Q571a)", which the detach fixture falsifies: a
+    /// wear puts an attachment on an admitted group, and that is the scene
+    /// `fixtures/attachments/detach.txt` records, so its three ground cases all
+    /// reached the admitted arm and the pin's 866 write had no counterpart
+    /// there. `false` is a root the scene does not know. (Q571d)
     pub(crate) fn clear_from_item(&self, root: u32) -> bool {
         let mut runtime = self.runtime();
-        let Some((_, rez)) = runtime.link_meta.get(&root) else {
+        if let Some((_, rez)) = runtime.link_meta.get(&root) {
+            let rez = rez.clone();
+            runtime.link_meta.insert(root, (Uuid::nil(), rez));
+            return true;
+        }
+        // An admitted group has no link metadata slot of its own: its row is
+        // immutable, so the clear is the overlay both admitted readers consult.
+        if !self.by_local_id.contains_key(&root) {
             return false;
-        };
-        let rez = rez.clone();
-        runtime.link_meta.insert(root, (Uuid::nil(), rez));
+        }
+        runtime.from_item_zeroed.insert(root);
         true
     }
 
@@ -8927,6 +8964,16 @@ impl StoredScene {
             }
             let group_index = self.parts[index].group;
             let stored = &self.groups[group_index];
+            // The row is immutable, so a `FromItemID` the ground detach zeroed
+            // (866) is read out of the overlay ahead of it: the backup, the
+            // crossing, the take and the buy copy all serialize this snapshot,
+            // and none of them may put back the item id whose inventory row
+            // the detach's 891 delete already took (Q571d).
+            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
+                Uuid::nil()
+            } else {
+                stored.from_item_id
+            };
             let mut parts = Vec::with_capacity(stored.parts.len());
             for part in stored.parts.iter() {
                 if self.hidden(part.local_id) {
@@ -8936,7 +8983,7 @@ impl StoredScene {
                 parts.push((*self.with_edits(Arc::clone(&view.part))).clone());
             }
             return Some(crate::ObjectGroup {
-                from_item_id: stored.from_item_id,
+                from_item_id,
                 rez_parameter: stored.rez_parameter.clone(),
                 parts,
             });
@@ -13813,9 +13860,10 @@ mod detach_tests {
         assert!(scene.take_physics_dirty().is_empty());
     }
 
-    /// 866's `so.FromItemID = UUID.Zero` over a runtime group's link metadata,
-    /// with the rez parameter left alone — the pin clears the one field and not
-    /// the pair.
+    /// 866's `so.FromItemID = UUID.Zero` over both arms the group can be in — a
+    /// runtime group's link metadata and an admitted group's immutable row,
+    /// which the overlay answers instead — with the rez parameter left alone:
+    /// the pin clears the one field and not the pair.
     #[test]
     fn clear_from_item_nil_the_runtime_metadata_and_keeps_the_parameter() {
         let (scene, root_id, _child_id) = worn_group(9);
@@ -13843,11 +13891,71 @@ mod detach_tests {
             (Uuid::nil(), Some("rez param".to_owned()))
         );
 
-        // An admitted group has no runtime metadata slot: the refusal changes
-        // nothing and answers false (Q571a's registry owns that side).
+        // An admitted group has no runtime metadata slot either, and its row is
+        // immutable: the clear lands on the `from_item_zeroed` overlay, which
+        // the admitted readers take ahead of the row. This is the arm the
+        // fixture's scene reaches — a wear puts an attachment on a group the
+        // region admitted — so the pin's 866 write has to show here as it does
+        // over a runtime group (Q571d).
         let (scene, root_id, _child_id) = worn_group(9);
-        assert!(!scene.clear_from_item(root_id));
         assert_eq!(scene.group_meta(root_id).0, worn_item());
+        assert!(scene.clear_from_item(root_id));
+        assert_eq!(
+            scene.group_meta(root_id),
+            (Uuid::nil(), None),
+            "866 clears the item id and leaves the rez parameter the row carried"
+        );
+        // The snapshot every store of the group takes carries the cleared id,
+        // so a backup, a crossing, a take or a copy cannot put back the item id
+        // whose inventory row the detach's 891 delete already took.
+        let snapshot = scene.snapshot_group(root_id).expect("the root's snapshot");
+        assert_eq!(snapshot.from_item_id, Uuid::nil());
+        // A root the scene does not know still answers false and writes nothing.
+        assert!(!scene.clear_from_item(999));
+    }
+
+    /// The overlay retires with the group at both arms `remove_group` has, so an
+    /// entry cannot outlive its root: local ids come from one region-wide
+    /// allocator and are never reused, and a lingering entry could only mark the
+    /// next group the allocator hands that id with an item id (Q571d).
+    #[test]
+    fn the_cleared_item_id_retires_with_the_group() {
+        // The admitted arm: the root leaves while it is still admitted.
+        let (scene, root_id, _child_id) = worn_group(9);
+        assert!(scene.clear_from_item(root_id));
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            worn_item(),
+            "the row answers again once the overlay left with the group"
+        );
+
+        // The runtime arm: the root is cleared while admitted, committed into
+        // the runtime layer, which takes the pair over, and removed from it.
+        // Both retirements have to land or the row's id never comes back.
+        let (scene, root_id, _child_id) = worn_group(9);
+        assert!(scene.clear_from_item(root_id));
+        let view = scene.view(root_id).expect("the live view");
+        {
+            let mut runtime = scene.runtime();
+            runtime.link_meta.insert(root_id, (worn_item(), None));
+            runtime.parts.insert(
+                root_id,
+                RuntimePrim {
+                    part: (*view.part).clone(),
+                    update: Arc::clone(&view.update),
+                    flags: FULL_UPDATE,
+                    selected: false,
+                },
+            );
+        }
+        assert_eq!(scene.group_meta(root_id).0, worn_item());
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            worn_item(),
+            "the runtime arm retires the admitted overlay beside the metadata"
+        );
     }
 
     /// 898's `RemoveScriptsPermissions(4 | 2048)`: the two bits leave the

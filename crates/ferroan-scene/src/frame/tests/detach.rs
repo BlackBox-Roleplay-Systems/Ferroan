@@ -296,12 +296,14 @@ fn a_ground_drop_rezzes_the_worn_group_and_answers_the_viewer() {
         .map(|view| view.part)
         .expect("the admitted child");
     assert_eq!(child.shape.state, 0);
-    // 866: the item id left the group. The admitted row is immutable and the
-    // clear writes the runtime metadata a rezzed attachment carries, so this
-    // case reads the registry and the list rather than the row; the door's own
-    // test in `stored_scene.rs` covers the write.
+    // 866: the item id left the group. The admitted row is immutable, so the
+    // clear lands on the overlay `group_meta` reads ahead of it and this case
+    // reads the field the pin clears — not the registry the lift raises beside
+    // it, which is 865's and would stay green with the item id left on.
+    assert_eq!(scene.objects.group_meta(1).0, Uuid::nil());
+    // 865: `sp.RemoveAttachment(so)` lifts the group's attachment mark and the
+    // presence's list, and both are read.
     assert!(!scene.objects.is_attachment(1));
-    // 865: the presence's list lifted.
     assert_eq!(scene.attachments_count(agent), 0);
     // 859: the appearance record lifted, and 861's save deadline armed.
     let worn = scene
@@ -547,11 +549,17 @@ fn the_refusals_leave_the_wear_alone() {
     assert!(save_rx.try_recv().is_err());
 }
 
-/// The wear is intact: the group is still marked, the presence still holds it
-/// and the appearance record still carries the item.
+/// The wear is intact: the group is still marked, the presence still holds it,
+/// the appearance record still carries the item and the group's own item id —
+/// which 842 reads and 866 is the only write that clears — is still on the row.
 fn assert_worn(scene: &Scene, agent: Uuid) {
     assert!(scene.objects.is_attachment(1), "the group is still worn");
     assert_eq!(scene.attachments_count(agent), 1, "the list still holds it");
+    assert_eq!(
+        scene.objects.group_meta(1).0,
+        worn_item(),
+        "a refusal leaves the item id the 866 clear is the only writer of"
+    );
     let worn = scene
         .presences
         .get(&agent)
@@ -719,11 +727,12 @@ const DETACH_HEADER_KEYS: [&str; 7] = [
 /// comparison vacuous. The converse holds too: a key this side cannot observe
 /// belongs in [`DETACH_INPUTS`], not here, because a comparison whose answer
 /// is read back out of the fixture agrees with it under every mutation.
-const DETACH_COMPARED: [&str; 17] = [
+const DETACH_COMPARED: [&str; 18] = [
     "write",
     "after position",
     "after rotation",
     "after is-attachment",
+    "after from-item-id",
     "after attachment-count",
     "after appearance",
     "after appearance-entry",
@@ -743,7 +752,7 @@ const DETACH_COMPARED: [&str; 17] = [
 /// reason it cannot be read. The list is the row's divergences in one place;
 /// a key the oracle adds that neither list names reddens the coverage
 /// assertion below instead of being skipped silently.
-const DETACH_SKIPPED: [(&str, &str); 5] = [
+const DETACH_SKIPPED: [(&str, &str); 4] = [
     (
         "after attached-avatar",
         "Ferroan's group side carries no wearer (Q571a), so the field the pin compares at 839 and clears at 868 does not exist here",
@@ -755,10 +764,6 @@ const DETACH_SKIPPED: [(&str, &str); 5] = [
     (
         "after shape-state",
         "the pin names each part by its own uuid and Ferroan's parts carry different ones, so the comparison would be of the fixture's ids rather than of the state byte 489 writes",
-    ),
-    (
-        "after from-item-id",
-        "the pin clears FromItemID at 866 and Ferroan cannot for an admitted group: `EditBack::Stored` carries parts and updates but no group-level field, and `group_meta` falls through to the startup row. The fixture's scene is a wear on an admitted group, so this is the case the row is about, and the gap is in docs/found/Q571d.md",
     ),
     (
         "after last-attach-point",
@@ -909,8 +914,18 @@ fn the_detach_outcomes_match_the_detach_oracle() {
         let presence_gone = get("presence-gone") == Some("true");
 
         let mut group = fixture_group();
-        if worn == "temp" {
-            // 844–846: a temp attachment's item id is zero.
+        if worn == "temp" || worn == "unworn" {
+            // The group's item id is the wear's own: the pin's
+            // `AddSceneObjectAsNewAttachmentInInv` (1189–1208) creates the
+            // inventory item and writes `FromItemID`, so a temp attachment
+            // carries none — 844–846, "drop is disabled for temp attachs" —
+            // and so does a group no wear reached. `refusal-disabled` is the
+            // unworn one: its module is off from Initialise (64–76), so
+            // `AddRegion` (78–93) never registers it and the wear itself is
+            // refused at 597–598, which is the fixture's `wear unworn` and its
+            // `before from-item-id zero`. The scenario comes from the fixture's
+            // input key and not from its answer key, so this setup is not a
+            // second reading of the `after from-item-id` line below.
             group.from_item_id = Uuid::nil();
         }
         let mut scene = object_scene(vec![group], detach_interest());
