@@ -187,6 +187,27 @@ impl SceneBridge for ListenBridge {
             &String::from_utf8_lossy(&call.args.texts[2]),
         )))
     }
+
+    /// The release the drive makes at a script end the pin releases on (Q366's
+    /// review FIX), over the manager this bridge answers `llListen` from: the
+    /// frame's own bridge sends the release to the frame's thread, and this one
+    /// holds the registrations itself, so it applies them here. Without it a run
+    /// with no frame would release nothing at its reset and its state change and
+    /// would not be the production path's.
+    fn release_listens(&self, item: Option<Uuid>, forget: bool) {
+        let Some(item) = item else {
+            return;
+        };
+        let mut listens = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if forget {
+            listens.forget(item);
+        } else {
+            listens.remove_all(item);
+        }
+    }
 }
 
 /// The manager answers the listen past the per-script cap with the pin's -1

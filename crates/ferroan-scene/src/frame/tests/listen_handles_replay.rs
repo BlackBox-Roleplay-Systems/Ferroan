@@ -62,6 +62,12 @@ const SPEAKER: u128 = 0x366005;
 /// and appears in no line of the file.
 const NO_PART: u128 = 0x366006;
 
+/// The part the state change's release run drives (Q366's review FIX). Drawn
+/// from the same block and in no line of the recording: the recording's script
+/// has no `state` statement and no reset, so the release is not a case the
+/// file witnesses.
+const STATE_PART: u128 = 0x366007;
+
 /// The recording's own handle script with its five `llSleep(1.0)` calls removed.
 /// The sleeps are the tool's: they let it deliver between the registration, the
 /// control and the removal, and a Ferroan run delivers nothing, so they carry
@@ -455,6 +461,25 @@ fn listen_handles_call(func: i32, part: u128, texts: Vec<Vec<u8>>, ints: Vec<i32
             ..SceneArgs::default()
         },
     }
+}
+
+/// One region chat through the frame's own manager, answered with the item of
+/// every event it posted. The frame's request channel carries no read of the
+/// manager, so this is how a run's registrations are read back: the delivery
+/// chain checks the item's own registration, and a post names the script that
+/// holds it, so a count of zero is a registration that is gone and not one that
+/// went somewhere else.
+fn listen_handles_heard(frame: &TerrainFrame, channel: i32) -> Vec<Uuid> {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ListenDeliver {
+            channel,
+            message: "heard".to_owned(),
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(LISTEN_HANDLES_WAIT)
+        .expect("the frame answered the delivery")
 }
 
 /// The all-zeros key text the engine renders for `NULL_KEY`.
@@ -1515,6 +1540,80 @@ fn the_handle_script_runs_the_three_ll_bindings_through_a_real_run() {
         &spoken[held.len()..],
         marks.as_slice(),
         "the run did not reach the control's and the removal's marks"
+    );
+}
+
+/// The release script of Q366's review FIX: the departing state arms one
+/// channel and changes at the end of its own `state_entry`, and the new state
+/// arms a different one. The two channels differ on purpose — the reuse branch
+/// would hand a state the filters the item already holds back that handle, and
+/// a release that ran after the drive would drop the registration the new state
+/// armed with the old ones.
+const STATE_CHANGE_LSL: &str = r#"
+default {
+    state_entry() {
+        llListen(51, "", NULL_KEY, "");
+        llSay(0, "armed");
+        state other;
+    }
+}
+state other {
+    state_entry() {
+        llListen(52, "", NULL_KEY, "");
+        llSay(0, "other");
+    }
+}
+"#;
+
+/// A state change releases the departing state's registrations and keeps the
+/// new state's own (Q366's review FIX). The run is the production path's — a
+/// real frame, a real region start, the script's own `state` statement — and
+/// both deliveries read the frame's own manager back through the request
+/// channel, which carries no read of it.
+///
+/// Each half kills a different wrong implementation. A manager that kept the
+/// departing state's registration hears channel 51. A release that landed after
+/// the drive — the host's own reset hook is one, and the drive's later slices
+/// arm the new state before the host sees the report — hears neither, because
+/// the registration the new state armed went out with the old ones. The pin's
+/// end is `OnStateChange` (`LSLSystemAPI.cs` 704) into
+/// `ReleaseScriptResources` (807–811) and `PhloxListenManager.Remove(UUID)`
+/// (415–423), whose body is `RemoveAllOf` (369–374); a stop is not one of the
+/// ends (`OnScriptStopped` 720–725) and neither is a kill or a fault, so the
+/// run's two marks and its untouched session are the control.
+#[test]
+fn a_state_change_releases_the_departing_state_and_keeps_the_new_states() {
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, STATE_PART);
+    let notes = listen_handles_start(&frame, STATE_PART, STATE_CHANGE_LSL);
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, RegionNote::Killed { .. })),
+        "the release script was stopped: {notes:?}"
+    );
+    // Both states ran, in order: the departure armed and said its mark, and the
+    // new state's own `state_entry` ran after the change.
+    let spoken: Vec<String> = listen_handles_says(&notes)
+        .iter()
+        .filter(|say| say.channel == 0)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect();
+    assert_eq!(
+        spoken,
+        vec!["armed".to_string(), "other".to_string()],
+        "the run did not carry both states' marks: {spoken:?}"
+    );
+
+    // One region chat per channel through the frame's own manager, made as the
+    // control case makes it, and answered with the item of every post.
+    assert!(
+        listen_handles_heard(&frame, 51).is_empty(),
+        "the departing state's registration survived the change"
+    );
+    assert_eq!(
+        listen_handles_heard(&frame, 52),
+        vec![Uuid::from_u128(ITEM)],
+        "the new state's own registration did not survive the release"
     );
 }
 

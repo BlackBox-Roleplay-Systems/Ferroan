@@ -234,6 +234,27 @@ impl SceneBridge for ListenBridge {
             &String::from_utf8_lossy(&call.args.texts[2]),
         )))
     }
+
+    /// The release the drive makes at a script end the pin releases on (Q366's
+    /// review FIX), over the manager this bridge answers `llListen` from: the
+    /// frame's own bridge sends the release to the frame's thread, and this one
+    /// holds the registrations itself, so it applies them here. Without it a run
+    /// with no frame would release nothing at its reset and its state change and
+    /// would not be the production path's.
+    fn release_listens(&self, item: Option<Uuid>, forget: bool) {
+        let Some(item) = item else {
+            return;
+        };
+        let mut listens = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if forget {
+            listens.forget(item);
+        } else {
+            listens.remove_all(item);
+        }
+    }
 }
 
 /// One section's run: the thread, its sink, and the collected says, event
@@ -1323,20 +1344,19 @@ fn a_throttled_reset_reads_its_sleep_as_run_time() {
 /// Q366 retired P4.6's counting seam, which is the handle this run read before:
 /// the seam handed one out per call from `record.listen_handles` and the drive
 /// loop zeroed that counter on a reset and on a state change, so the
-/// renumbering was the seam's own. What the bridge's [`ListenManager`] answers
-/// here is the pin's reuse branch instead — `HANDLE_SCRIPT` arms one set of
-/// filters in every state, so `Add` finds the active listen the item already
-/// holds and hands its handle back ahead of the cap check
-/// (`PhloxListenManager.cs` 244-253) — and for this script the two coincide on
-/// the same handle. The session's count is the seam's observation re-homed and
-/// the one the recording reads: `ferroan_session_listen_armed` counts the
+/// renumbering was the seam's own. What answers here is the bridge's
+/// [`ListenManager`], and the release behind it is real: the drive's two sites
+/// call the frame's bridge (Q366's review FIX) and [`ListenBridge::release_listens`]
+/// applies the pin's `Remove(UUID)` to the manager this bridge holds, so the
+/// item's registrations are gone before the fresh state arms its own.
+/// `HANDLE_SCRIPT` arms one set of filters in every state, so for this script
+/// the release and `Add`'s reuse branch (`PhloxListenManager.cs` 244-253)
+/// coincide on the same handle and this test does not tell them apart;
+/// `a_reset_and_a_state_change_drop_what_the_fresh_state_does_not_rearm` is
+/// the test that does. The session's count is the seam's observation re-homed
+/// and the one the recording reads: `ferroan_session_listen_armed` counts the
 /// answers, the drive loop zeroes it on a reset and a state change, and
-/// `listens armed 1` and `listens after 0` are those readings. What the pin's
-/// `Remove(itemID)` would additionally drop — a registration whose filters
-/// differ from the fresh state's, which the reuse branch does not catch —
-/// Ferroan does not release on a reset, the frame's manager being scene state
-/// on the frame's thread and the reset running on the script thread (D6, D39);
-/// `docs/found/Q366.md` records the gap and what closing it would take.
+/// `listens armed 1` and `listens after 0` are those readings.
 #[test]
 fn a_reset_and_a_state_change_renumber_the_listens_from_one() {
     let mut run = Run::start(HANDLE_SCRIPT, 0x0245_0007);
@@ -1351,10 +1371,10 @@ fn a_reset_and_a_state_change_renumber_the_listens_from_one() {
     // The clock moves, so nothing here can ride on a still one.
     run.step_to(2_000);
 
-    // The reset releases the session's count and the fresh state arms its own:
-    // the manager still holds this item's one active listen under the same
-    // filters, so `Add` hands that handle back (244-253) and the count starts
-    // again at 1 rather than running on from the release.
+    // The reset releases the session's count and the manager's registrations,
+    // and the fresh state arms its own: the item holds nothing when `Add` runs,
+    // so the free-handle scan answers 1 (272-276) and the count starts again at
+    // 1 rather than running on from the release.
     run.drive("d:reset");
     run.pump();
     assert_eq!(
@@ -1384,6 +1404,114 @@ fn a_reset_and_a_state_change_renumber_the_listens_from_one() {
         run.said.len(),
         3,
         "the run said more than the three listens: {:?}",
+        run.said
+    );
+}
+
+/// The script of the release the reuse branch cannot stand in for: `default`
+/// arms two filters, a `listen` arm adds a third the fresh state does not
+/// repeat, and a fourth is the probe. The names and messages are all distinct,
+/// so no two registrations reuse each other and `Add`'s reuse branch
+/// (`PhloxListenManager.cs` 244-253) can never answer the probe's handle with a
+/// kept one.
+const RENEW_SCRIPT: &str = r#"
+default {
+    state_entry() {
+        llSay(0, "a=" + (string)llListen(7, "first", NULL_KEY, "a"));
+        llSay(0, "b=" + (string)llListen(8, "second", NULL_KEY, "b"));
+    }
+    listen(integer channel, string name, key id, string message) {
+        if (message == "d:extra") {
+            llSay(0, "c=" + (string)llListen(9, "third", NULL_KEY, "c"));
+        } else if (message == "d:reset") {
+            llResetScript();
+        } else if (message == "d:change") {
+            state other;
+        } else if (message == "d:probe") {
+            llSay(0, "d=" + (string)llListen(10, "fourth", NULL_KEY, "d"));
+        }
+    }
+}
+state other {
+    state_entry() {
+        llSay(0, "e=" + (string)llListen(11, "fifth", NULL_KEY, "e"));
+    }
+}
+"#;
+
+/// What the pin's `Remove(itemID)` drops and the reuse branch cannot catch
+/// (Q366's review FIX): a registration whose filters differ from the fresh
+/// state's. `Add` compares channel, host, key, bitfield, name and message
+/// (`PhloxListenManager.cs` 244-253), so a kept registration that the fresh
+/// state does not repeat is never reused — it stays in the item's dictionary,
+/// takes the next free handle away from the state that follows it, and counts
+/// toward the region's cap for the life of the region, which is the observable
+/// the review names: at the cap every `llListen` and `osListenRegex` in the
+/// region answers -1.
+///
+/// The handles are the witness and not the session's count. The drive loop
+/// zeroes `active_listens` at both ends whatever the manager holds, so
+/// `listens` reads the same under either implementation; the probe's handle is
+/// the first reading that moves. A manager that released nothing answers
+/// `d=4` and `e=4` here, one handle past the three the setup left, and the
+/// region spends one of its 1000 for every such end forever.
+#[test]
+fn a_reset_and_a_state_change_drop_what_the_fresh_state_does_not_rearm() {
+    let mut run = Run::start(RENEW_SCRIPT, 0x0245_000A);
+    run.pump();
+    assert_eq!(
+        run.said,
+        vec!["a=1".to_string(), "b=2".to_string()],
+        "the setup did not arm two registrations from 1: {:?}",
+        run.said
+    );
+    assert_eq!(run.state().listens, 2, "the start armed neither registration");
+
+    // A third registration the fresh state does not repeat, held inside the
+    // same state as the other two.
+    run.step_to(1_000);
+    run.drive("d:extra");
+    run.pump();
+    assert_eq!(
+        run.said[2], "c=3",
+        "the extra registration did not take the next free handle: {:?}",
+        run.said
+    );
+
+    // The reset. The fresh state re-arms `a` and `b`, which the reuse branch
+    // would hand back at 1 and 2 whether or not `c` left, so the probe below is
+    // what reads the release: `c` is gone and the probe takes 3.
+    run.drive("d:reset");
+    run.pump();
+    assert_eq!(
+        run.said[3..5],
+        vec!["a=1".to_string(), "b=2".to_string()],
+        "the reset did not renumber the fresh state's own two: {:?}",
+        run.said
+    );
+    run.drive("d:probe");
+    run.pump();
+    assert_eq!(
+        run.said[5], "d=3",
+        "the reset left a registration the fresh state does not rearm: {:?}",
+        run.said
+    );
+
+    // The state change, into a state whose one registration differs from all
+    // three the reset left. With the release the item holds nothing when it
+    // runs, so `e` is 1; without it the item holds `a`, `b` and `c` and `e` is
+    // the fourth handle.
+    run.drive("d:change");
+    run.pump();
+    assert_eq!(
+        run.said[6], "e=1",
+        "the state change left the departing state's registrations: {:?}",
+        run.said
+    );
+    assert_eq!(
+        run.said.len(),
+        7,
+        "the run said more than the seven listens: {:?}",
         run.said
     );
 }
