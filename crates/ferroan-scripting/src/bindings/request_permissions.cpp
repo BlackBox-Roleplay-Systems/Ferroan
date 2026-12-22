@@ -16,7 +16,7 @@
 // it owns the scene state and the presence), and the handler in
 // `crates/ferroan-scene/src/frame/scene_permissions.rs` runs the pin's order
 // against the stored part, the presence and the script thread, writing the
-// grant on the item in the one place `PermsChange` (3201-3221) writes it.
+// grant on the item in the one place `PermsChange` (3201-3220) writes it.
 //
 // The session's own trampoline for the same pin body is
 // `ll_request_permissions_perm` in this file's executor.cpp (P4.12's

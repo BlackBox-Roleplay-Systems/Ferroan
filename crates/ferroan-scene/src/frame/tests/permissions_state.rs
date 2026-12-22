@@ -1,0 +1,486 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q809's permission question on the frame's own request channel: the two
+//! scene calls the bindings carry (`REQUEST_PERMISSIONS` 80900,
+//! `GET_PERMISSIONS` 80901) driven through `Request::ScriptScene`, the entry
+//! the bridge's part owner serves (D39), and the viewer's answer driven
+//! through the inbound post `ScriptAnswerYes` rides, against a stored part
+//! carrying a script item and a logged-in root agent.
+//!
+//! The cases are the pin's branches, each read off the observable the branch
+//! leaves: the question's five fields on the granter's feed, the
+//! request-time revoke of the take-controls bit for another avatar, the
+//! absent granter's end-everything plus the pin's 200 ms pause, the zero
+//! mask's end-everything with no question, the answer's AND against the
+//! requested mask, an answer from another agent writing nothing, a "no"
+//! leaving the answering agent as the granter with a zero mask, and
+//! `llGetPermissions` reading the word the answer wrote — the one place the
+//! grant is read, which is the row's fourth bullet.
+//!
+//! The pin's bodies are `LSLSystemAPI.cs` 3324-3403 (`llRequestPermissions`),
+//! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`) and
+//! 3472-3502 (`EndPermissions`) at Pin10 `7dbaf74dd6`, with
+//! `LLClientView.SendScriptQuestion` 12481-12499.
+//!
+//! Two of the pin's implicit-grant legs — an attachment's wearer and a sitter
+//! anywhere on the linkset — are carried by `scene_permissions.rs` and have no
+//! case here: seating an avatar and admitting an attachment each need a
+//! presence state this file's frame does not build, and the legs are recorded
+//! as pending in [docs/found/Q809.md](../../../../../docs/found/Q809.md)
+//! beside the row's oracle recording and its live scenario.
+
+use super::*;
+use ferroan_scripting::{SceneArgs, SceneOwner};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use uuid::Uuid;
+
+/// The longest the tests wait for a frame answer.
+const PERM_WAIT: Duration = Duration::from_secs(30);
+
+/// The recorded part, item, granter and second agent of the tests, distinct
+/// from every other set's.
+const PERM_PART: u128 = 0x8090_0001;
+const PERM_ITEM: u128 = 0x8090_0011;
+const PERM_GRANTER: u128 = 0x8090_0021;
+const PERM_OTHER: u128 = 0x8090_0031;
+/// The owner every part carries (Program.cs `Owner`).
+const PERM_OWNER: u128 = 0x3333;
+
+/// `SlConst.PERMISSION_TAKE_CONTROLS` (SlConst.cs 218 at Pin10).
+const PERM_TAKE: i32 = 4;
+/// `SlConst.PERMISSION_TRIGGER_ANIMATION` (SlConst.cs 221 at Pin10).
+const PERM_TRIGGER: i32 = 16;
+
+fn part_uuid() -> Uuid {
+    Uuid::from_u128(PERM_PART)
+}
+
+fn item_uuid() -> Uuid {
+    Uuid::from_u128(PERM_ITEM)
+}
+
+fn granter_uuid() -> Uuid {
+    Uuid::from_u128(PERM_GRANTER)
+}
+
+fn other_uuid() -> Uuid {
+    Uuid::from_u128(PERM_OTHER)
+}
+
+/// One stored part holding the script item under the test's id, with the
+/// grant the case names — the pin's `ApiCallRig.Grant` writes the two words
+/// the same way (ApiCallRig.cs 59-64), and Q476's replay injects them here.
+fn perm_part(granter: Uuid, mask: i32) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = part_uuid();
+    part.owner_id = Uuid::from_u128(PERM_OWNER);
+    part.name = "Q809 part".to_owned();
+    let mut script = crate::xml::blank_item(1);
+    script.item_id = item_uuid();
+    script.inv_type = crate::region_start::INV_TYPE_LSL;
+    script.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    script.running = true;
+    script.perms_granter = granter;
+    script.perms_mask = mask;
+    part.items.push(script);
+    part
+}
+
+fn perm_frame(granter: Uuid, mask: i32) -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![perm_part(granter, mask)],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// Attach, log in and arrive the test's agent as a root, and drain the
+/// arrival's packets so a case reads only the question it caused.
+fn rooted(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let seeds = Arc::new(AtomicBool::new(false));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::clone(&seeds),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame
+        .attach(agent, link)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the viewer attached");
+    seeds.store(true, Ordering::Release);
+    frame.handshake_reply(agent, 0x7).expect("the handshake");
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    reuse(frame, agent);
+    wait_frames(frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+    feed
+}
+
+/// One scene call against the test's part and item.
+fn perm_call(func: i32, args: SceneArgs) -> SceneCall {
+    SceneCall {
+        func,
+        session: SessionId::Item(item_uuid()),
+        owner: SceneOwner::Part(part_uuid()),
+        item: Some(item_uuid()),
+        args,
+    }
+}
+
+/// A request for `agent`'s key and `mask`, the two arguments the binding
+/// carries (`args=ki`).
+fn request_args(agent: Uuid, mask: i32) -> SceneArgs {
+    SceneArgs {
+        texts: vec![agent.to_string().into_bytes()],
+        ints: vec![mask],
+        ..SceneArgs::default()
+    }
+}
+
+/// The answer the frame's loop gave, the way the bridge's part owner takes it.
+fn perm_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = std::sync::mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(PERM_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// The `ScriptQuestion` packets the feed holds, in queue order, as the pin's
+/// five fields (`LLClientView.cs` 12483-12488).
+fn questions_of(feed: &ViewerFeed) -> Vec<(Uuid, Uuid, Vec<u8>, Vec<u8>, i32)> {
+    feed.take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::ScriptQuestion(packet) => Some(packet),
+            _ => None,
+        })
+        .map(|packet| {
+            (
+                packet.data.task_id,
+                packet.data.item_id,
+                packet.data.object_name,
+                packet.data.object_owner,
+                packet.data.questions,
+            )
+        })
+        .collect()
+}
+
+/// The stored item's grant, read back after a write.
+fn perm_grant(frame: &TerrainFrame) -> (Uuid, i32) {
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    frame
+        .objects
+        .part_item_grant(local, item_uuid())
+        .expect("the item carries a grant row")
+}
+
+/// The viewer's answer, applied in frame order like the inbound post the
+/// circuit raises.
+fn answer(frame: &TerrainFrame, agent: Uuid, questions: i32) {
+    frame
+        .script_answer(agent, item_uuid(), item_uuid(), questions)
+        .expect("the frame is running");
+    wait_frames(frame, 2);
+}
+
+/// The granter's request opens one question, and the packet carries the pin's
+/// five fields: the part's UUID as the task, the item, the root part's name,
+/// the owner's key text and the requested mask (`LSLSystemAPI.cs` 3401-3403,
+/// `LLClientView.cs` 12483-12488).
+#[test]
+fn a_request_from_the_granter_opens_one_question_with_the_pins_five_fields() {
+    let frame = perm_frame(granter_uuid(), 0);
+    let feed = rooted(&frame, granter_uuid());
+    let answer = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE | PERM_TRIGGER),
+        ),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let mut questions = questions_of(&feed);
+    assert_eq!(questions.len(), 1, "one question per request");
+    let (task, item, name, owner, mask) = questions.remove(0);
+    assert_eq!(task, part_uuid(), "the task is the asking part");
+    assert_eq!(item, item_uuid());
+    assert_eq!(name, b"Q809 part".to_vec(), "the root part's name");
+    assert_eq!(
+        owner,
+        Uuid::from_u128(PERM_OWNER).to_string().into_bytes(),
+        "the owner's key text: Ferroan's frame holds no user-account service, so the pin's own null lookup stands"
+    );
+    assert_eq!(mask, PERM_TAKE | PERM_TRIGGER);
+    // The grant is untouched by the request alone (3356-3357 revokes only for
+    // another avatar or a request without the take-controls bit).
+    assert_eq!(perm_grant(&frame), (granter_uuid(), 0));
+}
+
+/// Another avatar's request revokes the take-controls bit before it asks
+/// (3356-3357), and the pin proceeds after the revoke rather than returning.
+#[test]
+fn a_request_from_another_avatar_revokes_the_take_controls_bit_first() {
+    let frame = perm_frame(granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    let feed = rooted(&frame, other_uuid());
+    let answer = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(other_uuid(), PERM_TRIGGER),
+        ),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), PERM_TRIGGER),
+        "the bit gone, the rest of the mask and the granter kept"
+    );
+    let questions = questions_of(&feed);
+    assert_eq!(questions.len(), 1, "the request still asks");
+    assert_eq!(questions[0].4, PERM_TRIGGER);
+}
+
+/// An absent granter ends every permission, posts the zero mask and leaves the
+/// pin's 200 ms pause on the call (3362-3371).
+#[test]
+fn an_absent_granter_ends_every_permission_and_answers_with_the_pins_pause() {
+    let frame = perm_frame(granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    // Nobody logs in, so the requested agent has no presence.
+    let answer = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(other_uuid(), PERM_TAKE | PERM_TRIGGER),
+        ),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 200,
+            shout: None,
+        },
+        "the pin's ScriptSleep(200) at 3366"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "EndPermissions(ALL_PERMISSIONS) zeroes both words"
+    );
+}
+
+/// The zero agent and the zero mask end every permission and post the zero
+/// mask, with no question and no pause (3345-3352).
+#[test]
+fn a_zero_mask_request_ends_every_permission_and_sends_no_question() {
+    let frame = perm_frame(granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    let feed = rooted(&frame, granter_uuid());
+    let answer = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(Uuid::nil(), 0),
+        ),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(perm_grant(&frame), (Uuid::nil(), 0));
+    assert!(
+        questions_of(&feed).is_empty(),
+        "the zero branch posts and returns before the question"
+    );
+}
+
+/// The answer writes the AND-ed word with the answering agent as the granter,
+/// and `llGetPermissions` reads that same word back — the row's fourth bullet,
+/// the grant written and read in one place (3314-3320, 3413-3419).
+#[test]
+fn an_answer_writes_the_masked_word_and_llgetpermissions_reads_it() {
+    let frame = perm_frame(Uuid::nil(), 0);
+    let feed = rooted(&frame, granter_uuid());
+    perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE | PERM_TRIGGER),
+        ),
+    );
+    questions_of(&feed);
+    assert_eq!(
+        perm_answer(
+            &frame,
+            perm_call(
+                SCENE_GET_PERMISSIONS,
+                SceneArgs::default()
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the mask is still zero before the answer"
+    );
+    answer(&frame, granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    assert_eq!(perm_grant(&frame), (granter_uuid(), PERM_TAKE | PERM_TRIGGER));
+    assert_eq!(
+        perm_answer(&frame, perm_call(SCENE_GET_PERMISSIONS, SceneArgs::default())),
+        SceneAnswer::Value(SceneValue::Int(PERM_TAKE | PERM_TRIGGER)),
+        "the reader answers the word the answer wrote"
+    );
+}
+
+/// An extra bit in the answer is not a grant (3313-3314), and a "no" — a word
+/// lacking every requested bit — leaves the answering agent as the granter with
+/// a zero mask, which is what `PermsChange` writes verbatim (3214-3215).
+#[test]
+fn an_extra_bit_in_the_answer_is_not_a_grant_and_a_no_writes_a_zero_mask() {
+    let frame = perm_frame(Uuid::nil(), 0);
+    let feed = rooted(&frame, granter_uuid());
+    perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    questions_of(&feed);
+    // 32768 was not asked for: the AND leaves only the take-controls bit.
+    answer(&frame, granter_uuid(), PERM_TAKE | PERM_OVERRIDE_ANIMATIONS);
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the extra bit is cut"
+    );
+
+    let frame = perm_frame(Uuid::nil(), 0);
+    let feed = rooted(&frame, granter_uuid());
+    perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    questions_of(&feed);
+    answer(&frame, granter_uuid(), 0);
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), 0),
+        "a \"no\" leaves the answering agent as the granter with the zero mask"
+    );
+}
+
+/// An answer from an agent the question did not go to writes nothing, and the
+/// question stays open for the one it went to (3309).
+#[test]
+fn an_answer_from_another_agent_writes_nothing() {
+    let frame = perm_frame(Uuid::nil(), 0);
+    let feed = rooted(&frame, granter_uuid());
+    rooted(&frame, other_uuid());
+    perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    questions_of(&feed);
+    answer(&frame, other_uuid(), PERM_TAKE);
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "a stranger's yes installs nothing"
+    );
+    // The granter's own answer still lands, so the first was refused and not
+    // consumed.
+    answer(&frame, granter_uuid(), PERM_TAKE);
+    assert_eq!(perm_grant(&frame), (granter_uuid(), PERM_TAKE));
+}
+
+/// An answer whose task names another part writes nothing (3303).
+#[test]
+fn an_answer_naming_another_part_writes_nothing() {
+    let frame = perm_frame(Uuid::nil(), 0);
+    let feed = rooted(&frame, granter_uuid());
+    perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    questions_of(&feed);
+    frame
+        .script_answer(
+            granter_uuid(),
+            Uuid::from_u128(0x8090_0099),
+            item_uuid(),
+            PERM_TAKE,
+        )
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "the task is compared against the question's own"
+    );
+}
+
+/// A second request always sends a second question and overwrites the
+/// requested mask, so an answer is cut against the *later* one (3390-3400):
+/// the registry is keyed by the item and the insert replaces, which is the
+/// pin's one `m_requestedPerms` per script instance.
+///
+/// The cap on the registry (`region.perms-open-questions`) has no case here:
+/// it is reached only by 64 items each leaving a question open, and building
+/// that many stored parts is a fixture this row's file does not need. The
+/// refusal is recorded in [docs/found/Q809.md](../../../../../docs/found/Q809.md).
+#[test]
+fn a_second_request_replaces_the_mask_an_answer_is_cut_against() {
+    let frame = perm_frame(Uuid::nil(), 0);
+    let feed = rooted(&frame, granter_uuid());
+    perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE | PERM_TRIGGER),
+        ),
+    );
+    perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    let questions = questions_of(&feed);
+    assert_eq!(
+        questions.len(),
+        2,
+        "a second request always asks again rather than reusing the wait"
+    );
+    assert_eq!(questions[0].4, PERM_TAKE | PERM_TRIGGER);
+    assert_eq!(questions[1].4, PERM_TAKE);
+    // The answer names both bits; the registry holds the later, smaller mask,
+    // so the trigger bit is cut and only the take-controls bit is granted.
+    answer(&frame, granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the answer is AND-ed against the mask the last request asked for"
+    );
+}

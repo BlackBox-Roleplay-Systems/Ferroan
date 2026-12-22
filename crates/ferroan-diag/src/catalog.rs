@@ -430,7 +430,7 @@ pub const REGION_PARCELS: &str = "region.parcels";
 /// (`script.region-held`), so 64 is the count a region can legitimately reach.
 /// The pin caps nothing here: its one `m_waitingForScriptAnswer` and one
 /// `m_requestedPerms` (`LSLSystemAPI.cs` 3166-3168 at Pin10) are per script
-/// instance and die with it, and `CancelPermissionRequests` (3177-3194) ends
+/// instance and die with it, and `CancelPermissionRequests` (3186-3194) ends
 /// the question on a reset, an unload and an owner change. Ferroan's registry
 /// is scene state and outlives a stopped script until that script's answer
 /// arrives, so the cap is the bound; a request that would open one more is
