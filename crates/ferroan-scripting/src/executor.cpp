@@ -2355,15 +2355,19 @@ void ferroan_scene_key_refuse(uint64_t observed);
 int32_t ferroan_scene_has_host();
 /// Releases one script item's listen registrations at a script end the pin
 /// releases on (Q366's review FIX): `forget` is 0 for the pin's
-/// `PhloxListenManager.Remove(UUID)` (415-423), reached from `OnScriptReset`,
-/// `OnFreshStart` and `OnStateChange` (`LSLSystemAPI.cs` 693, 703, 704 through
-/// `ReleaseScriptResources` 807-811), and 1 for `Forget` (429-439), the unload
-/// end, which also frees the item's listen-rate record. A stop is not one of
-/// the four (`OnScriptStopped` 720-725 releases nothing). The item is the
-/// calling drive's own, read on the Rust side from this thread's scene
-/// context, so no pointer crosses the boundary. The answer is 1 when the thread
-/// runs no drive and 0 otherwise; the drive discards it, because the pin's
-/// release cannot fail and the script carries on either way.
+/// `PhloxListenManager.Remove(UUID)` (415-423), which the pin reaches from
+/// `OnScriptReset`, `OnFreshStart` and `OnStateChange` (`LSLSystemAPI.cs` 693,
+/// 703, 704 through `ReleaseScriptResources` 807-811), and 1 for `Forget`
+/// (429-439), the unload end, which also frees the item's listen-rate record.
+/// A stop is not one of the four (`OnScriptStopped` 720-725 releases nothing).
+/// Ferroan's drive runs two of them, the reset and the state change, and no
+/// caller runs `forget`: Ferroan holds no path that unloads a held session, and
+/// a fresh start has no item that can hold registrations, the script thread
+/// refusing a second start of one it already holds. The item is the calling
+/// drive's own, read on the Rust side from this thread's scene context, so no
+/// pointer crosses the boundary. The answer is 1 when the thread runs no drive
+/// and 0 otherwise; the drive discards it, because the pin's release cannot
+/// fail and the script carries on either way.
 int32_t ferroan_scene_release_listens(int32_t forget);
 }
 
