@@ -633,8 +633,9 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// Ferroan's frame thread does not block on HTTP (D6), so the hand-off is this
 /// queue and its depth is the bound. A viewer's `ObjectDrop` (packet 114) fills
 /// it, one job per detach the wearer asked for, so the depth is outside input.
-/// A job past the bound is dropped and reported here while the worn item stays
-/// in the wearer's inventory.
+/// A job past the bound is dropped and reported here. The detach has already
+/// rezzed the group on the ground by then, so what the dropped job leaves behind
+/// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one

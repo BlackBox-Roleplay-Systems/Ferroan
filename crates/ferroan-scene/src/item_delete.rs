@@ -39,11 +39,12 @@ pub struct ItemDelete {
 /// (docs/limits/region.item-delete-jobs.md). A viewer's `ObjectDrop` fills the
 /// queue, one job per detach the wearer asked for, so its depth is decided from
 /// outside and the job past it is dropped and reported with the agent whose
-/// delete was lost. The two arms that are not this bound — a scene with no
-/// worker holding the receiver and a closed channel — drop the job with their
-/// own `tracing::warn!` carrying the item and the reason, as
-/// `region.appearance-saves` and `region.take-jobs` do for the same two arms of
-/// their queues.
+/// delete was lost. The two arms that are not this bound — the scene holds no
+/// delete channel at all, and a channel whose receiver the region took and
+/// dropped without spawning a worker, the case when the inventory service URI is
+/// missing — drop the job with their own `tracing::warn!` carrying the item and
+/// the reason, as `region.appearance-saves` and `region.take-jobs` do for the
+/// same two arms of their queues.
 ///
 /// Q571d's row gives the attachments module's appearance save queue no id and
 /// names `region.attachments` (P2.13c) and `region.cross-attachments` (P2.13f)
