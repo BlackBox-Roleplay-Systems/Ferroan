@@ -1,10 +1,12 @@
 # Attachments oracle
 
-Runs the pin's own types over the Q571b rows and writes the evidence under
-`fixtures/attachments`: which `[Attachments]` section enables the module and
-what the gate's input reads, the report formats `GetAttachmentsReport`
-(`AttachmentsModule.cs` 223–251) writes, and every verdict the four console
-commands give over a fixture scene. The stack is .NET 10 (no patch recorded,
+Runs the pin's own types over the Q571b rows, and over a real test scene for the
+Q571d detach rows, and writes the evidence under `fixtures/attachments`: which
+`[Attachments]` section enables the module and what the gate's input reads, the
+report formats `GetAttachmentsReport` (`AttachmentsModule.cs` 223–251) writes,
+every verdict the four console commands give over a fixture scene, and the
+detach outcomes and save-queue close outcomes the pinned `AttachmentsModule`
+and `AvatarFactoryModule` write. The stack is .NET 10 (no patch recorded,
 see below), Nini 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every
 file record the pin, the packages, the recording host's culture and the cited
 sources. See [the fixture README](../../fixtures/attachments/README.md).
@@ -18,40 +20,60 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask attachments-oracle generate
 ```
 
 `generate` rewrites `fixtures/attachments/config.txt` and its `config-digest.txt`,
-`fixtures/attachments/report.txt` and its `report-digest.txt`, and
-`fixtures/attachments/commands.txt` and its `commands-digest.txt`; `verify`
-regenerates all three into memory, compares each byte for byte, names the
+`fixtures/attachments/report.txt` and its `report-digest.txt`,
+`fixtures/attachments/commands.txt` and its `commands-digest.txt`, and
+`fixtures/attachments/detach.txt` and its `detach-digest.txt`; `verify`
+regenerates all four into memory, compares each byte for byte, names the
 first differing line, and then checks each digest. The run is reproducible:
-two runs over the same pin write identical bytes. The fixtures record the
-recording host's culture — the report's float rows are the culture's own
-`ToString` answers and its name matching its own fold — and deliberately **no
-runtime line**: no verdict here consults a runtime table, so a .NET 10 patch
-change alters no byte and `verify` stays green across one, the same reasoning
-[the npc oracle's](../npc-oracle/README.md) fixtures carry.
+two runs over the same pin write identical bytes. The first three fixtures
+record the recording host's culture — the report's float rows are the culture's
+own `ToString` answers and its name matching its own fold — and deliberately
+**no runtime line**: no verdict there consults a runtime table, so a .NET 10
+patch change alters no byte and `verify` stays green across one, the same
+reasoning [the npc oracle's](../npc-oracle/README.md) fixtures carry. The
+detach round does consult a clock — the save queue's deadline and the
+`Rezzed` stamp — and records neither as an absolute time: the deadline as a
+whole number of seconds from the instant before the call, and `Rezzed` against
+a fixed past instant the harness writes before the call. Its floats are
+invariant `R` rather than the host culture's, so the `env culture` line
+documents the other three rounds and not this one.
 
-## The reference root needs no full clone
+## The reference root and what the project compiles from it
 
-Like the npc oracle, this project has **no pin `ProjectReference`**: the pin's
-`Directory.Build.props` would inject Nerdbank.GitVersioning tree-wide and a
-depth-1 checkout would fail. `AttachmentsOracle.csproj` compiles one pin file
-as a single one — `Source/OpenSim.Framework.Console/ConsoleDisplayList.cs`,
-the table layout the report rows are printed by — and embeds the pin's shipped
-`RegionServerDefaults.ini`, `config-include/Standalone.ini` and
-`Avatar/Attachments/AttachmentsModule.cs` as resources, so the shipped
+The Q571b rounds needed no pin `ProjectReference`; the detach round needs one.
+`AttachmentsOracle.csproj` references the pin's
+`Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj`, which flows in
+`Scene`, `ScenePresence`, `SceneObjectGroup`, `AvatarAppearance`,
+`AttachmentsModule`, `AvatarFactoryModule`, `BasicInventoryAccessModule`,
+BasicPhysics and the services `SceneHelpers` starts, so the round runs the
+pin's own scene and not a stub of one. The pin's `Directory.Build.props` would
+inject Nerdbank.GitVersioning tree-wide and a depth-1 checkout would fail; the
+task clone `xtask` prepares under `.scratch/oracle-sources` carries the history
+the versioning walks, which is how the take oracle builds too.
+`RestoreUseStaticGraphEvaluation=false` keeps the `ProjectReference` on the
+restore graph and `UseSharedCompilation=false` keeps the build off a shared
+compiler server; both are recorded at the project.
+
+The project still compiles one pin file as a single one —
+`Source/OpenSim.Framework.Console/ConsoleDisplayList.cs`, the table layout the
+report rows are printed by — and embeds the pin's shipped
+`RegionServerDefaults.ini`, `config-include/Standalone.ini`,
+`Avatar/Attachments/AttachmentsModule.cs` and
+`Avatar/AvatarFactory/AvatarFactoryModule.cs` as resources, so the shipped
 `[Attachments]` block, the shipped `[Modules] InventoryAccessModule` key, the
 gate's warning line, the four registrations' strings, the three refusal texts,
-the four interpolated success outputs' templates and every text the report
-assembly writes run from the pin's own bytes and not from transcriptions. The
-`RequireFerroanRef` target rejects a relative
-root and fails the build when the root lacks `AttachmentsModule.cs` — a
-relative value would resolve against the msbuild process directory rather than
-this project's, so the build could read a checkout `xtask` never validated —
-and `xtask` still checks that the root's
-`OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and is clean before
-it runs, and the program takes the 40-hex revision as an argument and rejects
-anything else. The console list, the two inis and the module source stay under
-their original licence in the reference tree; only their bytes enter this
-assembly.
+the four interpolated success outputs' templates, every text the report
+assembly writes and the save queue's two close-out warnings run from the pin's
+own bytes and not from transcriptions. The `RequireFerroanRef` target rejects a
+root and fails the build when the root lacks `AttachmentsModule.cs` or
+`Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs` — a relative value would
+resolve against the msbuild process directory rather than this project's, so the
+build could read a checkout `xtask` never validated — and `xtask` still checks
+that the root's `OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and
+is clean before it runs, and the program takes the 40-hex revision as an
+argument and rejects anything else. The console list, the two inis and the two
+module sources stay under their original licence in the reference tree; only
+their bytes enter this assembly.
 
 ## What runs the pin and what is transcribed
 
@@ -133,6 +155,86 @@ region console's invoker UUID (`RegionConsoleModule.RunCommand` 125–126 append
 it, `HandleSetAutoGrantAttachPerms` 263 drops it) and that the verdicts are
 over the words after the registered ones, the remote console having no invoker.
 
+The **detach round** (Q571d) runs the pin's own modules over a real test scene
+and records what `DetachSingleAttachmentToGround` leaves behind — the
+unpositioned form at 818–824 and the body both forms run at 826–904 — and what
+`AvatarFactoryModule`'s save queue does when a close or a fired save meets a
+presence that is gone. Nothing in it is transcribed: the wear is
+`AttachmentsModule.AttachObject` (594–601) over `AttachObjectInternal`
+(613–746), the detach is the pin's own method, and the appearance record is
+populated by the pin's own `AddSceneObjectAsNewAttachmentInInv` (1189–1208)
+and `ShowAttachInUserInventory` (1391–1423). The scene is the one the pin's own
+`AttachmentCameraTests` (55–80) builds — `SceneHelpers.SetupScene`,
+`SetupSceneModules` with `AttachmentsModule`, `BasicInventoryAccessModule` and,
+for this round, `AvatarFactoryModule` so `Scene.AvatarFactory` is not null — one
+fresh `SceneHelpers` and `Scene` per case, so no case sees another's presence,
+group, queue or timer. The wearer's inventory is seeded with
+`InventoryService.CreateUserInventory`, the call the pin's own
+`UserAccountHelpers.CreateUserWithInventory` (150–157) makes: the test scene's
+presence never logs in through the account service, which is the production path
+that creates the root and the system folders, and without the seeding the wear's
+copy path reads a null folder at 1200. The pin's own `AttachmentCameraTests`
+does not need it because its wear passes `addToInventory` false (76–77).
+
+Three recording proxies catch what the pin sends. A `DispatchProxy` over the
+presence's `TestClient` (`ScenePresence.ControllingClient` 769) records
+`SendRemoveInventoryItem` (892) and `SendClearFollowCamProperties` (913, reached
+from 899); one over the scene's `LocalInventoryServicesConnector`, cached back
+into `Scene.m_InventoryService` (337), records the tail's `DeleteItems` (891);
+and one over an `IAvatarService` the harness installs in `Scene.m_AvatarService`
+(346) records `SaveAppearance`'s `SetAppearance` (923). The first two forward
+every other call to the pin's own object, which is what keeps the wear genuine;
+the third forwards to nothing, because the test scene registers no avatar-service
+module and there is no object to forward to, and it answers `default` where the
+pin does not read the answer (923). The reflection is only where the pin keeps
+what the oracle must observe private: the save queue and the update timer
+(`AvatarFactoryModule` 55–56), the two close-out paths (129 and 884),
+`AttachmentsModule.Enabled`'s private setter (59) and the scene's two cached
+services. The factory's update timer is
+disarmed at once — stopped, its interval raised — so no queued save fires
+asynchronously and every queue observation is synchronous; the detach cases also
+drain the queue before the call, because the presence's login (267) and the wear
+(1421) each queue an entry and only a drained queue makes an entry present
+afterwards evidence of the tail's own re-queue at 861.
+
+What the round cannot record is everything the pin's own copy path generates at
+random. `InventoryAccessModule.CreateItemForObject` (722–889) gives the new
+attachment's inventory item `UUID.Random()` and a wall-clock creation date
+(879–886), so `FromItemID` — and with it the appearance entry's item id (1414),
+the delete's argument (891) and the send's (892) — differs on every run. Those
+are recorded by role and by the facts that tie them together, which is all a
+port can match: that the wear set it (1205), that the appearance entry carries
+the same one, that the delete and the send carry the same one, and that the tail
+zeroed it (866). The same reasoning covers the scene's local ids, whose
+allocation counter its constructor seeds from `Random.Shared` (`Scene.cs` 870,
+`SceneBase.AllocateLocalId` 290–293): the fixture records whether the id asked
+for is the group's own or an offset past it. And `RootPart.Rezzed` is left at a
+fixed past instant before the call rather than read as it arrived, because the
+pin stamps it unconditionally (884) and a case inside one clock tick could not
+tell stamped from not stamped by comparing two `DateTime.Now` readings.
+
+The three save-queue cases name what they called and what it found — `invokes`,
+`presence-gone`, `entry-removed-by` and `warning-witness` — and `write` reports
+the avatar-service write rather than the invoked method's return, because
+`FlushAppearanceSaveOnClose` returns normally on its own loss leg (136–142) and
+`SaveAppearance` on its own (891–901), so a return-based key would read
+`completed` on all three. The presence is removed first by
+`SceneGraph.RemoveScenePresence` (758–800), which raises nothing:
+`Scene.RemoveClient` (4009) would raise `OnRemovePresence` and run the very path
+the case drives by hand. Without the recording avatar service the write would die
+on the null `Scene.AvatarService` (749–756) and every case that reached it would
+record the same `NullReferenceException`, which tells a loss leg apart from the
+flushed one by nothing; with it the two loss legs read `write not-attempted` by
+measurement and the flushed one reads `write completed` with its call observed.
+Both warning templates are read out of the embedded `AvatarFactoryModule.cs` by
+the same reader the module's texts use — `MethodWindow` and `LiteralsAfter` now
+take the embedded file as an argument and `FactorySource()` mirrors
+`ModuleSource()` — and are recorded verbatim including the one `{AgentId}` hole
+each carries, because the oracle captures no log output. The window scan steps
+over comments as well as literals: `SaveAppearance`'s body holds "THIS region's
+inventory view", and an apostrophe read as the start of a character literal that
+never closes is exactly the failure that scan exists to avoid.
+
 ## Variants and cases
 
 Sixteen config blocks: fourteen synthetic variants and the two shipped runs.
@@ -163,3 +265,25 @@ form, the log at one, two, garbage, negative, plus-signed, zero and no argument
 (the store's skip), garbage, no value and the wrong case (the exact-case
 refusal). Each records the console outputs, the level it left and the store it
 left.
+
+Twelve detach cases, one fresh scene each. Three ground forms: the unpositioned
+one (818) over a worn scripted box, and the positioned one (826) with identity
+and with a half turn about Z, which shows `UpdateGroupRotationR` (877) writing
+the rotation only when it is not identity. Five refusals: the module disabled by
+its `[Attachments]` section, the same gate (828) reached on a genuinely worn
+object by flipping `Enabled` after the wear, an unknown local id (835), a group
+worn by a different presence (839), a temp attach whose `FromItemID` is nil
+(845) and a `CanRezObject` (854) handler answering false. Three save-queue
+cases: a pending entry flushed with the presence still there, one lost because
+the presence went first, and one fired with no presence.
+
+Each detach case records the group's absolute position and rotation, its
+attachment state and every part's `Shape.State`, `LastAttachPoint`,
+`FromItemID`, `AttachedAvatar`, `IsAttachment`, the presence's attachment count,
+the appearance record's entries, the script item's `PermsMask` and
+`PermsGranter`, `HasGroupChanged`, whether `Rezzed` was stamped, the save
+queue's entry and its deadline in whole seconds, the two sends in order with
+their arguments and the delete's agent and item count — each on a `before` and
+an `after` side, read off the pin's own objects around the call. The three
+save-queue cases carry the group's identity lines but no group state, their
+subject being the queue.
