@@ -142,8 +142,8 @@ fn sql_config(backend: Backend, connection: &str) -> Config {
 /// here is narrow on purpose, because a rule that is wide is a waiver: an absent
 /// row is one named id on one named table with its reason, a version shortfall is
 /// one named folder's capped by the version rises the recording's own steps made,
-/// and a different reply is one named step's answer taken
-/// from another recorded step rather than written out as a literal. Every
+/// and a different reply is one named step's answer taken from another recorded
+/// step rather than written out as a literal. Every
 /// difference the run observes must be covered by one of them and every one of
 /// them must fire, so a difference no rule covers fails and a rule that stops
 /// firing fails.
@@ -419,6 +419,11 @@ async fn the_recorded_observations_hold_on_mysql_and_postgres() {
              such step, so its cap is not the pin's figure: {why}"
         );
         let cap = rules.caps.get(folder).copied().unwrap_or(0);
+        assert!(
+            cap >= 1,
+            "{name}: the version rule for {folder} caps at {cap}, so no shortfall reaches it and \
+             the rule can never fire: {why} (steps {steps:?})"
+        );
         let worst = counts
             .version_shortfalls
             .iter()
