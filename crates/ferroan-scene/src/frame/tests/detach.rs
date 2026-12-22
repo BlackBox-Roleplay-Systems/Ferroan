@@ -381,6 +381,45 @@ fn a_ground_drop_rezzes_the_worn_group_and_answers_the_viewer() {
     assert_eq!(save.agent, agent);
 }
 
+/// 820–822's turn, witnessed. The test above seats the wearer at an identity
+/// rotation, where the turn is the identity and `[66.5, 64.0, 25.0]` is the same
+/// with or without it, and the fixture replay compares `after position` for the
+/// two positioned forms only — the recording carries neither the wearer's
+/// position nor their rotation, so `ground-no-position`'s landing point cannot
+/// be derived from it. This one seats the same wearer at a **half turn**, which
+/// is the rotation whose effect on the offset needs no convention to read: 180°
+/// sends `(2.5, 0, 0)` to `(-2.5, 0, 0)` whether the turn is taken clockwise or
+/// anticlockwise, and `q` and `-q` are one rotation, so neither the sign of the
+/// angle nor the sign of the quaternion is a choice this test makes. The
+/// landing point is the wearer's `[64.0, 64.0, 25.0]` less 2.5 m along x, and an
+/// implementation that stops turning the offset answers `[66.5, 64.0, 25.0]`.
+///
+/// The convention inside the turn is not this row's: `vec_mul_quat` is the
+/// transcription of OpenMetaverse's `operator*(Vector3, Quaternion)` and this
+/// test reads its output at one point rather than re-deriving it. What the
+/// fixture would add — the pin's own wearer seated at a known rotation, so the
+/// landing point is compared against the pin and not against a literal — is
+/// recorded in `docs/found/Q571d.md` as a separate item, because it regenerates
+/// the recording.
+#[test]
+fn the_ground_drop_turns_the_offset_by_the_wearer_rotation() {
+    let (mut scene, agent, _feed, _save_rx, _delete_rx) = detach_scene();
+    // `[x, y, z, w]`, the order `vec_mul_quat` reads.
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .pose
+        .rotation = [0.0, 0.0, 1.0, 0.0];
+    drop_post(&mut scene, agent, 1);
+    let root = root_part(&scene);
+    assert_eq!(
+        root.group_position,
+        [61.5, 64.0, 25.0],
+        "820–822 turns the 2.5 m offset by the wearer's rotation before adding their position"
+    );
+}
+
 /// The positioned form (826–903) writes the rotation only when it is not
 /// identity (875–878), and the no-position form's is.
 #[test]
