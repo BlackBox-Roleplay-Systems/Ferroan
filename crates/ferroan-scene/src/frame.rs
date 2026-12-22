@@ -76,9 +76,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE,
-    REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
+    Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
+    PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
     REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
     REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
     REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
@@ -269,6 +269,7 @@ mod scene_os_terrain_height;
 mod scene_dynamic_texture_blend;
 mod scene_estate_flag_write;
 mod scene_link_object_message;
+mod scene_notecard_remote_script;
 // Q490 (P4.G10.4): this row's own module, declared beside `scene_state` as the
 // row's brief asks. It is not an area Q795b or Q795c moved — the six prim media
 // handlers were never in this file — and it holds one `impl Scene` block. What
@@ -18705,6 +18706,13 @@ impl Scene {
             SCENE_HTTP_REQUEST => self.scene_http_request(call),
             SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
+            // Q561's `iw` form (P4.G27.5): the pin's `doShout` false gates only
+            // the two `Script update denied` shouts, so the call runs the same
+            // core the arm above answers — the handler in
+            // scene_notecard_remote_script.rs delegates to it — and the
+            // trampoline in iw_remote_load_script_pin.cpp speaks the pin's own
+            // texts and return codes over the outcome codes.
+            SCENE_REMOTE_LOAD_SCRIPT_PIN_IW => self.scene_iw_remote_load_script_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT => self.scene_remote_load_script(call),
             SCENE_GET_NOTECARD_LINE => self.scene_get_notecard_line(call),
             SCENE_GET_NUMBER_OF_NOTECARD_LINES => self.scene_get_number_of_notecard_lines(call),
@@ -18829,6 +18837,13 @@ impl Scene {
                     self.scene_make_notecard(call, true)
                 })
             }
+            // Q561's `iwMakeNotecard` (P4.G27.5) shares no code path with the
+            // two `osMakeNotecard` forms above: the pin's body
+            // (`LSLSystemAPI.cs` 5700-5768) runs no `OsslCheck` — the plan's
+            // table names no `Allow_` line — and its own document, item masks,
+            // storage-failure outcome and five-second sleep ride in the
+            // handler in scene_notecard_remote_script.rs, ungated.
+            SCENE_MAKE_NOTECARD_IW => self.scene_iw_make_notecard(call),
             // The two `osAgentSaveAppearance` forms share the pin's one gate
             // name and threat level — `OsslCheck(TlVeryHigh,
             // "osAgentSaveAppearance")` at `LSLSystemAPI.cs` 12200 for both, the
@@ -32277,6 +32292,7 @@ mod tests {
     mod inventory_names_replay;
     mod inventory_replay;
     mod iw_inventory_replay;
+    mod iw_notecard_remote_script_replay;
     mod iw_search_replay;
     mod keyframed_replay;
     mod link_inventory_getters_replay;
