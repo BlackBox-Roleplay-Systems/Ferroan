@@ -270,9 +270,14 @@ pub async fn finish_object_backup(
         // The crossing is remembered as a failure for the reason this function's
         // doc gives for every other crossed wait — a stop never answers success
         // while a writer task it started is still live. Aborting is safe at the
-        // writer's own await points: it holds at most one batch in hand, the
-        // store writes are per-statement, and the alternative it replaces lets
-        // the task outlive the region.
+        // writer's own await points: it holds at most one batch in hand
+        // (`run_backup_writer`, `crates/ferroan-region/src/objects.rs`
+        // 104–115), and both store calls it can be inside run in one transaction
+        // each — `save_groups` at `crates/ferroan-scene/src/persist.rs` 382 and
+        // `remove_group` at 423, D72's write rule — so an abort rolls that
+        // transaction back instead of leaving a half-written batch. What it
+        // leaves is the batch unwritten, which is the failure this records, and
+        // the alternative it replaces lets the task outlive the region.
         if within(bound, &mut task, "save-join").await.is_none() {
             task.abort();
             tracing::warn!(
