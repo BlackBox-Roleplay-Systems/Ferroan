@@ -166,7 +166,7 @@ const NULL_REFERENCE: &str = "Object reference not set to an instance of an obje
 pub struct AdminRegion {
     /// `Scene.RegionInfo.RegionID` — `[RegionInfo] id`, which
     /// `GetSceneFromRegionParams` compares against the parsed `region_id`
-    /// (2481).
+    /// (2482–2483).
     pub id: Uuid,
     /// `Scene.Name` — the configured region name, which the same helper
     /// compares against a `region_name` (2492), and which
@@ -1362,7 +1362,7 @@ impl RemoteAdmin {
         // id, then the throw at 2245. The two lookups reach root presences only
         // — `SceneManager.TryGetRootScenePresence` 469–480 requires
         // `!IsChildAgent` through `TryGetSceneRootPresence`, and
-        // `TryGetRootScenePresenceByName` 505–516 requires it of the presence
+        // `TryGetRootScenePresenceByName` 505–517 requires it of the presence
         // the name match returned.
         let named = match (
             find(members, "agent_first_name"),
@@ -1438,7 +1438,7 @@ impl RemoteAdmin {
         // null, and so does an empty or whitespace-only `<string></string>`,
         // whose text the deserializer captures as none; all three read alike.
         let region_name = optional_string(members, "region_name")?;
-        // 2251–2256: `ParseFloat` 2413–2430 defaults each component to the
+        // 2251–2256: `ParseFloat` 2413–2429 defaults each component to the
         // presence's own value, and a text that does not parse throws rather
         // than defaulting — `agents.json`'s "pos_x is not a float". `pos` and
         // `lookAt` are declared bare at 2217, so every one of the six
@@ -2424,7 +2424,7 @@ fn float_text(value: f32) -> String {
     ferroan_scripting::format_f32(value)
 }
 
-/// `ParseFloat` (2413–2430): the member as text when the key is present, the
+/// `ParseFloat` (2413–2429): the member as text when the key is present, the
 /// caller's default when it is not, and a throw rather than a default when the
 /// text does not parse. The message quotes the parameter name and the caller's
 /// own text, so a `<nil/>` member reads with an empty one and the two spaces
@@ -3927,7 +3927,7 @@ mod p576_rules {
         assert_eq!(float_text(f32::NAN), "NaN");
     }
 
-    /// `ParseFloat` 2413–2430: the default when the key is absent, a throw that
+    /// `ParseFloat` 2413–2429: the default when the key is absent, a throw that
     /// quotes the parameter and the caller's own text when it does not parse —
     /// `agents.json`'s "pos_x is not a float" — and the cast fault when the
     /// member is not text. A `<nil/>` member casts to null, `float.TryParse(null,
@@ -4240,7 +4240,10 @@ mod p576_rules {
             reply.contains("<name>success</name><value><boolean>1</boolean>"),
             "{reply}"
         );
-        let handed = seen.lock().expect("the sink");
+        // The rows are copied out under the lock and the guard dropped before
+        // the next call, which is an await: a guard held across one is
+        // `clippy::await_holding_lock`, and the sink is the frame thread's.
+        let handed = seen.lock().expect("the sink").clone();
         assert_eq!(handed.len(), 1, "{handed:?}");
         let (agent, spec) = handed[0];
         assert_eq!(agent, root);
@@ -4256,7 +4259,6 @@ mod p576_rules {
             }
             other => panic!("the destination is not within the region: {other:?}"),
         }
-        drop(handed);
 
         // 5406–5416: a foreign name goes to the grid service, which answers no
         // region this process does not host, so nothing is queued and no packet
