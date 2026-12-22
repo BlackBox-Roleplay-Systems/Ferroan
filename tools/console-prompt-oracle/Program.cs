@@ -19,7 +19,7 @@
 // server runs it — `RegionConsoleRunnerService.cs` 74-88 puts the blocking
 // `while (true) MainConsole.Instance.Prompt()` loop on a thread-pool thread — and
 // the test command is the caller, registered the way
-// `LandManagementModule.Initialise` 2698-2716 registers `land clear`.
+// `LandManagementModule.RegisterCommands` 2698-2716 registers `land clear`.
 //
 // `Program.cs`, `Driver.cs`, `Scenarios.cs`, `RecordingConsole.cs` and
 // `CaptureHttpServer.cs` are new Ferroan code; none of the pin's C# files is

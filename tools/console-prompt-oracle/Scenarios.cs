@@ -41,8 +41,14 @@ sealed class FixtureCase
     /// answer was empty (`ConsoleBase.cs` 147-148).
     public string Answer { get; set; }
 
-    /// Whether a question was still open at the case's observation point:
-    /// `RemoteConsole.cs` `m_expectingInput` (105).
+    /// `m_expectingInput` (`RemoteConsole.cs` 105) at the case's observation
+    /// point. It is evidence and not the witness: the command loop sets the same
+    /// flag for its own prompt (268–271), so by the time an answered case is read
+    /// back the loop has returned to its `ReadLine` and the flag is `true` with no
+    /// question open — it is `true` in all five cases, and in the fifth for the
+    /// reason the case is about. That a question *is* open is witnessed by
+    /// `Driver.WaitForQuestion`, and that the close leaves it open by this case's
+    /// own assertion.
     public bool ExpectingInput { get; set; }
 
     [JsonIgnore]
@@ -103,7 +109,7 @@ static class Scenarios
         new()
         {
             Name = "an-ordinary-command-while-a-question-is-open",
-            What = "A command posted while a question is open is the answer to it and is not resolved: RemoteConsole.cs 312 tests isCommand, which a question's ReadLine was called with false (276).",
+            What = "A command posted while a question is open is the answer to it and is not resolved: RemoteConsole.cs 312 tests isCommand, which ConsoleBase.cs 146 passes false for a question, so the branch a question reaches is 274-277 and 312 is not taken.",
             Question = Driver.Question,
             Default = Driver.Default,
             Drive = (driver, recorded) =>
@@ -150,7 +156,7 @@ static class Scenarios
         new()
         {
             Name = "the-asking-session-closes-while-a-question-is-open",
-            What = "HandleHttpCloseSession (464-509) removes the connection and nothing else, so the question stays open and the closed session's own post is refused 404 as SessionCommand refuses an unknown id (541-546). DoExpire (362-385) ends at the same two statements, so an expired session leaves the question open the same way.",
+            What = "HandleHttpCloseSession (464-509) removes the connection and nothing else, so the question stays open and the closed session's own post is refused 404 as SessionCommand refuses an unknown id (543-546). DoExpire (362-385) ends at the same two statements, so an expired session leaves the question open the same way.",
             Question = Driver.Question,
             Default = Driver.Default,
             Drive = (driver, recorded) =>
@@ -161,12 +167,19 @@ static class Scenarios
                 driver.StartSession();
                 driver.Drain();
                 Session other = driver.Current;
+                // The release `Dispose` posts goes through `other`, not through the
+                // asker this case closes: a closed session's own post is refused 404
+                // (543-546) and feeds nothing, so a release posted under it would
+                // leave the loop thread blocked in `WaitOne` (281) for the life of
+                // the process. `Dispose` fails the oracle when the release is
+                // refused rather than swallowing it.
+                driver.ReleaseThrough(other);
                 driver.Use(asker);
                 driver.Command("ask fixture");
                 driver.WaitForQuestion();
                 driver.Close();
                 // The closed session's own post is refused: `HandleHttpSessionCommand`
-                // 541-546 looks the id up in `m_Connections` and answers 404.
+                // 543-546 looks the id up in `m_Connections` and answers 404.
                 driver.Command("y");
                 // Read through the session that is still live. The window is open:
                 // the question line is there and no echo is, because nothing has

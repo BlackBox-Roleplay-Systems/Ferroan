@@ -111,7 +111,7 @@
     },
     {
       "name": "an-ordinary-command-while-a-question-is-open",
-      "what": "A command posted while a question is open is the answer to it and is not resolved: RemoteConsole.cs 312 tests isCommand, which a question\u0027s ReadLine was called with false (276).",
+      "what": "A command posted while a question is open is the answer to it and is not resolved: RemoteConsole.cs 312 tests isCommand, which ConsoleBase.cs 146 passes false for a question, so the branch a question reaches is 274-277 and 312 is not taken.",
       "question": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n)",
       "default": "n",
       "posts": [
@@ -225,7 +225,7 @@
     },
     {
       "name": "the-asking-session-closes-while-a-question-is-open",
-      "what": "HandleHttpCloseSession (464-509) removes the connection and nothing else, so the question stays open and the closed session\u0027s own post is refused 404 as SessionCommand refuses an unknown id (541-546). DoExpire (362-385) ends at the same two statements, so an expired session leaves the question open the same way.",
+      "what": "HandleHttpCloseSession (464-509) removes the connection and nothing else, so the question stays open and the closed session\u0027s own post is refused 404 as SessionCommand refuses an unknown id (543-546). DoExpire (362-385) ends at the same two statements, so an expired session leaves the question open the same way.",
       "question": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n)",
       "default": "n",
       "posts": [

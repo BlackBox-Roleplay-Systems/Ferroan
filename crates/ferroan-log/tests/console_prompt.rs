@@ -188,7 +188,7 @@ async fn closed_session(console: &Console, case: &Value) {
     assert!(body.contains("<Result>OK</Result>"), "{body}");
 
     // The closed session's own post is refused, as `SessionCommand` refuses an
-    // unknown id (541–546): 404, `text/plain`, no body.
+    // unknown id (543–546): 404, `text/plain`, no body.
     let (status, kind, body) = console.command(&asker, "y").await;
     assert_eq!(status, 404, "{body}");
     assert_eq!(kind, "text/plain", "{body}");
@@ -561,8 +561,9 @@ fn flag(open: &str, name: &str) -> bool {
     attr(open, name) == "true"
 }
 
-/// The four entities `xml_escape` (`console.rs` 573–585) writes, undone in the
-/// order that cannot mistake `&amp;lt;` for `&lt;`.
+/// The four entities `xml_escape` in `crates/ferroan-log/src/console.rs` writes,
+/// undone in the order that cannot mistake `&amp;lt;` for `&lt;`. It is cited by
+/// name and not by a line range because this item moves the function.
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")

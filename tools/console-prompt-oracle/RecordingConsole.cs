@@ -46,15 +46,15 @@ sealed class RecordingConsole : RemoteConsole
     public long LineNumber => m_lineNumber;
 
     /// `m_expectingInput` (105): true from `ReadLine` 275 until the answer is
-    /// taken at 304, or the wait finds the queue empty at 288-295.
+    /// taken at 304, or the wait finds the queue empty at 288-295. The pin's other
+    /// two console-state fields get no accessor here because no case reads one:
+    /// `m_expectingCommand` (106) is read only by `GetEvents`' new-connection
+    /// branch (698-703), which a session whose first poll was drained never takes,
+    /// and `m_lastPromptUsed` (107) reaches the recording only through the
+    /// `<Prompt>` element of the `/StartSession/` reply (447-450), which the case
+    /// records as a body and asserts nothing on. Both are named in
+    /// `docs/found/Q804.md`.
     public bool ExpectingInput => m_expectingInput;
-
-    /// `m_expectingCommand` (106).
-    public bool ExpectingCommand => m_expectingCommand;
-
-    /// `m_lastPromptUsed` (107), which `HandleHttpStartSession` answers as
-    /// `<Prompt>` at 447-450.
-    public string LastPromptUsed => m_lastPromptUsed;
 
     /// The scrollback entries above `from` and up to `to`, in line order, under
     /// the same lock `Output` appends them under (243).

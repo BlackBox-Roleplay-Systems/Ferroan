@@ -56,6 +56,12 @@ sealed class Driver : IDisposable
     long windowTo = -1;
     Session current;
 
+    /// The session `Dispose` releases a still-open question through. It is
+    /// `current` unless the case closed that session: a closed session's own post
+    /// is refused 404 (`RemoteConsole.cs` 543–546) and feeds nothing, so the
+    /// release has to go through a session the console still knows.
+    Session releaser;
+
     public Driver()
     {
         // `OpenSim.cs` 168 builds the region server's console with
@@ -117,7 +123,8 @@ sealed class Driver : IDisposable
     /// (`crates/ferroan-log/src/console.rs`), where a pin handler may call `Output`
     /// as many times as it likes. Two lines here would leave the second with no
     /// Ferroan counterpart to compare, so the decision rides in the one line and the
-    /// fixture holds four lines on both sides.
+    /// fixture holds three lines on both sides: the question, the echo of the
+    /// answer and this one.
     void Ask(string module, string[] args)
     {
         windowFrom = Console.LineNumber;
@@ -143,6 +150,11 @@ sealed class Driver : IDisposable
     public Session Current => current;
 
     public Session Use(Session session) => current = session;
+
+    /// Names the session `Dispose` releases a still-open question through. A case
+    /// that closes the session it asked with calls this with one that is still
+    /// live, because only a live session's post is accepted.
+    public void ReleaseThrough(Session session) => releaser = session;
 
     /// Whether the scrollback holds `text` anywhere. A case asserts with it that a
     /// line the pin would have written was not written.
@@ -266,22 +278,27 @@ sealed class Driver : IDisposable
         return lines;
     }
 
-    /// Releases a question still open so the loop thread can finish, then stops it.
-    /// The thread is a background thread either way; this keeps a failed case from
-    /// leaving the process with a blocked pool thread. The release is not recorded:
-    /// `Posts` belongs to the case that ended.
+    /// Releases a question still open so the loop thread can finish, then stops
+    /// it. The thread is a background thread, so a release the console refuses
+    /// would not hang the process — it would leave the loop thread blocked in
+    /// `m_DataEvent.WaitOne()` (`RemoteConsole.cs` 281) for the life of it, which
+    /// is why a refusal is a failure and not a swallow. The release goes through
+    /// `releaser` when the case named one, because the session it asked with may
+    /// be the one it closed. The release is not recorded: `Posts` belongs to the
+    /// case that ended.
     public void Dispose()
     {
         stopping.Cancel();
-        if (windowFrom >= 0 && windowTo < 0 && current is not null)
+        Session through = releaser ?? current;
+        if (windowFrom >= 0 && windowTo < 0 && through is not null)
         {
-            try
+            Hashtable reply = Server.Post("/SessionCommand/", $"ID={through.Id}&COMMAND=");
+            int status = Convert.ToInt32(reply["int_response_code"], CultureInfo.InvariantCulture);
+            if (status != 200)
             {
-                Server.Post("/SessionCommand/", $"ID={current.Id}&COMMAND=");
-            }
-            catch (Exception)
-            {
-                // The case is already over and the thread is background.
+                throw new InvalidOperationException(
+                    $"the release post was refused {status}, so the question is still " +
+                    "open and the loop thread is still blocked");
             }
         }
     }

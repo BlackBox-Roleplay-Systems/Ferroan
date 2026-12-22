@@ -1642,8 +1642,21 @@ mod tests {
             text(read_responses(State(Arc::clone(&state)), Path(id.clone())).await).await;
         assert_eq!(status, HttpStatus::NOT_FOUND);
         assert_eq!(kind.as_deref(), Some("text/plain"));
-        asking.await.expect("the dispatch finished");
+        // The expired session's own poll is a 404, so the scrollback is read
+        // through a session opened after the sweep: one opened before it would be
+        // swept by the same call. The handler's own line is the witness that the
+        // expiry released the wait and not the bound — a wait nothing released ends
+        // at the bound and writes `ended TimedOut`, which is excluded below, and
+        // `!question_open()` taken after the await is no witness either, because
+        // the handler clears the slot itself whatever ended the wait.
+        let other = session_id(&state).await;
+        let response = asking.await.expect("the dispatch finished");
+        assert_eq!(response.status(), HttpStatus::OK);
         assert!(!state.question_open());
+        let body = lines(&state, &other).await;
+        assert!(body.contains(QUESTION_LINE), "{body}");
+        assert!(!body.contains("Input=\"true\""), "{body}");
+        assert!(body.contains("ended SessionGone"), "{body}");
     }
 
     #[tokio::test]
@@ -1662,9 +1675,24 @@ mod tests {
         assert_eq!(response.status(), HttpStatus::OK);
         assert!(!state.question_open());
 
+        // Which end the handler was told is read here and not at the end of the
+        // test. The question asked after the stop is refused, and the handler that
+        // refuses it writes `ended Stopped` too, so a whole-scrollback `contains`
+        // taken later is satisfied by that second line whatever the first one
+        // says — which is how a stop that released nothing read as a stop that
+        // did. The bound's own outcome is excluded beside it, so the witness is
+        // this handler's line and not the console's. This read is the whole
+        // scrollback, so the question-line count over it is the one question the
+        // console ever wrote.
+        let ended = lines(&state, &id).await;
+        assert_eq!(ended.matches(QUESTION_LINE).count(), 1, "{ended}");
+        assert!(ended.contains("ended Stopped"), "{ended}");
+        assert!(!ended.contains("ended TimedOut"), "{ended}");
+
         // A question asked after the stop is refused without a line, so a server
-        // that is going away cannot start a wait nothing will end. The first
-        // question's line is already on the console, so the count is the witness.
+        // that is going away cannot start a wait nothing will end. `read_responses`
+        // moves the session's cursor, so this read is what the refusal added and
+        // nothing before it: the refusing handler's own line, and no question line.
         let (status, _, _) = text(
             session_command(
                 State(Arc::clone(&state)),
@@ -1674,9 +1702,9 @@ mod tests {
         )
         .await;
         assert_eq!(status, HttpStatus::OK);
-        let body = lines(&state, &id).await;
-        assert_eq!(body.matches(QUESTION_LINE).count(), 1, "{body}");
-        assert!(body.contains("ended Stopped"), "{body}");
+        let after = lines(&state, &id).await;
+        assert!(!after.contains(QUESTION_LINE), "{after}");
+        assert!(after.contains("ended Stopped"), "{after}");
     }
 
     #[tokio::test]
