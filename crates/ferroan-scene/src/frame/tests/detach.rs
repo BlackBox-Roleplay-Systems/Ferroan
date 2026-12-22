@@ -1284,6 +1284,15 @@ fn detach_floats(text: &str) -> Vec<f32> {
 /// `try_send` arms are never taken — and an unreachable branch reads as
 /// coverage it is not. The detach still completes in all three: a drop is
 /// reported, never a refusal.
+///
+/// The three report in two shapes and this reads each in its own. The full
+/// queue *is* the bound, so it reports through `ferroan-diag` under
+/// `region.item-delete-jobs`, and the counter is the witness that survives the
+/// 60-second rate limit suppressing a second line for the same id. The
+/// no-worker and closed arms are not that bound and no queue depth was measured
+/// for them, so they keep their own `tracing::warn!` carrying the item and the
+/// reason — the shape `region.appearance-saves` and `region.take-jobs` record
+/// for the same two arms of their queues.
 #[test]
 fn the_inventory_delete_reports_every_way_it_can_be_dropped() {
     // No worker: the region has no inventory service URI, the shape
@@ -1337,19 +1346,50 @@ fn the_inventory_delete_reports_every_way_it_can_be_dropped() {
             })
             .expect("the queue has room at the bound");
     }
+    let before = item_delete_drop_hits();
     let lines = capture_detach_logs(|| drop_post(&mut scene, agent, 1));
-    assert!(
-        lines.contains("the item-delete queue is full"),
-        "the report names the cause: {lines}"
+    assert_eq!(
+        item_delete_drop_hits(),
+        before + 1,
+        "the bound's own drop reports exactly once through ferroan-diag: {lines}"
     );
     assert!(
-        lines.contains(&worn_item().to_string()),
-        "the line names the item"
+        lines.contains(&format!(
+            "limit region.item-delete-jobs hard drop configured={} observed={}",
+            crate::item_delete::ITEM_DELETE_JOBS,
+            crate::item_delete::ITEM_DELETE_JOBS + 1
+        )),
+        "the readout names the id, the kind, the action, the bound and the job \
+         past it: {lines}"
+    );
+    assert!(
+        lines.contains("route=item-delete-jobs"),
+        "the readout names its route: {lines}"
+    );
+    assert!(
+        lines.contains(&agent.to_string()),
+        "the readout names the agent whose delete was lost: {lines}"
     );
     assert!(
         !scene.objects.is_attachment(1),
         "the detach completed anyway"
     );
+}
+
+/// This limit's drop counter out of `ferroan_diag::metrics()`. The counter
+/// increments on every hit, including the ones the 60-second rate limit
+/// suppresses the line for, so it is the witness that does not depend on this
+/// test being the first to report the id in the process.
+fn item_delete_drop_hits() -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(
+                "ferroan_limit_hits_total{limit=\"region.item-delete-jobs\",action=\"drop\"} ",
+            )
+            .and_then(|count| count.trim().parse().ok())
+        })
+        .unwrap_or(0)
 }
 
 /// Runs `body` under a subscriber collecting every line, the capture

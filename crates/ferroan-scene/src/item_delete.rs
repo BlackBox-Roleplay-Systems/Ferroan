@@ -35,13 +35,22 @@ pub struct ItemDelete {
 /// Delete jobs the frame has accepted and the region's delete worker has not
 /// taken. One job is one agent's list, and one detach posts one.
 ///
-/// The row names no limit id for this queue and says the attachments module
-/// adds no new one (`TASKS.md` P2.13d: "`region.attachments` (P2.13c) and
-/// `region.cross-attachments` (P2.13f) are therefore the only new ids this
-/// module adds"), while deciding the two drops it does name — the close flush
-/// with no presence and a save still pending when the region stops — as
-/// logged losses rather than limit refusals. A full or closed queue therefore
-/// reports as a `tracing::warn!` carrying the agent id and the reason, the
-/// shape the row gives both drops, and the row's report block asks the
-/// manager whether this queue wants an id of its own (docs/found/Q571d.md).
+/// This bound reports as `region.item-delete-jobs`
+/// (docs/limits/region.item-delete-jobs.md). A viewer's `ObjectDrop` fills the
+/// queue, one job per detach the wearer asked for, so its depth is decided from
+/// outside and the job past it is dropped and reported with the agent whose
+/// delete was lost. The two arms that are not this bound — a scene with no
+/// worker holding the receiver and a closed channel — drop the job with their
+/// own `tracing::warn!` carrying the item and the reason, as
+/// `region.appearance-saves` and `region.take-jobs` do for the same two arms of
+/// their queues.
+///
+/// Q571d's row gives the attachments module's appearance save queue no id and
+/// names `region.attachments` (P2.13c) and `region.cross-attachments` (P2.13f)
+/// as the only new ids that module adds. That sentence is about the save queue,
+/// whose key space is the region's root agents and whose depth `region.root-agents`
+/// already bounds; the row never mentions this queue. AGENTS.md §6 asks for a
+/// stable id on every bound outside input reaches, and a viewer's `ObjectDrop`
+/// reaches this one, so this round adds the third id and records the departure
+/// from the row's sentence in docs/found/Q571d.md for the manager.
 pub const ITEM_DELETE_JOBS: usize = 64;

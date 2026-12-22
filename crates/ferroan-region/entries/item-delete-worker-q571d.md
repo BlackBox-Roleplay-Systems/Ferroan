@@ -16,14 +16,18 @@ the worker keeps draining — the shape the give worker's own source removal tak
 (`give_drive.rs` 287–295). Shutdown abandons a job in flight, as it abandons a
 take copy and a save.
 
-The queue needs no limit id, and the row says so rather than leaving it
-unstated: a job is not input from outside, its depth is the worker's own bound
-(`ITEM_DELETE_JOBS`, 64, `crates/ferroan-scene/src/item_delete.rs`) and its only
-producer is a detach the wearer
-asked for, so a no-worker, full or closed channel is a third logged loss beside
-the save queue's two — a `tracing::warn!` carrying the agent id and the reason,
-with no `docs/limits/` row and no `catalog.rs` const. A dropped job leaves the
-inventory row behind for the store's own sweep rather than losing an object,
-because the object is already rezzed on the ground by then. `startup.rs` spawns
-one task per region with the inventory server's URI and the frame's inbox, and
-aborts it in the same cascade as the save, take and copy workers.
+The queue's depth is a bound and reports as one:
+[`region.item-delete-jobs`](../../../docs/limits/region.item-delete-jobs.md), 64
+jobs, `ITEM_DELETE_JOBS` in `crates/ferroan-scene/src/item_delete.rs`. A viewer's
+`ObjectDrop` (packet 114) fills it, one job per detach the wearer asked for, so
+its depth is decided from outside; the job past the bound is dropped and reported
+through `ferroan-diag` with the agent whose delete was lost, and the detach still
+completes. A dropped job leaves the inventory row behind for the store's own
+sweep rather than losing an object, because the object is already rezzed on the
+ground by then. A no-worker scene and a closed channel are **not** that bound and
+no queue depth was measured for them, so those two drop the job with their own
+`tracing::warn!` carrying the item and the reason instead of borrowing the id and
+an invented observed value — the shape `region.appearance-saves` and
+`region.take-jobs` record for the same two arms of their queues. `startup.rs`
+spawns one task per region with the inventory server's URI and the frame's inbox,
+and aborts it in the same cascade as the save, take and copy workers.

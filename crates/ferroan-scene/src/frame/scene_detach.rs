@@ -476,12 +476,18 @@ impl Scene {
     /// module's own thread; the frame thread does not block on HTTP (D6), so
     /// the job is handed on and the worker runs it.
     ///
-    /// A queue with no worker, a full queue and a closed one each lose the job,
-    /// and each reports: Q571d's row names no limit id for this queue and says
-    /// the attachments module adds no new one, while deciding the two drops it
-    /// does name as logged losses rather than limit refusals
-    /// ([`crate::item_delete::ITEM_DELETE_JOBS`],
-    /// [docs/found/Q571d.md](../../../../docs/found/Q571d.md)).
+    /// A full queue is this queue's own bound and reports it as one: a viewer's
+    /// `ObjectDrop` fills it, one job per detach the wearer asked for, so the
+    /// depth is outside input and the job past
+    /// [`crate::item_delete::ITEM_DELETE_JOBS`] is dropped and reported under
+    /// `region.item-delete-jobs` with the agent whose delete was lost
+    /// ([docs/limits/region.item-delete-jobs.md](../../../../docs/limits/region.item-delete-jobs.md)).
+    /// A queue with no worker and a closed one are not that bound and no queue
+    /// depth was measured, so those two drop the job with their own line
+    /// carrying the item and the reason rather than borrow the id and an
+    /// invented observed value — the shape [`Self::queue_save`]'s closed channel
+    /// takes for the row write and `region.take-jobs` records for the copy
+    /// queue's.
     fn post_item_delete(&self, agent: Uuid, item: Uuid) {
         let Some(tx) = &self.delete_tx else {
             // No delete worker holds the receiver: the region has no inventory
@@ -499,9 +505,16 @@ impl Scene {
         match tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                tracing::warn!(
-                    "ferroan-scene: the item-delete queue is full; the inventory delete of item {item} for {agent} was dropped"
-                );
+                let who = agent.to_string();
+                hit(&Hit {
+                    id: REGION_ITEM_DELETE_JOBS,
+                    kind: Kind::Hard,
+                    configured: crate::item_delete::ITEM_DELETE_JOBS as u64,
+                    observed: crate::item_delete::ITEM_DELETE_JOBS as u64 + 1,
+                    action: Action::Drop,
+                    route: "item-delete-jobs",
+                    agent_id: Some(&who),
+                });
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                 tracing::warn!(
