@@ -9,18 +9,26 @@
 //! carrying a script item and a logged-in root agent.
 //!
 //! The cases are the pin's branches, each read off the observable the branch
-//! leaves: the question's five fields on the granter's feed, the
-//! request-time revoke of the take-controls bit for another avatar, the
-//! absent granter's end-everything plus the pin's 200 ms pause, the zero
-//! mask's and the zero agent key's two legs of the same branch, the answer's
-//! AND against the
+//! leaves: the question's five fields on the granter's feed, the request-time
+//! revoke of the take-controls bit for another avatar, the absent granter's
+//! end-everything plus the pin's 200 ms pause, the zero mask's and the zero
+//! agent key's two legs of the same branch, the answer's AND against the
 //! requested mask, an answer from another agent writing nothing, an answer
 //! naming another part writing nothing, a "no" leaving the answering agent as
 //! the granter with a zero mask, a second request replacing the mask an answer
 //! is cut against, and `llGetPermissions` reading the word the answer wrote —
-//! the one place the grant is read, which is the row's fourth bullet. The last
-//! case is the one bound that is Ferroan's own and not the pin's: the
-//! open-question cap, which the pin reaches nowhere and bounds nowhere.
+//! the one place the grant is read, which is the row's fourth bullet. Two of
+//! the cases are bounds rather than branches, and both are Ferroan's own: the
+//! open-question cap, which the pin reaches nowhere and bounds nowhere, and
+//! the sweep of a departed granter's question before that cap bites.
+//!
+//! The last case is not a branch case at all. It composes the region-start
+//! harness `controls_state.rs` already drives (682-724 to start one and 954
+//! factored out) with this file's viewer and answer, starts a real script on
+//! the frame's real thread, and observes the granted mask coming out of that
+//! script's own `run_time_permissions` handler as a say — the delivery the
+//! twelve cases above cannot see, a frame with no script thread answering
+//! `post_run_time_permissions` at its `script_clock` guard.
 //!
 //! The pin's bodies are `LSLSystemAPI.cs` 3324-3404 (`llRequestPermissions`),
 //! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`) and
@@ -35,7 +43,7 @@
 //! beside the row's oracle recording and its live scenario.
 
 use super::*;
-use ferroan_scripting::{SceneArgs, SceneOwner};
+use ferroan_scripting::{RegionNote, SceneArgs, SceneOwner, ScriptThread};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use uuid::Uuid;
@@ -88,10 +96,16 @@ fn other_uuid() -> Uuid {
 /// One stored part holding the script item under the test's id, with the
 /// grant the case names — the pin's `ApiCallRig.Grant` writes the two words
 /// the same way (ApiCallRig.cs 59-64), and Q476's replay injects them here.
-fn perm_part(granter: Uuid, mask: i32) -> ObjectPart {
+///
+/// The owner is a parameter because the end-to-end case's script asks with
+/// `llGetOwner()` the way the pin's own permission session does
+/// (`crates/ferroan-scripting/src/permissions.rs` 418), and the question has to
+/// reach a viewer that is logged in, so that case's owner is the granter; the
+/// cases above pass `PERM_OWNER`, which is no agent and has no presence.
+fn perm_part_owned(granter: Uuid, mask: i32, owner: Uuid) -> ObjectPart {
     let mut part = crate::xml::blank_part();
     part.uuid = part_uuid();
-    part.owner_id = Uuid::from_u128(PERM_OWNER);
+    part.owner_id = owner;
     part.name = "Q809 part".to_owned();
     let mut script = crate::xml::blank_item(1);
     script.item_id = item_uuid();
@@ -105,12 +119,19 @@ fn perm_part(granter: Uuid, mask: i32) -> ObjectPart {
 }
 
 fn perm_frame(granter: Uuid, mask: i32) -> TerrainFrame {
+    perm_frame_owned(granter, mask, Uuid::from_u128(PERM_OWNER))
+}
+
+/// The frame the end-to-end case builds: the same stored part and item, owned
+/// by a viewer that is logged in, so the script's own `llGetOwner()` ask has
+/// somewhere to go.
+fn perm_frame_owned(granter: Uuid, mask: i32, owner: Uuid) -> TerrainFrame {
     TerrainFrame::with_objects(
         None,
         Arc::new(vec![ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
-            parts: vec![perm_part(granter, mask)],
+            parts: vec![perm_part_owned(granter, mask, owner)],
         }]),
         None,
     )
@@ -732,5 +753,146 @@ fn a_departed_granters_questions_are_swept_before_the_cap_bites() {
         cap_grant(&frame),
         (granter_uuid(), PERM_TAKE),
         "the sweep drops the entry and writes no grant, as the pin's clear does"
+    );
+}
+
+/// Every note the sink has already handed over — the read
+/// `controls_state.rs` 535-547 makes, which is private to that module: a
+/// synchronous drive leaves its notes in the channel before its reply.
+fn drain_notes(rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(batch) => says.extend(batch),
+            RegionNote::Ran(_) => {}
+            other => panic!("the sink got {other:?}"),
+        }
+    }
+    says
+}
+
+/// Start one region script over the test's item whose `state_entry` asks the
+/// owner for `PERMISSION_TAKE_CONTROLS` and whose `run_time_permissions`
+/// handler says the mask it was handed, then return the note channel and the
+/// frame's script thread.
+///
+/// This is the shape `controls_state.rs`'s end-to-end control case runs (682-724
+/// to start it, 726-739 to pump and read it) on the same region-start entry the
+/// production region start runs, and the source is the one the pin's own
+/// permission session drives (`crates/ferroan-scripting/src/permissions.rs`
+/// 414-420 and 535-536). It is here and not left to that session because the
+/// session answers from its own record: this case drives the frame's registry,
+/// the viewer's feed and the post the frame raises, so what it observes is the
+/// region's half and not the engine's.
+fn asked_script(
+    frame: &TerrainFrame,
+) -> (std::sync::mpsc::Receiver<RegionNote>, Arc<ScriptThread>) {
+    let source = concat!(
+        "default\n",
+        "{\n",
+        "    state_entry()\n",
+        "    {\n",
+        "        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);\n",
+        "    }\n",
+        "    run_time_permissions(integer perm)\n",
+        "    {\n",
+        "        llSay(0, \"perm \" + (string)perm);\n",
+        "    }\n",
+        "}\n",
+    );
+    let item = RegionScriptItem {
+        item_id: item_uuid(),
+        part_id: part_uuid(),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the script started");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {outcome:?}"
+    );
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the handle was read")
+        .expect("the frame's worker started no script thread");
+    (rx, thread)
+}
+
+/// Pump the script thread and collect the channel-0 says its handlers made, in
+/// order — `controls_state.rs` 726-739's shape.
+fn perm_says(thread: &ScriptThread, rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<String> {
+    let mut says = drain_notes(rx);
+    let report = thread.set_region_clock(None).expect("the clock was set");
+    assert!(!report.capped, "the pump hit a cap");
+    says.extend(drain_notes(rx));
+    says.iter()
+        .filter(|say| say.channel == 0)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect()
+}
+
+/// The grant end to end: a region-start script asks with its own
+/// `llGetOwner()`, the question reaches the granter's viewer, the viewer says
+/// yes, and the mask comes back out of the script's `run_time_permissions`
+/// handler as a say. This is the row's delivery witness, and its shape is Q475's
+/// end-to-end control case beside it.
+///
+/// What it proves that the twelve cases above cannot: those drive the frame's
+/// scene-call door and the inbound answer door directly, so each proves its own
+/// branch and none proves the two are joined to a running script. A frame with
+/// no script thread answers `post_run_time_permissions` at its `script_clock`
+/// guard and posts nothing, which is why every one of them passes without a
+/// single event delivered. Here the frame has started a real script on the real
+/// thread, so the post has somewhere to go and the handler has to say the mask
+/// for this case to pass: a frame that wrote the grant and posted no event, that
+/// posted the mask it computed rather than the one it re-read after the write,
+/// or that posted to no session at all, leaves this red.
+#[test]
+fn a_granted_answer_reaches_the_scripts_run_time_permissions_handler() {
+    // The owner is the granter, so `llGetOwner()` names a viewer that is logged
+    // in. The grant is seeded the way the pin's fresh item carries it — no
+    // granter and an empty mask — so both words have to change for the case to
+    // pass, and the request-time revoke at 3357 does fire on it (`held.0 !=
+    // agent`) and leaves it there, `EndPermissions` clearing the granter with a
+    // mask that stays zero (3498-3502).
+    let frame = perm_frame_owned(Uuid::nil(), 0, granter_uuid());
+    let feed = rooted(&frame, granter_uuid());
+    let (rx, thread) = asked_script(&frame);
+
+    // The script's own ask reached the viewer, and nothing is granted yet.
+    let questions = questions_of(&feed);
+    assert_eq!(
+        questions.len(),
+        1,
+        "the region-start script's llRequestPermissions reached the granter's viewer"
+    );
+    assert_eq!(questions[0].questions, PERM_TAKE, "the mask it asked for");
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "the grant is still the seeded zero before the answer"
+    );
+
+    // The viewer says yes, and the handler says the mask back.
+    answer(&frame, granter_uuid(), PERM_TAKE);
+    let says = perm_says(&thread, &rx);
+    assert_eq!(
+        says,
+        vec![format!("perm {}", PERM_TAKE)],
+        "run_time_permissions reached the script with the granted mask"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the answer wrote the granter and the mask the reader answers from"
     );
 }
