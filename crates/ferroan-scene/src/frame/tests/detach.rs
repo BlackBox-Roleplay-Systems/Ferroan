@@ -658,6 +658,67 @@ fn a_pending_save_at_the_stop_is_reported_and_dropped() {
     );
 }
 
+/// The reap is the frame loop's last statement, after both of its exits
+/// (`frame/run.rs` 402–408), and the test above reads the door directly — so
+/// deleting the call in `run` left every test in the workspace green. This one
+/// drives the loop the way the region's thread does, a request channel whose
+/// sender is gone so the first `recv_timeout` answers `Disconnected` and the
+/// loop breaks without answering a request, and captures the same line.
+///
+/// The scene moves into the thread, so what comes back is the report and not
+/// the emptied map: the map is the door's own assertion above, and the two
+/// together are the row's "removed or reported, never kept". The thread starts
+/// the two engines the frame owns (Jolt at 175–182 and the script engine at
+/// 207), which is what this crate's own worker and inertia tests already do,
+/// and `ready_rx` stays alive to the end of the closure because `run` returns
+/// before the reap when that send fails (275–277).
+#[test]
+fn the_frame_loop_reports_a_pending_save_when_it_stops() {
+    let (mut scene, agent, _feed, _save_rx, _delete_rx) = detach_scene();
+    scene.appearance.insert(
+        agent,
+        AppearanceTiming {
+            send: None,
+            save: Some(Instant::now() + APPEARANCE_SAVE_DELAY),
+        },
+    );
+    // The physics config this crate's worker tests start Jolt from.
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+        .expect("the config parses");
+    let (request_tx, request_rx) = std::sync::mpsc::channel();
+    let (inbound_tx, inbound_rx) = std::sync::mpsc::channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (bridge_tx, _bridge_rx) = std::sync::mpsc::channel();
+    drop(request_tx);
+    drop(inbound_tx);
+    let lines = capture_detach_logs(|| {
+        crate::frame::run::run(
+            None,
+            scene,
+            request_rx,
+            inbound_rx,
+            Arc::new(AtomicBool::new(false)),
+            ready_tx,
+            FramePhysics {
+                config,
+                stock_heartbeat: None,
+            },
+            Arc::new(OsslGate::new(&Config::default()).expect("an empty config reads a gate")),
+            EngineThrottles::defaults(),
+            bridge_tx,
+        );
+        drop(ready_rx);
+    });
+    assert!(
+        lines.contains("the region stopped. The change is lost."),
+        "the loop reaped the pending write on its way out: {lines}"
+    );
+    assert!(
+        lines.contains(&agent.to_string()),
+        "the line names the agent: {lines}"
+    );
+}
+
 /// The fixture's `save-queue-fires-with-no-presence` case: the deadline
 /// `QueueAppearanceSave` arms (402–404) arrives after the presence is gone, so
 /// `SaveAppearance` resolves no presence and reports its own line (897–899).
