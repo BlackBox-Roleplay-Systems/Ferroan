@@ -317,9 +317,14 @@ const LEVEL_MIN_LENGTH: f32 = 1e-3;
 /// cap does.
 const AVATAR_CONTACT_CAP: usize = 256;
 
-/// `StrikeAvatarsInTheWay`'s swept-body note bound, the same 256 the sensor
-/// sweep of fast bodies keeps (`physics.sensor-sweep-hits`): one body at a
-/// time, and the cast that follows collects one closest hit.
+/// `StrikeAvatarInTheWay`'s own cast bound. The pin asks
+/// `CollisionCollectorType.ClosestHit` (3669-3670), returns on an empty list
+/// and reads exactly `_avatarCastHits[0]` (3671-3673), so one hit is all it
+/// ever reads and a second is counted, not kept. The way cast beside it asks
+/// `AllHit` (3703-3704) and keeps [`SWEEP_HIT_CAP`]. Both casts report a hit
+/// past their cap through `physics.avatar-strike-cast-hits`, once each, the
+/// way the sensor sweep reports its own — that id is the sweep of fast bodies
+/// and names `native.rs`, so this pass reports under its own.
 const STRIKE_CAST_CAP: usize = 1;
 
 /// When a contact of the character's own update was noted. The pin's
@@ -3015,8 +3020,21 @@ impl RegionScene {
             return;
         };
         let mut cast_settings = std::mem::MaybeUninit::<JPH_ShapeCastSettings>::uninit();
-        // SAFETY: the settings object is a stack local joltc fills; the cast is
-        // synchronous and its collector a stack local of this frame.
+        let strike_drops;
+        // SAFETY:
+        // Ownership: the settings object, the collector and its `hits` vector
+        // are stack locals of this frame; the shape belongs to the body and is
+        // read inside the query; the filter is the one `open_query_filter`
+        // created above.
+        // Lifetime: all of them outlive the synchronous cast below, and the
+        // collector's `dropped` is copied out before it goes out of scope, so
+        // the report below reads a plain `u64` and not a borrow of `hits`.
+        // Threading: the physics thread holds `system_lock`; the cast runs on
+        // this thread and its callback does not re-enter it.
+        // Bounds: the collector stops keeping hits at `STRIKE_CAST_CAP` and
+        // counts the rest, which the report below leaves a readout through
+        // `physics.avatar-strike-cast-hits`; the path and the settings are
+        // finite values this caller computed.
         unsafe {
             default_cast_settings(cast_settings.as_mut_ptr());
             let mut collector = StrikeHits {
@@ -3039,7 +3057,21 @@ impl RegionScene {
                 std::ptr::null(),
                 std::ptr::null(),
             );
+            strike_drops = collector.dropped;
             JPH_ObjectLayerFilter_Destroy(filter);
+        }
+        // The cast's dropped total, reported here as the sensor sweep reports
+        // its own (`native.rs` 3631-3641): a collector past its cap keeps no
+        // more and counts each drop, and a count that leaves no readout is a
+        // bound this row cannot answer for.
+        if strike_drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_AVATAR_STRIKE_CAST_HITS,
+                ferroan_diag::Kind::Hard,
+                STRIKE_CAST_CAP as u64,
+                (STRIKE_CAST_CAP as u64).saturating_add(strike_drops),
+                "physics.strike",
+            );
         }
         if hits.is_empty() {
             return;
@@ -3134,6 +3166,7 @@ impl RegionScene {
         };
         let mut hits: Vec<WayCastHit> = Vec::new();
         let mut cast_settings = std::mem::MaybeUninit::<JPH_ShapeCastSettings>::uninit();
+        let way_drops;
         // SAFETY:
         // Ownership: the settings object and the collector are stack locals of
         // this frame; the shape belongs to the body and is read inside the
@@ -3141,9 +3174,11 @@ impl RegionScene {
         // Lifetime: both outlive the synchronous cast below.
         // Threading: the physics thread holds `system_lock`; the cast runs on
         // this thread and its callback does not re-enter it.
-        // Bounds: the collector stops keeping hits at `physics.sensor-sweep-hits`
-        // and counts the rest; the path and the settings are finite values this
-        // caller computed.
+        // Bounds: the collector stops keeping hits at `SWEEP_HIT_CAP` and counts
+        // the rest, which the report below leaves a readout through
+        // `physics.avatar-strike-cast-hits`; the path and the settings are finite
+        // values this caller computed. The collector's `dropped` is copied out
+        // before it goes out of scope, so that report reads a plain `u64`.
         unsafe {
             default_cast_settings(cast_settings.as_mut_ptr());
             let mut collector = WayHits {
@@ -3166,7 +3201,17 @@ impl RegionScene {
                 std::ptr::null(),
                 std::ptr::null(),
             );
+            way_drops = collector.dropped;
             JPH_ObjectLayerFilter_Destroy(filter);
+        }
+        if way_drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_AVATAR_STRIKE_CAST_HITS,
+                ferroan_diag::Kind::Hard,
+                SWEEP_HIT_CAP as u64,
+                (SWEEP_HIT_CAP as u64).saturating_add(way_drops),
+                "physics.strike",
+            );
         }
         hits.iter().any(|hit| {
             if hit.body == self_id || hit.fraction * travel >= reach {
@@ -3441,9 +3486,12 @@ struct WayCastHit {
     axis: [f32; 3],
 }
 
-/// The way cast's collector, capped as the sensor sweep's path cast is
-/// (`physics.sensor-sweep-hits`): joltc's callback returns unit and cannot stop
-/// a query early, so a hit past the cap is counted, not kept.
+/// The way cast's collector, capped as the sensor sweep's path cast is, at the
+/// same [`SWEEP_HIT_CAP`]: joltc's callback returns unit and cannot stop a
+/// query early, so a hit past the cap is counted, not kept. The count reports
+/// under `physics.avatar-strike-cast-hits` once the cast ends, which is the
+/// sweep's own shape at `native.rs` 3631-3641 and not that sweep's id, whose
+/// row names `native.rs` as its site.
 struct WayHits<'a> {
     hits: &'a mut Vec<WayCastHit>,
     dropped: u64,
