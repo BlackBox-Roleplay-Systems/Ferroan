@@ -93,12 +93,50 @@ use ferroan_physics::{
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::*;
 use ferroan_scripting::{
-    CallContext, ControlPost, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError,
-    HostSay, HttpReleaseHook, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
-    POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
-    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
-    SessionId, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text,
-    gmt_seconds, lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds,
+    CallContext,
+    ControlPost,
+    DataserverPost,
+    DetectVars,
+    EngineLayout,
+    EngineThrottles,
+    ExecError,
+    HostSay,
+    HttpReleaseHook,
+    ItemFacts,
+    LinkMessagePost,
+    ListValue,
+    NoWorld,
+    OsslError,
+    OsslGate,
+    POST_DATASERVER_BYTES,
+    POST_LINK_TEXT_BYTES,
+    // Aliased: `crate::stored_scene::PartFacts` is the store's own four-field
+    // part view and is imported below under its own name (Q370's email facts
+    // are a different struct crossing the request channel).
+    PartFacts as EmailPartFacts,
+    RegionClock,
+    RegionSink,
+    RemoteDataPost,
+    RezError,
+    RezRouting,
+    SceneAnswer,
+    SceneBridge,
+    SceneCall,
+    SceneOwner,
+    SceneValue,
+    ScriptThread,
+    SessionId,
+    SharedRuntime,
+    ThreatLevel,
+    WallNow,
+    WallclockZone,
+    ZoneLookup,
+    date_text,
+    gmt_seconds,
+    lookup_zone,
+    parse_openmetaverse_uuid,
+    timestamp_text,
+    unix_seconds,
     wallclock_seconds,
 };
 use glam::Vec3;
@@ -2526,6 +2564,28 @@ pub(crate) enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// The prim facts the email family's lane bodies read (Q370), on the same
+    /// pattern and for the same reason as [`Request::SimulatorFacts`](#variant.SimulatorFacts)
+    /// below: the body runs on a lane worker and must not hold the scene, so
+    /// the facts cross the frame's own request channel as owned data. What
+    /// differs is the shape — this one is *per part* and *per script item*, the
+    /// nine facts the pin's `EmailModule.SendEmail` resolves from `m_Scenes`
+    /// (`EmailModule.cs` 316-360 at Pin10 `7dbaf74dd6`) and its three-argument
+    /// `llTargetedEmail` reads off `m_host` and its parent
+    /// (`LSLSystemAPI.cs` 21587, 21593-21594), where the simulator facts are
+    /// five region-wide values.
+    ///
+    /// `None` is the frame gone, which every body here reads as the pin's
+    /// `World == null` guard; a part the region does not hold is **not** `None`,
+    /// it is `Some` with [`EmailPartFacts::present`] false, as the pin's
+    /// `resolveNamePositionRegionName` false answers.
+    /// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` records the
+    /// amendment to D240 this route replaces.
+    PartFacts {
+        prim: Uuid,
+        item: Uuid,
+        reply: Sender<Option<ferroan_scripting::PartFacts>>,
+    },
     /// The stored flag state of one part, for the osVolumeDetect replay
     /// test (Q531). Test-only.
     #[cfg(test)]
@@ -3557,6 +3617,41 @@ pub const RESPONSE_JOBS: usize = 16;
 /// worker. A full queue answers the read the fetch-failure shape — the
 /// query key, the fetch's pause, the miss shout — and reports.
 pub const NOTECARD_JOBS: usize = 16;
+
+/// The part-facts ask the email family's lane bodies run through (Q370).
+///
+/// One request and one blocking answer per call, on the frame's own request
+/// channel, the shape `Request::SimulatorFacts` already takes
+/// (`crates/ferroan-scene/src/simulator_data.rs` 519-528). There is no
+/// in-flight gate here and there must not be: the scene-call bridge's one-call
+/// rule holds because the script thread is one, and a lane worker is up to four
+/// service and six async callers at once, which is exactly why
+/// `docs/decisions/D-Q370-service-lane-prim-facts-request.md` puts the facts on
+/// this channel and not on the bridge. The frame answers every request on its
+/// own loop and never waits on a lane worker, so the wait ends: an answer, or
+/// the frame's drop of the reply when it stopped, and both read as the pin's
+/// `World == null`.
+struct FramePartFacts {
+    tx: Sender<Request>,
+}
+
+impl ferroan_scripting::PartFactsAsk for FramePartFacts {
+    fn part_facts(&self, prim: Uuid, item: Uuid) -> Option<EmailPartFacts> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::PartFacts {
+                prim,
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        reply_rx.recv().ok().flatten()
+    }
+}
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
 pub struct TerrainFrame {
@@ -8792,6 +8887,20 @@ fn answer(
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
             let _ = reply.send(());
+        }
+        Request::PartFacts { prim, item, reply } => {
+            // Q370: the prim facts the email family's lane bodies read, on the
+            // Q460 pattern — the pin's `EmailModule.SendEmail` resolves them
+            // from `m_Scenes` inside the call (`EmailModule.cs` 316-360, 424-425
+            // at Pin10 `7dbaf74dd6`) and its three-argument `llTargetedEmail`
+            // reads them off `m_host` and its parent
+            // (`LSLSystemAPI.cs` 21587, 21593-21594), and a lane worker must not
+            // hold the scene (D39), so the frame answers here where it owns it.
+            // A live frame always answers `Some`; a part the region does not
+            // hold is `Some` with `present` false, as the pin's
+            // `resolveNamePositionRegionName` false answers, and `None` is the
+            // frame gone, which the body reads as its `World == null` guard.
+            let _ = reply.send(Some(scene.part_facts(prim, item)));
         }
         #[cfg(test)]
         Request::PartFlagRead { local_id, reply } => {
@@ -26440,6 +26549,83 @@ impl Scene {
         self.objects.script_item_facts(local_id, item_id)
     }
 
+    /// The nine prim facts one email lane body asks for (Q370), answered by the
+    /// frame's `Request::PartFacts` arm over its own request channel.
+    ///
+    /// The pin resolves the first five *inside* the send: `findPrim` walks
+    /// `m_Scenes` for the part, `resolveNamePositionRegionName` reads its name
+    /// and absolute position and builds the region text, and `IsLocal` walks
+    /// the scenes again for the membership (`EmailModule.cs` 316-360, 424-425,
+    /// 556 at Pin10 `7dbaf74dd6`). The last four the three-argument
+    /// `llTargetedEmail` reads off `m_host` and its parent before it sends
+    /// (`LSLSystemAPI.cs` 21587, 21592-21594). Ferroan's port takes all nine as
+    /// inputs because a door holds no scenes, so this is the one place that
+    /// reads them and the answer crosses as owned data.
+    ///
+    /// A part the region does not hold answers [`EmailPartFacts::absent`], which is
+    /// the pin's `findPrim` null: `resolveNamePositionRegionName` returns false,
+    /// `SendEmail` returns at 424-425 and never reaches `IsLocal`, so the three
+    /// texts are left empty (356-358) and the local-prim set is not walked at
+    /// all. That is why the cap's readout is only reachable for a part the
+    /// region does hold.
+    fn part_facts(&self, prim: Uuid, item: Uuid) -> EmailPartFacts {
+        let Some(local_id) = self.objects.local_id_of_uuid(prim) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return EmailPartFacts::absent();
+        };
+        let Some(root) = parts.first() else {
+            return EmailPartFacts::absent();
+        };
+        let Some(part) = parts.iter().find(|part| part.local_id == local_id) else {
+            return EmailPartFacts::absent();
+        };
+        let (local, past) = self.objects.local_prims(ferroan_scripting::LOCAL_PRIM_CAP);
+        if let Some(population) = past {
+            ferroan_diag::refuse(
+                ferroan_diag::EMAIL_LOCAL_PRIMS,
+                ferroan_diag::Kind::Hard,
+                ferroan_scripting::LOCAL_PRIM_CAP as u64,
+                population as u64,
+                "email",
+            );
+        }
+        // `part.AbsolutePosition`, which for a child is its offset turned by
+        // the root's rotation and added to the group's position
+        // (`SceneObjectPart.AbsolutePosition`), the same read `DETAIL_POS`
+        // makes; the pin's text is `(int)` per component, which truncates
+        // toward zero (`EmailModule.cs` 352).
+        let position = Self::world_position(root, part);
+        // `parent.RootPart.CreatorID`, the `CreatorIdentification` head the
+        // same way `DETAIL_CREATOR` reads it.
+        let root_creator = crate::object_properties::creator_uuid(&root.creator_id);
+        // `m_host.Inventory?.GetInventoryItem(m_itemID)` (21592), the row the
+        // gate's own item facts read and the one 21593 compares.
+        let item_facts = self.objects.script_item_facts(local_id, item);
+        EmailPartFacts {
+            name: part.name.clone(),
+            position: format!(
+                "({}, {}, {})",
+                position[0] as i32, position[1] as i32, position[2] as i32
+            ),
+            region: format!(
+                "{} ({}, {})",
+                self.region_info.sim_name, self.sim_geo.world_loc.0, self.sim_geo.world_loc.1
+            ),
+            present: true,
+            local,
+            group_owner: root.owner_id,
+            group_id: root.group_id,
+            root_creator,
+            item_present: item_facts.is_some(),
+            item_creator: item_facts.map_or(Uuid::nil(), |facts| facts.creator_id),
+        }
+    }
+
     // ── The Q510 Time row bindings ────────────────────────────────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 1883-1884 and 1912-1914 (the
@@ -31205,6 +31391,7 @@ mod tests {
     mod dynamic_texture_blend_replay;
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
+    mod email_part_facts;
     mod estate_bans;
     mod estate_flag_write;
     mod gltf_replay;
