@@ -30,10 +30,22 @@ pub(crate) const ENV: &str = "FERROAN_LIVE_PORT_BASE";
 /// Width of one run's block. Adjacent bases this far apart never share a port.
 pub(crate) const SPAN: u16 = 32;
 
-/// Where dynamic allocations start. Offsets 18 to 20 are the second grid's
-/// (Q37a1a); the dynamic range keeps the whole tail of the block, so a fixed
-/// slot and a dynamic port can never collide inside one run.
-const DYNAMIC: u8 = 21;
+/// Where dynamic allocations start on a run that does not start the second
+/// grid. The slots that always exist are 0 to 17 (the last is [`Slot::OtelHttp`]);
+/// offsets 18 to 20 are the second grid's (Q37a1a) and are taken only under
+/// `--hg`. A run that does not take them keeps the whole tail — the fourteen
+/// offsets 18 to 31 — for dynamic allocation. That is the room the widest
+/// command needs: the default `live compare presence` allocates twelve dynamic
+/// ports in one process (`form_compare.rs`: the SQLite prelude's two plus five
+/// for each of the MySQL and PostgreSQL engines).
+const DYNAMIC_FREE_TAIL: u8 = Slot::OtelHttp as u8 + 1;
+
+/// Where dynamic allocations start once the second grid's slots (offsets 18 to
+/// 20) are taken: the eleven offsets 21 to 31, past them, so a fixed slot and a
+/// dynamic port still never share an offset in one run. A `--hg` grid run takes
+/// the slots and allocates no dynamic port, so this floor is set to keep that
+/// invariant rather than reached.
+const DYNAMIC_AFTER_SECOND_GRID: u8 = Slot::HGRegion as u8 + 1;
 
 const CANONICAL_HOME: u16 = 9000;
 const CANONICAL_NEIGHBOUR: u16 = 9001;
@@ -259,7 +271,7 @@ struct Run {
 
 static RUN: OnceLock<Run> = OnceLock::new();
 static ASSIGNED: Mutex<Vec<(u8, u16)>> = Mutex::new(Vec::new());
-static DYNAMIC_NEXT: Mutex<u8> = Mutex::new(DYNAMIC);
+static DYNAMIC_NEXT: Mutex<u8> = Mutex::new(DYNAMIC_FREE_TAIL);
 static RUN_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn install(flag: Option<u16>, persistent_standalone: bool) -> Result<(), String> {
@@ -331,19 +343,27 @@ pub(crate) fn alloc_dynamic_region() -> Result<u16, String> {
     alloc_dynamic_with(true)
 }
 
+/// Hand out the next dynamic key from the running counter `next`, refusing when
+/// the block's tail is exhausted (the key would reach [`SPAN`]). On success
+/// `next` advances past the key it handed out. Split out so a test can drive the
+/// counter without the process-wide allocator state.
+fn take_dynamic_key(next: &mut u8) -> Result<u8, String> {
+    let key = *next;
+    if u16::from(key) >= SPAN {
+        return Err(format!(
+            "the port base has no free offset left (span {SPAN})"
+        ));
+    }
+    *next = key + 1;
+    Ok(key)
+}
+
 fn alloc_dynamic_with(udp: bool) -> Result<u16, String> {
     let key = {
         let mut next = DYNAMIC_NEXT
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let key = *next;
-        if u16::from(key) >= SPAN {
-            return Err(format!(
-                "the port base has no free offset left (span {SPAN})"
-            ));
-        }
-        *next = key + 1;
-        key
+        take_dynamic_key(&mut next)?
     };
     alloc_key(key, None, udp)
 }
@@ -378,6 +398,25 @@ pub(crate) fn alloc_slots(slots: &[Slot]) -> Result<Vec<u16>, String> {
     for slot in slots {
         ports.push(alloc(*slot)?);
     }
+    Ok(ports)
+}
+
+/// The second grid's three slots (Q37a1a), allocated together under `--hg`.
+/// Taking them moves the dynamic floor past them, so a dynamic port can never
+/// share an offset with a fixed slot. A run that does not start the second grid
+/// never calls this and keeps the whole tail (offsets 18 to 31) for dynamic
+/// allocation; a `--hg` grid run allocates no dynamic port, so the raised floor
+/// is never reached on that run either.
+pub(crate) fn alloc_second_grid() -> Result<Vec<u16>, String> {
+    let ports = alloc_slots(&[
+        Slot::HGRobustPublic,
+        Slot::HGRobustPrivate,
+        Slot::HGRegion,
+    ])?;
+    let mut next = DYNAMIC_NEXT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    *next = (*next).max(DYNAMIC_AFTER_SECOND_GRID);
     Ok(ports)
 }
 
@@ -802,33 +841,56 @@ mod tests {
         assert_eq!(Slot::HGRobustPublic.canonical(), None);
         assert_eq!(Slot::HGRobustPrivate.canonical(), None);
         assert_eq!(Slot::HGRegion.canonical(), None);
-        // The dynamic range starts behind the fixed slots, so a dynamic port
-        // and a fixed slot never share an offset in one run.
-        assert!(DYNAMIC > Slot::HGRegion as u8);
-        assert!(u16::from(DYNAMIC) < SPAN);
+        // The dynamic range moves past the second grid's slots once they are
+        // taken, so a dynamic port and a fixed slot never share an offset in one
+        // run; on a run that does not take them it keeps the whole tail.
+        assert_eq!(DYNAMIC_AFTER_SECOND_GRID, Slot::HGRegion as u8 + 1);
+        assert!(DYNAMIC_AFTER_SECOND_GRID > Slot::HGRegion as u8);
+        assert!(u16::from(DYNAMIC_AFTER_SECOND_GRID) < SPAN);
+        assert_eq!(DYNAMIC_FREE_TAIL, Slot::OtelHttp as u8 + 1);
+        // The free tail starts at the second grid's first slot, reclaiming 18
+        // to 20 for a run that does not take them.
+        assert!(DYNAMIC_FREE_TAIL <= Slot::HGRobustPublic as u8);
         let based = Plan::parse(Some("25024"), None).unwrap();
         assert_eq!(based.port_of(Slot::HGRobustPublic), Some(25042));
         assert_eq!(based.port_of(Slot::HGRobustPrivate), Some(25043));
         assert_eq!(based.port_of(Slot::HGRegion), Some(25044));
     }
 
-    /// Q37a1a: the dynamic tail is the block's whole remainder after the
-    /// fixed slots, and this pins where it starts and how wide it is, so
-    /// moving the dynamic start or adding a fixed slot past it reddens here.
-    /// `the_second_grid_slots_follow_the_existing_ones` pins the slot offsets
-    /// themselves. The widest command's dynamic usage is a measurement of the
-    /// call graph spread across the harness's other modules, not a property of
-    /// this one, so it lives in docs/LIVE.md's port-base paragraph and in
-    /// docs/found/Q37a1a.md as prose: a unit test cannot derive it without
-    /// running the harness, and an assertion over a hand-written literal would
-    /// advertise a protection this test does not have.
+    /// Q37a1a: the dynamic tail keeps the whole block remainder on a run that
+    /// does not start the second grid, so the widest command fits, and moves
+    /// past the second grid's slots once they are taken. This drives the real
+    /// counter (`take_dynamic_key`), the same one `alloc_dynamic_with` hands out
+    /// from, so it is a mechanical proof the tail delivers the room it claims —
+    /// not a hand-written literal compared against itself. A regression that
+    /// narrowed the free start to 21 (eleven offsets) reddens the twelve-key
+    /// drive below. `the_second_grid_slots_follow_the_existing_ones` pins the
+    /// slot offsets themselves; the widest command's twelve is a measurement of
+    /// the call graph in `form_compare.rs`, recorded in docs/LIVE.md and
+    /// docs/found/Q37a1a.md.
     #[test]
-    fn the_dynamic_tail_is_the_block_remainder_after_the_fixed_slots() {
-        // The fixed slots are 0..=20 contiguous, so the tail starts at the
-        // first free offset and runs to the end of the block.
-        assert_eq!(DYNAMIC, Slot::HGRegion as u8 + 1);
-        // Its width is the block's remainder: the eleven offsets 21 to 31.
-        assert_eq!(SPAN - u16::from(DYNAMIC), 11);
+    fn the_dynamic_tail_keeps_room_for_the_widest_command() {
+        // The widest command — the default `live compare presence`, twelve
+        // dynamic ports in one process — hands out of the free tail without
+        // exhausting it.
+        let mut next = DYNAMIC_FREE_TAIL;
+        for _ in 0..12 {
+            assert!(take_dynamic_key(&mut next).is_ok());
+        }
+        // The free tail is the whole remainder after the slots that always
+        // exist: the fourteen offsets 18 to 31, two more than the widest needs.
+        assert_eq!(SPAN - u16::from(DYNAMIC_FREE_TAIL), 14);
+        assert!(SPAN - u16::from(DYNAMIC_FREE_TAIL) >= 12);
+        // Once the second grid's slots are taken the floor moves past them, and
+        // that tail is the eleven offsets 21 to 31: eleven keys, then refusal.
+        assert_eq!(DYNAMIC_AFTER_SECOND_GRID, Slot::HGRegion as u8 + 1);
+        let mut taken = DYNAMIC_AFTER_SECOND_GRID;
+        let mut handed = 0;
+        while take_dynamic_key(&mut taken).is_ok() {
+            handed += 1;
+        }
+        assert_eq!(handed, 11);
+        assert_eq!(taken, SPAN as u8);
     }
 
     #[test]

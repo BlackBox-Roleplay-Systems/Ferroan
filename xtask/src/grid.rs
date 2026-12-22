@@ -1093,13 +1093,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         .then(|| ports[6 + usize::from(rust_services) + usize::from(needs_region_metrics)]);
     // The second grid's slots (Q37a1a), allocated only when `--hg` asked
     // for them: a run without `--hg` allocates exactly the ports it always
-    // did, and the slots carry no fixture port to rewrite.
+    // did, and the slots carry no fixture port to rewrite. Taking them moves
+    // the dynamic floor past them; a run that does not take them keeps the
+    // whole tail for dynamic allocation.
     let hg_ports = if spec.hg {
-        Some(crate::ports::alloc_slots(&[
-            crate::ports::Slot::HGRobustPublic,
-            crate::ports::Slot::HGRobustPrivate,
-            crate::ports::Slot::HGRegion,
-        ])?)
+        Some(crate::ports::alloc_second_grid()?)
     } else {
         None
     };
