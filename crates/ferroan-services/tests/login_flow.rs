@@ -379,7 +379,7 @@ fn region_row(value: &serde_json::Value) -> RegionRow {
             .map(|port| {
                 port.as_u64()
                     .unwrap_or_else(|| panic!("the recorded http port is not a number"))
-                        as u32
+                    as u32
             })
             .unwrap_or(0),
     }
@@ -1069,7 +1069,10 @@ async fn service_for(
 /// holds the loaded tree and not the path, so the temp directory dies with
 /// this function.
 fn library_for(case: &serde_json::Value) -> Option<Library> {
-    if !case["stubs"]["library"]["installed"].as_bool().unwrap_or(false) {
+    if !case["stubs"]["library"]["installed"]
+        .as_bool()
+        .unwrap_or(false)
+    {
         return None;
     }
     let dir = ferroan_testkit::TempDir::new("ferroan-login-flow");
@@ -3602,7 +3605,9 @@ fn fixed_osd(id: &str, reply: &Reply) -> Llsd {
         }
         let seed = match members.get("seed_capability") {
             Some(Llsd::String(text)) => text.clone(),
-            Some(other) => panic!("{id}: seed_capability is not the string the pin writes: {other:?}"),
+            Some(other) => {
+                panic!("{id}: seed_capability is not the string the pin writes: {other:?}")
+            }
             None => panic!("{id}: the LLSD map carries no seed_capability"),
         };
         let folded = ferroan_regex::replace(DASHED_UUID, &seed, FIXED_CAPS_ID, -1, 0)
