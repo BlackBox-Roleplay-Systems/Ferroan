@@ -434,6 +434,36 @@ mod tests {
         }
     }
 
+    /// The second spelling `backend_of` takes for PostgreSQL, and the one the
+    /// test above cannot reach: every provider it names is the pin's own
+    /// assembly name, which carries `PGSQL`, so deleting the `Postgres`
+    /// disjunct left `cargo test -p ferroan-services --lib inventory` at
+    /// `21 passed; 0 failed` — measured, not argued. Twelve other opens in this
+    /// crate read the two spellings the same way, and this one is the case
+    /// that reddens the deletion.
+    ///
+    /// The disjunct is the mixed-case `Postgres`, so the reading is a substring
+    /// test and not a name test: a bare `Postgres` resolves. `PostgreSQL` does
+    /// not — its eighth letter is an upper-case `S`, which that substring does
+    /// not match — so the spelling a reader is likeliest to write is refused
+    /// here exactly as the twelve other opens refuse it, which
+    /// [docs/found/Q28g1.md](../../../../docs/found/Q28g1.md) records.
+    #[test]
+    fn the_postgres_spelling_alone_resolves_to_the_postgres_store() {
+        for provider in ["OpenSim.Data.Postgres.dll", "Postgres"] {
+            assert_eq!(
+                backend_of(provider).unwrap(),
+                Backend::Postgres,
+                "{provider}"
+            );
+            assert_eq!(
+                store_name(Backend::Postgres),
+                "InventoryStore",
+                "{provider}"
+            );
+        }
+    }
+
     /// SQLite keeps the reading it had before the other two were served: the
     /// substring test, taken first, so a provider naming two of them is still
     /// the SQLite store it opened as yesterday. A reorder would move a grid's
