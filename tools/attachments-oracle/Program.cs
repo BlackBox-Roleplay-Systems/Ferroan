@@ -23,11 +23,12 @@
 // fixture values, the pinned `ConsoleDisplayList` (compiled from the pin) for
 // the row sets both branches build, and the assembled report text for the
 // command's cases. The assembly itself — the row order, the Temporary/From Item
-// branch, the total line before the table, the usage strings — is transcribed
-// here from the cited lines over the doubled fixture; every format primitive it
-// uses is the pin's, not a transcription. `HandleShowAttachmentsCommand`
-// (179-221) is transcribed the same way, including the empty output a named
-// miss still sends.
+// branch and the total line before the table — is transcribed here from the
+// cited lines over the doubled fixture; every text it writes is read out of
+// the embedded source instead, and every format primitive it uses is the pin's.
+// `HandleShowAttachmentsCommand` (179-221) is transcribed the same way around
+// its own texts — the usage refusal and the all-avatars header are read out of
+// its body — including the empty output a named miss still sends.
 //
 // The command round records the row's other three console commands —
 // `set auto_grant_attach_perms` on the region console, `debug attachments log`
@@ -36,7 +37,10 @@
 // over the fixture scene, including the debug level each case leaves behind
 // and the extra setting each stores. Those handler bodies are transcriptions
 // of the cited lines (the pin's own cannot compile here without the scene's
-// whole dependency web); the only pinned primitive they use is `int.TryParse`.
+// whole dependency web); their texts are not: the three refusals and the four
+// interpolated success outputs are read out of the bodies' own literals, the
+// interpolated ones as templates whose holes the handler's state fills by
+// name, and the only pinned primitive the bodies run is `int.TryParse`.
 // The config round additionally records the gate's warning text, which
 // `RegionLoaded` (119) logs when the scene holds no inventory-access module.
 //
@@ -309,21 +313,26 @@ static class AttachmentsOracle
     static string _moduleSource;
     static string _logUsage;
     static string _showUsage;
+    static string _showPrefix;
     static string _parameterError;
     static string _reportPrefix;
     static string _totalFormat;
     static string[] _reportLabels;
+    static OutputTemplate _logSuccess;
+    static List<OutputTemplate> _statusOutputs;
+    static OutputTemplate _setSuccess;
 
     /// The pin's `AttachmentsModule.cs`, read once from its embedded resource.
     /// The gate's warning literal (119), the four registrations' strings
-    /// (`RegionLoaded` 123-150), the three refusal texts the handlers send and
-    /// the report's own strings (`GetAttachmentsReport` 223-251) are read out
-    /// of its own bytes, so a pin move that edits, moves or multiplies any of
-    /// them fails the run instead of recording a stale transcription. The
-    /// handler bodies around the refusals stay transcriptions, and so do the
-    /// interpolated outputs they format at runtime; the report's row order,
-    /// its Temporary branch and the total line's place before the table are
-    /// transcriptions too, being control flow rather than text.
+    /// (`RegionLoaded` 123-150), the three refusal texts the handlers send, the
+    /// report's own strings (`GetAttachmentsReport` 223-251) and the
+    /// all-avatars header (`HandleShowAttachmentsCommand` 214) are read out of
+    /// its own bytes, as are the four interpolated success outputs' templates,
+    /// so a pin move that edits, moves or multiplies any of them fails the run
+    /// instead of recording a stale transcription. The handler bodies around
+    /// the texts stay transcriptions, being control flow; the report's row
+    /// order, its Temporary branch and the total line's place before the table
+    /// are transcriptions too.
     static string ModuleSource()
     {
         if (_moduleSource == null)
@@ -336,7 +345,7 @@ static class AttachmentsOracle
     }
 
     /// The log handler's refusal (164): its one plain `Output` literal, the
-    /// interpolated success output beside it passing over.
+    /// interpolated success output beside it read by [`LogSuccess`].
     static string LogUsage() =>
         _logUsage ??= RefusalLiteral("HandleDebugAttachmentsLog(", "MainConsole.Instance.Output(", 1);
 
@@ -345,10 +354,33 @@ static class AttachmentsOracle
     static string ShowUsage() =>
         _showUsage ??= RefusalLiteral("HandleShowAttachmentsCommand(", "MainConsole.Instance.Output(", 1);
 
-    /// The set handler's pair of equal refusals (268, 275); the interpolated
-    /// success reply (281) passes over.
+    /// The show handler's all-avatars header (214): its one plain `sb.Append`
+    /// literal, read out of the same body the refusal comes from. The region
+    /// name the pin appends after it (`scene.Name`, 215) is the fixture's own,
+    /// and the per-presence walk beside it is `GetAttachmentsReport`'s.
+    static string ShowPrefix() =>
+        _showPrefix ??= LiteralsAfter("HandleShowAttachmentsCommand(", "sb.Append(", 1)[0];
+
+    /// The set handler's pair of equal refusals (268, 275); its interpolated
+    /// success reply (281) is read by [`SetSuccess`], which takes the one
+    /// `$`-prefixed argument and passes the plain pair by.
     static string ParameterError() =>
         _parameterError ??= RefusalLiteral("HandleSetAutoGrantAttachPerms(", "SendConsoleOutput(agentID, ", 2);
+
+    /// The log handler's success output (169): its one interpolated `Output`
+    /// template, read out of the body beside the plain refusal.
+    static OutputTemplate LogSuccess() =>
+        _logSuccess ??= InterpolatedOutputs("HandleDebugAttachmentsLog(", "MainConsole.Instance.Output(", 1)[0];
+
+    /// The status handler's two outputs (175-176), in source order: the
+    /// settings line and the level line.
+    static List<OutputTemplate> StatusOutputs() =>
+        _statusOutputs ??= InterpolatedOutputs("HandleDebugAttachmentsStatus(", "MainConsole.Instance.Output(", 2);
+
+    /// The set handler's success reply (281): its one interpolated
+    /// `SendConsoleOutput` template, the equal plain refusal pair passing over.
+    static OutputTemplate SetSuccess() =>
+        _setSuccess ??= InterpolatedOutputs("HandleSetAutoGrantAttachPerms(", "SendConsoleOutput(agentID, ", 1)[0];
 
     /// The definition, not a call site. `HandleShowAttachmentsCommand`
     /// (179-221) calls the report builder above its own text, so the bare
@@ -547,10 +579,10 @@ static class AttachmentsOracle
     }
 
     /// Reads one plain string literal from its opening quote: the escapes
-    /// `\\`, `\"`, `\n`, `\r`, `\t` and `\0` decoded. Verbatim (`@`) and
-    /// interpolated (`$`) literals throw: none of the strings read here are
-    /// those shapes, and a pin move that introduces one fails the run
-    /// instead of recording a wrong text.
+    /// `\\`, `\"`, `\n`, `\r`, `\t` and `\0` decoded through `AppendEscape`.
+    /// Verbatim (`@`) and interpolated (`$`) literals throw: the interpolated
+    /// ones are [`ReadInterpolated`]'s to read, and a verbatim one a pin move
+    /// introduces fails the run instead of recording a wrong text.
     static string ReadLiteral(string source, ref int i)
     {
         if (i >= source.Length || source[i] != '"')
@@ -572,25 +604,34 @@ static class AttachmentsOracle
             }
             if (c == '\\')
             {
-                if (i + 1 >= source.Length)
-                    throw new InvalidOperationException("an unterminated string literal");
-                switch (source[i + 1])
-                {
-                    case '\\': text.Append('\\'); break;
-                    case '"': text.Append('"'); break;
-                    case 'n': text.Append('\n'); break;
-                    case 'r': text.Append('\r'); break;
-                    case 't': text.Append('\t'); break;
-                    case '0': text.Append('\0'); break;
-                    default: throw new InvalidOperationException($"the literal's escape \\{source[i + 1]} is unknown");
-                }
-                i += 2;
+                AppendEscape(source, ref i, text);
                 continue;
             }
             text.Append(c);
             i++;
         }
         throw new InvalidOperationException("an unterminated string literal");
+    }
+
+    /// Decodes one escape sequence at `i` — `\\`, `\"`, `\n`, `\r`, `\t` and
+    /// `\0`, the six both literal readers accept — appending its character to
+    /// `text` and stepping `i` past it. An unknown escape throws, as in
+    /// `ReadLiteral`, so a pin move that introduces one fails the run.
+    static void AppendEscape(string source, ref int i, StringBuilder text)
+    {
+        if (i + 1 >= source.Length)
+            throw new InvalidOperationException("an unterminated string literal");
+        switch (source[i + 1])
+        {
+            case '\\': text.Append('\\'); break;
+            case '"': text.Append('"'); break;
+            case 'n': text.Append('\n'); break;
+            case 'r': text.Append('\r'); break;
+            case 't': text.Append('\t'); break;
+            case '0': text.Append('\0'); break;
+            default: throw new InvalidOperationException($"the literal's escape \\{source[i + 1]} is unknown");
+        }
+        i += 2;
     }
 
     /// Steps the window scan over one string literal — plain, verbatim or
@@ -657,12 +698,38 @@ static class AttachmentsOracle
 
     /// Every plain string literal directly following one occurrence of
     /// `callPattern` inside the method whose declaration holds `signature`,
-    /// in source order, with the count checked against `expected`. The
-    /// window runs from the signature's body brace to its match, stepping
-    /// over string and character literals so interpolated braces inside them
-    /// do not end it early. The report's strings and the refusals are read
-    /// through this one reader, so both fail the same way on a pin move.
+    /// in source order, with the count checked against `expected`. An
+    /// occurrence whose argument is a variable or an interpolated literal
+    /// passes over, the interpolated ones being [`InterpolatedOutputs`]'s. The
+    /// report's strings and the refusals are read through this one reader, so
+    /// both fail the same way on a pin move.
     static List<string> LiteralsAfter(string signature, string callPattern, int expected)
+    {
+        string source = ModuleSource();
+        (int start, int window) = MethodWindow(signature);
+        var texts = new List<string>();
+        int at = source.IndexOf(callPattern, start, StringComparison.Ordinal);
+        while (at >= 0 && at < window)
+        {
+            int j = at + callPattern.Length;
+            while (j < source.Length && char.IsWhiteSpace(source[j]))
+                j++;
+            if (j < source.Length && source[j] == '"')
+                texts.Add(ReadLiteral(source, ref j));
+            at = source.IndexOf(callPattern, at + callPattern.Length, StringComparison.Ordinal);
+        }
+        if (texts.Count != expected)
+            throw new InvalidOperationException(
+                $"{signature} sends {texts.Count} literals after {callPattern}, expected {expected}");
+        return texts;
+    }
+
+    /// The method whose declaration holds `signature`: where it starts and
+    /// where its body closes. The scan steps over string and character
+    /// literals so interpolated braces inside them do not end it early. The
+    /// plain and the interpolated readers both take their window from here, so
+    /// both fail the same way on a pin move.
+    static (int Start, int Window) MethodWindow(string signature)
     {
         string source = ModuleSource();
         int start = source.IndexOf(signature, StringComparison.Ordinal);
@@ -672,7 +739,6 @@ static class AttachmentsOracle
         if (i < 0)
             throw new InvalidOperationException($"{signature} has no body");
         int depth = 0;
-        int window = -1;
         while (i < source.Length)
         {
             char c = source[i];
@@ -692,30 +758,185 @@ static class AttachmentsOracle
             {
                 depth--;
                 if (depth == 0)
-                {
-                    window = i;
-                    break;
-                }
+                    return (start, i);
             }
             i++;
         }
-        if (window < 0)
-            throw new InvalidOperationException($"{signature}'s body never closes");
-        var texts = new List<string>();
+        throw new InvalidOperationException($"{signature}'s body never closes");
+    }
+
+    /// One interpolated output the pin's handler sends: its `$"..."` literal
+    /// converted to an indexed format template — every hole `{n}` in source
+    /// order, its expression's alignment and format suffix carried into the
+    /// template — with the hole expressions recorded beside it in the same
+    /// order. [`Format`] fills the holes from the handler's own runtime state,
+    /// by name, so a pin move that edits the static text or renames a hole
+    /// fails the run instead of recording a stale text.
+    sealed record OutputTemplate(string Format, string[] Holes);
+
+    /// Every interpolated output template a handler sends, in source order:
+    /// each `callPattern` occurrence inside the method whose declaration holds
+    /// `signature` whose argument is a `$"..."` literal contributes one
+    /// template, and the count is checked against `expected`. An occurrence
+    /// whose argument is a plain literal or a variable passes over, the way
+    /// [`LiteralsAfter`] does, so a handler's refusals and its success outputs
+    /// are read by their own readers and neither stales the other.
+    static List<OutputTemplate> InterpolatedOutputs(string signature, string callPattern, int expected)
+    {
+        string source = ModuleSource();
+        (int start, int window) = MethodWindow(signature);
+        var templates = new List<OutputTemplate>();
         int at = source.IndexOf(callPattern, start, StringComparison.Ordinal);
         while (at >= 0 && at < window)
         {
             int j = at + callPattern.Length;
             while (j < source.Length && char.IsWhiteSpace(source[j]))
                 j++;
-            if (j < source.Length && source[j] == '"')
-                texts.Add(ReadLiteral(source, ref j));
+            if (j < source.Length && source[j] == '$')
+                templates.Add(ReadInterpolated(source, ref j));
             at = source.IndexOf(callPattern, at + callPattern.Length, StringComparison.Ordinal);
         }
-        if (texts.Count != expected)
+        if (templates.Count != expected)
             throw new InvalidOperationException(
-                $"{signature} sends {texts.Count} literals after {callPattern}, expected {expected}");
-        return texts;
+                $"{signature} sends {templates.Count} interpolated templates after {callPattern}, expected {expected}");
+        return templates;
+    }
+
+    /// Reads one interpolated (`$`-prefixed) string literal from its `$` and
+    /// converts it to an indexed format template. The static text passes
+    /// through with the escapes `AppendEscape` decodes and `{{`/`}}` kept as
+    /// the format string's own escapes; each hole becomes `{n}` in source
+    /// order through [`ReadHole`], which records its expression. A `}` outside
+    /// a hole or an unterminated literal throws, as in `ReadLiteral`.
+    static OutputTemplate ReadInterpolated(string source, ref int i)
+    {
+        if (i >= source.Length || source[i] != '$'
+            || i + 1 >= source.Length || source[i + 1] != '"')
+            throw new InvalidOperationException("expected an interpolated string literal");
+        i += 2;
+        var format = new StringBuilder();
+        var holes = new List<string>();
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (c == '"')
+            {
+                i++;
+                return new OutputTemplate(format.ToString(), holes.ToArray());
+            }
+            if (c == '\\')
+            {
+                AppendEscape(source, ref i, format);
+                continue;
+            }
+            if (c == '{')
+            {
+                if (i + 1 < source.Length && source[i + 1] == '{')
+                {
+                    format.Append("{{");
+                    i += 2;
+                    continue;
+                }
+                ReadHole(source, ref i, format, holes);
+                continue;
+            }
+            if (c == '}')
+            {
+                if (i + 1 < source.Length && source[i + 1] == '}')
+                {
+                    format.Append("}}");
+                    i += 2;
+                    continue;
+                }
+                throw new InvalidOperationException("a '}' outside a hole in an interpolated literal");
+            }
+            format.Append(c);
+            i++;
+        }
+        throw new InvalidOperationException("an unterminated string literal");
+    }
+
+    /// Reads one hole of an interpolated literal, from its `{` to its matching
+    /// `}`: the expression is the text up to the first top-level `,` or `:` —
+    /// the alignment and format separator — and the suffix runs from there to
+    /// the closing brace, carried into the template beside the hole's index.
+    /// Nested literals, brackets and braces are stepped over, so a hole
+    /// holding a conditional or a nested interpolation is read whole. An
+    /// empty expression, an unbalanced bracket or a hole that never closes
+    /// throws.
+    static void ReadHole(string source, ref int i, StringBuilder format, List<string> holes)
+    {
+        int index = holes.Count;
+        i++;
+        int expressionStart = i;
+        int separator = -1;
+        int depth = 0;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (c == '"')
+            {
+                SkipLiteral(source, ref i);
+                continue;
+            }
+            if (c == '\'')
+            {
+                SkipChar(source, ref i);
+                continue;
+            }
+            if (c == '{' || c == '(' || c == '[')
+            {
+                depth++;
+                i++;
+                continue;
+            }
+            if (c == '}' || c == ')' || c == ']')
+            {
+                if (depth == 0)
+                {
+                    if (c != '}')
+                        throw new InvalidOperationException(
+                            $"an interpolated literal's hole holds an unbalanced {c}");
+                    int expressionEnd = separator < 0 ? i : separator;
+                    string expression = source.Substring(expressionStart, expressionEnd - expressionStart).Trim();
+                    if (expression.Length == 0)
+                        throw new InvalidOperationException("an interpolated literal carries an empty hole");
+                    string suffix = separator < 0 ? string.Empty : source.Substring(separator, i - separator);
+                    format.Append('{').Append(index).Append(suffix).Append('}');
+                    holes.Add(expression);
+                    i++;
+                    return;
+                }
+                depth--;
+                i++;
+                continue;
+            }
+            if (depth == 0 && separator < 0 && (c == ',' || c == ':'))
+                separator = i;
+            i++;
+        }
+        throw new InvalidOperationException("an interpolated literal's hole never closes");
+    }
+
+    /// Renders one extracted template: every hole's expression must be one the
+    /// caller supplies a value for, looked up by name, so a pin move that
+    /// renames a hole fails the run instead of recording a wrong text, and a
+    /// reordered pair of holes still renders in the pin's own order. The values
+    /// format the way the pin's interpolation would — `string.Format` over the
+    /// recording host's culture, the BCL's, not a transcription.
+    static string Format(OutputTemplate template, string what, params (string Name, object Value)[] supplied)
+    {
+        object[] arguments = new object[template.Holes.Length];
+        for (int index = 0; index < template.Holes.Length; index++)
+        {
+            string hole = template.Holes[index];
+            int match = Array.FindIndex(supplied, pair => pair.Name == hole);
+            if (match < 0)
+                throw new InvalidOperationException(
+                    $"the pin's {what} template uses hole {hole}, which the handler's state supplies no value for");
+            arguments[index] = supplied[match].Value;
+        }
+        return string.Format(template.Format, arguments);
     }
 
     static void AppendInventoryAccess(StringBuilder text, string variant, string value)
@@ -979,7 +1200,10 @@ static class AttachmentsOracle
     /// equality over the presence list, the all-avatars walk skips child and
     /// deleted presences as `ForEachRootScenePresence` (1449-1466) does, and
     /// the output is what `MainConsole.Instance.Output` received — including
-    /// the empty string a named miss still sends.
+    /// the empty string a named miss still sends. The handler's two texts, the
+    /// usage refusal and the all-avatars header, are read out of its body; the
+    /// report the walk assembles is [`GetAttachmentsReport`]'s, whose own texts
+    /// are read the same way.
     /// </summary>
     static string ShowAttachments(List<FixturePresence> presences, string[] cmd)
     {
@@ -1012,7 +1236,9 @@ static class AttachmentsOracle
         }
         else
         {
-            sb.Append("--- All attachments for region ");
+            // The header is the pin's own literal (214), read out of the
+            // handler's body; the region name after it is the fixture's.
+            sb.Append(ShowPrefix());
             sb.AppendLine(RegionName);
             foreach (FixturePresence sp in presences
                          .Where(p => !p.IsChildAgent)
@@ -1126,7 +1352,10 @@ static class AttachmentsOracle
         /// parsed array, so its `args.Length == 4` check counts the three
         /// command words together with the level; the registered words are
         /// rebuilt here so the check stays the pin's own. `int.TryParse` is
-        /// the BCL's, not a transcription.
+        /// the BCL's, not a transcription. The success output's text is the
+        /// pin's own interpolated template (169), read out of the handler's
+        /// body, its two holes filled from the session's level and the fixture
+        /// scene name by name.
         /// </summary>
         void DebugAttachmentsLog(string[] rest)
         {
@@ -1142,7 +1371,11 @@ static class AttachmentsOracle
             else
             {
                 DebugLevel = debugLevel;
-                Output.Add($"Set attachments debug level to {DebugLevel} in {RegionName}");
+                Output.Add(Format(
+                    LogSuccess(),
+                    "log handler's success output",
+                    ("DebugLevel", (object)DebugLevel),
+                    ("m_scene.Name", (object)RegionName)));
             }
         }
 
@@ -1151,11 +1384,17 @@ static class AttachmentsOracle
         /// argument check — the handler answers any invocation. The remote
         /// console shows one scroll entry per command, so the Ferroan side
         /// joins the two lines with a newline; both are recorded as sent.
+        /// Their texts are the pin's own interpolated templates (175-176),
+        /// read out of the handler's body in source order, each filled from
+        /// the session's state and the fixture scene name by name.
         /// </summary>
         void DebugAttachmentsStatus()
         {
-            Output.Add($"Settings for {RegionName}");
-            Output.Add($"Debug logging level: {DebugLevel}");
+            List<OutputTemplate> status = StatusOutputs();
+            Output.Add(Format(status[0], "status handler's settings line",
+                ("m_scene.Name", (object)RegionName)));
+            Output.Add(Format(status[1], "status handler's level line",
+                ("DebugLevel", (object)DebugLevel)));
         }
 
         /// <summary>
@@ -1167,7 +1406,9 @@ static class AttachmentsOracle
         /// invoker: the two command words plus the remainder stand in for the
         /// pin's array, and the length and value verdicts are the pin's. The
         /// reply goes to the invoking agent's console at the pin (281 via
-        /// `SendConsoleOutput` 253-259) and to the console scroll in Ferroan.
+        /// `SendConsoleOutput` 253-259) and to the console scroll in Ferroan;
+        /// its text is the pin's own interpolated template (281), read out of
+        /// the handler's body, its hole filled from the validated value.
         /// </summary>
         void SetAutoGrantAttachPerms(string[] rest)
         {
@@ -1187,7 +1428,8 @@ static class AttachmentsOracle
                 return;
             }
             StoreExtraSetting("auto_grant_attach_perms", val);
-            Output.Add($"auto_grant_attach_perms set to {val}");
+            Output.Add(Format(SetSuccess(), "set handler's success reply",
+                ("val", (object)val)));
         }
 
         /// <summary>
@@ -1233,7 +1475,7 @@ static class AttachmentsOracle
         text.Append("source Source/OpenSim.Region.ClientStack.LindenCaps/RegionConsoleModule.cs (SendConsoleOutput 110-120, RunCommand 122-132, AddCommand 151-154)\n");
         text.Append("source Source/OpenSim.Region.Framework/Scenes/SceneBase.cs (AddCommand overloads 531-593)\n");
         text.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.cs (StoreExtraSetting 6776-6792)\n");
-        text.Append("sender transcribed handler bodies over the fixture scene name; the only pinned runtime primitive is int.TryParse\n");
+        text.Append("sender handler bodies transcribed over the fixture scene name; the three refusals and the four success outputs' texts are read out of the pin's handler bodies — the interpolated ones as templates whose holes the session's state fills by name — and the only pinned runtime primitive is int.TryParse\n");
         text.Append("invoker the region console appends the invoker UUID to the parsed words (RunCommand 125-126) and the handler drops it (263-264); the Ferroan remote console has no invoker, so each verdict is over the words after the registered ones\n");
         text.Append("scene ").Append(Escape(RegionName)).Append('\n');
 

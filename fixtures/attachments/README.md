@@ -38,10 +38,11 @@ numbers. The `uuid` and `vec3` lines are the pinned OpenMetaverse `ToString`
 answers for the fixture's ids and positions — the report's Item ID, From Item
 ID and Position rows are those texts. The `cdl-temporary` and `cdl-from-item`
 lines are the pin's `ConsoleDisplayList` over the row sets both branches
-build, at the fixture's indent of 2. The texts the table prints — the header's
-prefix, the eight row keys and the total line's template — are the pin's own
-literals read out of the embedded `AttachmentsModule.cs`, not typed into the
-oracle; what the oracle transcribes is the order and the branches around them.
+build, at the fixture's indent of 2. The texts the assembly writes — the
+per-presence header's prefix, the eight row keys, the total line's template and
+the all-avatars walk's own header (214) — are the pin's own literals read out
+of the embedded `AttachmentsModule.cs`, not typed into the oracle; what the
+oracle transcribes is the order and the branches around them.
 Then seven `case` blocks, each the `cmd`
 words and the single `output` text the handler assembled — the all-avatars
 walk, the two named spellings, the named miss and child (the empty output the
@@ -56,8 +57,10 @@ the strings read out of the pin's `AddCommand` calls
 field not read off `AttachmentsModule.cs`), newlines escaped — and sixteen
 `case` blocks in one session, so the state carries across cases as it does at
 the pin. Each block carries the `cmd` words, every `out` line the command sent
-(the status command's two; the refusals the pin's own literals, read out of
-the handler bodies the sender transcribes around them), the `level` it left
+(the status command's two; the refusals and the four success outputs the pin's
+own literals and interpolated templates, read out of the handler bodies the
+sender transcribes around them, their holes filled from the session's state by
+name), the `level` it left
 and `extra-absent` or
 `extra <key> <value>` for the store it left. The header lines document the
 region console's invoker UUID and that every verdict is over the words after

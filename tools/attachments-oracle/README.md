@@ -39,9 +39,9 @@ the table layout the report rows are printed by — and embeds the pin's shipped
 `RegionServerDefaults.ini`, `config-include/Standalone.ini` and
 `Avatar/Attachments/AttachmentsModule.cs` as resources, so the shipped
 `[Attachments]` block, the shipped `[Modules] InventoryAccessModule` key, the
-gate's warning line, the four registrations' strings, the three refusal texts
-and every text the report assembly writes run from the pin's own bytes and not
-from transcriptions. The
+gate's warning line, the four registrations' strings, the three refusal texts,
+the four interpolated success outputs' templates and every text the report
+assembly writes run from the pin's own bytes and not from transcriptions. The
 `RequireFerroanRef` target fails the build when the root
 lacks `AttachmentsModule.cs`, and `xtask` still checks that the root's
 `OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and is clean before
@@ -86,8 +86,11 @@ walk's child skip. Every text the assembly writes is read out of the embedded
 source instead — the header's `Append` prefix, the eight `AddRow` keys in
 source order and the `AppendFormat` total template, each anchor's occurrence
 count checked and the keys mapped positionally the way the registrations' five
-strings are — and so is the one-name rule's refusal text, out of the handler's
-body (183). Regenerating after that change left all three fixtures
+strings are — and so are the one-name rule's refusal text (183) and the
+all-avatars header the walk prints before its first presence (214), out of
+`HandleShowAttachmentsCommand`'s own body, whose `sb.Append` literal the
+show-prefix reader takes the same way the report's prefix is taken.
+Regenerating after that change left all three fixtures
 byte-identical, which is the measure that the extraction reproduces the audited
 transcription and that the positional mapping is the pin's own order; asking
 the reader for seven keys instead of eight fails the run naming the eight it
@@ -105,13 +108,18 @@ than read. The handler
 bodies — `HandleDebugAttachmentsLog` (160–171), `HandleDebugAttachmentsStatus`
 (173–177), `HandleSetAutoGrantAttachPerms` (261–282) — are transcriptions of
 the cited lines, because the pin's own cannot compile here without the scene's
-whole dependency web; their three refusal texts are the exceptions, read out
-of the bodies' own literals — the log and show handlers' plain `Output`
+whole dependency web; their texts are not. The three refusal texts are read
+out of the bodies' own literals — the log and show handlers' plain `Output`
 (164, 183) and the set handler's equal `SendConsoleOutput` pair (268, 275),
-the count checked and the pair required to agree — while the interpolated
-success outputs stay transcriptions: the reader throws on a `$`-prefixed
-literal by design, so their static parts would need a second reader, and the
-values in their holes are the handler's own runtime state. The only
+the count checked and the pair required to agree — and so are the four
+interpolated success outputs (169, 175, 176, 281), read by a template reader
+that converts each `$"…"` literal into an indexed format template, records
+every hole's expression beside it and steps over the nested literals,
+brackets and braces a hole may hold. The handler fills the holes by name from
+its own runtime state — the session's debug level, the fixture scene name and
+the validated value — so a pin move that edits a template's text, renames a
+hole or changes their count fails the run instead of recording a stale text,
+and a reordered pair still renders in the pin's order. The only
 pinned runtime primitive the bodies use is `int.TryParse`, whose admitted and
 refused texts are recorded per case. The extra-setting store
 follows `Scene.StoreExtraSetting` (6776–6792) with the same-value skip, minus

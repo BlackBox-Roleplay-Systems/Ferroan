@@ -4,7 +4,7 @@ source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs
 source Source/OpenSim.Region.ClientStack.LindenCaps/RegionConsoleModule.cs (SendConsoleOutput 110-120, RunCommand 122-132, AddCommand 151-154)
 source Source/OpenSim.Region.Framework/Scenes/SceneBase.cs (AddCommand overloads 531-593)
 source Source/OpenSim.Region.Framework/Scenes/Scene.cs (StoreExtraSetting 6776-6792)
-sender transcribed handler bodies over the fixture scene name; the only pinned runtime primitive is int.TryParse
+sender handler bodies transcribed over the fixture scene name; the three refusals and the four success outputs' texts are read out of the pin's handler bodies — the interpolated ones as templates whose holes the session's state fills by name — and the only pinned runtime primitive is int.TryParse
 invoker the region console appends the invoker UUID to the parsed words (RunCommand 125-126) and the handler drops it (263-264); the Ferroan remote console has no invoker, so each verdict is over the words after the registered ones
 scene Ferroan Test
 register AttachModule shared=false words=set auto_grant_attach_perms shorthelp=set auto_grant_attach_perms true|false longhelp=Allow objects owned by the region owner or estate managers to obtain attach permissions without asking the user descriptivehelp=
