@@ -56,6 +56,9 @@ const MAX_ANSWER_BYTES: usize = 4096;
 const PROMPT_WAIT_MS: u64 = 300_000;
 
 type CommandHandler = Arc<dyn Fn(&[&str]) -> String + Send + Sync>;
+/// A handler that also asks the session a question, so it is handed the
+/// [`ConsoleHandle`] to ask with.
+type AskingCommandHandler = Arc<dyn Fn(&[&str], &ConsoleHandle) -> String + Send + Sync>;
 
 /// A registered command's handler, in the two forms `Guard` accepts. `Plain` is
 /// the form every command on main uses; `Asking` is the one a command that puts
@@ -63,7 +66,7 @@ type CommandHandler = Arc<dyn Fn(&[&str]) -> String + Send + Sync>;
 #[derive(Clone)]
 pub(crate) enum CommandRun {
     Plain(CommandHandler),
-    Asking(Arc<dyn Fn(&[&str], &ConsoleHandle) -> String + Send + Sync>),
+    Asking(AskingCommandHandler),
 }
 
 impl CommandRun {
