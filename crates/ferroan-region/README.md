@@ -4,7 +4,7 @@ This first region process logs a bot in through C# Robust. It reads Tranquillity
 
 ## Overview
 
-The region's features are one file per feature under [entries/](entries/), each file named for its former section; a new feature adds its own file there and edits no other entry or this file.
+The region's features are one file per feature under [entries/](entries/), each file named for its former section; a new feature adds its own file there and edits no other entry or this file. Q809 (P4.12a) adds the region's two arms for script permissions and no file of its own: the frame's `AvatarPacket::ScriptQuestion` maps onto the client's unchanged onto the task outbox, and the circuit's `SceneCall::ScriptAnswer` posts onto the frame through `queued` — a post with no answer, the pin's handler being void (`LSLSystemAPI.cs` 3301-3322 at Pin10 `7dbaf74dd6`) — so a full inbound queue refuses it and the question stays open, which is the pin's shape for an answer that arrives after its question ended.
 
 ## Details
 
