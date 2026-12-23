@@ -708,9 +708,16 @@ impl InventoryService {
         kind: i32,
     ) -> Result<Option<FolderView>, StoreError> {
         let Some(root) = self.get_root_folder(principal).await? else {
+            // The pin formats `type`, the `FolderType` enum, through
+            // `string.Format` (XInventoryService.cs 393-409), so its line names
+            // the member rather than its number. `folder_type_name` below is the
+            // same render the other two log sites in this file already make;
+            // this one wrote the number, which the Q813a recording falsifies
+            // (docs/found/Q813.md, Q813b).
             tracing::warn!(
                 "[XINVENTORY]: Found no root folder for {principal} in GetFolderForType() \
-                 when looking for {kind}"
+                 when looking for {}",
+                folder_type_name(kind)
             );
             return Ok(None);
         };
