@@ -111,3 +111,19 @@ string llGetGroundTexture( integer corner )
 // `scene_call_send` driving the dispatch id past the compiler.
 integer llFindNotecardTextSync( string name, string text, integer line, integer caseSensitive )
 rotation llGetAgentRot(  )
+// Q445 (P4.G5.3): the four `ll*` declarations of the experience key-value row
+// the pinned engine does not carry — the 3-argument `llUpdateKeyValue` (its
+// table carries only the 4-argument form, builtins.txt 516) and the three
+// `*SL` names (its table carries none). The pin's Phlox compiler table
+// declares all four (Source/InWorldz.Phlox/Types/Defaults.cs 4318-4326
+// TableIndex 612, 4360-4366 TableIndex 618, 4367-4373 TableIndex 619 and
+// 4374-4380 TableIndex 620), so a script calling them does not compile here
+// while the pin compiles it. The two `llUpdateKeyValue` forms' signatures
+// differ, so D167's overload rule keeps them apart, and the one lane
+// closure the executor registers for the name tells them apart at run time
+// by the wire's argument count, as the pin's two shims (SyscallShim.cs
+// 6919, 6358) call the two overloads.
+key llUpdateKeyValue( string key, string value, string check )
+string llCreateKeyValueSL( string key, string value )
+string llReadKeyValueSL( string key )
+string llUpdateKeyValueSL( string key, string value, string check )
