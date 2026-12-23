@@ -229,10 +229,14 @@ pub struct RegionInfoSettings {
     ///
     /// No packet reads it: `HandleRegionInfoRequest`
     /// (`EstateManagementModule.cs` 1911) puts the literal `false` in the
-    /// `RegionInfo` args, which [`Self::packet`] reproduces at its
-    /// `use_estate_sun`, and the estate setter hard-codes the field false
-    /// (`EstateSettings.cs` 126-131). What reads it is the stored column, and
-    /// the writer that carries it is the script-driven save Q803 adds.
+    /// `RegionInfo` args — `useEstateSun = false` — which `LLClientView.cs`
+    /// 6654 copies into the estate menu's reply block and [`Self::packet`]
+    /// reproduces at its `use_estate_sun`. The estate's own sun settings are a
+    /// different object and a different field: `EstateSettings.FixedSun`
+    /// (`EstateSettings.cs` 126-131) hard-codes its setter to false, and it has
+    /// no `UseEstateSun` at all. What reads `use_estate_sun` is the stored
+    /// column, and the writer that carries it is the script-driven save Q803
+    /// adds.
     pub use_estate_sun: bool,
     /// `Covenant` (`RegionSettings.cs` 409-415), default the nil UUID: the
     /// estate's covenant asset id. The estate floater's `estateupdateinfo`
