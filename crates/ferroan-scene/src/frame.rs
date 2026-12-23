@@ -34166,6 +34166,7 @@ mod tests {
     mod make_notecard_replay;
     mod map_replay;
     mod name_requests_async_cap_replay;
+    mod name_requests_scene_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod notecard_sync_oracle_replay;

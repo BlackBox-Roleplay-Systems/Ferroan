@@ -64,7 +64,7 @@
 //! The pin has a pending-query set (`m_PendingDataserver`, 843-851) and drops a
 //! reply whose query is not in it, which is how a reset or a state change stops
 //! an old answer reaching a new one. Ferroan has no such set — Q375 recorded
-//! the same gap at `frame.rs` 24964-24967 — so a late account answer posts to
+//! the same gap at `frame.rs` 25308-25311 — so a late account answer posts to
 //! whatever scripts the prim holds when it lands. `docs/found/Q484b.md`
 //! records it.
 //!
@@ -263,16 +263,21 @@ impl Scene {
         }
     }
 
-    /// One job to the region's account worker, and whether it took it. A
-    /// refusal reports on `region.account-lookup-jobs` and a closed queue logs
-    /// its own line, both as they were before the cap; the cap's own readout is
-    /// `region.name-request-places`.
-    fn name_send(&mut self, job: AccountJob) -> bool {
+    /// One job to the region's account worker, and whether the queue took it.
+    ///
+    /// Both routes that leave the frame go through here, so a refusal reports on
+    /// `region.account-lookup-jobs` and a closed queue logs its own line
+    /// whichever one sent the job: [`Self::name_send`] for the two requests and
+    /// [`Self::name_name2key`]'s fallback for `llName2Key`. The two answer a
+    /// refusal differently — the requests keep the query key their 100 ms at
+    /// 4905 already owes them and raise no event, and `llName2Key` answers the
+    /// zero key — and that is the caller's business and not the queue's, so
+    /// `caller` names the route in the log line and nothing else. A closed queue
+    /// is not this bound and does not report: the limits row says so, and the
+    /// frame's own hold on the receiver is what makes it rare.
+    fn name_offer(&mut self, caller: &'static str, job: AccountJob) -> bool {
         match self.account_tx.try_send(job) {
-            Ok(()) => {
-                self.name_entered.fetch_add(1, Ordering::AcqRel);
-                true
-            }
+            Ok(()) => true,
             Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
                 refuse(
                     REGION_ACCOUNT_LOOKUP_JOBS,
@@ -282,17 +287,36 @@ impl Scene {
                     "account-lookup",
                 );
                 log::warn!(
-                    "ferroan-scene: an account lookup was refused at the queue's depth; the request keeps its key and raises no event"
+                    "ferroan-scene: an account lookup from {caller} was refused at the queue's depth; \
+                     the caller answers what a missing account answers and no lookup runs"
                 );
                 false
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
                 log::warn!(
-                    "ferroan-scene: an account lookup was dropped; no account worker holds the queue"
+                    "ferroan-scene: an account lookup from {caller} was dropped; no account worker holds the queue"
                 );
                 false
             }
         }
+    }
+
+    /// One job of one of the two requests to the region's account worker, and
+    /// whether the queue took it.
+    ///
+    /// A job the queue took is counted on `NameRequestStats::entered`, the
+    /// recording's `async-cap` observable, and that count is scoped to the two
+    /// requests and not to `llName2Key`: the pin routes `llName2Key` to the
+    /// service lane and not to the async lane (`Shim_llName2Key` is `Defer`,
+    /// `SyscallShim.cs` 6286-6290 at Pin10), so counting its job there would
+    /// mix two lanes in one number. The cap's own readout is
+    /// `region.name-request-places`.
+    fn name_send(&mut self, job: AccountJob) -> bool {
+        if !self.name_offer("a name request", job) {
+            return false;
+        }
+        self.name_entered.fetch_add(1, Ordering::AcqRel);
+        true
     }
 
     /// Gives back the place a `ByKey` lookup held, and runs the next request
@@ -366,7 +390,7 @@ impl Scene {
         }
         let owner_part = self.scene_owner_local(&call.owner);
         // The reply the call owes is parked exactly as Q376's synchronous
-        // notecard read parks one (`frame.rs` 25882-25889): the handler takes
+        // notecard read parks one (`frame.rs` 26256-26263): the handler takes
         // the arm's sender out of the scene reply slot, so the arm has nothing
         // to answer with and the script thread waits for the worker instead of
         // for the call. At most one is parked, as Q376's is, because the
@@ -392,17 +416,20 @@ impl Scene {
             part: owner_part.unwrap_or(0),
             asker,
         };
-        match self.account_tx.try_send(job) {
-            Ok(()) => {
-                self.pending_name_reply = Some(reply);
-                // Unreachable while the slot was taken: the arm finds nothing
-                // to send. Q376's parked read answers the same way.
-                SceneAnswer::Failed("a parked llName2Key lookup has no answer of its own".into())
-            }
-            Err(_) => {
-                let _ = reply.send(SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec())));
-                SceneAnswer::Failed("a refused llName2Key lookup has no answer of its own".into())
-            }
+        // The same queue, and the same report, as the two requests' jobs:
+        // `Self::name_offer` refuses on `region.account-lookup-jobs` for either
+        // route and logs a closed queue for neither, so `llName2Key`'s fallback
+        // no longer answers a full queue in silence the way it did.
+        if self.name_offer("llName2Key", job) {
+            self.pending_name_reply = Some(reply);
+            // Unreachable while the slot was taken: the arm finds nothing
+            // to send. Q376's parked read answers the same way.
+            SceneAnswer::Failed("a parked llName2Key lookup has no answer of its own".into())
+        } else {
+            let _ = reply.send(SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec())));
+            SceneAnswer::Failed(
+                "an llName2Key lookup the queue did not take has no answer of its own".into(),
+            )
         }
     }
 
