@@ -220,10 +220,11 @@ static partial class UserAccountCases
             throw;
         }
 
-        // The temporary files are deleted on every exit path, not only the
-        // success path: an attempt can throw, a dump can throw and the verify
-        // comparison can throw, and `Program` catches and returns 1, so a
-        // failing run would otherwise leave its three copies behind.
+        // Deletion is attempted on every exit path, not only the success path:
+        // an attempt can throw, a dump can throw and the verify comparison can
+        // throw, and `Program` catches and returns 1, so a failing run would
+        // otherwise leave its three copies behind. `TryDelete` names a copy a
+        // platform refuses to unlink on stderr instead of dropping it.
         try
         {
             var document = Record(stores);
@@ -317,9 +318,26 @@ static partial class UserAccountCases
 
     static string Ado(string file) => "Data Source=" + file + ";Version=3;Pooling=False;";
 
+    /// Best effort, and visible when it is not. The pin's stores keep one static
+    /// connection per closed generic instantiation for the life of the process
+    /// (`SQLiteGenericTableHandler.cs` 50-51), so the three copies are still open
+    /// when this runs, and a platform that refuses to unlink an open file — or a
+    /// read-only one — raises `UnauthorizedAccessException` rather than
+    /// `IOException`. A copy left behind is then named on stderr instead of
+    /// vanishing, and it cannot displace the run's own error, which is what the
+    /// caller is reporting.
     static void TryDelete(string file)
     {
-        try { File.Delete(file); } catch (IOException) { }
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine(
+                "useraccount: could not delete the temporary store copy "
+                + file + ": " + error.Message);
+        }
     }
 
     // ---- the cases ---------------------------------------------------------

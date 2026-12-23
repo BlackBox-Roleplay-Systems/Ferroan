@@ -26,7 +26,11 @@ folder and item stores are four connections. The shipped ini gives all of them
 one file (`[DatabaseService] ConnectionString`, `xtask/src/grid.rs` 452 and
 774-776), which works because SQLite allows several connections to one file; one
 file per store here keeps a case's rows out of another's reads without changing
-what any store sees.
+what any store sees. Those static connections live for the life of the process
+and the program does not close them — they are the pin's, and reaching into them
+would change what is under test — so a run's three copies are deleted best
+effort on the way out, and a platform that refuses to unlink an open file leaves
+one behind named on stderr rather than silently.
 
 ## What it records
 
