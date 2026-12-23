@@ -2324,6 +2324,31 @@ mod tests {
         assert!(over.contains("16 bytes"), "{over}");
     }
 
+    /// The console-log fixture, removed when dropped. A test's last line is
+    /// not a teardown every path reaches: five assertions sit between the
+    /// write and the removal, and a bound regression that fails one of them
+    /// would leave the file in the temporary directory for the rest of the
+    /// run. `GridGuard` and `StallListener` above are the same shape in this
+    /// file's production code, and `limit_ids.rs`'s `Fixture` is it in this
+    /// crate's tests.
+    struct LogFixture(std::path::PathBuf);
+
+    impl LogFixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("ferroan-hg-log-since-{}.log", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            std::fs::write(&path, vec![b'x'; 64]).expect("write the fixture log");
+            LogFixture(path)
+        }
+    }
+
+    impl Drop for LogFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// The pair's console-log read enforces the `live.hg-log-bytes` bound it
     /// reuses from the second grid, and the refusal names that id: the file's
     /// length is checked against the cap before the read allocates. Every arm
@@ -2333,25 +2358,21 @@ mod tests {
     /// wait compares.
     #[test]
     fn the_console_log_read_refuses_past_its_bound() {
-        let path =
-            std::env::temp_dir().join(format!("ferroan-hg-log-since-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        std::fs::write(&path, vec![b'x'; 64]).expect("write the fixture log");
+        let fixture = LogFixture::new();
+        let path = &fixture.0;
 
-        let exact = log_since(&path, 0, 64).expect("a log at its bound reads");
+        let exact = log_since(path, 0, 64).expect("a log at its bound reads");
         assert_eq!(exact.len(), 64);
 
-        let over = log_since(&path, 0, 63).unwrap_err();
+        let over = log_since(path, 0, 63).unwrap_err();
         assert!(over.contains(ferroan_diag::LIVE_HG_LOG_BYTES), "{over}");
         assert!(over.contains("63 bytes"), "{over}");
 
-        let short = log_since(&path, 128, 64).expect("a short log reads as empty");
+        let short = log_since(path, 128, 64).expect("a short log reads as empty");
         assert!(short.is_empty(), "{short:?}");
 
-        let fresh = log_since(&path, 48, 64).expect("the fresh tail reads");
+        let fresh = log_since(path, 48, 64).expect("the fresh tail reads");
         assert_eq!(fresh.len(), 16);
-
-        let _ = std::fs::remove_file(&path);
     }
 
     /// Run one piece of work in a thread and answer inside `budget`, so a
