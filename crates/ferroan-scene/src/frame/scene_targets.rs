@@ -92,7 +92,7 @@ impl Scene {
     /// three rules and `StoredScene::register_pos_target` reaches them.
     ///
     /// The pin's `WhileOurs` holder lock has no counterpart here, for the reason
-    /// `scene_open_remote_data_channel` records at `frame.rs` 24166-24168: this
+    /// `scene_open_remote_data_channel` records at `frame.rs` 24181-24183: this
     /// runs inside the script's own drive, where the script is alive by
     /// definition and the group is the scene's. The pin takes it on the two
     /// registers (11180 and 11194, the method at 586-598) and not on the two
@@ -276,7 +276,7 @@ impl Scene {
         let Some(thread) = self.script_clock.thread.as_ref() else {
             // No script thread, so no item can hold a post. The frame loop's
             // own http pump answers the same absence and logs nothing
-            // (`frame/run.rs` 465-513); a target registered before a thread
+            // (`frame/run.rs` 599-647); a target registered before a thread
             // that then failed to start stays stored and unchecked.
             return;
         };
