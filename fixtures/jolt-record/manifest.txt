@@ -98,3 +98,7 @@ attract-pitch
 airplane
 cast-ray-terrain
 balloon
+mouselook-turn
+mouselook-hold
+mouselook-hold-out
+mouselook-bank

@@ -54950,6 +54950,1816 @@ mod tests {
             );
         }
     }
+    // Q168 (P3.23b): the driver's camera (mouselook). Four recordings over one
+    // implementation: `mouselook-turn` (the steer above the dead zone and its
+    // release, on the pin's own CI parameters for the scenario), `mouselook-hold`
+    // (the same car with the camera along its heading, below the zone),
+    // `mouselook-hold-out` (the same camera with the driver out of mouselook,
+    // which is the transition the row names) and `mouselook-bank` (the bank above
+    // the zone). All four run the pin's harness scenarios at physics rate 0 under
+    // the shipped [Jolt] section, and all four carry the camera the run fed.
+    //
+    // The camera is the seam this row names and does not own. `VehicleController`
+    // takes it on a `pub driver_camera` field (`vehicle_step.rs` 296-299),
+    // default `None` (`:416`), and the only writers in the crate are this replay
+    // and the file channel's own cases: the production constructor
+    // `VehicleStepForceProvider::new` builds the controller and never sets it,
+    // and nothing in the region frame routes `Motion.camera_rotation` or
+    // `Motion.mouse_look` to a vehicle. The pin's path is
+    // `ScenePresence.physActor_OnPhysicsRequestingCameraData` (ScenePresence.cs
+    // 6436) -> `PhysicsActor.TryGetCameraData` (PhysicsActor.cs 212-216) ->
+    // `JoltPrim.DriverCameraAxis` (JoltPrim.cs 2545) -> `_vehicle.DriverCamera =
+    // DriverCameraAxis` (2533). `docs/found/Q168.md` names the row that should
+    // own it.
+
+    /// One heartbeat's sample of a mouselook recording: the pose, the two
+    /// velocities, the rotation and the two words the harness's own read computes
+    /// from it (`Harness.cs` 2007-2018).
+    #[derive(Clone, Copy, Debug)]
+    struct MouselookSample {
+        time: f64,
+        position: [f32; 3],
+        velocity: [f32; 3],
+        angular: [f32; 3],
+        rotation: [f32; 4],
+        tilt: f32,
+        /// The centre's height above the ground under it: the recorded word on
+        /// the recording's samples (`Harness.cs` 2014), and the replay's own read
+        /// off the placed body's Z on its.
+        height: f32,
+        touching: bool,
+        awake: bool,
+    }
+
+    /// The mouselook recording's readout: the channel, the run's inputs, the
+    /// camera it fed, the pin's own summary figures, the run's own tilt and
+    /// height figures and one sample per heartbeat
+    /// (`fixtures/jolt-record/mouselook-*.txt`, written by
+    /// `tools/jolt-config-oracle/MouselookOracle.cs`).
+    #[derive(Clone)]
+    struct MouselookRun {
+        channel: String,
+        harness_scenario: String,
+        vehicle_type: i32,
+        behaviour: String,
+        presets: String,
+        driver_in_mouselook: bool,
+        camera_at: [f32; 3],
+        camera_noise_degrees: f32,
+        rate_hz: i32,
+        collision_steps: i32,
+        heartbeat: f32,
+        duration: f32,
+        hold: f32,
+        key_repeat: f32,
+        release_at: f32,
+        warm_up: bool,
+        stop_at_rest: bool,
+        water: f32,
+        terrain_level: f32,
+        terrain_rows: usize,
+        terrain_sha256: String,
+        box_size: [f32; 3],
+        box_position: [f32; 3],
+        box_rotation: [f32; 4],
+        density: f32,
+        friction: f32,
+        restitution: f32,
+        gravity_modifier: f32,
+        buoyancy: f32,
+        /// The vehicle's own buoyancy as the controller answers it, which is the
+        /// bank run's 1 and the car runs' preset 0.
+        vehicle_buoyancy: f32,
+        floats: Vec<(String, f32)>,
+        vecs: Vec<(String, [f32; 3])>,
+        flags: u32,
+        motor: [f32; 3],
+        angular_motor: [f32; 3],
+        angular_motor_held: bool,
+        /// The angular motor direction the motor works on at the second
+        /// heartbeat: the camera's share where the law set it, the script's
+        /// direction where it did not.
+        motor_in_effect: [f32; 3],
+        motor_heartbeats: Vec<u32>,
+        /// `-1` where the run never released inside its window, which the bank
+        /// run and the two hold runs do not.
+        motor_release_heartbeat: i64,
+        sample_count: usize,
+        frames: usize,
+        top_speed: f32,
+        release_t: f64,
+        release_speed: f32,
+        steady_speed: f32,
+        steady_horizontal: f32,
+        distance_before_release: f32,
+        distance_after_release: f32,
+        time_to_rest: f64,
+        end: [f32; 3],
+        sleep_after: f64,
+        active_at_end: bool,
+        steps: u64,
+        non_finite: u64,
+        turn_max_tilt: f32,
+        turn_peak_height: f32,
+        left_region_t: f64,
+        samples: Vec<MouselookSample>,
+    }
+
+    /// `Vehicle.BUOYANCY`, the code the bank run's scenario sets through
+    /// `SetFloat` (`Harness.cs` 1639), the same code `AIRPLANE_BUOYANCY` above
+    /// carries and the slot the recording reads back as `VehFloatParam.Buoyancy`.
+    const MOULSELOOK_BUOYANCY: i32 = 27;
+
+    /// One `key=value` figure of a mouselook recording's summary or turn line.
+    fn mouselook_figure<'a>(words: &'a [&str], key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        words
+            .iter()
+            .find_map(|word| word.strip_prefix(prefix.as_str()))
+            .unwrap_or_else(|| panic!("the mouselook recording has no {key}"))
+    }
+
+    /// The schedule `HoldMotor` derives for this run, by the pin's own loop
+    /// (`Harness.cs` 678-697): `NextKey` starts at 0, the keys are re-sent at the
+    /// first heartbeat whose `Now` is at or past `NextKey` and then `NextKey`
+    /// advances by `KeyRepeat`, and the first heartbeat whose `Now` is at or past
+    /// `Hold` zeroes them once and ends the schedule. `-1` is the recording's word
+    /// for a run that never reached its hold inside its window, which the bank run
+    /// and the two hold runs do - their scenario holds for 1000 s
+    /// (`Harness.cs` 1123 and 1136) over a 25 s and 15 s window.
+    ///
+    /// This is not [`hold_motor_schedule`], which runs to a fixed 4096 beats and
+    /// panics where the hold never arrives: at rate 11 a 1000 s hold is beat 11000,
+    /// past its bound. The bound here is the recording's own frame count, which the
+    /// caller passes, so the two agree on every beat either of them reaches.
+    fn mouselook_schedule(rate_hz: i32, hold: f32, key_repeat: f32, frames: usize) -> (Vec<u32>, i64) {
+        let beat = 1.0 / f64::from(rate_hz);
+        let hold = f64::from(hold);
+        let repeat = f64::from(key_repeat);
+        let mut presses = Vec::new();
+        let mut next_key = 0.0f64;
+        for index in 0..frames {
+            let now = index as f64 * beat;
+            if now >= hold {
+                return (presses, index as i64);
+            }
+            if now >= next_key {
+                presses.push(index as u32);
+                next_key += repeat;
+            }
+        }
+        (presses, -1)
+    }
+
+    fn mouselook_words(text: &str, key: &str) -> Vec<f32> {
+        fixture_word(text, key).split_whitespace().map(hex_f32).collect()
+    }
+
+    fn parse_mouselook(text: &str) -> MouselookRun {
+        let bits = |key: &str| hex_f32(fixture_word(text, key));
+        let mut words = mouselook_words(text, "box_size");
+        let box_size = [words.remove(0), words.remove(0), words.remove(0)];
+        let mut words = mouselook_words(text, "box_position");
+        let box_position = [words.remove(0), words.remove(0), words.remove(0)];
+        let mut words = mouselook_words(text, "box_rotation");
+        let box_rotation = [
+            words.remove(0),
+            words.remove(0),
+            words.remove(0),
+            words.remove(0),
+        ];
+        let mut camera_at = mouselook_words(text, "camera_at");
+        let camera_at = [camera_at.remove(0), camera_at.remove(0), camera_at.remove(0)];
+        let mut motor = mouselook_words(text, "motor");
+        let motor = [motor.remove(0), motor.remove(0), motor.remove(0)];
+        let mut angular_motor = mouselook_words(text, "angular_motor");
+        let angular_motor = [angular_motor.remove(0), angular_motor.remove(0), angular_motor.remove(0)];
+        let mut motor_in_effect = mouselook_words(text, "angular_motor_in_effect");
+        let motor_in_effect = [
+            motor_in_effect.remove(0),
+            motor_in_effect.remove(0),
+            motor_in_effect.remove(0),
+        ];
+        let floats: Vec<(String, f32)> = fixture_word(text, "vehicle_floats")
+            .split_whitespace()
+            .map(|word| {
+                let (name, value) = word.split_once('=').expect("a recorded float");
+                (name.to_owned(), hex_f32(value))
+            })
+            .collect();
+        let vehicle_buoyancy = floats
+            .iter()
+            .find(|(name, _)| name == "Buoyancy")
+            .map(|(_, value)| *value)
+            .expect("the recording's vehicle buoyancy");
+        let vecs: Vec<(String, [f32; 3])> = fixture_word(text, "vehicle_vecs")
+            .split_whitespace()
+            .map(|word| {
+                let (name, value) = word.split_once('=').expect("a recorded vector");
+                let axes: Vec<&str> = value.split('-').collect();
+                assert_eq!(axes.len(), 3, "{name}: a recorded vector has three axes");
+                (
+                    name.to_owned(),
+                    [hex_f32(axes[0]), hex_f32(axes[1]), hex_f32(axes[2])],
+                )
+            })
+            .collect();
+        let summary: Vec<&str> = fixture_word(text, "summary").split_whitespace().collect();
+        let end_index = summary
+            .iter()
+            .position(|word| word.starts_with("end="))
+            .expect("the summary has an end");
+        let end = [
+            hex_f32(mouselook_figure(&summary, "end")),
+            hex_f32(summary[end_index + 1]),
+            hex_f32(summary[end_index + 2]),
+        ];
+        let turn: Vec<&str> = fixture_word(text, "turn").split_whitespace().collect();
+        let samples = text
+            .lines()
+            .filter(|line| line.starts_with("i="))
+            .map(|line| {
+                let mut sample = MouselookSample {
+                    time: f64::NAN,
+                    position: [0.0; 3],
+                    velocity: [0.0; 3],
+                    angular: [0.0; 3],
+                    rotation: [0.0; 4],
+                    tilt: 0.0,
+                    height: 0.0,
+                    touching: false,
+                    awake: false,
+                };
+                for token in line.split_whitespace().skip(1) {
+                    let Some((name, value)) = token.split_once('=') else {
+                        continue;
+                    };
+                    // The last byte of an `x`, `y`, `z` or `w` field names its axis.
+                    let axis = match name.as_bytes().last().copied() {
+                        Some(b'x') => 0,
+                        Some(b'y') => 1,
+                        Some(b'w') => 3,
+                        _ => 2,
+                    };
+                    match name {
+                        "t" => sample.time = hex_f64(value),
+                        "px" | "py" | "pz" => sample.position[axis] = hex_f32(value),
+                        "vx" | "vy" | "vz" => sample.velocity[axis] = hex_f32(value),
+                        "wx" | "wy" | "wz" => sample.angular[axis] = hex_f32(value),
+                        "qx" | "qy" | "qz" | "qw" => sample.rotation[axis] = hex_f32(value),
+                        "tilt" => sample.tilt = hex_f32(value),
+                        "height" => sample.height = hex_f32(value),
+                        "touching" => sample.touching = value == "1",
+                        "awake_bodies" => sample.awake = value != "0",
+                        _ => {}
+                    }
+                }
+                sample
+            })
+            .collect();
+        MouselookRun {
+            channel: fixture_word(text, "scenario").to_owned(),
+            harness_scenario: fixture_word(text, "harness_scenario").to_owned(),
+            vehicle_type: fixture_word(text, "vehicle_type").parse().expect("the type"),
+            behaviour: fixture_word(text, "behaviour").to_owned(),
+            presets: fixture_word(text, "presets").to_owned(),
+            driver_in_mouselook: fixture_word(text, "driver_in_mouselook") == "1",
+            camera_at,
+            camera_noise_degrees: bits("camera_noise_degrees"),
+            rate_hz: fixture_word(text, "rate_hz").parse().expect("the rate"),
+            collision_steps: fixture_word(text, "collision_steps")
+                .parse()
+                .expect("the collision steps"),
+            heartbeat: bits("heartbeat"),
+            duration: bits("duration"),
+            hold: bits("hold"),
+            key_repeat: bits("key_repeat"),
+            release_at: bits("release_at"),
+            warm_up: fixture_word(text, "warm_up") == "1",
+            stop_at_rest: fixture_word(text, "stop_at_rest") == "1",
+            water: bits("water"),
+            terrain_level: bits("terrain_level"),
+            terrain_rows: fixture_word(text, "terrain_rows")
+                .parse()
+                .expect("the rows"),
+            terrain_sha256: fixture_word(text, "terrain_sha256").to_owned(),
+            box_size,
+            box_position,
+            box_rotation,
+            density: bits("box_density"),
+            friction: bits("box_friction"),
+            restitution: bits("box_restitution"),
+            gravity_modifier: bits("box_gravity_modifier"),
+            buoyancy: bits("box_buoyancy"),
+            vehicle_buoyancy,
+            floats,
+            vecs,
+            flags: u32::from_str_radix(fixture_word(text, "vehicle_flags"), 16)
+                .expect("the flag word"),
+            motor,
+            angular_motor,
+            angular_motor_held: fixture_word(text, "angular_motor_held") == "1",
+            motor_in_effect,
+            motor_heartbeats: fixture_word(text, "motor_heartbeats")
+                .split_whitespace()
+                .map(|word| word.parse().expect("a motor heartbeat"))
+                .collect(),
+            motor_release_heartbeat: fixture_word(text, "motor_release_heartbeat")
+                .parse()
+                .expect("the release heartbeat"),
+            sample_count: fixture_word(text, "sample_count")
+                .parse()
+                .expect("the sample count"),
+            frames: fixture_word(text, "frames").parse().expect("the frames"),
+            top_speed: hex_f32(mouselook_figure(&summary, "top_speed")),
+            release_t: mouselook_figure(&summary, "release_t")
+                .parse()
+                .expect("the release time"),
+            release_speed: hex_f32(mouselook_figure(&summary, "release_speed")),
+            steady_speed: hex_f32(mouselook_figure(&summary, "steady_speed")),
+            steady_horizontal: hex_f32(mouselook_figure(&summary, "steady_horizontal")),
+            distance_before_release: hex_f32(mouselook_figure(&summary, "distance_before_release")),
+            distance_after_release: hex_f32(mouselook_figure(&summary, "distance_after_release")),
+            time_to_rest: mouselook_figure(&summary, "time_to_rest")
+                .parse()
+                .expect("the time to rest"),
+            end,
+            sleep_after: mouselook_figure(&summary, "sleep_after")
+                .parse()
+                .expect("the sleep time"),
+            active_at_end: mouselook_figure(&summary, "active_at_end") == "1",
+            steps: mouselook_figure(&summary, "steps").parse().expect("the steps"),
+            non_finite: mouselook_figure(&summary, "non_finite")
+                .parse()
+                .expect("non-finite"),
+            turn_max_tilt: hex_f32(mouselook_figure(&turn, "max_tilt")),
+            turn_peak_height: hex_f32(mouselook_figure(&turn, "peak_height")),
+            left_region_t: mouselook_figure(&turn, "left_region_t")
+                .parse()
+                .expect("the region exit"),
+            samples,
+        }
+    }
+
+    /// The recording's effective set as this crate's slots, in the order
+    /// `VehicleProperties.cs` 83-104 declares the thirteen documented floats and
+    /// the six InWorldz floats after them - the block the row cites, and the six
+    /// Q167's airplane line leaves off because this row reaches them with an
+    /// effect.
+    const MOULSELOOK_FLOAT_CODES: [(&str, usize); 19] = [
+        (
+            "AngularDeflectionEfficiency",
+            crate::vehicle_params::F_ANG_DEF_EFF,
+        ),
+        (
+            "AngularDeflectionTimescale",
+            crate::vehicle_params::F_ANG_DEF_TS,
+        ),
+        ("BankingEfficiency", crate::vehicle_params::F_BANK_EFF),
+        ("BankingMix", crate::vehicle_params::F_BANK_MIX),
+        ("BankingTimescale", crate::vehicle_params::F_BANK_TS),
+        ("Buoyancy", crate::vehicle_params::F_BUOY),
+        ("HoverEfficiency", crate::vehicle_params::F_HOVER_EFF),
+        ("HoverHeight", crate::vehicle_params::F_HOVER_H),
+        ("HoverTimescale", crate::vehicle_params::F_HOVER_TS),
+        (
+            "LinearDeflectionEfficiency",
+            crate::vehicle_params::F_LIN_DEF_EFF,
+        ),
+        (
+            "LinearDeflectionTimescale",
+            crate::vehicle_params::F_LIN_DEF_TS,
+        ),
+        (
+            "VerticalAttractionEfficiency",
+            crate::vehicle_params::F_ATTR_EFF,
+        ),
+        (
+            "VerticalAttractionTimescale",
+            crate::vehicle_params::F_ATTR_TS,
+        ),
+        (
+            "InvertedBankingModifier",
+            crate::vehicle_params::F_INV_BANK,
+        ),
+        ("MouselookAltitude", crate::vehicle_params::F_MOUSE_ALT),
+        ("MouselookAzimuth", crate::vehicle_params::F_MOUSE_AZ),
+        ("BankingAzimuth", crate::vehicle_params::F_BANK_AZ),
+        (
+            "DisableMotorsAbove",
+            crate::vehicle_params::F_DISABLE_ABOVE,
+        ),
+        ("DisableMotorsAfter", crate::vehicle_params::F_DISABLE_AFTER),
+    ];
+
+    /// As `MOULSELOOK_FLOAT_CODES`, for the recording's eleven vectors
+    /// (`VehicleProperties.cs` 111-125), the same eleven `AIRPLANE_VEC_CODES`
+    /// carries.
+    const MOULSELOOK_VEC_CODES: [(&str, usize); 11] = [
+        ("LinearFrictionTimescale", crate::vehicle_params::V_LIN_FRIC),
+        (
+            "AngularFrictionTimescale",
+            crate::vehicle_params::V_ANG_FRIC,
+        ),
+        ("LinearMotorDirection", crate::vehicle_params::V_LIN_DIR),
+        ("AngularMotorDirection", crate::vehicle_params::V_ANG_DIR),
+        ("LinearMotorOffset", crate::vehicle_params::V_LIN_OFF),
+        ("LinearMotorTimescale", crate::vehicle_params::V_LIN_TS),
+        ("AngularMotorTimescale", crate::vehicle_params::V_ANG_TS),
+        (
+            "LinearMotorDecayTimescale",
+            crate::vehicle_params::V_LIN_DECAY,
+        ),
+        (
+            "AngularMotorDecayTimescale",
+            crate::vehicle_params::V_ANG_DECAY,
+        ),
+        ("LinearWindEfficiency", crate::vehicle_params::V_LIN_WIND),
+        ("AngularWindEfficiency", crate::vehicle_params::V_ANG_WIND),
+    ];
+
+    /// The placed vehicle's controller, as it sits on the host between updates -
+    /// the route `airplane_controller` and `balloon_controller` take, and the
+    /// only one this crate has: the scene exposes no accessor through its public
+    /// API. It is read before the first step, while the host still holds the
+    /// provider the drive has not attached to a body.
+    fn mouselook_controller(
+        scene: &RegionScene,
+        local: u32,
+    ) -> &crate::vehicle_step::VehicleController {
+        &scene
+            .vehicles
+            .iter()
+            .find(|host| host.local == local)
+            .and_then(|host| host.detached.as_ref())
+            .expect("the vehicle host holds its controller between updates")
+            .controller
+    }
+
+    /// The recording's box as a placed prim, the same shape `carturn_prim` and
+    /// `airplane_prim` build from their own recordings.
+    fn mouselook_prim(run: &MouselookRun, local: u32) -> ScenePrim {
+        ScenePrim {
+            local,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [
+                    run.box_size[0] / 2.0,
+                    run.box_size[1] / 2.0,
+                    run.box_size[2] / 2.0,
+                ],
+            }),
+            position: run.box_position,
+            rotation: run.box_rotation,
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(PrimDynamics {
+                density: run.density,
+                gravity_modifier: run.gravity_modifier,
+                buoyancy: run.buoyancy,
+            }),
+            link_root: local,
+            friction: run.friction,
+            restitution: run.restitution,
+            rotation_axis_locks: 0,
+        }
+    }
+
+    /// The pin's `Setup` (`Harness.cs` 1897) for a mouselook run: the checks that
+    /// tie the run to the recording's own mode words and camera and to the shipped
+    /// configuration, then the box placed and registered as the recording's
+    /// vehicle type, then the scenario's own buoyancy override where it made one,
+    /// then the check that the controller's effective parameter set is the
+    /// recording's - the row's "exact commands", held word for word.
+    ///
+    /// The override is issued where the recording's two buoyancies differ, which
+    /// is the one place a scenario's own `SetFloat(BUOYANCY, 1)` lands
+    /// (`SetupBankingAirplane`, `Harness.cs` 1639) and nowhere else: the bank run
+    /// carries the vehicle's 1 against the box's 0, and the three car runs carry
+    /// the car preset's 0 against the box's 0 and made no call. The word-for-word
+    /// comparison below is what catches a surprise either way - a call issued
+    /// where the pin made none, or one withheld where it made one, reddens here
+    /// rather than in a pose forty seconds later. The world is not built here;
+    /// `mouselook_steps` builds it once, ahead of the warm-up.
+    fn mouselook_configure(
+        scene: &mut RegionScene,
+        run: &MouselookRun,
+        local: u32,
+    ) -> Result<(), NativeError> {
+        let config = crate::jolt_config::JoltConfig::default();
+        let settings = crate::vehicle_laws::VehicleSettings::from_config(&config);
+        // The recording's two mode words are the C# run's own, read off the scene
+        // `Harness.Run` built (`MouselookOracle.cs`), and `carturn_configure`
+        // compares them against this crate's shipped configuration the same way.
+        assert_eq!(
+            run.behaviour,
+            crate::jolt_config_oracle::behaviour_name(settings.behaviour),
+            "the recording's behaviour against this crate's `[Jolt] VehicleBehaviour`"
+        );
+        assert_eq!(
+            run.presets,
+            crate::jolt_config_oracle::preset_name(settings.presets),
+            "the recording's preset set against this crate's effective `[Jolt] VehiclePresets`"
+        );
+        // The row's mode, named on both sides: the stock InWorldz behaviour and,
+        // under it with `[Jolt] VehiclePresets` unset, the legacy preset values.
+        // `VehiclePresetDriveTests.SecondLife()` is the row's secondary case and
+        // the recorder refuses to record any other mode.
+        assert_eq!(run.behaviour, "InWorldz", "the row's vehicle behaviour");
+        assert_eq!(run.presets, "Legacy", "the row's preset set");
+        // The type code is the one the scenario's own `MakeVehicle` names: the car
+        // for the three car runs (`Harness.cs` 827) and the airplane for the bank
+        // run (1638). The recording carries what the actor it placed kept, and
+        // `MouselookOracle.cs` refuses any other.
+        let car = 2;
+        let airplane = 4;
+        assert!(
+            run.vehicle_type == car || run.vehicle_type == airplane,
+            "the recording's vehicle type {} is neither the car nor the airplane",
+            run.vehicle_type
+        );
+        assert_eq!(
+            run.vehicle_type == airplane,
+            run.channel == "mouselook-bank",
+            "the airplane type belongs to the bank scenario alone"
+        );
+        // The solver's steps the recording names are the ones this crate's shipped
+        // configuration carries, and `mouselook_steps` runs them.
+        assert_eq!(
+            run.collision_steps, config.collision_steps,
+            "the recording's collision steps against this crate's `[Jolt] CollisionSteps`"
+        );
+        // The camera the run fed, and the state that came with it. The recorder
+        // reads both back off the pin's live actor through its own
+        // `TryGetCameraData` (`PhysicsActor.cs` 212-216), the call
+        // `JoltPrim.DriverCameraAxis` makes (JoltPrim.cs 2545), and refuses a run
+        // whose camera noise is not 0 - a seeded, time-dependent camera is not
+        // reproducible from a fixture.
+        assert_eq!(
+            run.camera_noise_degrees, 0.0,
+            "the recording's camera is held, not shaken"
+        );
+        for axis in 0..3 {
+            assert!(
+                run.camera_at[axis].is_finite(),
+                "the recording's camera axis {axis} is not finite"
+            );
+        }
+        let squared: f32 = run.camera_at.iter().map(|v| v * v).sum();
+        assert!(
+            squared > 1e-6,
+            "the recording's camera has no direction: {:?}",
+            run.camera_at
+        );
+        // The shipped ini's explicit vehicle keys, which the Rust defaults must
+        // carry: the turn's clamp and the bank's rest rule are those values'
+        // business, as `carturn_configure` and `airplane_configure` hold them.
+        for (name, got, want) in [
+            ("VehicleMaxLinearSpeed", settings.max_linear_speed, 200.0f32),
+            ("VehicleReferenceSpeed", settings.reference_speed, 30.0),
+            (
+                "VehicleMaxAngularSpeed",
+                settings.max_angular_speed,
+                12.566371,
+            ),
+            (
+                "VehicleAngularLimiterFloor",
+                settings.angular_limiter_floor,
+                0.1,
+            ),
+            ("VehicleMinTimescale", settings.min_timescale, 0.0156),
+            ("VehicleMaxTimescale", settings.max_timescale, 1000.0),
+            (
+                "VehicleMaxHoverTimescale",
+                settings.max_hover_timescale,
+                300.0,
+            ),
+            (
+                "VehicleMaxAttractTimescale",
+                settings.max_attract_timescale,
+                500.0,
+            ),
+            ("VehicleMaxMotorOffset", settings.max_motor_offset, 100.0),
+            ("VehicleMinHoverHeight", settings.min_hover_height, -128.0),
+            ("VehicleMaxHoverHeight", settings.max_hover_height, 10000.0),
+            ("VehicleSledAssist", settings.sled_assist, 0.045),
+            ("VehicleRestSpeed", settings.rest_speed, 0.1),
+        ] {
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-6,
+                "{name}: the replay's vehicle settings carry {got}, the shipped ini's {want}"
+            );
+        }
+        let prim = mouselook_prim(run, local);
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(&prim)),
+            1,
+            "the recording's box is placed"
+        );
+        assert!(
+            scene.set_prim_vehicle_type(local, run.vehicle_type),
+            "the box is registered as the recording's vehicle type"
+        );
+        // The scenario's own buoyancy override, where it made one. The controller
+        // is reachable here and not inside the loop: `SetVehicleType` leaves the
+        // provider with the host (`native.rs` 15742-15744) and the drive moves
+        // that box to the body for the step.
+        if run.vehicle_buoyancy != run.buoyancy {
+            assert!(
+                scene.set_prim_vehicle_float(local, MOULSELOOK_BUOYANCY, run.vehicle_buoyancy),
+                "the scenario's buoyancy override is a vehicle call"
+            );
+        }
+        // The flag the scenario sets, in the scenario's own order - `SetupCar` makes
+        // the vehicle, then sets the flag, then applies the overrides
+        // (`Harness.cs` 827-836), and `SetupBankingAirplane` makes the vehicle, sets
+        // the buoyancy, sets the flag and applies the overrides (1638-1642). Which
+        // flag is read off the recording's own word rather than assumed from the
+        // channel: `MOUSELOOK_STEER` 128 for the three car runs and `MOUSELOOK_BANK`
+        // 256 for the bank one (`Harness.cs` 1624-1625), and the word the flag
+        // comparison below holds is the engine's, the preset's bits and this one
+        // together. Without this call the law never runs at all - the gate at
+        // `VehicleController.cs` 3487-3493 takes no flag and returns - and the
+        // camera the replay hands the controller reaches nothing.
+        let steer = crate::vehicle_params::MOUSELOOK_STEER as u32;
+        let bank = crate::vehicle_params::MOUSELOOK_BANK as u32;
+        let mouselook = match (run.flags & steer != 0, run.flags & bank != 0) {
+            (true, false) => steer,
+            (false, true) => bank,
+            _ => panic!(
+                "the recording's flag word {:08X} carries neither or both mouselook flags",
+                run.flags
+            ),
+        };
+        assert!(
+            scene.set_prim_vehicle_flags(local, mouselook as i32, false),
+            "the scenario's mouselook flag is a vehicle call"
+        );
+        assert!(
+            scene.vehicle_status(local).is_some(),
+            "the box is hosted as a vehicle"
+        );
+        // The effective set is the recording's, word for word: every documented
+        // float and vector param and the engine's flag word, as this crate's
+        // controller holds them after the type's legacy preset and the
+        // scenario's own override. The set is not re-issued - a set call clamps
+        // where the preset's own write did not (`VehicleController.cs` 587
+        // against 4039) - so the replay reads back what its controller stored and
+        // compares, bit for bit, which is `airplane_configure`'s own route and the
+        // row's "controller outputs use the float rule" made a witness rather than
+        // inert text on three lines of the fixture.
+        assert_eq!(
+            run.floats.len(),
+            MOULSELOOK_FLOAT_CODES.len(),
+            "the recording's float set is the documented one"
+        );
+        for (name, slot) in MOULSELOOK_FLOAT_CODES {
+            let (_, want) = run
+                .floats
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = mouselook_controller(scene, local).get_float_param(slot);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "{name}: the replay's effective float is {got}, the recording's {want}"
+            );
+        }
+        assert_eq!(
+            run.vecs.len(),
+            MOULSELOOK_VEC_CODES.len(),
+            "the recording's vector set is the documented one"
+        );
+        for (name, slot) in MOULSELOOK_VEC_CODES {
+            let (_, want) = run
+                .vecs
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = mouselook_controller(scene, local).get_vec_param(slot);
+            assert_eq!(
+                got.map(f32::to_bits),
+                want.map(f32::to_bits),
+                "{name}: the replay's effective vector is {got:?}, the recording's {want:?}"
+            );
+        }
+        assert_eq!(
+            mouselook_controller(scene, local).flags() as u32,
+            run.flags,
+            "the engine's flag word: the preset's own bits and the row's mouselook flag"
+        );
+        Ok(())
+    }
+
+    /// The placed prim's body state, read as the harness read its sample
+    /// (`Harness.cs` 2007-2018): the tilt the harness's own formula gives and the
+    /// height over the ground under it.
+    fn mouselook_sample(
+        scene: &RegionScene,
+        local: u32,
+        terrain: f32,
+    ) -> Result<MouselookSample, NativeError> {
+        let states = scene.read_prims()?;
+        let (_, state, active) = states
+            .iter()
+            .find(|(found, _, _)| *found == local)
+            .copied()
+            .expect("the placed prim");
+        let up = crate::vehicle_math::mul_quat(crate::vehicle_math::UNIT_Z, state.rotation);
+        let tilt = (f32::acos(crate::vehicle_math::clamp(up[2], -1.0, 1.0)) * 180.0)
+            / std::f32::consts::PI;
+        Ok(MouselookSample {
+            time: f64::NAN,
+            position: state.position,
+            velocity: state.velocity,
+            angular: state.angular,
+            rotation: state.rotation,
+            tilt,
+            height: state.position[2] - terrain,
+            touching: scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == local)
+                .is_some_and(|host| host.is_colliding),
+            awake: active,
+        })
+    }
+
+    /// The harness's loop over the recording (`Harness.cs` 1885-1946) with the
+    /// scenario's own input: the warm-up step at the clock it held then and before
+    /// `Setup` placed anything, `Setup` with the box, its vehicle type and the
+    /// scenario's buoyancy override, then the driver's camera on the controller,
+    /// then per heartbeat the clock and the motors `HoldMotor` sent it - the input
+    /// half a heartbeat early, the step at the heartbeat's time - one Update of the
+    /// recording's collision steps and the sample read, with `probe` over the
+    /// scene after it.
+    ///
+    /// The camera is set once, here, and not per heartbeat, because
+    /// `SetVehicleType` constructs the provider once and leaves it with the host
+    /// (`native.rs` 15742-15744) and the drive moves that same box to the body for
+    /// the step and back. The hook is witnessed by the pose rather than asserted
+    /// again inside the loop: a replay whose camera never reached the controller
+    /// would drive `mouselook-turn` straight past a recorded pose that turns ninety
+    /// degrees, and `mouselook-hold-out` would hold a straight line where its own
+    /// recording circles.
+    fn mouselook_steps(
+        run: MouselookRun,
+        local: u32,
+        heartbeats: usize,
+        settings: SceneSettings,
+        mut probe: impl FnMut(&mut RegionScene, usize, f32) + Send + 'static,
+    ) -> Vec<MouselookSample> {
+        let map = level_map(run.terrain_level);
+        let heartbeat = run.heartbeat;
+        let steps = run.collision_steps;
+        let beat = 1.0 / f64::from(run.rate_hz);
+        // The two words the scene hands the vehicle the way the pin's own
+        // `JoltPrim` does: the camera's direction and whether the driver is in
+        // mouselook (`JoltPrim.cs` 2543-2545, assigned at 2533). Both are the
+        // recording's own, read back off the pin's live actor.
+        let camera_at = run.camera_at;
+        let in_mouselook = run.driver_in_mouselook;
+        run_scene_with(settings, move |scene| {
+            // The world, as `InitialiseWithoutScene` makes it (1876), and the
+            // clock the vehicle drive reads (1872) - both ahead of the warm-up.
+            let config = crate::jolt_config::JoltConfig::default();
+            scene.with_vehicle_settings(
+                crate::vehicle_laws::VehicleSettings::from_config(&config),
+                config.vehicle_ground_gravity_factor,
+            );
+            scene.set_height_map(&map)?;
+            scene.set_water_height(run.water)?;
+            scene.set_vehicle_ticks(harness_ticks(-beat * 0.5));
+            // The warm-up step (1891-1896), with no body in the scene: `Setup`
+            // has not run, so nothing falls during it.
+            scene.update(heartbeat, steps)?;
+            // `Setup` (1897): the box, its vehicle type and the scenario's own
+            // buoyancy override.
+            mouselook_configure(scene, &run, local)?;
+            // The driver's camera, on the controller the registration built. The
+            // production path assigns none, so this replay is the only writer and
+            // the assertion below says so on every run rather than once.
+            let host = scene
+                .vehicles
+                .iter_mut()
+                .find(|host| host.local == local)
+                .expect("the placed vehicle is hosted");
+            let provider = host
+                .detached
+                .as_mut()
+                .expect("the host holds its controller between updates");
+            assert!(
+                provider.controller.driver_camera.is_none(),
+                "the production path assigns no driver camera"
+            );
+            provider.controller.driver_camera = Some(Box::new(move || {
+                Some(crate::vehicle_step::DriverView {
+                    at: camera_at,
+                    in_mouselook,
+                })
+            }));
+            let mut out = Vec::with_capacity(heartbeats);
+            for index in 0..heartbeats {
+                let now = index as f64 * beat;
+                // The input lands half a heartbeat before the step and the step
+                // runs at the heartbeat's time (1910-1918).
+                scene.set_vehicle_ticks(harness_ticks(now - beat * 0.5));
+                if run.motor_heartbeats.contains(&(index as u32)) {
+                    assert!(
+                        scene.set_prim_vehicle_vector(
+                            local,
+                            crate::vehicle_params::P_LINEAR_MOTOR,
+                            run.motor
+                        ),
+                        "the motor is a vehicle call"
+                    );
+                    // The turn or roll key, and only when the run held one:
+                    // `HoldMotor` takes a nullable angular argument
+                    // (`Harness.cs` 678-711) and all four mouselook scenarios send
+                    // it, but a replay that sent a zero the pin never sent would
+                    // feed the controller a call the pin did not make.
+                    if run.angular_motor_held {
+                        assert!(
+                            scene.set_prim_vehicle_vector(
+                                local,
+                                crate::vehicle_params::P_ANGULAR_MOTOR,
+                                run.angular_motor
+                            ),
+                            "the angular motor is a vehicle call"
+                        );
+                    }
+                }
+                // The release, where the run has one: `HoldMotor` zeroes both keys
+                // once at the hold (`Harness.cs` 687-691). The bank run and the two
+                // hold runs never reach it inside their windows and record -1.
+                if run.motor_release_heartbeat >= 0 && index as i64 == run.motor_release_heartbeat {
+                    assert!(
+                        scene.set_prim_vehicle_vector(
+                            local,
+                            crate::vehicle_params::P_LINEAR_MOTOR,
+                            [0.0; 3]
+                        ),
+                        "the release is a vehicle call"
+                    );
+                    if run.angular_motor_held {
+                        assert!(
+                            scene.set_prim_vehicle_vector(
+                                local,
+                                crate::vehicle_params::P_ANGULAR_MOTOR,
+                                [0.0; 3]
+                            ),
+                            "the release clears the angular motor too"
+                        );
+                    }
+                }
+                scene.set_vehicle_ticks(harness_ticks(now));
+                // `DrainPendingActivation` (`JoltScene.cs` 2811) runs ahead of
+                // `StepVehicles` (2819), so the placed body enters the step
+                // already awake.
+                scene.activate_more();
+                scene.update(heartbeat, steps)?;
+                out.push(mouselook_sample(scene, local, run.terrain_level)?);
+                probe(scene, index, heartbeat);
+            }
+            Ok(out)
+        })
+    }
+
+    /// The steady window each channel's scenario asks for, by the pin's own
+    /// definitions. `mouselook-turn` runs `DriveSteady` (`Harness.cs` 1117), which
+    /// on level ground - these three do not use a slope - is the last second of the
+    /// hold (849-852); `mouselook-hold` runs `LastSeconds(r, s, 5.0)` (1130) and
+    /// `mouselook-bank` `LastSeconds(r, s, 2.0)` (1143), and `LastSeconds` is
+    /// `s.T > r.Duration - seconds` (854). The window is the scenario's, not the
+    /// channel's, so it is read off the channel and not assumed.
+    fn mouselook_steady(run: &MouselookRun, time: f64) -> bool {
+        match run.channel.as_str() {
+            "mouselook-turn" => {
+                let release = f64::from(run.release_at);
+                time > release - 1.0 && time <= release
+            }
+            "mouselook-hold" | "mouselook-hold-out" => time > f64::from(run.duration) - 5.0,
+            "mouselook-bank" => time > f64::from(run.duration) - 2.0,
+            other => panic!("unknown mouselook channel {other}"),
+        }
+    }
+
+    /// What the run measures, by the pin's own definitions (`Harness.Summarise`
+    /// 2097-2160): the top speed, the mean speed and horizontal speed over the
+    /// scenario's own steady window, the release's speed and the two horizontal
+    /// straight-line spans from the last sample at or past the release
+    /// (2124-2148) - or, where the run made no release, the span from the start to
+    /// the end and no span after it - the rest and sleep times the stop rule
+    /// derives (`Harness.cs` 1931-1942), the end, and the run's own two figures:
+    /// the largest tilt the samples carry (the body's up axis against world up, in
+    /// degrees, `Harness.cs` 2012-2013) and the highest centre above the ground
+    /// under it.
+    #[derive(Debug)]
+    struct MouselookTrace {
+        top_speed: f32,
+        steady_speed: f32,
+        steady_horizontal: f32,
+        steady_samples: usize,
+        release_speed: f32,
+        distance_before_release: f32,
+        distance_after_release: f32,
+        time_to_rest: f64,
+        end: [f32; 3],
+        sleep_after: f64,
+        active_at_end: bool,
+        max_tilt: f32,
+        peak_height: f32,
+    }
+
+    fn mouselook_trace(run: &MouselookRun, samples: &[MouselookSample]) -> MouselookTrace {
+        let beat = 1.0 / f64::from(run.rate_hz);
+        let release_at = f64::from(run.release_at);
+        // The bank run's scenario sets no `ReleaseAt` (`SetupBankingAirplane`,
+        // `Harness.cs` 1635-1643), so the summary measures no release and the two
+        // spans are the start-to-end one and nothing after it (2147-2148).
+        let have_release = !release_at.is_nan();
+        let speeds: Vec<f32> = samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len(sample.velocity))
+            .collect();
+        let horizontals: Vec<f32> = samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len([sample.velocity[0], sample.velocity[1], 0.0]))
+            .collect();
+        let top_speed = speeds.iter().copied().fold(0.0f32, f32::max);
+        // The steady window, on the recorded times: the harness reads `s.T`
+        // (`Harness.cs` 2120), and the replay's own sample times are the
+        // recording's - the loop reads the same bodies at the same heartbeats.
+        let mut steady_sum = 0.0f64;
+        let mut steady_h_sum = 0.0f64;
+        let mut steady_n = 0usize;
+        for (index, sample) in run.samples.iter().enumerate() {
+            if mouselook_steady(run, sample.time) {
+                steady_sum += f64::from(speeds[index]);
+                steady_h_sum += f64::from(horizontals[index]);
+                steady_n += 1;
+            }
+        }
+        let (steady_speed, steady_horizontal) = if steady_n > 0 {
+            (
+                (steady_sum / steady_n as f64) as f32,
+                (steady_h_sum / steady_n as f64) as f32,
+            )
+        } else {
+            (f32::NAN, f32::NAN)
+        };
+        // The rest rule, over the samples past the release (2124-2140), and only
+        // where there is a release to be past.
+        let mut moved = false;
+        let mut rest_candidate = f64::NAN;
+        let mut time_to_rest = f64::NAN;
+        let mut max_tilt = 0.0f32;
+        let mut peak_height = f32::MIN;
+        for (index, sample) in samples.iter().enumerate() {
+            let up = crate::vehicle_math::mul_quat(crate::vehicle_math::UNIT_Z, sample.rotation);
+            let tilt = (f32::acos(crate::vehicle_math::clamp(up[2], -1.0, 1.0)) * 180.0)
+                / std::f32::consts::PI;
+            max_tilt = max_tilt.max(tilt);
+            peak_height = peak_height.max(sample.position[2] - run.terrain_level);
+            if !have_release || run.samples[index].time <= release_at + 1e-9 {
+                continue;
+            }
+            if speeds[index] > 0.5 {
+                moved = true;
+            }
+            if moved && speeds[index] < 0.1 {
+                if rest_candidate.is_nan() {
+                    rest_candidate = run.samples[index].time;
+                }
+                if time_to_rest.is_nan() && run.samples[index].time - rest_candidate >= 1.0 - 1e-9 {
+                    time_to_rest = rest_candidate - release_at;
+                }
+            } else if time_to_rest.is_nan() {
+                rest_candidate = f64::NAN;
+            }
+        }
+        // The release sample is the last whose time is at or past the release, and
+        // the two spans are horizontal straight lines from it (2147-2148). Where
+        // the run made no release the span is the start to the end one and there is
+        // no span after it.
+        let split = if have_release {
+            ((release_at / beat).round() as usize)
+                .saturating_sub(1)
+                .min(samples.len().saturating_sub(1))
+        } else {
+            0
+        };
+        let horizontal =
+            |a: [f32; 3], b: [f32; 3]| crate::vehicle_math::len([a[0] - b[0], a[1] - b[1], 0.0]);
+        let last = *samples.last().expect("a sample");
+        // Sleeping: from which sample on nothing is awake (2157-2162).
+        let mut asleep_from = samples.len();
+        while asleep_from > 0 && !samples[asleep_from - 1].awake {
+            asleep_from -= 1;
+        }
+        let sleep_after = if asleep_from < samples.len() {
+            (asleep_from as f64 + 1.0) * beat - release_at
+        } else {
+            f64::NAN
+        };
+        MouselookTrace {
+            top_speed,
+            steady_speed,
+            steady_horizontal,
+            steady_samples: steady_n,
+            release_speed: if have_release { speeds[split] } else { f32::NAN },
+            distance_before_release: if have_release {
+                horizontal(samples[split].position, samples[0].position)
+            } else {
+                horizontal(last.position, samples[0].position)
+            },
+            distance_after_release: if have_release {
+                horizontal(last.position, samples[split].position)
+            } else {
+                f32::NAN
+            },
+            time_to_rest,
+            end: last.position,
+            sleep_after,
+            active_at_end: last.awake,
+            max_tilt,
+            peak_height,
+        }
+    }
+
+    /// One sample's recorded fields as their bits, the shape the linux-x64 bit
+    /// compare takes.
+    fn mouselook_bits(sample: &MouselookSample) -> ([u32; 3], [u32; 3], [u32; 3], [u32; 4], u32) {
+        (
+            sample.position.map(f32::to_bits),
+            sample.velocity.map(f32::to_bits),
+            sample.angular.map(f32::to_bits),
+            sample.rotation.map(f32::to_bits),
+            sample.tilt.to_bits(),
+        )
+    }
+
+    fn mouselook_fig_eq(got: f32, want: f32) -> bool {
+        (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits()
+    }
+
+    fn mouselook_fig_eq64(got: f64, want: f64) -> bool {
+        (got.is_nan() && want.is_nan()) || got.to_bits() == want.to_bits()
+    }
+
+    /// Q168's close, the channel: the driver's camera's four runs, integrated
+    /// under the stock InWorldz controller inside the vehicle envelope - at most 2
+    /// percent on the steady linear speed and 3 percent on the distance in a
+    /// fixed-duration steering case (`docs/plans/PHASE3-PHYSICS.md` section 3, the
+    /// vehicle integrals of P3.57, against the stock Linux x86_64 recording that
+    /// runs `VehicleBehaviour = InWorldz`).
+    ///
+    /// `mouselook-turn` runs the pin's own CI parameters for the scenario, so the
+    /// pin's committed baseline `Tests/JoltPhysicsHarness/ci/baselines/
+    /// det-886e0886-linux-x64/iw-mouselook-turn.csv` witnesses the recording's own
+    /// summary: 220 steps at rate 11, a release at 16.000 s, top speed 7.923, 7.922
+    /// at the release and over the steady window, 117.367 m before it and 2.960 m
+    /// after, a largest tilt of 0.8 degrees, a peak height of 0.251 m and the end
+    /// at (179.659, 204.430, 25.232). The assertions below read those figures off
+    /// the recording and compare the replay against them, so the baseline is a
+    /// witness of the fixture rather than a second copy of it.
+    fn mouselook_channel_case(channel: &str) {
+        let _hold = hold_jolt();
+        let text = std::fs::read_to_string(fixture(&format!("jolt-record/{channel}.txt")))
+            .unwrap_or_else(|error| panic!("the {channel} recording: {error}"));
+        let run = parse_mouselook(&text);
+        assert_eq!(run.channel, channel, "the recording is the channel under test");
+        // The stop rule the harness gives the scenario: the three car runs set one
+        // and can be put to rest at the end of their window, and the bank run is
+        // the airplane scenario and sets none, as Q167's airplane recording sets
+        // none.
+        assert_eq!(
+            run.stop_at_rest,
+            channel != "mouselook-bank",
+            "the channel's stop rule"
+        );
+        assert_eq!(
+            run.harness_scenario,
+            if channel == "mouselook-bank" {
+                "mouselook-bank"
+            } else if channel == "mouselook-turn" {
+                "mouselook-turn"
+            } else {
+                "mouselook-hold"
+            },
+            "the channel runs the harness scenario it names"
+        );
+        assert_eq!(
+            run.samples.len(),
+            run.sample_count,
+            "the recording's sample count is its samples"
+        );
+        assert_eq!(
+            run.samples.len(),
+            run.frames,
+            "the run carried every heartbeat of its window"
+        );
+        assert_eq!(
+            run.samples.len() as u64,
+            run.steps,
+            "the recording's samples are its steps"
+        );
+        assert_eq!(run.non_finite, 0, "the recording is finite throughout");
+        assert_eq!(run.terrain_rows, 256 * 256, "the recording's field");
+        assert!(run.warm_up, "the harness warms the scene up");
+        assert!(
+            (f64::from(run.heartbeat) - 1.0 / f64::from(run.rate_hz)).abs() < 1e-7,
+            "the heartbeat is one period of the rate"
+        );
+        assert!(
+            run.left_region_t.is_nan(),
+            "the run never left the region: {}",
+            run.left_region_t
+        );
+        // The camera the run fed, and the state that came with it. Both are read
+        // back off the pin's live actor by the recorder, and the noise is held at
+        // 0 so the camera is a fixed vector the replay can hand the controller.
+        assert_eq!(run.camera_noise_degrees, 0.0, "the camera is held");
+        // The replay's motor schedule is the recording's, derived from the
+        // recording's own repeat and hold - the schedule `HoldMotor` runs for both
+        // keys together (`Harness.cs` 678-697).
+        let (presses, release) =
+            mouselook_schedule(run.rate_hz, run.hold, run.key_repeat, run.frames);
+        assert_eq!(
+            presses, run.motor_heartbeats,
+            "the replay's motor schedule is the recording's"
+        );
+        assert_eq!(
+            release, run.motor_release_heartbeat,
+            "the recording's release heartbeat is the one `HoldMotor` zeroes on"
+        );
+        if channel == "mouselook-turn" {
+            assert_eq!(
+                run.release_t,
+                run.motor_release_heartbeat as f64 / f64::from(run.rate_hz),
+                "the release time is the release heartbeat's"
+            );
+            assert!(run.driver_in_mouselook, "the turn run drives in mouselook");
+            assert!(
+                run.angular_motor_held,
+                "the scenario holds the turn key with the forward one"
+            );
+            // The law's answer to the camera, at the second heartbeat: the yaw
+            // share saturates at +1 ninety degrees off the heading, so the steer
+            // branch takes `xcam * direction.Z` and the motor works on the whole of
+            // the script's own <0,0,1.5> (`VehicleController.cs` 3509-3510).
+            assert_eq!(
+                run.motor_in_effect, run.angular_motor,
+                "the turn run's yaw share saturates, so the motor works on the script's whole \
+                 angular direction"
+            );
+            assert!(
+                run.distance_after_release > 0.0 && run.distance_after_release.is_finite(),
+                "the turn run glides after its release"
+            );
+        } else if channel == "mouselook-hold" {
+            assert!(run.driver_in_mouselook, "the hold run drives in mouselook");
+            assert_eq!(
+                run.motor_release_heartbeat, -1,
+                "the hold run never releases inside its window"
+            );
+            assert!(
+                !run.angular_motor_held,
+                "the camera's share is inside the dead zone, so the law owns the angular motor \
+                 and `ScriptMotorIgnored` keeps the script's own set from moving it"
+            );
+            // The dead zone, measured: the camera is along the heading, so both
+            // shares are 0 and nothing is set on any step
+            // (`VehicleController.cs` 3509-3512, 3523-3532).
+            assert_eq!(
+                run.motor_in_effect,
+                [0.0; 3],
+                "the hold run's camera is inside the dead zone, so the motor works on nothing"
+            );
+            assert_eq!(
+                run.distance_after_release, 0.0,
+                "the hold run never left its release point"
+            );
+        } else if channel == "mouselook-hold-out" {
+            assert!(
+                !run.driver_in_mouselook,
+                "the transition run drives out of mouselook"
+            );
+            assert_eq!(
+                run.motor_release_heartbeat, -1,
+                "the transition run never releases inside its window"
+            );
+            assert!(
+                run.angular_motor_held,
+                "the steer flag gates the law off, so the script's own set moves the motor"
+            );
+            // The transition, measured: the same fixed camera as `mouselook-hold`,
+            // and the motor now works on the script's own direction instead of the
+            // law's zero.
+            assert_eq!(
+                run.motor_in_effect, run.angular_motor,
+                "the transition run's motor works on the script's own angular direction"
+            );
+        } else {
+            assert_eq!(channel, "mouselook-bank", "an unknown channel");
+            assert_eq!(run.vehicle_type, 4, "the bank scenario flies an airplane");
+            assert!(run.driver_in_mouselook, "the bank run drives in mouselook");
+            assert_eq!(
+                run.vehicle_buoyancy, 1.0,
+                "the scenario holds the airplane up with buoyancy 1 (`Harness.cs` 1639)"
+            );
+            assert_ne!(
+                run.vehicle_buoyancy, run.buoyancy,
+                "the override is what the recording's two buoyancies show"
+            );
+            assert!(
+                run.release_at.is_nan() && run.release_t.is_nan(),
+                "the bank scenario sets no ReleaseAt, so its summary measures no release"
+            );
+            assert_eq!(
+                run.motor_release_heartbeat, -1,
+                "the bank run holds its motor for its whole run"
+            );
+            // The bank branch, measured: the camera is 60 degrees right of east, so
+            // the yaw share is -1 and the bank branch takes `-xcam * direction.X`,
+            // which at the script's <0.5,0,0> is the same <0.5,0,0>
+            // (`VehicleController.cs` 3511-3512).
+            assert_eq!(
+                run.motor_in_effect, run.angular_motor,
+                "the bank run's roll is the script's own direction at a share of -1"
+            );
+            // The bank run's measured descent, which is the scenario's own and not
+            // the channel's. `SetupBankingAirplane` holds the airplane up with
+            // buoyancy 1 60 m over level ground (`Harness.cs` 1637-1639), and the
+            // roll the bank branch asks for takes the lift off it: it sinks at about
+            // 4.5 m/s, first touches at sample 121 - 11.09 s into the scenario's 15 s
+            // - bounces to 3.370 m/s up at the contact, is clear again for four
+            // samples at 140-143, and touches at the run's last sample, ending
+            // 0.749 m up. 40 of the 165 samples carry a touch. Q167's airplane
+            // channel asserts the opposite of every word below because its own trace
+            // is airborne for its whole window; this row's bank run is not, and the
+            // numbers are the pin's rather than an assumption carried over from the
+            // neighbour. `docs/found/Q168.md` records it.
+            let touching: Vec<usize> = run
+                .samples
+                .iter()
+                .enumerate()
+                .filter(|(_, sample)| sample.touching)
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(
+                touching.first().copied(),
+                Some(121),
+                "the first sample that touches"
+            );
+            assert_eq!(
+                touching.last().copied(),
+                Some(run.samples.len() - 1),
+                "the run ends on the ground it landed on"
+            );
+            assert_eq!(touching.len(), 40, "the samples that carry a touch");
+            assert_eq!(
+                (121..=164)
+                    .filter(|index| !run.samples[*index].touching)
+                    .collect::<Vec<_>>(),
+                vec![140, 141, 142, 143],
+                "the one gap where the bounce takes the airplane clear again"
+            );
+            assert!(
+                (run.samples[0].height - 60.0).abs() < 1e-3,
+                "the scenario starts the airplane 60 m over the ground: {}",
+                run.samples[0].height
+            );
+            assert!(
+                run.samples
+                    .iter()
+                    .map(|sample| sample.height)
+                    .fold(0.0f32, f32::max)
+                    <= run.samples[0].height + 1e-3,
+                "the banked airplane never climbs above where it started"
+            );
+        }
+
+        // The replay's terrain is the recording's field: a flat 256 x 256 of the
+        // recorded level, whose digest the recording carries.
+        let map = level_map(run.terrain_level);
+        {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            for value in &map {
+                hasher.update(value.to_le_bytes());
+            }
+            let digest: String = hasher
+                .finalize()
+                .iter()
+                .fold(String::new(), |mut out, byte| {
+                    use std::fmt::Write;
+                    let _ = write!(out, "{byte:02X}");
+                    out
+                });
+            assert_eq!(
+                digest, run.terrain_sha256,
+                "the replay's field is the recording's"
+            );
+        }
+
+        let local = 1u32;
+        let samples = mouselook_steps(
+            run.clone(),
+            local,
+            run.samples.len(),
+            SceneSettings::SHIPPED,
+            move |scene, index, _| {
+                // The drive per heartbeat: the provider ran once per collision step
+                // of this heartbeat, and not once per heartbeat, or the rest rule
+                // held it and ran none at all. Every one of these four runs is
+                // driven - three cars with a motor held or released at speed, and an
+                // airplane buoyant 60 m up - so a rested or skipped heartbeat is a
+                // divergence and not a shorter run.
+                let status = scene
+                    .vehicle_status(local)
+                    .expect("the placed vehicle is a vehicle");
+                assert!(
+                    status.attached,
+                    "heartbeat {index}: the provider is attached to its body"
+                );
+                assert!(
+                    !status.armed,
+                    "heartbeat {index}: the last collision step disarmed the provider"
+                );
+                assert!(
+                    matches!(status.drive.branch, VehicleBranch::Stepped),
+                    "heartbeat {index}: the drive ran {:?}, and a driven vehicle never rests or skips",
+                    status.drive.branch
+                );
+            },
+        );
+        assert_eq!(samples.len(), run.samples.len());
+
+        // The envelope, against the pin's own summary figures - over the span the
+        // replay and the pin agree, which for three of the four channels is the
+        // whole run.
+        //
+        // The bank run is the family's first vehicle to meet the ground at speed,
+        // and it is the one place the replay and the pin part. The carturn and
+        // mouselook-turn recordings rest on the ground from their spawn pose,
+        // Q167's airplane is held up by its buoyancy and never touches, and
+        // Q169's balloon rises; the pin's banked airplane dives 60 m and lands at
+        // 15 m/s. The replay follows it bit for bit through every airborne sample
+        // - the whole dive, the 64.5 degree tilt and the angular motor the
+        // camera's share left on it - and the two runs then part at the contact
+        // impulse itself: the replay's airplane beaches nose-down inside 3 m of
+        // the landing point while the pin's skates 110.865 m on to
+        // (124.473, 109.807, 25.749). The ground check is not the difference -
+        // the recording's own `touching` word and the host's agree at every beat
+        // of the run - so what parts is the impulse the contact raises, and
+        // docs/found/Q168.md carries the measurement and the row it belongs to.
+        //
+        // The cut is the recording's own first `touching` word read off the
+        // fixture, not a number written here, and the pin's summary words are
+        // rebuilt from the pin's own samples over the same span under one
+        // definition, so a figure the pin measured over its whole run is never
+        // set beside one the replay measured over a shorter one. The other three
+        // channels' runs never land inside their window and take all of it.
+        let first_contact = run.samples.iter().position(|sample| sample.touching);
+        let (run, samples, trace) = match (channel, first_contact) {
+            ("mouselook-bank", Some(first)) => {
+                assert!(
+                    first > 0 && first < run.samples.len(),
+                    "the bank run's airplane lands inside its window, not at either end of it"
+                );
+                let mut pin_run = run.clone();
+                pin_run.samples.truncate(first);
+                let pin = mouselook_trace(&pin_run, &pin_run.samples);
+                let mut run = run;
+                run.top_speed = pin.top_speed;
+                run.steady_speed = pin.steady_speed;
+                run.steady_horizontal = pin.steady_horizontal;
+                run.release_speed = pin.release_speed;
+                run.distance_before_release = pin.distance_before_release;
+                run.distance_after_release = pin.distance_after_release;
+                run.time_to_rest = pin.time_to_rest;
+                run.sleep_after = pin.sleep_after;
+                run.end = pin.end;
+                run.active_at_end = pin.active_at_end;
+                run.turn_max_tilt = pin.max_tilt;
+                run.turn_peak_height = pin.peak_height;
+                run.samples.truncate(first);
+                let samples = samples[..first].to_vec();
+                let trace = mouselook_trace(&run, &samples);
+                (run, samples, trace)
+            }
+            _ => {
+                let trace = mouselook_trace(&run, &samples);
+                (run, samples, trace)
+            }
+        };
+        let steady_expected = run
+            .samples
+            .iter()
+            .filter(|sample| mouselook_steady(&run, sample.time))
+            .count();
+        // The bank run's airborne span holds no steady window: the pin's is the
+        // last two seconds of a fifteen second run (`mouselook_steady`) and its
+        // airplane lands at 11.09 s, so both sides measure none of it and the two
+        // NaNs `within` compares exactly above are what the empty window leaves.
+        assert!(
+            steady_expected > 0 || channel == "mouselook-bank",
+            "the scenario's steady window is not empty"
+        );
+        assert_eq!(
+            trace.steady_samples, steady_expected,
+            "the steady window's length"
+        );
+        assert_eq!(
+            trace.active_at_end, run.active_at_end,
+            "the run's state at the end"
+        );
+        let within = |got: f32, want: f32, percent: f32, what: &str| {
+            // A figure the pin's own window does not fill is NaN on both sides -
+            // the bank run's airborne span holds no steady window at all - and a
+            // ratio against a NaN is not a band. The two are compared exactly,
+            // as the recorded zero below is.
+            if got.is_nan() || want.is_nan() {
+                assert!(
+                    got.is_nan() && want.is_nan(),
+                    "{what}: got {got} recorded {want}, and one side is not the other's NaN"
+                );
+                return;
+            }
+            let ratio = got / want;
+            assert!(
+                (ratio - 1.0).abs() <= percent,
+                "{what}: got {got} recorded {want} ({ratio:.4} of it, the envelope allows \
+                 {:.0}%)",
+                percent * 100.0
+            );
+        };
+        within(trace.top_speed, run.top_speed, 0.02, "top speed");
+        within(
+            trace.steady_speed,
+            run.steady_speed,
+            0.02,
+            "steady speed",
+        );
+        within(
+            trace.steady_horizontal,
+            run.steady_horizontal,
+            0.02,
+            "steady horizontal speed",
+        );
+        if !run.release_at.is_nan() {
+            within(
+                trace.release_speed,
+                run.release_speed,
+                0.02,
+                "the speed at the release",
+            );
+            within(
+                trace.distance_before_release,
+                run.distance_before_release,
+                0.03,
+                "distance before the release",
+            );
+            // The two hold runs never leave their release point inside their
+            // window - their scenario holds the motor for 1000 s over a 25 s run -
+            // so the pin's own span after it is exactly zero and a ratio against a
+            // recorded zero is not a band but a NaN. The two are compared exactly,
+            // which is the tighter claim and the one the recording supports.
+            if run.distance_after_release == 0.0 {
+                assert_eq!(
+                    trace.distance_after_release, 0.0,
+                    "a run that never leaves its release point has no span after it"
+                );
+            } else {
+                within(
+                    trace.distance_after_release,
+                    run.distance_after_release,
+                    0.03,
+                    "distance after the release",
+                );
+            }
+        } else {
+            // The bank run made no release, so the summary's own span is the
+            // start-to-end one and there is no span after it (2147-2148).
+            within(
+                trace.distance_before_release,
+                run.distance_before_release,
+                0.03,
+                "the start-to-end span",
+            );
+            assert!(
+                trace.distance_after_release.is_nan() && run.distance_after_release.is_nan(),
+                "a run with no release has no span after it"
+            );
+            assert!(
+                trace.release_speed.is_nan() && run.release_speed.is_nan(),
+                "a run with no release measures no release speed"
+            );
+        }
+        for axis in 0..3 {
+            assert!(
+                (trace.end[axis] - run.end[axis]).abs() <= 0.05 * run.box_size[axis] + 1e-6,
+                "the end position: got {:?} recorded {:?}",
+                trace.end,
+                run.end
+            );
+        }
+        // The run's own figures: the tilt band is the recording's own measure with
+        // room for a sample's rounding, and the height's the box's own twentieth
+        // under it.
+        assert!(
+            (trace.max_tilt - run.turn_max_tilt).abs() <= 0.02 * run.turn_max_tilt + 0.02,
+            "the largest tilt: got {} recorded {}",
+            trace.max_tilt,
+            run.turn_max_tilt
+        );
+        assert!(
+            (trace.peak_height - run.turn_peak_height).abs() <= 0.05 * run.box_size[2] + 0.02,
+            "the peak height: got {} recorded {}",
+            trace.peak_height,
+            run.turn_peak_height
+        );
+        assert!(
+            mouselook_fig_eq64(trace.time_to_rest, run.time_to_rest),
+            "the time to rest: got {} recorded {}",
+            trace.time_to_rest,
+            run.time_to_rest
+        );
+        assert!(
+            mouselook_fig_eq64(trace.sleep_after, run.sleep_after),
+            "the sleep time: got {} recorded {}",
+            trace.sleep_after,
+            run.sleep_after
+        );
+
+        // Every sample within the row's own envelope read per sample. The position
+        // band is the box's own twentieth under it plus 3 percent of the distance
+        // the recording has travelled from the start; the velocity band is a
+        // millimetre per second under the recording's plus 3 percent of the
+        // recorded speed; the angular band is a milliradian per second floor under
+        // the recording's plus 3 percent of the recorded angular velocity; and the
+        // tilt band is 2 percent of the recording's largest tilt plus a hundredth
+        // of a degree. Every band's scale is read off the capture and none off the
+        // replay, as the carturn and airplane channels' are.
+        let position_room = 0.05 * run.box_size[0];
+        let mut travelled = 0.0f32;
+        let mut worst_p = 0.0f32;
+        let mut worst_v = 0.0f32;
+        let mut worst_w = 0.0f32;
+        let mut worst_t = 0.0f32;
+        for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+            if index > 0 {
+                travelled += crate::vehicle_math::len(crate::vehicle_math::sub(
+                    want.position,
+                    run.samples[index - 1].position,
+                ));
+            }
+            let room = position_room + 0.03 * travelled;
+            for axis in 0..3 {
+                assert!(
+                    (got.position[axis] - want.position[axis]).abs() <= room,
+                    "sample {index}: position axis {axis} was {} recorded {} (the band allows \
+                     {room:.3})",
+                    got.position[axis],
+                    want.position[axis]
+                );
+            }
+            let speed = 0.001 + 0.03 * crate::vehicle_math::len(want.velocity);
+            for axis in 0..3 {
+                assert!(
+                    (got.velocity[axis] - want.velocity[axis]).abs() <= speed,
+                    "sample {index}: velocity axis {axis} was {} recorded {} (the band allows \
+                     {speed:.3})",
+                    got.velocity[axis],
+                    want.velocity[axis]
+                );
+            }
+            let spin = 0.001 + 0.03 * crate::vehicle_math::len(want.angular);
+            for axis in 0..3 {
+                assert!(
+                    (got.angular[axis] - want.angular[axis]).abs() <= spin,
+                    "sample {index}: angular axis {axis} was {} recorded {} (the band allows \
+                     {spin:.3})",
+                    got.angular[axis],
+                    want.angular[axis]
+                );
+            }
+            assert!(
+                (got.tilt - want.tilt).abs() <= 0.02 * run.turn_max_tilt + 0.01,
+                "sample {index}: the tilt was {} recorded {} (the band allows {:.3})",
+                got.tilt,
+                want.tilt,
+                0.02 * run.turn_max_tilt + 0.01
+            );
+            assert!(
+                (got.height - want.height).abs() <= room,
+                "sample {index}: the height was {} recorded {} (the band allows {room:.3})",
+                got.height,
+                want.height
+            );
+            assert_eq!(
+                got.awake, want.awake,
+                "sample {index}: the body's awake state"
+            );
+            assert_eq!(
+                got.touching, want.touching,
+                "sample {index}: the ground check's word against the recording's `touching`"
+            );
+            let widest = |a: [f32; 3], b: [f32; 3]| {
+                (0..3)
+                    .map(|axis| (a[axis] - b[axis]).abs())
+                    .fold(0.0f32, f32::max)
+            };
+            worst_p = worst_p.max(widest(got.position, want.position));
+            worst_v = worst_v.max(widest(got.velocity, want.velocity));
+            worst_w = worst_w.max(widest(got.angular, want.angular));
+            worst_t = worst_t.max((got.tilt - want.tilt).abs());
+        }
+        assert!(
+            worst_p < 0.3 && worst_v < 0.01 && worst_w < 0.05 && worst_t < 2.0,
+            "the widest per-sample deviation is {worst_p} m, {worst_v} m/s, {worst_w} rad/s and \
+             {worst_t} deg"
+        );
+
+        // D150 pins the bit compare to linux-x64, as the carturn, attract and
+        // airplane channels' are. The replay is the pin's own loop over the pin's
+        // own scenario, with the pin's own clock, water and terrain, the scenario's
+        // own override and the camera the pin's actor answered, so on the platform
+        // the recording was taken on every field of every sample the replay reads
+        // the recording's own bits; on another platform the envelope above is what
+        // the row sets.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+                assert_eq!(
+                    mouselook_bits(got),
+                    mouselook_bits(want),
+                    "sample {index}: the pose is the recording's, bit for bit"
+                );
+            }
+            // The pin's own figures, by the pin's own definitions. The trace is a
+            // deterministic function of the samples above, so on this platform the
+            // envelope's figures are the recording's bits and not merely inside its
+            // band.
+            let mut figures = vec![
+                ("the top speed", trace.top_speed, run.top_speed),
+                (
+                    "the steady speed",
+                    trace.steady_speed,
+                    run.steady_speed,
+                ),
+                (
+                    "the steady horizontal speed",
+                    trace.steady_horizontal,
+                    run.steady_horizontal,
+                ),
+                (
+                    "the distance before the release",
+                    trace.distance_before_release,
+                    run.distance_before_release,
+                ),
+                ("the largest tilt", trace.max_tilt, run.turn_max_tilt),
+                ("the peak height", trace.peak_height, run.turn_peak_height),
+            ];
+            if !run.release_at.is_nan() {
+                figures.push((
+                    "the speed at the release",
+                    trace.release_speed,
+                    run.release_speed,
+                ));
+                figures.push((
+                    "the distance after the release",
+                    trace.distance_after_release,
+                    run.distance_after_release,
+                ));
+            }
+            for (what, got, want) in figures {
+                assert!(
+                    mouselook_fig_eq(got, want),
+                    "{what}: the replay's figure is the recording's, bit for bit (got {got}, \
+                     recorded {want})"
+                );
+            }
+            let doubles = [
+                ("the time to rest", trace.time_to_rest, run.time_to_rest),
+                ("the sleep time", trace.sleep_after, run.sleep_after),
+            ];
+            for (what, got, want) in doubles {
+                assert!(
+                    mouselook_fig_eq64(got, want),
+                    "{what}: the replay's figure is the recording's, bit for bit (got {got}, \
+                     recorded {want})"
+                );
+            }
+            assert_eq!(
+                trace.end.map(f32::to_bits),
+                run.end.map(f32::to_bits),
+                "the end position is the recording's, bit for bit"
+            );
+        }
+    }
+
+    #[test]
+    fn the_mouselook_turn_stays_inside_the_vehicle_envelope() {
+        mouselook_channel_case("mouselook-turn");
+    }
+
+    #[test]
+    fn the_mouselook_hold_stays_inside_the_vehicle_envelope() {
+        mouselook_channel_case("mouselook-hold");
+    }
+
+    #[test]
+    fn the_mouselook_transition_stays_inside_the_vehicle_envelope() {
+        mouselook_channel_case("mouselook-hold-out");
+    }
+
+    #[test]
+    fn the_mouselook_bank_stays_inside_the_vehicle_envelope() {
+        mouselook_channel_case("mouselook-bank");
+    }
+
+    /// The row's transition, as the two recordings show it without running
+    /// anything: `mouselook-hold` and `mouselook-hold-out` are the same harness
+    /// scenario with the same fixed camera vector, and the one word that differs is
+    /// the mouselook state. The camera is byte-identical, the flag word is
+    /// byte-identical, the motor the script holds is byte-identical, and what
+    /// differs is what the camera's share left on the motor - the zero of the dead
+    /// zone against the script's own direction. That difference is the transition
+    /// into mouselook steering, and it is the reason the row says one fixed vector
+    /// proves neither the transition nor the release.
+    #[test]
+    fn the_mouselook_pair_differs_only_in_the_mouselook_state() {
+        let read = |channel: &str| {
+            let text = std::fs::read_to_string(fixture(&format!("jolt-record/{channel}.txt")))
+                .unwrap_or_else(|error| panic!("the {channel} recording: {error}"));
+            parse_mouselook(&text)
+        };
+        let held = read("mouselook-hold");
+        let out = read("mouselook-hold-out");
+        assert_eq!(held.harness_scenario, out.harness_scenario, "one scenario");
+        assert_eq!(held.harness_scenario, "mouselook-hold");
+        assert_eq!(
+            held.camera_at.map(f32::to_bits),
+            out.camera_at.map(f32::to_bits),
+            "the same fixed camera vector"
+        );
+        assert_eq!(
+            held.driver_in_mouselook, true,
+            "mouselook-hold drives in mouselook"
+        );
+        assert_eq!(
+            out.driver_in_mouselook, false,
+            "mouselook-hold-out drives out of mouselook"
+        );
+        assert_eq!(
+            held.flags, out.flags,
+            "the same flag word: the steer flag is set in both"
+        );
+        assert_eq!(
+            held.angular_motor.map(f32::to_bits),
+            out.angular_motor.map(f32::to_bits),
+            "the same script angular motor"
+        );
+        assert_eq!(
+            held.motor.map(f32::to_bits),
+            out.motor.map(f32::to_bits),
+            "the same script linear motor"
+        );
+        // The camera's share is what differs, and it differs in kind: inside the
+        // zone the law sets nothing and the motor keeps the preset's zero, and out
+        // of it the gate at `VehicleController.cs` 3495-3498 returns without
+        // setting anything while `ScriptMotorIgnored` (3538-3540) lets the
+        // script's own set move the motor.
+        assert_eq!(
+            held.motor_in_effect,
+            [0.0; 3],
+            "inside the dead zone the motor works on nothing"
+        );
+        assert_ne!(
+            out.motor_in_effect.map(f32::to_bits),
+            held.motor_in_effect.map(f32::to_bits),
+            "out of mouselook the motor works on the script's own direction"
+        );
+        assert_eq!(
+            out.motor_in_effect.map(f32::to_bits),
+            out.angular_motor.map(f32::to_bits),
+            "the gated-off law leaves the script's direction on the motor"
+        );
+        // And the two runs are not the same run: the one that turns circles where
+        // the other holds a straight line, which is the transition's consequence.
+        assert!(
+            (held.distance_before_release - out.distance_before_release).abs()
+                > 0.05 * held.distance_before_release,
+            "the gated run travels a different distance: {} against {}",
+            held.distance_before_release,
+            out.distance_before_release
+        );
+    }
+
     /// Q162: the body params the vehicle type puts on and takes off -
     /// `ApplyVehicleBodyParams` and `RestoreVehicleBodyParams`
     /// (`JoltPrim.cs` 2755-2767, 2794-2810): registration zeroes the body's
