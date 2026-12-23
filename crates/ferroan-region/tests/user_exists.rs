@@ -15,10 +15,11 @@
 //! Nothing here is compared against a Ferroan round trip. Each case serves the
 //! fixture's two cells from a stub of the two services on one loopback port,
 //! drives the recorded request through the real dispatch (`RemoteAdmin::handle`)
-//! and compares the reply byte for byte with the pin's, then compares the log
-//! lines the run emitted with the pin's. The last test reads the fixture's date
-//! probes: the texts the pinned runtime wrote, and what Ferroan's parser reads
-//! back out of them.
+//! and compares the reply byte for byte with the pin's, then compares the form
+//! fields Ferroan's clients posted with the service calls the recording names,
+//! and the log lines the run emitted with the pin's. The last test reads the
+//! fixture's date probes: the texts the pinned runtime wrote, and what
+//! Ferroan's parser reads back out of them.
 //!
 //! Regenerate with `cargo xtask remote-admin generate`.
 
@@ -125,11 +126,79 @@ struct Services {
     grid: Option<String>,
 }
 
-/// The request's first line, which carries the path the two services are told
-/// apart by. The body is read to its declared length before the stub answers:
-/// a reply written while the client is still posting would surface as a broken
-/// pipe on the client and read as a transport failure the case did not ask for.
-async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
+/// One request the stub received: its first line, which carries the path the
+/// two services are told apart by, and its decoded form fields. The recording's
+/// `service_calls` are the pin's own account of what its body asked the two
+/// services for; this is the other half of that comparison — what Ferroan's
+/// clients actually posted. A stub that answered from the path alone would serve
+/// the seeded cell to a body that posted the wrong name, the wrong scope or the
+/// wrong user id, and would still answer the recorded reply.
+#[derive(Debug)]
+struct Posted {
+    path: String,
+    fields: Vec<(String, String)>,
+}
+
+/// `application/x-www-form-urlencoded`: `+` for a space and `%XX` per octet.
+/// The values the two services carry are names, uuids and method names, none of
+/// which needs an escape, so a decoder that decoded nothing would compare equal
+/// on every recorded case; it decodes anyway, because the field it reads is the
+/// one a caller's own text reaches.
+fn decode_form(body: &str) -> Vec<(String, String)> {
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (unquote(name), unquote(value))
+        })
+        .collect()
+}
+
+fn unquote(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'+' {
+            out.push(b' ');
+            index += 1;
+        } else if byte == b'%' && index + 2 < bytes.len() {
+            match u8::from_str_radix(&text[index + 1..index + 3], 16) {
+                Ok(decoded) => {
+                    out.push(decoded);
+                    index += 3;
+                }
+                // Not an escape after all: the three bytes stand as written.
+                Err(_) => {
+                    out.extend_from_slice(&bytes[index..index + 3]);
+                    index += 3;
+                }
+            }
+        } else {
+            out.push(byte);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One posted field's value, or the empty text when the body carried no such
+/// field — which is the failure the assertions below name, not a pass.
+fn field<'a>(posted: &'a Posted, name: &str) -> &'a str {
+    posted
+        .fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map_or("", |(_, value)| value)
+}
+
+/// The request's first line and its body. The body is read to its declared
+/// length before the stub answers: a reply written while the client is still
+/// posting would surface as a broken pipe on the client and read as a transport
+/// failure the case did not ask for. A request carrying no `Content-Length`
+/// contributes an empty body, which no recorded case posts to.
+async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buffer = Vec::new();
     let mut chunk = [0_u8; 8192];
     loop {
@@ -151,16 +220,21 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
                 declared = value.trim().parse::<usize>().ok();
             }
         }
-        if buffer.len() >= head_end + declared.unwrap_or(0) {
-            return Some(head.lines().next().unwrap_or_default().to_owned());
+        let declared = declared.unwrap_or(0);
+        if buffer.len() >= head_end + declared {
+            let first_line = head.lines().next().unwrap_or_default().to_owned();
+            return Some((first_line, buffer[head_end..head_end + declared].to_vec()));
         }
     }
 }
 
 /// Both services on one loopback port, answering with the bodies the case's
-/// fixture names. One connection per request, closed after the reply, which is
-/// what the pin's `SynchronousRestFormsRequester` makes of them.
-async fn serve(services: Services) -> (String, tokio::task::JoinHandle<()>) {
+/// fixture names, and recording every request it took. One connection per
+/// request, closed after the reply, which is what the pin's
+/// `SynchronousRestFormsRequester` makes of them.
+async fn serve(
+    services: Services,
+) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Posted>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a loopback port");
@@ -172,6 +246,8 @@ async fn serve(services: Services) -> (String, tokio::task::JoinHandle<()>) {
     let grid = services.grid.map(Arc::new);
     let serving_accounts = accounts.clone();
     let serving_grid = grid.clone();
+    let posted: Arc<Mutex<Vec<Posted>>> = Arc::new(Mutex::new(Vec::new()));
+    let serving_posted = Arc::clone(&posted);
     let serving = tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
@@ -179,10 +255,21 @@ async fn serve(services: Services) -> (String, tokio::task::JoinHandle<()>) {
             };
             let accounts = serving_accounts.clone();
             let grid = serving_grid.clone();
+            let recorded = Arc::clone(&serving_posted);
             tokio::spawn(async move {
-                let Some(first_line) = read_request(&mut socket).await else {
+                let Some((first_line, body)) = read_request(&mut socket).await else {
                     return;
                 };
+                // Recorded before the reply is written, so a request the case
+                // got an answer to is in the list by the time the caller has
+                // that answer.
+                recorded
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(Posted {
+                        path: first_line.split(' ').nth(1).unwrap_or_default().to_owned(),
+                        fields: decode_form(&String::from_utf8_lossy(&body)),
+                    });
                 let body = if first_line.starts_with("POST /accounts ") {
                     accounts.as_deref()
                 } else if first_line.starts_with("POST /griduser ") {
@@ -206,11 +293,12 @@ async fn serve(services: Services) -> (String, tokio::task::JoinHandle<()>) {
             });
         }
     });
-    (base, serving)
+    (base, serving, posted)
 }
 
-/// Every recorded case, end to end: the pin's reply byte for byte and the pin's
-/// log lines, over a stub of the two services serving the fixture's own cells.
+/// Every recorded case, end to end: the pin's reply byte for byte, the pin's log
+/// lines, and the pin's service-call arguments, over a stub of the two services
+/// serving the fixture's own cells.
 ///
 /// The account stub answers the pin's `result` map with the recorded
 /// `PrincipalID` and a miss with a reply carrying no `result`, which
@@ -221,6 +309,14 @@ async fn serve(services: Services) -> (String, tokio::task::JoinHandle<()>) {
 /// `GridUserInfo` (GridUserServicesConnector.cs 220-237). The envelope is
 /// `<ServerResponse>` with a `type="List"` map, the shape both the pin's
 /// `ServerUtils` and Ferroan's encoder write; only the cells are the pin's.
+///
+/// Because the stub picks its reply from the request path, the recorded
+/// `service_calls` are the only thing in the fixture that witnesses what
+/// Ferroan asked the two services *for*, so each case compares the stub's
+/// posted fields against them: the two halves of the account's name, the scope
+/// both calls carry, and the user id the grid-user call names. A body that
+/// posted a different name, scope or user id is answered the same and would
+/// otherwise answer the recorded reply unchanged.
 #[tokio::test]
 async fn the_recorded_user_exists_cases_answer_what_the_pin_answers() {
     let recorded = fixture();
@@ -243,7 +339,7 @@ async fn the_recorded_user_exists_cases_answer_what_the_pin_answers() {
         // the pin never answered, and the byte comparison below reddens.
         let silent = case["account_service"].as_str()
             == Some("UserAccountServicesConnector with an empty server URI");
-        let (base, serving) = serve(Services {
+        let (base, serving, posted) = serve(Services {
             accounts: if silent {
                 None
             } else if let Some(principal) = principal {
@@ -297,6 +393,88 @@ async fn the_recorded_user_exists_cases_answer_what_the_pin_answers() {
             hex(case["reply_hex"].as_str().expect("hex")),
             "{label}: the reply the pinned InvokeXmlRpcMethod wrote"
         );
+        // The arguments that produced it, against the recording's own account of
+        // them. The stub answers from the path alone, so this is the half of the
+        // comparison that turns a wrong argument into a failure: without it a
+        // body posting the two halves of the name the wrong way round, a wrong
+        // scope, or the wrong user id to `getgriduserinfo` would still be served
+        // the seeded cell and still answer the recorded reply. `METHOD` and the
+        // two protocol-version fields are what the pin's connectors post
+        // (UserAccountServicesConnector.cs 89-102) but the recording does not
+        // carry them, so nothing here claims them either.
+        let mut expected_accounts: Vec<(&str, &str, &str)> = Vec::new();
+        let mut expected_grid: Vec<&str> = Vec::new();
+        for line in case["service_calls"].as_array().expect("the service calls") {
+            let line = line.as_str().expect("a service call line");
+            if let Some(rest) = line.strip_prefix("GetUserAccount name=") {
+                let (names, scope) = rest.split_once(" scope=").unwrap_or_else(|| {
+                    panic!("{label}: the recorded name is not followed by a scope: {line:?}")
+                });
+                let (scope, _) = scope.split_once(" -> ").unwrap_or_else(|| {
+                    panic!("{label}: the recorded call is not followed by its outcome: {line:?}")
+                });
+                let (first, last) = names.split_once(' ').unwrap_or_else(|| {
+                    panic!("{label}: the recorded name is not two words: {line:?}")
+                });
+                // A recorded name that grew past two words would otherwise be
+                // read as a first name and a last name carrying the rest, and
+                // the comparison below would then ask Ferroan for that same
+                // wrong pair. Redden instead.
+                assert!(
+                    !last.contains(' '),
+                    "{label}: the recorded name is not two words: {line:?}"
+                );
+                expected_accounts.push((first, last, scope));
+            } else if let Some(rest) = line.strip_prefix("GetGridUserInfo id=") {
+                let (id, _) = rest.split_once(" -> ").unwrap_or_else(|| {
+                    panic!("{label}: the recorded call is not followed by its outcome: {line:?}")
+                });
+                expected_grid.push(id);
+            } else {
+                panic!("{label}: a service call line this comparison does not read: {line:?}");
+            }
+        }
+        let requests = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        let accounts: Vec<&Posted> = requests
+            .iter()
+            .filter(|request| request.path == "/accounts")
+            .collect();
+        let grid: Vec<&Posted> = requests
+            .iter()
+            .filter(|request| request.path == "/griduser")
+            .collect();
+        assert_eq!(
+            (accounts.len(), grid.len()),
+            (expected_accounts.len(), expected_grid.len()),
+            "{label}: the calls the recording names, per service"
+        );
+        for (index, (first, last, scope)) in expected_accounts.iter().enumerate() {
+            let request = accounts[index];
+            assert_eq!(
+                field(request, "FirstName"),
+                *first,
+                "{label}: the first name posted, call {index}"
+            );
+            assert_eq!(
+                field(request, "LastName"),
+                *last,
+                "{label}: the last name posted, call {index}"
+            );
+            assert_eq!(
+                field(request, "ScopeID"),
+                *scope,
+                "{label}: the scope posted, call {index}"
+            );
+        }
+        for (index, id) in expected_grid.iter().enumerate() {
+            let request = grid[index];
+            assert_eq!(
+                field(request, "UserID"),
+                *id,
+                "{label}: the user id posted, call {index}"
+            );
+        }
+        drop(requests);
         // The lines the pin's logger emitted, in its order, with the prefix
         // stripped as Q688's convention has it. The count is asserted before
         // the comparison: a recording whose logs section came back short, and a
