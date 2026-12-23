@@ -15,6 +15,8 @@
 
 use super::*;
 
+use ferroan_scripting::{ListenLimits, ListenManager};
+
 impl TerrainFrame {
     /// Precomputes land packets on the frame thread, then returns.
     pub fn start(map: Heightmap) -> Result<Self, TerrainError> {
@@ -364,6 +366,11 @@ impl TerrainFrame {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290), and the manager takes them in its
+            // constructor (`PhloxListenManager.cs` 201-215).
+            listens: ListenManager::new(ListenLimits::from_config(&frame_physics.config)),
             http_request: None,
             http_shard,
             http_in_flight_throttle,
