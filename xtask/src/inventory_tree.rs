@@ -165,15 +165,7 @@ const TREE_PROFILE: &str = "release";
 /// thousand names are distinct and an answer's item order is visible in it.
 #[cfg(any(target_os = "linux", test))]
 const TREE_ITEM_KINDS: &[&str] = &[
-    "Note",
-    "Script",
-    "Texture",
-    "Sound",
-    "Clothing",
-    "Gesture",
-    "Landmark",
-    "Notecard",
-    "Object",
+    "Note", "Script", "Texture", "Sound", "Clothing", "Gesture", "Landmark", "Notecard", "Object",
     "Wearable",
 ];
 
@@ -401,7 +393,10 @@ fn tree_checks(tree: &Tree) -> Result<(), String> {
     let mut folder_ids = BTreeSet::new();
     for folder in &tree.folders {
         if !folder_ids.insert(folder.id.as_str()) {
-            return Err(format!("the tree writes one folder id twice: {}", folder.id));
+            return Err(format!(
+                "the tree writes one folder id twice: {}",
+                folder.id
+            ));
         }
     }
     let mut item_ids = BTreeSet::new();
@@ -463,11 +458,17 @@ fn item_row(item: &TreeItem) -> TreeRow {
         ("inventoryName", quote(&item.name)),
         ("inventoryDescription", quote(&item.description)),
         ("inventoryNextPermissions", item.perms.next.to_string()),
-        ("inventoryCurrentPermissions", item.perms.current.to_string()),
+        (
+            "inventoryCurrentPermissions",
+            item.perms.current.to_string(),
+        ),
         ("invType", item.inv_type.to_string()),
         ("creatorID", quote(TREE_AGENT)),
         ("inventoryBasePermissions", item.perms.base.to_string()),
-        ("inventoryEveryOnePermissions", item.perms.every_one.to_string()),
+        (
+            "inventoryEveryOnePermissions",
+            item.perms.every_one.to_string(),
+        ),
         ("salePrice", item.sale_price.to_string()),
         ("saleType", item.sale_type.to_string()),
         ("creationDate", SEEDED_CREATION.to_string()),
@@ -618,7 +619,7 @@ struct Answer {
 
 /// One fetch of the whole tree through one server: the three classes timed apart
 /// and the pass timed as a whole.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy)]
 struct TimedPass {
     total_ms: u128,
@@ -629,7 +630,7 @@ struct TimedPass {
 
 /// The three classes' index ranges over one pass's answers: 0 is the skeleton,
 /// 1 the folder contents and 2 the batched fetch.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn class_of(index: usize, forms: &TreeForms) -> usize {
     if index == 0 {
         0
@@ -701,7 +702,7 @@ fn run_pass(
 /// What the content pass measured: how many forms it compared, the largest
 /// answer, the largest answer of each class, and the bytes an item row costs in a
 /// batched answer, measured over the whole tree rather than from one sample.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 struct ContentCheck {
     forms: usize,
     largest_reply: usize,
@@ -713,6 +714,39 @@ struct ContentCheck {
 #[cfg(target_os = "linux")]
 fn count_of(body: &str, marker: &str) -> usize {
     body.matches(marker).count()
+}
+
+/// Where two replies first differ: the byte offset, the two lengths, and a window
+/// of each side around the offset cut on a character boundary. An answer is one
+/// line of XML hundreds of kilobytes long, so a line diff would say nothing and a
+/// whole body in an error would bury the run's log.
+#[cfg(any(target_os = "linux", test))]
+fn first_difference(left: &str, right: &str) -> String {
+    const WINDOW: usize = 160;
+    let offset = left
+        .bytes()
+        .zip(right.bytes())
+        .position(|(one, other)| one != other)
+        .unwrap_or_else(|| left.len().min(right.len()));
+    let start = offset.saturating_sub(WINDOW / 2);
+    let window = |text: &str| -> String {
+        let mut begin = start.min(text.len());
+        while begin > 0 && !text.is_char_boundary(begin) {
+            begin -= 1;
+        }
+        let mut end = (begin + WINDOW).min(text.len());
+        while end < text.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        text[begin..end].to_string()
+    };
+    format!(
+        "the two bodies first differ at byte {offset} of {} and {}\ncsharp: …{}\nferroan: …{}",
+        left.len(),
+        right.len(),
+        window(left),
+        window(right),
+    )
 }
 
 /// The content comparison: the two sides equal on all three fields, byte for
@@ -745,7 +779,7 @@ fn compare_content(
             || left.body.as_bytes() != right.body.as_bytes()
         {
             return Err(format!(
-                "the two sides differ at form {} ({} of {})\ncsharp: {} {}\nferroan: {} {}\ncsharp body: {}",
+                "the two sides differ at form {} ({} of {})\ncsharp: {} {}\nferroan: {} {}\n{}",
                 index + 1,
                 label_of(index, forms),
                 expected,
@@ -753,7 +787,7 @@ fn compare_content(
                 left.content_type,
                 right.status,
                 right.content_type,
-                crate::form_compare::clip(&left.body),
+                first_difference(&left.body, &right.body),
             ));
         }
         largest_by_class[class] = largest_by_class[class].max(left.body.len());
@@ -826,9 +860,13 @@ fn label_of(index: usize, forms: &TreeForms) -> String {
     if index <= forms.contents.len() {
         return forms.contents[index - 1].label.clone();
     }
-    forms.batch
+    forms
+        .batch
         .get(index - 1 - forms.contents.len())
-        .map_or_else(|| format!("form {}", index + 1), |entry| entry.label.clone())
+        .map_or_else(
+            || format!("form {}", index + 1),
+            |entry| entry.label.clone(),
+        )
 }
 
 #[cfg(target_os = "linux")]
@@ -858,18 +896,10 @@ fn compare_linux() -> Result<String, String> {
         tree.folders.len(),
         tree.items.len()
     );
-    let csharp = crate::inventory_compare::start_side(
-        "csharp",
-        &csharp_store,
-        TREE_SUFFIX,
-        TREE_PROFILE,
-    )?;
-    let ferroan = crate::inventory_compare::start_side(
-        "ferroan",
-        &ferroan_store,
-        TREE_SUFFIX,
-        TREE_PROFILE,
-    )?;
+    let csharp =
+        crate::inventory_compare::start_side("csharp", &csharp_store, TREE_SUFFIX, TREE_PROFILE)?;
+    let ferroan =
+        crate::inventory_compare::start_side("ferroan", &ferroan_store, TREE_SUFFIX, TREE_PROFILE)?;
     let (_, csharp_answers) = run_pass(&csharp, &forms, true)?;
     let (_, ferroan_answers) = run_pass(&ferroan, &forms, true)?;
     let check = compare_content(&forms, &csharp_answers, &ferroan_answers)?;
@@ -880,13 +910,31 @@ fn compare_linux() -> Result<String, String> {
     );
     // One untimed warm-up pass per side, after the comparison and before the
     // first timed one, as the row asks and as `fsasset_live.rs` does.
-    let _ = run_pass(&csharp, &forms, false)?;
-    let _ = run_pass(&ferroan, &forms, false)?;
+    let warmup = run_pass(&csharp, &forms, false)?.0;
+    println!(
+        "live: inventory-tree warm-up {}",
+        pass_line("csharp", &warmup)
+    );
+    let warmup = run_pass(&ferroan, &forms, false)?.0;
+    println!(
+        "live: inventory-tree warm-up {}",
+        pass_line("ferroan", &warmup)
+    );
     let mut csharp_times = Vec::with_capacity(TREE_REPS);
     let mut ferroan_times = Vec::with_capacity(TREE_REPS);
-    for _ in 0..TREE_REPS {
-        csharp_times.push(run_pass(&csharp, &forms, false)?.0);
-        ferroan_times.push(run_pass(&ferroan, &forms, false)?.0);
+    for rep in 1..=TREE_REPS {
+        let pass = run_pass(&csharp, &forms, false)?.0;
+        println!(
+            "live: inventory-tree repetition {rep} of {TREE_REPS} {}",
+            pass_line("csharp", &pass)
+        );
+        csharp_times.push(pass);
+        let pass = run_pass(&ferroan, &forms, false)?.0;
+        println!(
+            "live: inventory-tree repetition {rep} of {TREE_REPS} {}",
+            pass_line("ferroan", &pass)
+        );
+        ferroan_times.push(pass);
     }
     let seconds = started.elapsed().as_secs();
     Ok(report(
@@ -922,14 +970,15 @@ fn tree_master(seed: &[String]) -> Result<std::path::PathBuf, String> {
             tree_folder_count()
         ));
     }
-    println!(
-        "live: inventory-tree the seeded store holds {folders} folders and {items} items"
-    );
+    println!("live: inventory-tree the seeded store holds {folders} folders and {items} items");
     Ok(master)
 }
 
 #[cfg(target_os = "linux")]
-fn apply_tree_seed(database: &std::path::Path, statements: &[String]) -> Result<(i64, i64), String> {
+fn apply_tree_seed(
+    database: &std::path::Path,
+    statements: &[String],
+) -> Result<(i64, i64), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -976,7 +1025,7 @@ fn apply_tree_seed(database: &std::path::Path, statements: &[String]) -> Result<
 // The report
 // ---------------------------------------------------------------------------
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn median(values: &[u128]) -> Result<u128, String> {
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
@@ -993,7 +1042,7 @@ fn median(values: &[u128]) -> Result<u128, String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn low(values: &[u128]) -> Result<u128, String> {
     values
         .iter()
@@ -1002,13 +1051,27 @@ fn low(values: &[u128]) -> Result<u128, String> {
         .ok_or_else(|| "nothing was timed".to_string())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn high(values: &[u128]) -> Result<u128, String> {
     values
         .iter()
         .max_by_key(|value| *value)
         .copied()
         .ok_or_else(|| "nothing was timed".to_string())
+}
+
+#[cfg(any(target_os = "linux", test))]
+/// One pass on a line of its own, printed while the run is still going rather
+/// than kept for the report. The run is minutes long and interleaves the two
+/// sides, so a repetition that never returns has to be visible from outside the
+/// process: without it the only evidence is a report that does not arrive, and
+/// which side and which of the three classes it stopped in is unknowable.
+#[cfg(target_os = "linux")]
+fn pass_line(name: &str, pass: &TimedPass) -> String {
+    format!(
+        "{name} {} ms (skeleton {}, folder contents {}, batched {})",
+        pass.total_ms, pass.skeleton_ms, pass.contents_ms, pass.batch_ms
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1030,12 +1093,18 @@ fn side_line(name: &str, times: &[TimedPass]) -> Result<String, String> {
     ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn median_total(times: &[TimedPass]) -> Option<u128> {
-    median(&times.iter().map(|pass| pass.total_ms).collect::<Vec<u128>>()).ok()
+    median(
+        &times
+            .iter()
+            .map(|pass| pass.total_ms)
+            .collect::<Vec<u128>>(),
+    )
+    .ok()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn report(
     tree: &Tree,
     forms: &TreeForms,
@@ -1082,7 +1151,7 @@ fn report(
 /// The bounds this run comes near, each named with its measured figure beside
 /// it, and the one shape the limits do not carry: a single answer holding every
 /// item.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn bounds(tree: &Tree, forms: &TreeForms, check: &ContentCheck) -> String {
     let per_row = if check.batch_items == 0 {
         0
@@ -1100,9 +1169,11 @@ fn bounds(tree: &Tree, forms: &TreeForms, check: &ContentCheck) -> String {
          against inventory.rows' 100000 and inventory.row-bytes' 64 MiB. One answer carrying all \
          {} items would be about {} bytes at the {} bytes a batched answer's item row costs here, \
          past http.query-bytes and past the 8 MiB inventory.reply puts on the region's own \
-         inventory client, which is why the tree is nested and the batch is chunked; the region's \
-         10000-row inventory.content-rows is not on this path either. The C# side caps none of \
-         these.",
+         inventory client, which is why the tree is nested and the batch is chunked. The region's \
+         other inventory bounds — its 10000-row inventory.content-rows on one folder read, and \
+         its 256-item inventory.fetch-items and 64-folder inventory.fetch-folders on the \
+         fetch_inventory2 capability — are not on this path either: the command posts to the \
+         service and reads the reply itself. The C# side caps none of these.",
         check.largest_reply,
         check.largest_by_class[0],
         check.largest_by_class[1],
@@ -1191,15 +1262,15 @@ mod tests {
         // The folder and item ids are rows' own keys and must be distinct. The
         // asset ids are not: the items cycle through `TREE_ASSETS` of them, so
         // they are checked for shape and for the pool's size instead.
-        let mut folders: Vec<&str> = tree.folders.iter().map(|folder| folder.id.as_str()).collect();
+        let mut folders: Vec<&str> = tree
+            .folders
+            .iter()
+            .map(|folder| folder.id.as_str())
+            .collect();
         distinct_ids(&mut folders, tree_folder_count(), "folder");
         let mut items: Vec<&str> = tree.items.iter().map(|item| item.id.as_str()).collect();
         distinct_ids(&mut items, TREE_ITEMS, "item");
-        let mut assets: Vec<&str> = tree
-            .items
-            .iter()
-            .map(|item| item.asset.as_str())
-            .collect();
+        let mut assets: Vec<&str> = tree.items.iter().map(|item| item.asset.as_str()).collect();
         assets.sort_unstable();
         let mut previous: Option<&str> = None;
         let mut pool = 0usize;
@@ -1215,7 +1286,11 @@ mod tests {
 
     /// Sort, require every entry distinct at `expected`, and check each shape.
     fn distinct_ids(ids: &mut Vec<&str>, expected: usize, label: &str) {
-        assert_eq!(ids.len(), expected, "the {label} ids are not the tree's count");
+        assert_eq!(
+            ids.len(),
+            expected,
+            "the {label} ids are not the tree's count"
+        );
         ids.sort_unstable();
         let before = ids.len();
         ids.dedup();
@@ -1230,14 +1305,17 @@ mod tests {
     fn assert_uuid_shape(id: &str, label: &str) {
         assert_eq!(id.len(), 36, "the {label} id {id} is not 36 characters");
         assert!(
-            id.bytes()
-                .all(|byte| (byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-                    || byte == b'-'),
+            id.bytes().all(
+                |byte| (byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) || byte == b'-'
+            ),
             "the {label} id {id} is not lowercase hex and hyphen"
         );
         let groups: Vec<&str> = id.split('-').collect();
         assert_eq!(
-            groups.iter().map(|group| group.len()).collect::<Vec<usize>>(),
+            groups
+                .iter()
+                .map(|group| group.len())
+                .collect::<Vec<usize>>(),
             [8, 4, 4, 4, 12],
             "the {label} id {id} is not 8-4-4-4-12"
         );
@@ -1326,7 +1404,10 @@ mod tests {
         assert_eq!(inv_types.len(), distinct(TREE_INV_TYPES));
         assert_eq!(flags.len(), distinct(TREE_FLAGS));
         assert_eq!(sale_types.len(), 4);
-        assert!(distinct(TREE_FLAGS) < TREE_FLAGS.len(), "the flags pool repeats");
+        assert!(
+            distinct(TREE_FLAGS) < TREE_FLAGS.len(),
+            "the flags pool repeats"
+        );
         // The five permission columns must not move together, or the variation
         // would be one column wearing five names.
         let mut paired = std::collections::BTreeSet::new();
@@ -1364,8 +1445,7 @@ mod tests {
             forms.contents[0].body,
             format!(
                 "METHOD=GETFOLDERCONTENT&PRINCIPAL={}&FOLDER={}",
-                TREE_AGENT,
-                tree.folders[0].id
+                TREE_AGENT, tree.folders[0].id
             )
         );
         assert_eq!(forms.batch.len(), tree.leaves.len() / TREE_BATCH_LEAVES);
@@ -1381,7 +1461,13 @@ mod tests {
         let listed = first
             .split("&FOLDERS=")
             .nth(1)
-            .map(|rest| rest.split('&').next().unwrap_or_default().split(',').count())
+            .map(|rest| {
+                rest.split('&')
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .count()
+            })
             .unwrap_or(0);
         assert_eq!(listed, TREE_BATCH_LEAVES);
     }
@@ -1409,7 +1495,13 @@ mod tests {
                     .body
                     .split("&FOLDERS=")
                     .nth(1)
-                    .map(|rest| rest.split('&').next().unwrap_or_default().split(',').count())
+                    .map(|rest| {
+                        rest.split('&')
+                            .next()
+                            .unwrap_or_default()
+                            .split(',')
+                            .count()
+                    })
                     .unwrap_or(0)
             })
             .sum();
@@ -1514,6 +1606,49 @@ mod tests {
     }
 
     #[test]
+    fn the_first_difference_names_the_byte_and_windows_both_sides() {
+        let left = "<ServerResponse><Name>Note 0001</Name></ServerResponse>";
+        let right = "<ServerResponse><Name>Note 0002</Name></ServerResponse>";
+        let text = first_difference(left, right);
+        assert!(text.contains("first differ at byte 30"), "{text}");
+        assert!(text.contains("Note 0001"), "{text}");
+        assert!(text.contains("Note 0002"), "{text}");
+        // Equal bodies report the shared length, and a prefix reports the shorter
+        // one rather than running past it.
+        assert!(
+            first_difference(left, left).contains(&format!("byte {}", left.len())),
+            "equal bodies"
+        );
+        assert!(
+            first_difference(left, &left[..20]).contains("byte 20"),
+            "a prefix"
+        );
+        // The first difference here is the *second* byte of a two-byte character,
+        // so the window's start falls inside one character and has to move back to
+        // its boundary: `text[begin..end]` panics on the unadjusted index, which is
+        // the shape Q28g2's `unhex` had.
+        let mut wide_left = String::from("aa");
+        for _ in 0..160 {
+            wide_left.push('é');
+        }
+        wide_left.push('Z');
+        wide_left.push_str(&"b".repeat(50));
+        let mut wide_right = String::from("aa");
+        for _ in 0..159 {
+            wide_right.push('é');
+        }
+        wide_right.push('è');
+        wide_right.push('é');
+        wide_right.push('Z');
+        wide_right.push_str(&"b".repeat(50));
+        let text = first_difference(&wide_left, &wide_right);
+        assert!(
+            text.contains("first differ at byte 321"),
+            "the window did not move to a character boundary: {text}"
+        );
+    }
+
+    #[test]
     fn the_class_of_an_answer_index_follows_the_form_order() {
         let tree = tree();
         let forms = read(tree_forms(&tree), empty_forms());
@@ -1522,6 +1657,9 @@ mod tests {
         assert_eq!(class_of(1, &forms), 1);
         assert_eq!(class_of(last_content, &forms), 1);
         assert_eq!(class_of(last_content + 1, &forms), 2);
-        assert_eq!(class_of(forms.contents.len() + forms.batch.len(), &forms), 2);
+        assert_eq!(
+            class_of(forms.contents.len() + forms.batch.len(), &forms),
+            2
+        );
     }
 }

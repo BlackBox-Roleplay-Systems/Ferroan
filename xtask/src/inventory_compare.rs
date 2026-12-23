@@ -1486,7 +1486,15 @@ fn run_over(
     // recording's forms, so the positions the fixture gave its statements do not
     // map onto it, and the store it copies already carries the one the first
     // phase applied.
-    post_forms(name, &target, suffix, COMPARE_PROFILE, forms, &[], &mut fold)
+    post_forms(
+        name,
+        &target,
+        suffix,
+        COMPARE_PROFILE,
+        forms,
+        &[],
+        &mut fold,
+    )
 }
 
 /// Both stores dumped row for row and compared, which is the same claim the
