@@ -242,7 +242,13 @@ $43::int::smallint,$44::int::smallint,$45)"##;
 /// `RemoveLandObject`'s first delete.
 const PGSQL_DELETE_LAND: &str = r##"delete from land where "UUID"=$1"##;
 
-/// `RemoveLandObject`'s second delete. `StoreLandObject` runs it; Ferroan's default-parcel path writes no access row, so under its guard it finds nothing.
+/// `RemoveLandObject`'s second delete. The pin's `StoreLandObject` (819-863)
+/// calls `RemoveLandObject` first, so this is how a stored parcel's old access
+/// rows are cleared before the new ones go in, through the two deletes at
+/// 879-886. Q648's gate on the default-parcel store write made this look dead —
+/// the sentence that stood here said the delete "finds nothing" under that
+/// guard — and Q224 opened the gate, so it is live for every parcel this backend
+/// stores, and [`crate::persist::remove_land_object`] runs it on the way out.
 const PGSQL_DELETE_LAND_ACCESS: &str = r##"delete from landaccesslist where "LandUUID"=$1"##;
 
 /// `StoreLandObject`'s access insert (849), one execution per entry of the
@@ -666,8 +672,10 @@ pub(crate) async fn remove_group(pool: &Pool, group: Uuid) -> Result<(), ObjectE
 /// no land row. The `COUNT` is Ferroan's own guard, as it is on the other two
 /// backends: the pin's `StoreLandObject` deletes and inserts unconditionally,
 /// on the strength of its comment that a region holds one `land` row (line 821).
-/// `RemoveLandObject`'s access delete finds nothing here, because the default
-/// parcel's path writes no `landaccesslist` row.
+/// `RemoveLandObject`'s access delete finds nothing here, because this function
+/// writes no `landaccesslist` row for the default parcel. That is a property of
+/// the parcel it stores and not of the delete: Q224 leaves the delete live for
+/// every stored parcel, under [`PGSQL_DELETE_LAND_ACCESS`].
 pub(crate) async fn store_default_parcel_if_absent(
     pool: &Pool,
     region: Uuid,
