@@ -26,7 +26,7 @@
 //! # What the pin reads as absent
 //!
 //! [`fetch_user_info`] answers `None` for a table that does not have the
-//! Rev.3 columns, because the pin's `Convert.ToInt32(r["type"])` at 1681 throws
+//! Rev.3 columns, because the pin's `Convert.ToInt32(r["type"])` at 1682 throws
 //! on a missing column and its `catch` at 1686–1692 returns `null`. A statement
 //! the pool cannot run is an error, because the pin's `ExecuteReader` at 1672
 //! sits outside that `try`. A row whose `user` cell does not equal the id asked
