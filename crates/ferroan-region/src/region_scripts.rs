@@ -672,10 +672,11 @@ fn deliver_start_says(
     // to nobody and the viewers' delivery is unaffected. The four listen calls
     // (P4.F3.3, Q366) register in the region frame's own `ListenManager` and
     // not in this one: they are scene calls (D39), answered on the frame's
-    // thread, which owns the scene state, while this router is built and
-    // dropped inside a single start on the delivery thread. Handing the
-    // registrations across is a cross-thread move and not a line, and it is
-    // recorded in `docs/found/Q366.md` rather than closed here.
+    // thread, which owns the scene state, while Q364 gave this router to the
+    // delivery thread, which owns it for its life — `deliver_notes` builds it
+    // once, above the note loop, and delivers every channel's chat through it.
+    // Handing the registrations across is a cross-thread move and not a line,
+    // and it is recorded in `docs/found/Q366.md` rather than closed here.
     let mut built = 0;
     for say in says {
         // The outbox carries strict UTF-8: the shim's start say record runs
