@@ -191,8 +191,8 @@ async fn run_backup_writer(
 /// answer `SQLITE_BUSY`, and PostgreSQL's `RemoveLandObject` deletes its two
 /// tables on two connections with no transaction, so a second attempt can finish
 /// what the first started. A skipped store loses the message's removals, since
-/// the writer consumes the message either way (`objects.rs` 141-153); the ack
-/// carries the error and the frame logs it.
+/// the writer consumes the message either way (`objects.rs` 141-153): the error
+/// goes to the ack where one was sent, to the log at 151-152 where none was.
 ///
 /// `LandManagementModule.Clear` (874-897) gives the **opposite** order — the
 /// default parcel is stored at 888 and `TriggerLandObjectRemoved` fires for every
