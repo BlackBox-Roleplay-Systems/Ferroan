@@ -1474,8 +1474,14 @@ fn run_over(
 /// compare literally is an id a server drew, which renders `generated` under the
 /// same rule the reply fold runs. That costs the dump the parent linkage among the
 /// drawn rows — a drawn row's `parentFolderID` renders `generated` like any other,
-/// so a re-parenting inside a created skeleton would not redden it — and that
-/// claim is the cross-read's, which returns the skeleton through the server.
+/// so a re-parenting inside a created skeleton would not redden it. The
+/// cross-read does not carry that claim either: it replays the recording's own
+/// read forms, and none of the 79 names an agent whose inventory a server
+/// created during the run — not the recording's own `CREATEUSERINVENTORY`
+/// principals and not `AGENT_C`, whose inventory the added case creates. What
+/// the cross-read does return is the seeded agent's skeleton, whose folders the
+/// recording's statements wrote with fixed ids, so its `ParentID` cells are
+/// compared there and not folded.
 #[cfg(target_os = "linux")]
 fn dump_both(
     left: &std::path::Path,
@@ -1701,6 +1707,12 @@ mod tests {
     /// port's `SYSTEM_FOLDERS`
     /// (`crates/ferroan-services/src/inventory/service.rs` 161-181), which cites
     /// the same lines.
+    ///
+    /// The seventeen are the port's to assert and not the port's to invent: the
+    /// recorded rows in `fixtures/inventory/service.json` carry three agents'
+    /// pin-created skeletons, and all nineteen pairs above sit under each of
+    /// those three roots with the root itself at type 8. No skeleton name carries
+    /// a conflicting type anywhere in the 115 folder rows that file records.
     #[test]
     fn the_skeleton_is_the_pins_nineteen_and_the_cases_name_their_folders() {
         assert_eq!(SKELETON.len(), 19);
