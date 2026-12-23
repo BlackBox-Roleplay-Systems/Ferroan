@@ -336,6 +336,11 @@ mod scene_estate_bans;
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
 // asks; the port of `LandManagementModule.Join` is `parcels::join`.
 mod scene_parcel_join;
+// Q746's own module, beside the join's as the same rule asks: the three
+// ownership posts (abandon, reclaim, deed) and the frame's apply behind them,
+// while this file is being split (Q795c); the port of the three pin handlers
+// and their gates is `parcels::ownership`.
+mod scene_parcel_ownership;
 // Q528's own module, not a Q795 move: the row adds no banner group to this
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
@@ -375,6 +380,12 @@ mod scene_detach;
 // the one dispatch arm below that reaches them. The scene ids come from the
 // glob at the top of this file (Q806), so the declaration adds no name list.
 mod scene_name_facts;
+// Q482's (P4.G9.8) own module, not a Q795 move: the row adds no banner group
+// to this file, so `llSetAgentRot` and `llGetAgentRot` and the immediate terse
+// send they share live in their own `impl Scene` from the start, and this file
+// carries only the declaration, the two `scene_ids` names the dispatch below
+// matches on and the two arms themselves.
+mod scene_agent_rot;
 // Q484b's three names that reach the user-account service — `llRequestUsername`,
 // `llRequestDisplayName` and `llName2Key`, ids 48403-48405 — in their own
 // `impl Scene`, as the row above: this file carries the declaration and the one
@@ -19717,6 +19728,10 @@ impl Scene {
             SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
             SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
             SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
+            // The Q482 agent rotation: the trigger-gated write and the
+            // granter's read, in their own module `scene_agent_rot`.
+            SCENE_SET_AGENT_ROT => self.scene_set_agent_rot(call),
+            SCENE_GET_AGENT_ROT => self.scene_get_agent_rot(call),
             // The Q475 controls and permission key: the grant-gated take and
             // the release write the presence's control state and the stored
             // item's grant, and the key reads the stored item.
@@ -33726,6 +33741,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod agent_info_replay;
+    mod agent_rot_replay;
     mod animation_replay;
     mod attachments;
     mod ban_enforcement;
@@ -33804,6 +33820,7 @@ mod tests {
     mod parcel_experience_entries;
     mod parcel_join;
     mod parcel_media_music_replay;
+    mod parcel_ownership_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
