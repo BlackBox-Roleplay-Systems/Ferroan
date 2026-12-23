@@ -58,7 +58,7 @@ outcome and log lines, and the four tables after the case: the `UserAccounts`
 row for that name, the `inventoryfolders` and `inventoryitems` rows for the case's
 principals, and the `Avatars` rows for them. A top-level `services_god` block
 carries the GRID SERVICES row and the count either side of the run, because the
-constructor's root-instance block (85-113) creates it once per process and every
+constructor's root-instance block (86-110) creates it once per process and every
 later instance skips it.
 
 ## The four the pin does not guard
