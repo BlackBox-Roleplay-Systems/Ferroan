@@ -56,6 +56,7 @@ pub mod join;
 pub mod oar;
 mod overlay;
 mod owners;
+pub mod ownership;
 mod properties;
 pub mod returning;
 pub(crate) mod vector_text;
@@ -626,6 +627,16 @@ impl ParcelMap {
             (ban.owner, ban.managers.clone())
         };
         agent == owner || managers.contains(&agent)
+    }
+
+    /// `RegionInfo.EstateSettings.EstateOwner`: the owner an abandoned or
+    /// reclaimed parcel returns to (`LandManagementModule.ClientOnParcelAbandonRequest`
+    /// 1761 and `ClientOnParcelReclaim` 1785 at Pin10). [`Self::set_estate`]
+    /// with `None` keeps this, as the INI owner stands until the estate row
+    /// lands.
+    pub fn estate_owner(&self) -> Uuid {
+        let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+        ban.owner
     }
 
     /// `LandObject.ContainsPoint` (399-409): the region bounds first, then the

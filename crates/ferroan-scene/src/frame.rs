@@ -335,6 +335,11 @@ mod scene_estate_bans;
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
 // asks; the port of `LandManagementModule.Join` is `parcels::join`.
 mod scene_parcel_join;
+// Q746's own module, beside the join's as the same rule asks: the three
+// ownership posts (abandon, reclaim, deed) and the frame's apply behind them,
+// while this file is being split (Q795c); the port of the three pin handlers
+// and their gates is `parcels::ownership`.
+mod scene_parcel_ownership;
 // Q528's own module, not a Q795 move: the row adds no banner group to this
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
@@ -33740,6 +33745,7 @@ mod tests {
     mod parcel_experience_entries;
     mod parcel_join;
     mod parcel_media_music_replay;
+    mod parcel_ownership_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
