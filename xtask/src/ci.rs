@@ -3,12 +3,22 @@
 
 //! Pull-request scope, the live-job gate, and the sqlite3 install step.
 //!
-//! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false` and
-//! `folded=true` or `folded=false` to `GITHUB_OUTPUT` (or stdout when that
+//! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false`,
+//! `folded=true` or `folded=false` and `script_oracle=true` or
+//! `script_oracle=false` to `GITHUB_OUTPUT` (or stdout when that
 //! variable is unset). A `pull_request` and a `merge_group` batch are
 //! classified the same way, each against the base the event carries. A push,
 //! a schedule, a manual run, a missing base, and a fetch or diff failure are
 //! not documentation-only, so the full suite still runs.
+//!
+//! `script_oracle` says whether the script oracle's compile step runs (Q810).
+//! It is true on a push, a schedule, a manual run and a missing base, where the
+//! whole harness runs, and on a pull request or a batch only when the diff
+//! touches `tools/script-oracle/`: the step compiles the tool and stops, on a
+//! job that carries the pinned reference and the .NET SDK, and a diff that
+//! touches nothing under that folder does not pay for it. `cargo xtask ci gate`
+//! reads the step's result as `SCRIPT_ORACLE_COMPILE` and refuses a run that
+//! failed, which is the one result meaning the tool does not compile.
 //!
 //! `folded` says whether the `fold-entries` staleness check runs (D-Q797).
 //! It is true on a push, a schedule, a manual run and a missing base, where
@@ -120,7 +130,12 @@ pub(crate) fn scope() -> ExitCode {
     };
     let docs_only = documentation_only(&event, &base, changed.as_deref().ok_or(()));
     let folded = !scoped || needs_fold_check(changed.as_deref());
-    if let Err(error) = write_outputs(&[("docs_only", docs_only), ("folded", folded)]) {
+    let script_oracle = !scoped || needs_script_oracle_check(changed.as_deref());
+    if let Err(error) = write_outputs(&[
+        ("docs_only", docs_only),
+        ("folded", folded),
+        ("script_oracle", script_oracle),
+    ]) {
         eprintln!("ci scope: {error}");
         return ExitCode::FAILURE;
     }
@@ -163,6 +178,30 @@ pub(crate) fn needs_fold_check(changed: Option<&str>) -> bool {
     changed.is_none_or(|paths| {
         paths_touch_a_folded_document(paths) || paths_touch_the_fold_producer(paths)
     })
+}
+
+/// The script oracle's own folder. Q810: its 133 recording sets are all pieces
+/// of one `partial class Program`, so two sets that declare one member name stop
+/// the tool compiling without any merge conflict saying so, and the compile step
+/// the live workflow runs for it costs the reference checkout and the .NET SDK
+/// of a whole job. A diff that touches nothing under the folder does not pay it.
+const SCRIPT_ORACLE_ROOT: &str = "tools/script-oracle/";
+
+/// True when any changed path is inside the script oracle's folder. The task
+/// source that builds it (`xtask/src/access_oracle.rs`) is not here: a change
+/// to the builder is not a change to what gets compiled, and the build's own
+/// step reports a failure of the builder like any other.
+pub(crate) fn paths_touch_the_script_oracle(paths: &str) -> bool {
+    paths
+        .lines()
+        .any(|line| line.trim().starts_with(SCRIPT_ORACLE_ROOT))
+}
+
+/// Whether the script oracle's compile step runs for a pull request or a batch
+/// whose diff is known. A diff that could not be read runs it rather than
+/// skipping the one check that compiles the tool on a guess.
+pub(crate) fn needs_script_oracle_check(changed: Option<&str>) -> bool {
+    changed.is_none_or(paths_touch_the_script_oracle)
 }
 
 /// `--no-renames` lists a renamed source file under its old name, so a rename
@@ -233,6 +272,24 @@ const LIVE_JOBS: [&str; 11] = [
     "IMAGES",
 ];
 
+/// The script oracle's compile step (Q810), read as the gate's own variable.
+///
+/// It is not one of the eleven live jobs and [`LIVE_JOBS`] does not name it,
+/// because it does not run the harness: it compiles `tools/script-oracle` and
+/// stops, so a pull request that touches nothing under that folder skips it and
+/// the strict path's "every one succeeded" rule does not describe it. What the
+/// gate refuses is a run that failed, which is the one result that means the
+/// tool does not compile.
+const COMPILE_JOB: &str = "SCRIPT_ORACLE_COMPILE";
+
+/// The results the gate accepts for the compile step: it ran and compiled, or
+/// its own condition skipped it. A failure, a cancellation and anything the
+/// workflow did not set are refused, so a step that cannot report fails the
+/// required check rather than passing quietly.
+fn compile_result_ok(result: &str) -> bool {
+    matches!(result, "success" | "skipped")
+}
+
 /// Check each direct dependency of the required live gate.
 fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(), String> {
     if scope != "success" {
@@ -298,6 +355,14 @@ pub(crate) fn gate() -> ExitCode {
         let mut jobs = Vec::with_capacity(LIVE_JOBS.len());
         for name in LIVE_JOBS {
             jobs.push((name, read(name)?));
+        }
+        // Q810: read before the eleven, so a workflow that lost the variable
+        // fails here with its name rather than as a missing job result.
+        let compile = read(COMPILE_JOB)?;
+        if !compile_result_ok(&compile) {
+            return Err(format!(
+                "{COMPILE_JOB} result: {compile} (the script oracle must compile)"
+            ));
         }
         evaluate_for_event(&event, &read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
     })();
@@ -448,10 +513,97 @@ fn run_apt(args: &[&str], failure: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LIVE_JOBS, PROGRAM_READ_FOLDERS, SqliteInstall, db_client_install, documentation_only,
-        evaluate, evaluate_for_event, evaluate_pull_request, needs_fold_check, paths_are_docs_only,
-        paths_touch_a_folded_document, paths_touch_the_fold_producer, sqlite_install,
+        COMPILE_JOB, LIVE_JOBS, PROGRAM_READ_FOLDERS, SCRIPT_ORACLE_ROOT, SqliteInstall,
+        compile_result_ok, db_client_install, documentation_only, evaluate, evaluate_for_event,
+        evaluate_pull_request, needs_fold_check, needs_script_oracle_check, paths_are_docs_only,
+        paths_touch_a_folded_document, paths_touch_the_fold_producer,
+        paths_touch_the_script_oracle, sqlite_install,
     };
+
+    #[test]
+    fn the_script_oracle_compile_step_runs_for_a_diff_that_touches_the_tool() {
+        // Q810: the sets are one `partial class Program`, so a diff that adds a
+        // member name another set already holds stops the tool compiling. The
+        // compile step is what notices, and this is what decides whether it runs.
+        assert!(paths_touch_the_script_oracle(
+            "tools/script-oracle/Sets/New.cs\n"
+        ));
+        assert!(paths_touch_the_script_oracle(
+            "docs/TESTING.md\ntools/script-oracle/Program.cs\n"
+        ));
+        assert!(paths_touch_the_script_oracle(
+            "  tools/script-oracle/README.md\n"
+        ));
+        // A diff that touches nothing under the folder does not pay for the job.
+        assert!(!paths_touch_the_script_oracle(
+            "crates/ferroan-scene/src/frame.rs\n"
+        ));
+        assert!(!paths_touch_the_script_oracle(""));
+        // A sibling folder is not the tool: `tools/script-oracle-x` does not
+        // exist, and a prefix match that accepted it would be a guess.
+        assert!(!paths_touch_the_script_oracle(
+            "tools/script-oracle-tools/x.cs\n"
+        ));
+        assert!(!paths_touch_the_script_oracle("xtask/src/oracle_sets.rs\n"));
+        assert_eq!(SCRIPT_ORACLE_ROOT, "tools/script-oracle/");
+        // A pull request or a batch whose diff is known is scoped; anything else
+        // runs the step, because the harness's other jobs run there anyway.
+        assert!(needs_script_oracle_check(Some(
+            "tools/script-oracle/Sets/A.cs\n"
+        )));
+        assert!(!needs_script_oracle_check(Some("README.md\n")));
+        // A diff that could not be read runs it rather than skipping the one
+        // check that compiles the tool on a guess.
+        assert!(needs_script_oracle_check(None));
+    }
+
+    #[test]
+    fn the_gate_refuses_a_script_oracle_compile_that_failed() {
+        // The step ran and compiled, or its own condition skipped it. Anything
+        // else — a failure, a cancellation, an empty value a workflow that lost
+        // the step would report — fails the required gate.
+        assert!(compile_result_ok("success"));
+        assert!(compile_result_ok("skipped"));
+        assert!(!compile_result_ok("failure"));
+        assert!(!compile_result_ok("cancelled"));
+        assert!(!compile_result_ok(""));
+        assert_eq!(COMPILE_JOB, "SCRIPT_ORACLE_COMPILE");
+        // The compile step is not one of the eleven live jobs, so the strict
+        // path's rule does not describe it: a documentation-only batch skips it
+        // and `evaluate` would demand a success that never comes.
+        assert!(!LIVE_JOBS.contains(&COMPILE_JOB));
+        assert_eq!(LIVE_JOBS.len(), 11);
+    }
+
+    #[test]
+    fn the_workflow_carries_the_compile_step_and_the_gate_reads_it() {
+        let workflow = include_str!("../../.github/workflows/live.yml");
+        assert!(
+            workflow.contains("\n  script_oracle_compile:\n"),
+            "live.yml has no script oracle compile job"
+        );
+        assert!(
+            workflow.contains("cargo xtask script-oracle build"),
+            "the compile job does not build the tool"
+        );
+        assert!(
+            workflow.contains("SCRIPT_ORACLE_COMPILE: ${{ needs.script_oracle_compile.result }}"),
+            "the live gate does not read the compile job's result"
+        );
+        let (_, gate) = workflow.split_once("\n  live:\n").unwrap();
+        let needs = gate
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("needs: [")?.strip_suffix(']'))
+            .unwrap();
+        assert!(
+            needs
+                .split(", ")
+                .any(|needed| needed == "script_oracle_compile"),
+            "the live gate does not wait for the compile job: {needs}"
+        );
+        // The scope job must publish the output the job's own condition reads.
+        assert!(workflow.contains("cargo xtask ci scope"));
+    }
 
     #[test]
     fn documentation_only_paths_skip_the_live_run() {

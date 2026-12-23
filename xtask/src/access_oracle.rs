@@ -166,6 +166,46 @@ fn run_inner_doc(
     Ok(())
 }
 
+/// Build one oracle and stop: no recording run, no fixture written or checked.
+///
+/// Q810. The script oracle's 133 sets are all pieces of one
+/// `internal static partial class Program`, so two sets that declare one member
+/// name stop the tool compiling and no merge conflict says so, because the two
+/// files never touched one line. [`run_into`] would notice, but it runs the
+/// whole recording afterwards — up to two hours for the script oracle — and
+/// ordinary CI does not run it. This is its build half alone, on the same
+/// reference, the same artifacts folder and the same properties, so a CI step
+/// that compiles the tool costs the build and nothing else.
+///
+/// The pin is checked even though nothing is recorded: a tool built against
+/// another checkout proves nothing about the pin's sets.
+pub fn build_only(name: &str, project: &str) -> ExitCode {
+    match build_only_inner(name, project) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn build_only_inner(name: &str, project: &str) -> Result<(), String> {
+    let root = crate::repo_root();
+    scrub_scratch_clone(&root);
+    let reference =
+        crate::http_oracle::reference_root().and_then(crate::oracle_reference::prepare)?;
+    let revision = crate::http_oracle::pinned_and_checked(&root, &reference)?;
+    let artifacts = root.join(format!(".scratch/{name}-oracle/artifacts"));
+    fs::create_dir_all(&artifacts).map_err(|error| error.to_string())?;
+    let project = root.join(format!("tools/{name}-oracle/{project}.csproj"));
+    if !dotnet(&root, &reference, &artifacts, &project, "build", false, &[]) {
+        return Err(after_failure(&reference, "C# build failed"));
+    }
+    restore_clone(&reference)?;
+    println!("oracle: {name} built against {revision} with no recording run");
+    Ok(())
+}
+
 /// Build one oracle and run an action that is neither `generate` nor `verify`.
 ///
 /// [`run`] always ends in the fixture directory and the revision. The IAR save's
