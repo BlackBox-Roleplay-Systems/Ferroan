@@ -19,9 +19,13 @@ position (644–647), an asked point of 0 falls back to the stored point and the
 to `LastAttachPoint` with its position (650–661), then to the left hand at a zero
 offset (664–669), and a point above `LastValid` — 55, the enum's second member
 beside `HindRightFoot`, which the report fixture records by carrying 55 twice —
-is refused (671–675). `AttachmentPoint.Default` is 0, so a packet's zero means
-wear, and `Client_OnObjectAttach` splits the `0x80` append bit off at 1485–1486
-before the call.
+is refused (671–675). That refusal is a bound on outside input and not only a
+mirror of the pin's, because 632's mask leaves the packet's byte anything from 0
+to 127, so it reports `region.attachment-point` carrying the configured 55 and
+the resolved point; the pin leaves only its `LogWarning` at 673, which is neither
+a wire nor a log contract. `AttachmentPoint.Default` is 0, so a packet's zero
+means wear, and `Client_OnObjectAttach` splits the `0x80` append bit off at
+1485–1486 before the call.
 
 The refusals are the pin's, in its order, and only one of them sends a packet.
 The module's gate (1456), a part the scene holds none of (1473–1475) and a group

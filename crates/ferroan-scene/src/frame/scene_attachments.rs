@@ -437,6 +437,30 @@ pub(super) fn refuse_attachment_bound(agent: Uuid, observed: usize) {
     });
 }
 
+/// The point refusal's readout (Q571c): `region.attachment-point`, hard,
+/// carrying the configured `AttachmentPoint.LastValid` (55) and the point 671
+/// rejected. The pin refuses the same value at 671–675 and leaves only its
+/// `LogWarning` at 673, which names the resolved point and not the one the
+/// packet asked for; Ferroan keeps that line and reports here as well, because
+/// the bound is on outside input — 632's mask leaves the packet's byte anything
+/// from 0 to 127, and the two stored bytes 653 and 659 fall back to are each a
+/// byte with no range test on the write that puts one there — and a refusal of
+/// it owes a readout whether or not the reference leaves one. Like the bound's
+/// own, this leaves no packet and no viewer alert: 1489–1497 does nothing when
+/// `AttachObject` returns false. (Q571c)
+pub(super) fn refuse_attachment_point(agent: Uuid, rejected: u8) {
+    let who = agent.to_string();
+    hit(&Hit {
+        id: ferroan_diag::REGION_ATTACHMENT_POINT,
+        kind: Kind::Hard,
+        configured: crate::attachments::LAST_VALID_POINT as u64,
+        observed: u64::from(rejected),
+        action: Action::Refuse,
+        route: "attachments",
+        agent_id: Some(&who),
+    });
+}
+
 impl TerrainFrame {
     /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
     /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
@@ -644,6 +668,7 @@ impl Scene {
                 tracing::warn!(
                     "[ATTACHMENTS MODULE]: Invalid attachment point {rejected} SP {agent}"
                 );
+                refuse_attachment_point(agent, rejected);
                 return false;
             }
         };

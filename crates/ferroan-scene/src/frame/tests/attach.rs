@@ -269,6 +269,19 @@ fn attachment_hits() -> u64 {
         .unwrap_or(0)
 }
 
+/// The count of `region.attachment-point` refusals reported with the `refuse`
+/// action, which is 671–675's readout. No test needs [`bound_guard`] for this
+/// one: the oracle replay's sixteen cases ask points 0, 1 and 2 — 129 in one,
+/// which 1485–1486's append bit and 632's mask both reduce to 1 — so the only
+/// driver of this id in the binary is the test below.
+fn attachment_point_hits() -> u64 {
+    let prefix = "ferroan_limit_hits_total{limit=\"region.attachment-point\",action=\"refuse\"} ";
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
 /// The guard the two tests that read [`attachment_hits`]'s delta take.
 ///
 /// The counter is process-wide and `ferroan-scene`'s lib test binary runs
@@ -366,6 +379,54 @@ fn the_point_chain_resolves_the_way_the_pins_does() {
         Err(127)
     );
     assert!(crate::attachments::resolve_point(55, 0, 0, attached, absolute).is_ok());
+}
+
+/// 671–675's refusal through the production path, which the chain above only
+/// reaches as a pure function: a packet whose `AttachmentPoint` survives 632's
+/// mask above `LastValid`, so the four fallback steps leave a point the bound
+/// refuses. The pin answers it with its `LogWarning` at 673 and a false, and
+/// 1489–1497 then sends nothing; Ferroan keeps that line and reports
+/// `region.attachment-point` as well, because the bound is on the packet's own
+/// byte and a refusal of outside input owes a readout whether or not the
+/// reference leaves one.
+///
+/// Both halves are asserted. The counter proves the report happened; the ring
+/// line proves what it carried — the configured 55 and the point 671 rejected —
+/// which a hit on the wrong id, with the packet's byte instead of the resolved
+/// one, or without the configured value at all would not. The last attach shows
+/// the refusal wrote neither half: the same group wears at an admitted point
+/// afterwards.
+#[test]
+fn a_point_above_last_valid_is_refused_and_reports() {
+    let (mut scene, _feed, asked) = scene_with_worn(0);
+    let rejected = crate::attachments::LAST_VALID_POINT + 1;
+    let before = attachment_point_hits();
+    attach_post(&mut scene, wearer(), asked, rejected);
+
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        0,
+        "the refused point seats nothing"
+    );
+    assert_eq!(
+        attachment_point_hits(),
+        before + 1,
+        "the refusal reports the id once"
+    );
+    assert!(
+        ferroan_diag::render().contains(&format!(
+            "limit region.attachment-point hard refuse configured={} observed={rejected} route=attachments",
+            crate::attachments::LAST_VALID_POINT
+        )),
+        "the report carries the bound and the resolved point 671 rejected"
+    );
+
+    attach_post(&mut scene, wearer(), asked, 1);
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        1,
+        "the refusal left the group able to wear"
+    );
 }
 
 /// `HasPrivateAttachmentPoint` (467–473): the inclusive HUD range, and the two

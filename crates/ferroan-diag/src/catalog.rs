@@ -700,6 +700,18 @@ pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// same writer off the frame loop. A second attach arriving in that window is
 /// refused and reported here, which the pin's pre-lock snapshot would admit.
 pub const REGION_ATTACHMENTS: &str = "region.attachments";
+/// The attachment point one attach may resolve to (`region.attachment-point`,
+/// Q571c). The packet's byte is masked at `AttachmentsModule.cs` 632
+/// (`attachmentPt &= 0x7f`, Pin10 `7dbaf74dd6`), which leaves 0 to 127; the
+/// four fallback steps at 637–669 then run, and 671–675 refuse whatever they
+/// left above `AttachmentPoint.LastValid` (55) with a `LogWarning` and a false.
+/// The refusal is reachable from the wire alone — a packet asking 100 is masked
+/// to 100 and refused — and the stored and saved points the steps fall back to
+/// reach 255, so the bound is not only the packet's. Ferroan keeps the pin's
+/// warning line and reports the refusal here as well, because a bound that
+/// refuses outside input owes a readout whether or not the reference leaves
+/// one, and the pin's `LogWarning` is neither a wire nor a log contract.
+pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
