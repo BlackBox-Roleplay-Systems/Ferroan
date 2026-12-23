@@ -144,7 +144,10 @@ fn recording() -> Recording {
         match words.next() {
             Some("pin") => {
                 assert_eq!(words.next(), Some(ENVIRONMENT_MODULE_PIN), "the pin moved");
-                assert!(words.next().is_none(), "a pin line carries more than the revision");
+                assert!(
+                    words.next().is_none(),
+                    "a pin line carries more than the revision"
+                );
                 assert!(!pin_seen, "two pin lines");
                 pin_seen = true;
                 assert!(section.is_empty(), "a pin line inside a section");
@@ -154,11 +157,17 @@ fn recording() -> Recording {
                     .next()
                     .unwrap_or_else(|| panic!("a section has no name"))
                     .to_owned();
-                assert!(words.next().is_none(), "a section name carries more than a word");
+                assert!(
+                    words.next().is_none(),
+                    "a section name carries more than a word"
+                );
                 assert!(!section.is_empty(), "an empty section name");
             }
             Some(field) => {
-                assert!(!section.is_empty(), "the line {field} is above every section");
+                assert!(
+                    !section.is_empty(),
+                    "the line {field} is above every section"
+                );
                 match (section.as_str(), field) {
                     (_, "clock") => out.clock.push(clock_case(&section, line)),
                     ("registration", "module-name") => {
@@ -195,10 +204,16 @@ fn recording() -> Recording {
                         out.region_day_offset_answer = number(line, field);
                     }
                     ("deterministic", asset) if asset.starts_with("default-asset-") => {
-                        let kind: usize = asset["default-asset-".len()..]
-                            .parse()
-                            .unwrap_or_else(|error| panic!("the asset index is not a number: {error}"));
-                        assert!(kind < out.default_asset.len(), "an asset index past the four");
+                        let kind: usize =
+                            asset["default-asset-".len()..]
+                                .parse()
+                                .unwrap_or_else(|error| {
+                                    panic!("the asset index is not a number: {error}")
+                                });
+                        assert!(
+                            kind < out.default_asset.len(),
+                            "an asset index past the four"
+                        );
                         out.default_asset[kind] = value(line, asset)
                             .parse()
                             .unwrap_or_else(|error| panic!("the uuid does not parse: {error}"));
@@ -216,7 +231,11 @@ fn recording() -> Recording {
 /// The one word a `field value` line carries after its field, and nothing else.
 fn value<'a>(line: &'a str, field: &'a str) -> &'a str {
     let mut words = line.split(' ');
-    assert_eq!(words.next(), Some(field), "the line does not begin with its field");
+    assert_eq!(
+        words.next(),
+        Some(field),
+        "the line does not begin with its field"
+    );
     let value = words
         .next()
         .unwrap_or_else(|| panic!("the {field} line has no value"));
@@ -250,8 +269,16 @@ fn clock_case(section: &str, line: &str) -> ClockCase {
         other => panic!("a clock line in the section {other}, which carries none"),
     };
     let mut words = line.split(' ');
-    assert_eq!(words.next(), Some("clock"), "a clock line does not begin with its tag");
-    assert_eq!(words.next(), Some("t"), "a clock line is not of the shape `clock t …`");
+    assert_eq!(
+        words.next(),
+        Some("clock"),
+        "a clock line does not begin with its tag"
+    );
+    assert_eq!(
+        words.next(),
+        Some("t"),
+        "a clock line is not of the shape `clock t …`"
+    );
     let instant = |word: Option<&str>, what: &str| {
         word.unwrap_or_else(|| panic!("a clock line has no instant {what}"))
             .parse::<f64>()
@@ -259,13 +286,20 @@ fn clock_case(section: &str, line: &str) -> ClockCase {
     };
     let before = instant(words.next(), "before the call");
     let after = instant(words.next(), "after the call");
-    assert_eq!(words.next(), Some("answer"), "a clock line carries no answer marker");
+    assert_eq!(
+        words.next(),
+        Some("answer"),
+        "a clock line carries no answer marker"
+    );
     let answer = words
         .next()
         .unwrap_or_else(|| panic!("a clock line has no answer"))
         .parse::<f32>()
         .unwrap_or_else(|error| panic!("the answer does not parse: {error}"));
-    assert!(words.next().is_none(), "a clock line carries more than the shape: {line}");
+    assert!(
+        words.next().is_none(),
+        "a clock line carries more than the shape: {line}"
+    );
     ClockCase {
         section: name,
         before,
@@ -286,7 +320,10 @@ fn module(recording: &Recording) -> EnvironmentModule {
 #[test]
 fn the_recording_is_the_pins_and_its_digest_covers_it() {
     let recording = recording();
-    assert_eq!(recording.module_name, "EnvironmentModule", "the module is not the pin's");
+    assert_eq!(
+        recording.module_name, "EnvironmentModule",
+        "the module is not the pin's"
+    );
 }
 
 /// The gate and the resolution: what the C# run required, and what Ferroan's
@@ -294,7 +331,10 @@ fn the_recording_is_the_pins_and_its_digest_covers_it() {
 #[test]
 fn the_gate_is_the_pins_and_ferroans_module_has_it_too() {
     let recording = recording();
-    assert!(recording.interface_resolved, "the scene did not resolve the interface");
+    assert!(
+        recording.interface_resolved,
+        "the scene did not resolve the interface"
+    );
     assert!(
         recording.interface_is_the_module,
         "the scene resolved a different instance than the one it registered"
@@ -309,16 +349,25 @@ fn the_gate_is_the_pins_and_ferroans_module_has_it_too() {
     );
 
     let mut fresh = EnvironmentModule::new(REGION, &recording.module_name);
-    assert!(!fresh.enabled(), "a module before Initialise is disabled, as the pin's field at 54 is");
+    assert!(
+        !fresh.enabled(),
+        "a module before Initialise is disabled, as the pin's field at 54 is"
+    );
     fresh.initialise(None);
-    assert!(!fresh.enabled(), "an absent config section leaves the module disabled (80-81)");
+    assert!(
+        !fresh.enabled(),
+        "an absent config section leaves the module disabled (80-81)"
+    );
     fresh.initialise(Some("remote"));
     assert!(
         !fresh.enabled(),
         "a cap that is not localhost must leave the module disabled (83-89), as the recording's gate section required"
     );
     fresh.initialise(Some("localhost"));
-    assert!(fresh.enabled(), "the pin's own value must enable the module (89)");
+    assert!(
+        fresh.enabled(),
+        "the pin's own value must enable the module (89)"
+    );
 }
 
 /// The deterministic answers: the module read the scene's region environment and
@@ -337,13 +386,25 @@ fn the_deterministic_answers_are_the_pins_and_not_the_rigs() {
     assert_ne!(recording.region_day_length, recording.parcel_day_length);
 
     // The module answered the scene's own words, so the two sections agree.
-    assert_eq!(recording.region_day_length_answer, recording.region_day_length);
-    assert_eq!(recording.region_day_offset_answer, recording.region_day_offset);
+    assert_eq!(
+        recording.region_day_length_answer,
+        recording.region_day_length
+    );
+    assert_eq!(
+        recording.region_day_offset_answer,
+        recording.region_day_offset
+    );
 
     let module = module(&recording);
     let region = day_environment(recording.region_day_length, recording.region_day_offset);
-    assert_eq!(module.get_day_length(&region), recording.region_day_length_answer);
-    assert_eq!(module.get_day_offset(&region), recording.region_day_offset_answer);
+    assert_eq!(
+        module.get_day_length(&region),
+        recording.region_day_length_answer
+    );
+    assert_eq!(
+        module.get_day_offset(&region),
+        recording.region_day_offset_answer
+    );
 
     // The pin's three default assets and its nil for anything else (846-855).
     let recorded = [
@@ -424,10 +485,7 @@ fn the_day_fraction_is_the_pins_arithmetic_at_the_pins_own_instant() {
             inside,
             "{}: the recorded answer {} is outside Ferroan's window [{low}, {high}] \
              at the pin's own instants {}..{}",
-            case.section,
-            case.answer,
-            case.before,
-            case.after
+            case.section, case.answer, case.before, case.after
         );
 
         // The vacuity guard. Half a day of offset moved on, the fraction moves

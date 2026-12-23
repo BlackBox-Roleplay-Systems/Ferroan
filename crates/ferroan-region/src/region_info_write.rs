@@ -432,9 +432,7 @@ pub fn spawn_write_worker_with_settings(
     store: Option<ObjectStore>,
     region: Uuid,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        run_worker(frame, inbox, settings, store, region).await
-    })
+    tokio::spawn(async move { run_worker(frame, inbox, settings, store, region).await })
 }
 
 /// The worker's loop over both queues.
@@ -548,9 +546,7 @@ async fn run_job(
             } = job;
             let outcome = write_settings_save_job(store, region, use_estate_sun).await;
             if let Err(error) = &outcome {
-                tracing::warn!(
-                    "ferroan-region: the script-driven settings save failed: {error}"
-                );
+                tracing::warn!("ferroan-region: the script-driven settings save failed: {error}");
             }
             if let Some(done) = done {
                 let _ = done.send(outcome);

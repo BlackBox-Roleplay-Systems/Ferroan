@@ -1542,14 +1542,12 @@ async fn stage_estate(
                 tracing::warn!(
                     "ferroan-region: the settings-save queue was already taken, so the write worker serves the viewer-driven paths only"
                 );
-                region_write_drive = Some(
-                    ferroan_region::region_info_write::spawn_write_worker(
-                        Arc::clone(frame),
-                        region_info_inbox,
-                        config.object_store.clone(),
-                        config.id,
-                    ),
-                );
+                region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
+                    Arc::clone(frame),
+                    region_info_inbox,
+                    config.object_store.clone(),
+                    config.id,
+                ));
             }
         }
         if let Some(settings) = region_settings.as_deref() {

@@ -64,9 +64,7 @@ impl TerrainFrame {
     ///
     /// The answer is `None` before the module's `RegionLoaded` ran, or before
     /// the region installed the module at all.
-    pub fn environment_region_day_length(
-        &self,
-    ) -> Result<Pending<Option<i32>>, TerrainError> {
+    pub fn environment_region_day_length(&self) -> Result<Pending<Option<i32>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EnvironmentRegionDayLength { reply })?;
         Ok(answer)
@@ -148,17 +146,17 @@ impl Scene {
                     SETTINGS_SAVE_JOBS as u64 + 1,
                     "settings save",
                 );
-                let _ = job.done.map(|done| {
-                    done.send(Err("the settings-save queue is full".to_owned()))
-                });
+                let _ = job
+                    .done
+                    .map(|done| done.send(Err("the settings-save queue is full".to_owned())));
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
                 log::warn!(
                     "ferroan-scene: no settings-save worker; the region's sun settings were not saved"
                 );
-                let _ = job.done.map(|done| {
-                    done.send(Err("the settings-save queue is closed".to_owned()))
-                });
+                let _ = job
+                    .done
+                    .map(|done| done.send(Err("the settings-save queue is closed".to_owned())));
             }
         }
     }

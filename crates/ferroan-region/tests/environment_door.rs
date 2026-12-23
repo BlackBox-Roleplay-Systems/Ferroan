@@ -49,8 +49,7 @@ use uuid::Uuid;
 
 /// The region `fixtures/regionstore/settings.db` carries, and the one
 /// `fixtures/regionstore/settings.json` records as the pin's own read of it.
-const STORED_REGION: Uuid =
-    Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+const STORED_REGION: Uuid = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
 
 /// A copy of the C#-written settings store in a temp dir that removes itself
 /// with the test, and the connection string that opens it.
@@ -384,13 +383,8 @@ async fn a_save_with_no_store_answers_ok_and_stores_nothing() {
     let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
     let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
     let settings = frame.settings_save_inbox().expect("the queue is there");
-    let worker = spawn_write_worker_with_settings(
-        Arc::clone(&frame),
-        inbox,
-        settings,
-        None,
-        STORED_REGION,
-    );
+    let worker =
+        spawn_write_worker_with_settings(Arc::clone(&frame), inbox, settings, None, STORED_REGION);
     let (done_tx, done) = oneshot::channel();
     frame
         .save_region_settings(true, Some(done_tx))
@@ -454,7 +448,11 @@ async fn the_save_writes_the_pins_sun_constants_and_leaves_the_rest_of_the_row()
     worker.await.expect("the worker ends");
 
     let after = row_dump(&connection).await;
-    assert_eq!(after.len(), before.len(), "the save added and dropped no column");
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "the save added and dropped no column"
+    );
     let moved: Vec<(&str, String, String)> = before
         .iter()
         .map(|(key, old)| {
@@ -508,22 +506,45 @@ async fn the_save_writes_the_pins_sun_constants_and_leaves_the_rest_of_the_row()
             .1
             .clone()
     };
-    assert_eq!(after_column("use_estate_sun"), "1", "the column the save was asked to move");
-    assert_eq!(after_column("fixed_sun"), "0", "`FixedSun` is the constant false");
-    assert_eq!(after_column("sun_position"), "0", "`SunPosition` is the constant 0");
-    assert_eq!(after_column("sunvectorx"), "0", "`SunVector` is `Vector3.Zero`");
-    assert_eq!(after_column("sunvectory"), "0", "`SunVector` is `Vector3.Zero`");
-    assert_eq!(after_column("sunvectorz"), "0", "`SunVector` is `Vector3.Zero`");
+    assert_eq!(
+        after_column("use_estate_sun"),
+        "1",
+        "the column the save was asked to move"
+    );
+    assert_eq!(
+        after_column("fixed_sun"),
+        "0",
+        "`FixedSun` is the constant false"
+    );
+    assert_eq!(
+        after_column("sun_position"),
+        "0",
+        "`SunPosition` is the constant 0"
+    );
+    assert_eq!(
+        after_column("sunvectorx"),
+        "0",
+        "`SunVector` is `Vector3.Zero`"
+    );
+    assert_eq!(
+        after_column("sunvectory"),
+        "0",
+        "`SunVector` is `Vector3.Zero`"
+    );
+    assert_eq!(
+        after_column("sunvectorz"),
+        "0",
+        "`SunVector` is `Vector3.Zero`"
+    );
 
     // The other five are compared against the pin's own read of this same
     // file, `fixtures/regionstore/settings.json`, which `cargo xtask
     // regionstore settings` wrote from `settings-load` — the pin's
     // `SQLiteSimulationData` loader through the property setters. So the
     // expected value is the C# side's, not a Ferroan round trip's.
-    let dump: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../fixtures/regionstore/settings.json"
-    ))
-    .expect("the pin's own read of the store parses");
+    let dump: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/regionstore/settings.json"))
+            .expect("the pin's own read of the store parses");
     let number = |name: &str| {
         dump[name]
             .as_f64()
@@ -542,8 +563,14 @@ async fn the_save_writes_the_pins_sun_constants_and_leaves_the_rest_of_the_row()
     let textures = dump["terrain_textures"]
         .as_array()
         .expect("the pin's textures");
-    assert_eq!(after_column("terrain_raise_limit"), number("terrain_raise_limit"));
-    assert_eq!(after_column("terrain_lower_limit"), number("terrain_lower_limit"));
+    assert_eq!(
+        after_column("terrain_raise_limit"),
+        number("terrain_raise_limit")
+    );
+    assert_eq!(
+        after_column("terrain_lower_limit"),
+        number("terrain_lower_limit")
+    );
     assert_eq!(
         after_column("elevation_1_sw"),
         start[0].as_f64().expect("a number").to_string()
@@ -567,10 +594,9 @@ async fn the_save_writes_the_pins_sun_constants_and_leaves_the_rest_of_the_row()
 #[tokio::test]
 async fn the_scene_side_home_reads_the_column_the_csharp_store_wrote() {
     let (_dir, connection) = copied_settings_db("ferroan-q803-home");
-    let dump: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../fixtures/regionstore/settings.json"
-    ))
-    .expect("the pin's own read of the store parses");
+    let dump: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/regionstore/settings.json"))
+            .expect("the pin's own read of the store parses");
     let recorded = STORED_REGION.hyphenated().to_string();
     assert_eq!(
         dump["region"].as_str(),
@@ -602,14 +628,7 @@ async fn the_scene_side_home_reads_the_column_the_csharp_store_wrote() {
         SettingsSource::Row(Some(row)) => *row,
         other => panic!("the C#-written row is gone: {other:?}"),
     };
-    let model = ferroan_scene::RegionInfoModel::new(
-        "Q803",
-        "",
-        100,
-        100,
-        Some(&loaded),
-        None,
-    );
+    let model = ferroan_scene::RegionInfoModel::new("Q803", "", 100, 100, Some(&loaded), None);
     assert!(
         !model.settings.use_estate_sun,
         "the scene-side home read the column the C# side wrote"
@@ -624,7 +643,10 @@ async fn the_scene_side_home_reads_the_column_the_csharp_store_wrote() {
     // setters (`RegionSettings.cs` 377-407), whatever the row kept: the stored
     // row carries `fixed_sun` 1, `sun_position` 1.25 and a non-zero
     // `sun_vector`, and the model still answers false, 0 and Zero.
-    assert!(!model.settings.fixed_sun(), "`FixedSun` is the constant false");
+    assert!(
+        !model.settings.fixed_sun(),
+        "`FixedSun` is the constant false"
+    );
     assert_eq!(model.settings.sun_position(), 0.0, "`SunPosition` is 0");
     assert_eq!(model.settings.sun_vector(), [0.0; 3], "`SunVector` is Zero");
 
@@ -639,8 +661,15 @@ async fn the_scene_side_home_reads_the_column_the_csharp_store_wrote() {
     // `prepared` at settings.rs 488-490 is what the test above proves — so
     // the retained values never reach a row the pin could read differently.
     assert!(!loaded.fixed_sun, "the load hard-codes the constant false");
-    assert_eq!(loaded.sun_position, 1.25, "the legacy column is retained as data");
-    assert_eq!(loaded.sun_vector, [0.25, -0.5, 0.75], "the legacy columns are retained");
+    assert_eq!(
+        loaded.sun_position, 1.25,
+        "the legacy column is retained as data"
+    );
+    assert_eq!(
+        loaded.sun_vector,
+        [0.25, -0.5, 0.75],
+        "the legacy columns are retained"
+    );
 }
 
 /// The queue is bounded and the bound reports: four saves the frame has
@@ -667,10 +696,7 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
         .await
         .expect("the refused save answers")
         .expect_err("a full queue refuses the save");
-    assert!(
-        error.contains("full"),
-        "the refusal says why: {error}"
-    );
+    assert!(error.contains("full"), "the refusal says why: {error}");
     assert!(
         ferroan_diag::metrics().contains("region.settings-saves"),
         "the bound left its readout"
@@ -720,10 +746,12 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
     // already what the model holds, and the worker is still alive for the next
     // job. The point is that the second leg did not take the worker off the
     // first queue.
-    jobs.send(RegionWriteJob::Covenant(ferroan_region::region_info_write::CovenantWriteJob {
-        ids: Vec::new(),
-        at: 1_700_000_000,
-    }))
+    jobs.send(RegionWriteJob::Covenant(
+        ferroan_region::region_info_write::CovenantWriteJob {
+            ids: Vec::new(),
+            at: 1_700_000_000,
+        },
+    ))
     .await
     .expect("the viewer-driven queue takes the job");
 
