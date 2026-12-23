@@ -263,7 +263,7 @@ fn tree_asset_id(value: u64) -> String {
 #[cfg(any(target_os = "linux", test))]
 fn tree_item(position: usize, folder: &str) -> TreeItem {
     let kinds = TREE_ITEM_KINDS;
-    let name = if position % TREE_NON_ASCII_EVERY == 0 {
+    let name = if position.is_multiple_of(TREE_NON_ASCII_EVERY) {
         format!("Ünicode {position:04} é")
     } else {
         format!("{} {position:04}", kinds[position % kinds.len()])
@@ -659,14 +659,14 @@ fn run_pass(
     } else {
         Vec::new()
     };
+    let classes: [&[crate::inventory_compare::Form]; 3] = [
+        std::slice::from_ref(&forms.skeleton),
+        &forms.contents,
+        &forms.batch,
+    ];
     let mut class_ms = [0u128; 3];
-    for class in 0..3usize {
+    for (slot, entries) in class_ms.iter_mut().zip(classes) {
         let started = std::time::Instant::now();
-        let entries: &[crate::inventory_compare::Form] = match class {
-            0 => std::slice::from_ref(&forms.skeleton),
-            1 => &forms.contents,
-            _ => &forms.batch,
-        };
         for entry in entries {
             let (status, content_type, body) = side.post(entry)?;
             if status != 200 {
@@ -681,7 +681,7 @@ fn run_pass(
                 });
             }
         }
-        class_ms[class] = started.elapsed().as_millis();
+        *slot = started.elapsed().as_millis();
     }
     if replies != expected {
         return Err(format!(
@@ -1074,7 +1074,7 @@ fn pass_line(name: &str, pass: &TimedPass) -> String {
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn side_line(name: &str, times: &[TimedPass]) -> Result<String, String> {
     let totals: Vec<u128> = times.iter().map(|pass| pass.total_ms).collect();
     let skeleton: Vec<u128> = times.iter().map(|pass| pass.skeleton_ms).collect();
@@ -1153,11 +1153,10 @@ fn report(
 /// item.
 #[cfg(any(target_os = "linux", test))]
 fn bounds(tree: &Tree, forms: &TreeForms, check: &ContentCheck) -> String {
-    let per_row = if check.batch_items == 0 {
-        0
-    } else {
-        check.batch_bytes / check.batch_items
-    };
+    let per_row = check
+        .batch_bytes
+        .checked_div(check.batch_items)
+        .unwrap_or(0);
     let items = u128::try_from(TREE_ITEMS).unwrap_or(0);
     let whole_tree = u128::try_from(per_row).unwrap_or(0) * items;
     format!(
