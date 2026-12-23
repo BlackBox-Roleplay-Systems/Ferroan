@@ -4229,6 +4229,36 @@ static class Program
     // ------------------------------------------------------------- agents
 
     /// <summary>
+    /// The culture <c>agents.json</c> is recorded under, fixed here so the
+    /// recording is the same on every host.
+    ///
+    /// <para>
+    /// It is the invariant culture and not en-US, which is what the two other
+    /// pinned sections in this file choose, and the difference is the row's own
+    /// evidence. <c>ParseFloat</c> 2420 is the one-argument <c>float.TryParse</c>,
+    /// which reads the culture's symbol words, and the two candidates answer
+    /// opposite ways on them: measured on this host's .NET 10.0.15 over
+    /// <c>NumberStyles.Float | NumberStyles.AllowThousands</c>, the invariant
+    /// culture's <c>PositiveInfinitySymbol</c> is the ASCII word
+    /// <c>Infinity</c>, so it takes <c>Infinity</c>, <c>infinity</c>,
+    /// <c>INFInity</c>, <c>+Infinity</c> and <c>-Infinity</c> and refuses
+    /// U+221E and <c>-U+221E</c>, while en-US's is U+221E and its
+    /// <c>NegativeInfinitySymbol</c> <c>-U+221E</c>, so it refuses every ASCII
+    /// word and takes both symbols. Ferroan's
+    /// <c>region_info_write::parse_double_en_us</c> is on the en-US side of that
+    /// pair, so under the invariant culture the recording and the port diverge on
+    /// exactly those four texts and under en-US they would agree — the fixture
+    /// would stop witnessing the divergence
+    /// <c>docs/decisions/D-Q693-the-teleport-floats-keep-the-en-us-symbol-words.md</c>
+    /// records, the crate entry's sentence about the symbol words, and
+    /// <c>the_two_symbol_faces_diverge_and_this_pins_what_ships</c> in
+    /// <c>remote_admin.rs</c>. The group and the decimal separator are the same
+    /// under both, so the recorded <c>1,024</c> case does not turn on the choice.
+    /// </para>
+    /// </summary>
+    static readonly CultureInfo s_agentCulture = CultureInfo.InvariantCulture;
+
+    /// <summary>
     /// The P5.76 recording (Q693): `XmlRpcGetAgentsMethod` 2145-2208 and
     /// `XmlRpcTeleportAgentMethod` 2210-2263, run through the plugin's own
     /// `InvokeXmlRpcMethod` against a real pinned `Scene` that holds presences,
@@ -4276,6 +4306,19 @@ static class Program
         // left set rather than restored because a connector initialised later in
         // a scene's life would load the same bare names again.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        // The culture is pinned for the length of this recording and the ambient
+        // one goes back before the method returns. `MessageCases` runs after this
+        // one in the same outputs initializer and captures `CurrentCulture` as the
+        // culture the version text formatted under — the ambient one, not this
+        // section's — so leaving the pinned culture set here would rewrite
+        // messages.json's `culture` member as a side effect of this row, the way
+        // `CreateRegionCases` restores its own for the same reason. Measured: with
+        // the pin in place and the locale forced to en-US, messages.json comes out
+        // byte-identical to the committed file (docs/found/Q693.md).
+        var ambientCulture = CultureInfo.CurrentCulture;
+        var ambientUICulture = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentCulture = s_agentCulture;
+        CultureInfo.CurrentUICulture = s_agentCulture;
         TestHelpers.DisableLogging();
         FireAndForgetMethod previous = Util.FireAndForgetMethod;
         Util.FireAndForgetMethod = FireAndForgetMethod.RegressionTest;
@@ -4284,20 +4327,24 @@ static class Program
             var root = new JsonObject
             {
                 ["revision"] = revision,
-                // The culture the grouped-number cases below were recorded under.
+                // The culture the grouped-number cases below were recorded under,
+                // read off the pinned culture and not off the ambient one, so the
+                // three members cannot drift from what the cases ran under.
                 // `ParseFloat` 2420 is the one-argument `float.TryParse`, which
                 // carries `NumberStyles.Float | NumberStyles.AllowThousands` and
                 // reads the group and the decimal separator off the *current*
                 // culture, so `1,024` is 1024 under an invariant or an en-US
                 // culture and 1.024 under a German one. The reply's own position
                 // spellings and the teleport's recorded coordinates depend on the
-                // same culture, so a run on a machine whose culture parts company
-                // would produce a different fixture; recording the name here makes
-                // that a loud difference in the bytes rather than a silent one.
-                ["culture"] = CultureInfo.CurrentCulture.Name,
-                ["group_separator"] = CultureInfo.CurrentCulture.NumberFormat
+                // same culture, and `cargo xtask remote-admin verify` compares the
+                // whole file byte for byte, so a run on a machine whose culture
+                // parts company would fail the verify leg on bytes this row never
+                // chose. Why the pinned culture is the invariant one and not en-US
+                // is on `s_agentCulture`.
+                ["culture"] = s_agentCulture.Name,
+                ["group_separator"] = s_agentCulture.NumberFormat
                     .NumberGroupSeparator,
-                ["decimal_separator"] = CultureInfo.CurrentCulture.NumberFormat
+                ["decimal_separator"] = s_agentCulture.NumberFormat
                     .NumberDecimalSeparator,
             };
             var region = FixtureRegion(
@@ -4318,6 +4365,8 @@ static class Program
         finally
         {
             Util.FireAndForgetMethod = previous;
+            CultureInfo.CurrentCulture = ambientCulture;
+            CultureInfo.CurrentUICulture = ambientUICulture;
         }
     }
 
