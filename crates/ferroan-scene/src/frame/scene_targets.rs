@@ -30,7 +30,26 @@
 
 use super::*;
 
+use ferroan_diag::{
+    Kind, SCRIPT_TARGETS_PER_OBJECT, SCRIPT_TARGETS_PER_REGION, SCRIPT_TARGETS_PER_SCRIPT,
+    drop_bound, observe,
+};
 use ferroan_scripting::{TargetEvent, TargetPost};
+
+/// The two cardinalities the walk reports (Q466), and what each one is. The
+/// per-object figure is the pin's own eight-per-script cap times the task rows
+/// one part admits (`objects.rs` 143) — one prim's worth of scripts at that cap
+/// — and it is not a maximum anything enforces: a linkset root can hold up to
+/// `MAX_LINKSET_PRIMS` times it, since every script in the linkset registers on
+/// its root, and the pin bounds no root's waypoints at all. The per-region
+/// figure is the region's object cap (`objects.rs` 137) and *is* a maximum: the
+/// registry map cannot hold a key for a root the region does not admit. Neither
+/// is a gate, so each is a soft high-water mark over a count the loop was going
+/// to walk anyway, and the two rows under `docs/limits/` say so and say how each
+/// figure was derived.
+const TARGETS_PER_OBJECT: u64 =
+    crate::targets::TARGETS_PER_SCRIPT as u64 * crate::objects::MAX_TASK_ITEMS;
+const TARGETS_PER_REGION: u64 = crate::objects::MAX_REGION_OBJECTS;
 
 impl Scene {
     // ── The Q466 target bindings and the region's target walk ──────────────
@@ -73,11 +92,16 @@ impl Scene {
     /// three rules and `StoredScene::register_pos_target` reaches them.
     ///
     /// The pin's `WhileOurs` holder lock has no counterpart here, for the reason
-    /// `scene_open_remote_data_channel` records at `frame.rs` 24132-24134: this
+    /// `scene_open_remote_data_channel` records at `frame.rs` 24137-24139: this
     /// runs inside the script's own drive, where the script is alive by
     /// definition and the group is the scene's. The pin takes it on the two
     /// registers (11180 and 11194, the method at 586-598) and not on the two
     /// removes (11184-11188 and 11198-11202).
+    ///
+    /// The ninth registration for one script evicts its oldest handle at
+    /// 6333-6334 and answers nothing, so the eviction is Ferroan's own readout
+    /// and not the pin's: `script.targets-per-script` takes the drop, with the
+    /// arrival that found the list full rather than a count the list holds.
     pub(super) fn scene_target(&self, call: &SceneCall) -> SceneAnswer {
         let Some(root) = self.scene_target_root(call) else {
             return SceneAnswer::Value(SceneValue::Int(-1));
@@ -92,14 +116,31 @@ impl Scene {
             return SceneAnswer::Failed("llTarget arrived without its range".into());
         };
         let handle = self.local_ids.allocate() as i32;
-        self.objects.register_pos_target(
+        let registered = self.objects.register_pos_target(
             root,
             call.item.unwrap_or_else(Uuid::nil),
             [*x, *y, *z],
             *tolerance,
             handle,
         );
+        if registered.evicted {
+            Self::report_target_eviction("target");
+        }
         SceneAnswer::Value(SceneValue::Int(handle))
+    }
+
+    /// The eviction both registers report (Q466): `script.targets-per-script`
+    /// configured at the pin's own cap and observed at the arrival that found the
+    /// script's handle list full, which is the cap plus one. The pin evicts at
+    /// 6333-6334 and 6281-6282 and answers nothing, and its list never grows past
+    /// the cap because every registration past it takes one out on the way in, so
+    /// the crossing value is the ninth arrival and not a length anything holds.
+    /// `crate::targets::Registered` carries the dropped handle and no count, and
+    /// the count is not worth a field on it: the cap is a constant and the
+    /// eviction is the only route to a number past it.
+    fn report_target_eviction(route: &'static str) {
+        let cap = crate::targets::TARGETS_PER_SCRIPT as u64;
+        drop_bound(SCRIPT_TARGETS_PER_SCRIPT, Kind::Hard, cap, cap + 1, route);
     }
 
     /// `llTargetRemove` (Q466): `m_host.ParentGroup.UnregisterTargetWaypoint
@@ -109,7 +150,7 @@ impl Scene {
     /// and so is the gone part's.
     ///
     /// The group leaves the scene's walk once both registries are empty
-    /// (6364-6365, `Scene.RemoveGroupTarget` 2050-2058), which is the stored
+    /// (6364-6365, `Scene.RemoveGroupTarget` 2054-2058), which is the stored
     /// scene's own test and not this handler's: the pin's trailing `if` reads
     /// the group, and Ferroan's walk membership is the registry map's own key
     /// set, so the two agree because nothing else inserts a waypoint.
@@ -139,7 +180,9 @@ impl Scene {
     ///
     /// The pin allocates the handle at 6266 and tests the cap at 6279 behind
     /// it, and the eviction tries the rotation registry first and the position
-    /// registry behind it — the reverse of `llTarget`'s (6331-6334).
+    /// registry behind it — the reverse of `llTarget`'s (6281-6284 and
+    /// 6333-6336). The ninth registration reports through the same
+    /// `script.targets-per-script` readout [`Scene::scene_target`] runs.
     pub(super) fn scene_rot_target(&self, call: &SceneCall) -> SceneAnswer {
         let Some(root) = self.scene_target_root(call) else {
             return SceneAnswer::Value(SceneValue::Int(-1));
@@ -151,13 +194,16 @@ impl Scene {
             return SceneAnswer::Failed("llRotTarget arrived without its tolerance".into());
         };
         let handle = self.local_ids.allocate() as i32;
-        self.objects.register_rot_target(
+        let registered = self.objects.register_rot_target(
             root,
             call.item.unwrap_or_else(Uuid::nil),
             *target,
             *tolerance,
             handle,
         );
+        if registered.evicted {
+            Self::report_target_eviction("rot-target");
+        }
         SceneAnswer::Value(SceneValue::Int(handle))
     }
 
@@ -214,6 +260,14 @@ impl Scene {
     /// sets `targets_walk_held` and raises the walk itself through
     /// `Request::TargetWalk`. The production build carries no field and no
     /// gate, so the walk is unconditional there.
+    ///
+    /// The walk is also where the row's two cardinalities are read (Q466), and
+    /// it is the only place both are known: the pin counts no waypoints at all,
+    /// its `m_groupsWithTargets` holding roots and no figure
+    /// (`Scene.cs` 2048-2058). `script.targets-per-region` goes in once a frame
+    /// over the root count and `script.targets-per-object` once a root over the
+    /// entries its registries hold, both soft and neither a refusal, over counts
+    /// the loop was going to walk anyway.
     pub(super) fn check_targets(&self) {
         #[cfg(test)]
         if self.targets_walk_held {
@@ -226,13 +280,26 @@ impl Scene {
             // that then failed to start stays stored and unchecked.
             return;
         };
-        for root in self.objects.target_roots() {
+        let roots = self.objects.target_roots();
+        observe(
+            SCRIPT_TARGETS_PER_REGION,
+            TARGETS_PER_REGION,
+            roots.len() as u64,
+            "target-walk",
+        );
+        for root in roots {
             let Some(pose) = self.objects.part_pose(root) else {
                 continue;
             };
             let Some(registries) = self.objects.targets_of(root) else {
                 continue;
             };
+            observe(
+                SCRIPT_TARGETS_PER_OBJECT,
+                TARGETS_PER_OBJECT,
+                (registries.pos_len() + registries.rot_len()) as u64,
+                "target-walk",
+            );
             let hits = crate::targets::check(
                 &registries,
                 pose.root_position,

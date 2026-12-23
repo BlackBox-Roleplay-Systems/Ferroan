@@ -1255,6 +1255,36 @@ pub const SCRIPT_CODEC_INFLATE_BYTES: &str = "script.codec-inflate-bytes";
 /// fixed buffer for it cuts it; the cut reports with the observed length.
 pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";
 
+/// Handles one script may hold across both of its target registries together
+/// (Q466): the pin's own cap, the `handles.Count >= 8` test both
+/// `RegisterRotTargetWaypoint` (6279) and `RegisterTargetWaypoint` (6331) run at
+/// Pin10. The pin evicts the script's oldest handle silently and serves the new
+/// registration; this is Ferroan's readout of that eviction, and a drop and not a
+/// refusal — nothing the script asked for is turned away — because the pin evicts
+/// without telling the script, which learns its handle died only by calling
+/// `llTargetRemove` on it and getting nothing back.
+pub const SCRIPT_TARGETS_PER_SCRIPT: &str = "script.targets-per-script";
+/// Waypoint entries one root's two target registries may hold before the walk's
+/// per-root clone stops being free (Q466): the pin's own eight-per-script cap
+/// times the task-inventory rows one part admits
+/// (`crates/ferroan-scene/src/objects.rs` 143), which is one prim's worth of
+/// scripts at that cap. It is not a maximum the pin implies and not one Ferroan
+/// enforces — the pin bounds no root's waypoints at all, `Scene.cs`
+/// 2048-2058 holding roots and no figure, and a linkset root can hold up to
+/// `MAX_LINKSET_PRIMS` times this figure, because every script in the linkset
+/// registers on its root — so it is a soft high-water mark over the walk's own
+/// count per frame and never a refusal, and it warns only at a scale no region
+/// reaches in ordinary use.
+pub const SCRIPT_TARGETS_PER_OBJECT: &str = "script.targets-per-object";
+/// Roots the region's target walk may carry an entry for (Q466), the root count
+/// bounded by `region.objects` (`crates/ferroan-scene/src/objects.rs` 137). The
+/// pin's `m_groupsWithTargets` carries no count of its own (`Scene.cs`
+/// 2048-2058), so this is Ferroan's bound on the walk list's cardinality and not
+/// the pin's, stated as such in its row: a soft high-water mark over the walk's
+/// own root count per frame, never a refusal, and unreachable in a region the
+/// object cap admits.
+pub const SCRIPT_TARGETS_PER_REGION: &str = "script.targets-per-region";
+
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
