@@ -382,7 +382,9 @@ pub(crate) struct CharacterSlot {
     placed: bool,
     /// `rec.StruckBy` (3343): the bodies that struck this avatar, read by
     /// this update's contacts and written by the strikes from here on, for
-    /// the next update's contacts.
+    /// the next update's contacts. The body table bounds it and the note cap
+    /// does not: the way pass writes one id per swept active body, which
+    /// `strike`'s own SAFETY comment counts.
     struck_by: Vec<u32>,
     /// `rec.Contacts` (4236): this update's noted contacts, cleared before
     /// the move and emptied by `FinishCharacterContacts`.
@@ -550,11 +552,14 @@ unsafe fn note_character_contact(
     // `system_lock`; no step, create or destroy runs during it.
     // Bounds: `contacts` is capped at [`AVATAR_CONTACT_CAP`] and a note past
     // it drops and counts. `struck_by` is not capped here and does not need
-    // one: a strike names a body the avatar touched in this update, each id is
-    // added once (the `contains` above), the list is cleared every update, and
-    // the bodies that can strike are the scene's own, which `physics.scene-bodies`
-    // bounds. The pin's `StruckBy` is a `HashSet<uint>` with no cap either
-    // (5582); this is a `Vec`, so the scan is over that same bound.
+    // one: each id is added once (the `contains` above), the list is cleared
+    // every update, and a strike names a body that touches the avatar or would
+    // cross it within this one — the way pass casts from a body that has
+    // touched nothing yet (3652-3696), so the note cap does not bound the list
+    // — which leaves the bodies that can strike as the scene's own, the table
+    // `physics.scene-bodies` bounds and reports. The pin's `StruckBy` is a
+    // `HashSet<uint>` with no cap either (5582); this is a `Vec`, so the scan
+    // is over that same bound.
     let slot = &mut *user.cast::<CharacterSlot>();
     // SAFETY:
     // Ownership: the getters take no ownership and copy one value out each.
@@ -2916,9 +2921,35 @@ impl RegionScene {
             }
             if taken > STRIKE_SPEED {
                 let slot = self.characters[index].slot;
-                // SAFETY: `slot` is this character's own allocation; the strike
-                // names a body among its contacts, so the list stays within the
-                // note cap.
+                // SAFETY:
+                // Ownership: `slot` is this character's own allocation, created
+                // by `add_character` and freed by `remove_character` or the
+                // scene's `Drop`; the push writes the `Vec` inside it and takes
+                // nothing.
+                // Lifetime: the entry outlives the call and the slot outlives
+                // it.
+                // Threading: the physics thread holds `system_lock`, and both
+                // callers run inside a step — this one's contact loop, or
+                // `strike_avatar_in_the_way` between the character phase and
+                // `Update2` — so no contact callback is running.
+                // Bounds: the note cap does not bound this list, and the way
+                // caller's body is not among the avatar's contacts. That pass
+                // runs after `finish_character_contacts` has cloned and cleared
+                // `contacts`, and names a body that would cross an avatar
+                // within this update and has touched nothing yet (3652-3696).
+                // What does bound it: `jid` is one body id of this system, each
+                // id is added once (the `contains`), and the list is cleared
+                // every update, so it holds at most one update's strikes — the
+                // contact loop's, at most [`AVATAR_CONTACT_CAP`] of them, and
+                // the way pass's, one per body in the set its sweep walks: the
+                // system's active rigid bodies, whose count `active_rigid_ids`
+                // clamps to the configured `MaxBodies` table. Two ids account
+                // for that table and both report when it fills:
+                // `physics.max-bodies`, the configuration itself, and
+                // `physics.scene-bodies`, the admissions the scene makes
+                // against it, one slot short for the terrain. The pin's bound
+                // is the same, `rec.StruckBy` being a `HashSet<uint>` with no
+                // cap (5582), swept from `_activeBodies` (3499).
                 unsafe {
                     if !(*slot).struck_by.contains(&jid) {
                         (*slot).struck_by.push(jid);
