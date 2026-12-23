@@ -20,6 +20,12 @@
 //! `.scratch/live/docker-logs` before removal, at most 64 MiB. Attached
 //! `--rm` containers are already gone by then; their output is in the harness
 //! log under `.scratch/live/grid`.
+//!
+//! Every container removal this crate makes carries `-v`, so a throwaway
+//! database server takes the anonymous volume its image declared with it
+//! (Q811). The named schema servers `ferroan-q20-mysql` and
+//! `ferroan-q20-postgres` are never removed here, and a named volume survives
+//! `-v`, so the two are unaffected.
 
 use std::process::ExitCode;
 
@@ -1195,7 +1201,9 @@ fn remove_container_saving(name: &str, save: bool) {
     if save {
         save_container_log(&name);
     }
-    let _ = Command::new(DOCKER).args(["rm", "-f", &name]).output();
+    let _ = Command::new(DOCKER)
+        .args(["rm", "-f", "-v", &name])
+        .output();
 }
 
 /// SIGTERM and wait, as the host harness does, so `ferroan-region` can
@@ -2053,5 +2061,74 @@ mod tests {
         let url = tranquillity_url(text).unwrap_or_default();
         assert!(url.starts_with("https://github.com/"));
         assert!(url.ends_with(".git"));
+    }
+
+    /// Every container this crate throws away is removed with its anonymous
+    /// volume (Q811). The `mysql:8.4` and `postgres:16` images declare
+    /// `VOLUME`, and none of the throwaway starts mounts one over the declared
+    /// path, so each container's data directory became an anonymous volume that
+    /// outlived it: 274 dangling volumes and 50 GB on the build host, 117 of
+    /// them from one day. `rm -f -v` takes the anonymous volume with the
+    /// container and leaves a named volume's data alone — measured: a container
+    /// started with `-v <named>:/var/lib/mysql` keeps that volume under
+    /// `rm -f -v` — so the two servers meant to stay, `ferroan-q20-mysql` and
+    /// `ferroan-q20-postgres`, are untouched by it and are never removed here.
+    ///
+    /// The scan is textual and one line at a time, so it guards the shape every
+    /// current site uses and a site that writes its arguments across several
+    /// lines is not caught; the measurement above is what proves the argument
+    /// itself.
+    #[test]
+    fn every_container_removal_takes_its_volumes() {
+        // This crate's own sources: `repo_root()` is the workspace root, one
+        // level above, and `src` under it does not exist.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "rs") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort();
+        assert!(
+            paths.len() >= 50,
+            "the scan read {} source files under {}",
+            paths.len(),
+            dir.display()
+        );
+        let needle = "\"rm\", \"-f\"";
+        let mut removals = 0;
+        let mut bare: Vec<String> = Vec::new();
+        for path in &paths {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                bare.push(format!("{}: unreadable", path.display()));
+                continue;
+            };
+            for (number, line) in text.lines().enumerate() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                let Some(at) = line.find(needle) else {
+                    continue;
+                };
+                removals += 1;
+                let tail = &line[at + needle.len()..];
+                if !tail.trim_start().starts_with(", \"-v\"") {
+                    bare.push(format!("{}:{}", path.display(), number + 1));
+                }
+            }
+        }
+        assert!(
+            bare.is_empty(),
+            "these remove a container and leave its anonymous volume behind: {bare:?}"
+        );
+        assert!(
+            removals >= 30,
+            "the scan found {removals} removals, fewer than the thirty Q811 fixed"
+        );
     }
 }
