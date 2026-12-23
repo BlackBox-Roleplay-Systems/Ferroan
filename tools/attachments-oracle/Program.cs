@@ -2728,10 +2728,23 @@ static class AttachmentsOracle
 
             if (c.WearReplacesAll == "off")
             {
-                // 54's field initial is true and 70 reads the section, so the
-                // option off is a config the module was built with, and the rig
-                // builds it. Flipping the field afterwards would not be the
-                // same read.
+                // `DetachRig` builds the module at 1984 and hands it to
+                // `SceneHelpers.SetupSceneModules` at 1986, which calls
+                // `Initialise` (SceneHelpers.cs 398), so 70's read does run — on
+                // the config 1979–1982 builds, whose `[Attachments]` section
+                // carries `Enabled` and never `WearReplacesAll`. That shape is
+                // recorded as its own variant, `wear-missing-key-default` (240),
+                // and answers `GetBoolean`'s default `true`: the value 54's field
+                // initial already holds, in every case this rig runs. The key
+                // present is recorded separately (`wear-false` 238,
+                // `disabled-reads-wear` 245, both read at 1097). 697 is the
+                // field's only consumer — the pin names it at 54, 70 and 697 and
+                // nowhere else — and nothing re-reads the section after the load,
+                // so setting the field here hands 697 what a `WearReplacesAll =
+                // false` section would have handed it: the same read for 697,
+                // reached without building a second module. What the flip does not
+                // add is 70's read with the key off, and that is the section
+                // variant's witness rather than this rig's.
                 typeof(AttachmentsModule)
                     .GetField("m_wearReplacesAllOption", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .SetValue(Module, false);
