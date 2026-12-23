@@ -414,14 +414,24 @@ pub(crate) fn work_for(
             .insert(agent, CharacterSeat::asked(local_id));
     }
     // The pushes last, and they carry every placed seat of a presence that
-    // steps, including one created on this same post: `ScenePresence.Update`
-    // runs before `Simulate`, so by the time the worker steps, the character it
-    // just made already holds this frame's intent. An unplaced seat is skipped —
-    // there is no handle to push to, and a create the worker refused is refused
-    // again only when it is asked again, which the reconcile does not do. A seat
-    // this same post asked to remove is skipped with it: the worker frees the
-    // handle before it applies the post's movements, so a push for one would
-    // answer a refusal for a character that is already gone.
+    // steps. A seat is placed by the answer to an earlier post and not by this
+    // one, so the first post a new character sees carries no movement for it
+    // and its intent arrives on the next: `MarkerRequest` has no velocity and
+    // no flying flag, and the handle a push needs does not exist until the
+    // worker answers. The pin has no such frame — `CreateCharacterInternal`
+    // pushes the initial intent straight after `CreateCharacter`, "so frame 1
+    // already has flying/desired set and reports a valid state"
+    // (`JoltCharacter.cs` 109, 155, 173-174, the same lines at Pin9 and Pin10)
+    // — and closing the gap needs the intent inside the create post, which is a
+    // change to what `CharacterWork` carries and not a comment. The divergence
+    // is recorded in docs/found/Q153c.md.
+    //
+    // An unplaced seat is skipped — there is no handle to push to, and a create
+    // the worker refused is refused again only when it is asked again, which
+    // the reconcile does not do. A seat this same post asked to remove is
+    // skipped with it: the worker frees the handle before it applies the post's
+    // movements, so a push for one would answer a refusal for a character that
+    // is already gone.
     for (agent, seat) in &scene.characters {
         if !seat.placed() {
             continue;

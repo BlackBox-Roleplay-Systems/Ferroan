@@ -398,6 +398,48 @@ fn a_stepping_presence_gets_a_character() {
     assert!(CharacterSeat::asked(4).handle == 0, "the sentinel is zero");
 }
 
+/// The same seam's second frame, which pins the one-frame intent gap the pin
+/// does not have. The create post carries no movement, because the seat is
+/// `asked` and has no handle until the worker answers; the post after it carries
+/// the placed seat's push. The pin pushes the initial intent inside the create
+/// itself — `JoltCharacter.cs` 173-174, and 105-180 whole is byte-identical at
+/// Pin9 and Pin10 — so its frame 1 already holds flying and desired, and
+/// `CreateAvatar` then applies the caller's arrival velocity through
+/// `SetMomentum` (`JoltScene.cs` 1192-1194 at Pin10, 1093-1095 at Pin9, the
+/// same three lines in the same order). Ferroan's descriptor carries neither, so
+/// its first intent is one post later. [`work_for`]'s own comment carries the
+/// measurement; this is the test that notices either half changing.
+#[test]
+fn a_created_character_takes_its_intent_on_the_next_post() {
+    let agent = Uuid::from_u128(25);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    walk(&mut scene, agent);
+
+    let asked = work_for(tuning(), &mut scene, None);
+    assert_eq!(asked.create.len(), 1, "the arrival is created");
+    assert!(
+        asked.movement.is_empty(),
+        "the create post carries no push: the seat has no handle until the \
+         worker answers, so there is nothing to push to"
+    );
+    let local_id = scene.characters[&agent].local_id;
+    answer_created(&mut scene, agent, local_id, 7);
+
+    let next = work_for(tuning(), &mut scene, None);
+    assert!(next.create.is_empty(), "one presence, one create");
+    assert_eq!(
+        next.movement.len(),
+        1,
+        "the placed seat takes its intent on the next post, a frame after the \
+         create the pin would have pushed inside"
+    );
+    assert_eq!(next.movement[0].handle, 7);
+    assert_ne!(
+        next.movement[0].desired, [0.0; 3],
+        "the walk the presence asked for is the intent the pin pushed on frame 1"
+    );
+}
+
 /// The second seam: a presence that left is removed, and its handle is freed.
 #[test]
 fn a_leaving_presence_loses_its_character() {
