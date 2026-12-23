@@ -307,11 +307,14 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 /// Ferroan run, which posts to C# Robust's private port.
 ///
 /// The login moved the GridUser `setposition` to that listener too, and no
-/// proxy of the run sits in front of that half, so under `Some` the Presence
-/// report is compared here and the setposition is not, and the line names
-/// what witnessed it instead: the settle probe read it from the listener and
-/// `verify_rust_login_position` compared the run's two online observations
-/// against it. This is the shape `compare` already carries for `--rust grid`'s
+/// capturing proxy sits in front of that half, so under `Some` the Presence
+/// report is compared here and the setposition is not, and the line names the
+/// three things that witnessed it instead: the settle probe read the
+/// `LastPosition` the region stored from that listener and compared its XY
+/// axes with the C# baseline, `verify_rust_login_position` compared that row
+/// with the arrival the same observation recorded over UDP, and
+/// `live compare griduser` posts the same `setposition` forms to the pin's
+/// connector and to this service. This is the shape `compare` already carries for `--rust grid`'s
 /// register and deregister exchanges (Q29f), and a reader must not take the
 /// fixture comparison for having covered both. The condition is the capture
 /// and not the two service flags beside it: a `--region ferroan` run with
@@ -387,7 +390,7 @@ pub(super) fn compare_root_arrival(
         }
     }
     if presence_capture.is_some() {
-        return Ok("root arrival http: the Presence report matches C# (terrain Z pending), read from the capture in front of the Rust presence listener; the GridUser setposition went to that listener with no proxy in front of it, the settle probe read it from there, `verify_rust_login_position` compared the run's two online observations against it and `live compare griduser` compares that form with C#".to_string());
+        return Ok("root arrival http: the Presence report matches C# (terrain Z pending), read from the capture in front of the Rust presence listener; of the two exchanges the fixture holds, the GridUser setposition is the one with no capturing proxy in front of it, and three things witnessed it instead: the settle probe read the `LastPosition` the region stored from that listener and compared its XY axes with the C# baseline, `verify_rust_login_position` compared that row with the arrival the same observation recorded over UDP, and `live compare griduser` posts that form to the pin's connector and to this service".to_string());
     }
     Ok(
         "root arrival http: Presence report and GridUser setposition match C# (terrain Z pending)"
@@ -2516,7 +2519,7 @@ mod tests {
     fn the_missing_captures_refuse_rather_than_answer() {
         let directory = crate::repo_root()
             .join(".scratch")
-            .join(format!("rust-regions-{}", uuid::Uuid::new_v4()));
+            .join(format!("missing-captures-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
         let private = directory.join("proxy-robust-private.cap");
         let presence = directory.join("proxy-presence.cap");
@@ -2617,15 +2620,16 @@ mod tests {
             line.contains("read from the capture in front of the Rust presence listener"),
             "{line}"
         );
+        // The three witnesses the line names for the exchange it skips, each
+        // under the name a reader would look up.
         assert!(line.contains("verify_rust_login_position"), "{line}");
+        assert!(line.contains("the settle probe"), "{line}");
+        assert!(line.contains("live compare griduser"), "{line}");
         // The line the substitution answered before claimed no proxy of the run
         // sat in front of the listener at all; this one does not, and the
         // setposition it skips is named with its own witness.
         assert!(!line.contains("no proxy of this run"), "{line}");
-        assert!(
-            line.contains("the GridUser setposition went to that listener"),
-            "{line}"
-        );
+        assert!(line.contains("the GridUser setposition"), "{line}");
 
         // The private capture is not read on this path: a zero-byte file there
         // beside a good one here passes.
