@@ -714,3 +714,854 @@ fn limit_hits(id: &str) -> u64 {
         .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
         .unwrap_or(0)
 }
+
+// ---------------------------------------------------------------------------
+// The pin's own LoadObjects, recorded by tools/oar-objects-oracle
+// ---------------------------------------------------------------------------
+
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashSet};
+
+/// What `tools/oar-objects-oracle` recorded from the pin's `LoadObjects` at the
+/// revision the file names.
+///
+/// The uuids `ResetIDs` regenerates are not in it and cannot be: every run draws
+/// new ones, so no two recordings agree. What the fixture carries instead is the
+/// pin's observable state with those ids replaced by the two relations this
+/// module's fold stands on — [`OarObject::archived_root`] for a root, and an
+/// item's `OldItemID`, which `TaskInventoryItem.ResetIDs` (163-170) keeps — and by
+/// the order both readers produce from the same document, which
+/// `both_readers_agree_on_the_order_of_every_part_and_item` witnesses.
+const LOAD_FIXTURE: &str = include_str!("../../../../../fixtures/oar-objects/load.json");
+
+/// A position the two sides agree on to within a millimetre, and a quaternion
+/// component to within 1e-5. Both are far below any placement difference this row
+/// decides on, and far above the last-bit differences two faithful f32
+/// formulations of the same product can leave. Whether the rotation itself is the
+/// pinned library's own is witnessed separately, exactly, by
+/// `the_rotation_is_the_pins_own_axis_angle_quaternion`.
+const POSITION_TOLERANCE: f32 = 1e-3;
+const ROTATION_TOLERANCE: f32 = 1e-5;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadFixture {
+    revision: String,
+    // The fixture also carries `scope`, the grid the user account service was asked
+    // in. The oracle's own proxy refuses a call in any other scope, so it is
+    // provenance for a reader and this side never reads it.
+    estate_owner: String,
+    users: Vec<String>,
+    groups: Vec<String>,
+    region_size: u32,
+    unreadable: String,
+    unreadable_xml: String,
+    objects: BTreeMap<String, String>,
+    archived: BTreeMap<String, Archived>,
+    cases: Vec<CaseRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Archived {
+    parts: Vec<ArchivedPart>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchivedPart {
+    uuid: String,
+    name: String,
+    link_num: i32,
+    group_position: [f32; 3],
+    rotation: [f32; 4],
+    items: Vec<ArchivedItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchivedItem {
+    item_id: String,
+    name: String,
+    inv_type: i32,
+}
+
+#[derive(Deserialize)]
+struct CaseRow {
+    input: CaseInput,
+    expected: CaseExpected,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseInput {
+    name: String,
+    members: Vec<String>,
+    merge: bool,
+    merge_replace_objects: bool,
+    rotation: f32,
+    displacement: [f32; 3],
+    bounding_origin: Option<[f32; 3]>,
+    bounding_size: Option<[f32; 3]>,
+    telehub: Option<String>,
+    telehub_object: Option<String>,
+    spawn_points: Vec<SpawnPointIn>,
+    seed_live: Vec<String>,
+    lookup_aliases: bool,
+    no_default_user: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpawnPointIn {
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseExpected {
+    abort_type: Option<String>,
+    abort_message: Option<String>,
+    rotation_quaternion: Option<[f32; 4]>,
+    loaded: usize,
+    /// `None` when the pin logged no such line. `ignoredObjects` is a subtraction
+    /// the pin computes in `int` and logs only when it is positive, so a
+    /// merge-replace load leaves it unwritten rather than zero.
+    mergeskip: Option<usize>,
+    ignored: Option<usize>,
+    logs: Vec<String>,
+    calls: Vec<String>,
+    telehub: TelehubExpected,
+    entity_count: usize,
+    seed_survivors: Vec<String>,
+    placed: Vec<PlacedObject>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TelehubExpected {
+    is_zero_after: bool,
+    is_a_placed_root: bool,
+    saves: usize,
+    spawn_points_after: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlacedObject {
+    /// The root part's name, which survives the reset and is what the placed
+    /// objects are matched on. The root's own uuid is not recorded: it is one
+    /// `ResetIDs` drew at random.
+    name: String,
+    parts: Vec<PlacedPart>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlacedPart {
+    name: String,
+    link_num: i32,
+    group_position: [f32; 3],
+    offset_position: [f32; 3],
+    rotation: [f32; 4],
+    scale: [f32; 3],
+    local_id_is_non_zero: bool,
+    owner_id: String,
+    creator_id: String,
+    last_owner_id: String,
+    group_id: String,
+    items: Vec<PlacedItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlacedItem {
+    /// The id the document carried, which `TaskInventoryItem.ResetIDs` keeps in
+    /// `OldItemID`. The item's own new id is not recorded for the same reason.
+    old_item_id: String,
+    name: String,
+    inv_type: i32,
+    asset_id: String,
+    parent_is_part_root: bool,
+}
+
+/// The grid the fixture's own service rows describe, so the owner rewrite in these
+/// cases runs against the same accounts and groups the pin's oracle asked. The
+/// strangers the objects are owned by are deliberately absent from `users`, which
+/// is what makes `unknown-owner` a case.
+struct FixtureGrid {
+    users: HashSet<Uuid>,
+    groups: HashSet<Uuid>,
+    calls: Vec<String>,
+}
+
+impl FixtureGrid {
+    fn new(fixture: &LoadFixture) -> Self {
+        let parse = |id: &str| Uuid::parse_str(id).expect("the fixture's ids are uuids");
+        Self {
+            users: fixture.users.iter().map(String::as_str).map(parse).collect(),
+            groups: fixture.groups.iter().map(String::as_str).map(parse).collect(),
+            calls: Vec::new(),
+        }
+    }
+}
+
+impl OwnerLookups for FixtureGrid {
+    fn user_exists(&mut self, id: Uuid) -> impl Future<Output = bool> + Send {
+        self.calls.push(format!("GetUserAccount {id}"));
+        let exists = self.users.contains(&id);
+        async move { exists }
+    }
+    fn group_exists(&mut self, id: Uuid) -> impl Future<Output = bool> + Send {
+        self.calls.push(format!("GetGroupRecord {id}"));
+        let exists = self.groups.contains(&id);
+        async move { exists }
+    }
+    fn alias_user(&mut self, alias: Uuid) -> impl Future<Output = Option<Uuid>> + Send {
+        self.calls.push(format!("GetUserForAlias {alias}"));
+        let user: Option<Uuid> = None;
+        async move { user }
+    }
+    fn add_creator_user(&mut self, id: Uuid, creator_data: &str) {
+        self.calls.push(format!("AddCreatorUser {id} {creator_data}"));
+    }
+}
+
+fn load_fixture() -> LoadFixture {
+    serde_json::from_str(LOAD_FIXTURE).expect("the recorded fixture reads")
+}
+
+fn uuid(text: &str) -> Uuid {
+    Uuid::parse_str(text).unwrap_or_else(|error| panic!("{text} is not a uuid: {error}"))
+}
+
+/// The archive one case loads: the control file, then each member the case names,
+/// in order, under the `objects/` prefix the walk keeps.
+fn case_archive(fixture: &LoadFixture, input: &CaseInput) -> Vec<u8> {
+    let members: Vec<(String, Vec<u8>)> = input
+        .members
+        .iter()
+        .enumerate()
+        .map(|(index, member)| {
+            let text = if member == &fixture.unreadable {
+                fixture.unreadable_xml.clone()
+            } else {
+                fixture
+                    .objects
+                    .get(member)
+                    .unwrap_or_else(|| panic!("case {} names {member}, which the fixture has no document for", input.name))
+                    .clone()
+            };
+            (format!("objects/{index}.xml"), text.into_bytes())
+        })
+        .collect();
+    archive(&members)
+}
+
+/// The options one case drives, built the way `ArchiverModule` builds them: the
+/// bounding options only when the case has one, and `--no-objects` never, because
+/// that gate is `DearchiveRegion`'s at 477 and `LoadObjects` does not read it.
+fn case_options(fixture: &LoadFixture, input: &CaseInput) -> ObjectOptions {
+    let side = [fixture.region_size, fixture.region_size];
+    let mut options = ObjectOptions::new(side);
+    options.merge = input.merge;
+    options.merge_replace_objects = input.merge_replace_objects;
+    options.displacement = input.displacement;
+    options.rotation = input.rotation;
+    if let Some(origin) = input.bounding_origin {
+        options = options.with_bounding_origin(origin);
+    }
+    if let Some(size) = input.bounding_size {
+        options = options.with_bounding_size(size);
+    }
+    options
+}
+
+/// The live state one case seeds: the telehub the case names, its spawn points,
+/// and the roots of the objects it puts in the scene graph before the load.
+fn case_live(fixture: &LoadFixture, input: &CaseInput) -> HashMap<Uuid, SceneObjects> {
+    let telehub = input
+        .telehub
+        .as_deref()
+        .map(uuid)
+        .unwrap_or_else(Uuid::nil);
+    let roots = input
+        .seed_live
+        .iter()
+        .map(|name| {
+            let archived = fixture
+                .archived
+                .get(name)
+                .unwrap_or_else(|| panic!("case {} seeds {name}, which the fixture has no view for", input.name));
+            archived
+                .parts
+                .first()
+                .expect("an archived object has a root")
+                .uuid
+                .as_str()
+        })
+        .map(uuid)
+        .collect();
+    let spawn_points = input
+        .spawn_points
+        .iter()
+        .map(|point| SpawnPoint {
+            yaw: point.yaw,
+            pitch: point.pitch,
+            distance: point.distance,
+        })
+        .collect();
+    let mut live = HashMap::new();
+    live.insert(
+        region().id,
+        SceneObjects {
+            telehub,
+            spawn_points,
+            roots,
+        },
+    );
+    live
+}
+
+/// What one case's run leaves behind, so the test can compare the load's own
+/// result against the scene state and the lookups it made.
+struct CaseRun {
+    load: ObjectLoad,
+    state: SceneObjects,
+    calls: Vec<String>,
+}
+
+async fn run_case(fixture: &LoadFixture, case: &CaseRow) -> CaseRun {
+    let estate_owner = uuid(&fixture.estate_owner);
+    let grid = FixtureGrid::new(fixture);
+    let mut resolver = OwnerResolver::new(grid, OwnerOptions::new(None, estate_owner));
+    let root = region();
+    let bytes = case_archive(fixture, &case.input);
+    let mut live = case_live(fixture, &case.input);
+    let options = case_options(fixture, &case.input);
+    let load = load_oar_objects(
+        &mut resolver,
+        &root,
+        &[root],
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &options,
+    )
+    .await;
+    let calls = resolver.into_lookups().calls;
+    let state = live.remove(&root.id).expect("the load left the scene's state");
+    CaseRun { load, state, calls }
+}
+
+fn assert_close(got: &[f32], want: &[f32], tolerance: f32, at: &str) {
+    assert_eq!(got.len(), want.len(), "{at}: length");
+    for axis in 0..got.len() {
+        assert!(
+            (got[axis] - want[axis]).abs() <= tolerance,
+            "{at} component {axis}: Ferroan {} and the pin {} differ by more than {tolerance:e}",
+            got[axis],
+            want[axis]
+        );
+    }
+}
+
+/// One placed object against the recording, with the ids folded: the archived root
+/// through [`OarObject::archived_root`], the part order through the archived view,
+/// and the item's own archived id through the `OldItemID` the pin keeps.
+fn compare_placed(case: &str, object: &OarObject, want: &PlacedObject, fixture: &LoadFixture) {
+    let archived = fixture
+        .archived
+        .get(&want.name)
+        .unwrap_or_else(|| panic!("case {case}: no archived view for {}", want.name));
+    let archived_root = uuid(&archived.parts.first().expect("an object has a root").uuid);
+    assert_eq!(
+        object.archived_root, archived_root,
+        "case {}: the archived root the fold keys on", want.name
+    );
+    let new_root = object
+        .group
+        .parts
+        .first()
+        .expect("a placed group has a root")
+        .uuid;
+    assert_ne!(
+        new_root, archived_root,
+        "case {}: ResetIDs gave the root a new uuid", want.name
+    );
+    assert_eq!(
+        object.group.parts.len(),
+        want.parts.len(),
+        "case {}: part count", want.name
+    );
+    for (index, (part, recorded)) in object.group.parts.iter().zip(&want.parts).enumerate() {
+        let at = format!("case {} {} part {index}", want.name, part.name);
+        assert_eq!(part.name, recorded.name, "{at}: name");
+        // `SceneObjectPart.ResetIDs` (3242-3249) keeps the link number and zeroes the
+        // local id, which the caller's commit reallocates.
+        assert_eq!(part.link_num, recorded.link_num, "{at}: link num");
+        // The reset zeroes the local id and `AttachToScene` reallocates it when the
+        // caller commits the group, so the pin's placed part carries one and this
+        // side's does not until then.
+        assert_eq!(part.local_id, 0, "{at}: local id");
+        assert!(
+            recorded.local_id_is_non_zero,
+            "{at}: the pin's AttachToScene allocated a local id"
+        );
+        assert_close(
+            &part.group_position,
+            &recorded.group_position,
+            POSITION_TOLERANCE,
+            &format!("{at}: group position"),
+        );
+        assert_close(
+            &part.offset,
+            &recorded.offset_position,
+            POSITION_TOLERANCE,
+            &format!("{at}: offset"),
+        );
+        assert_close(
+            &part.rotation,
+            &recorded.rotation,
+            ROTATION_TOLERANCE,
+            &format!("{at}: rotation"),
+        );
+        assert_close(
+            &part.shape.scale,
+            &recorded.scale,
+            POSITION_TOLERANCE,
+            &format!("{at}: scale"),
+        );
+        assert_eq!(part.owner_id, uuid(&recorded.owner_id), "{at}: owner");
+        assert_eq!(part.last_owner_id, uuid(&recorded.last_owner_id), "{at}: last owner");
+        assert_eq!(part.group_id, uuid(&recorded.group_id), "{at}: group");
+        assert_eq!(
+            crate::xml::part_creator(&part.creator_id).0,
+            uuid(&recorded.creator_id),
+            "{at}: creator"
+        );
+        assert_eq!(
+            part.items.len(),
+            recorded.items.len(),
+            "{at}: item count",
+        );
+        for (item_index, (item, want_item)) in part.items.iter().zip(&recorded.items).enumerate() {
+            let at_item = format!("{at} item {item_index}");
+            // `TaskInventoryItem.ResetIDs` (163-170) keeps the archived id in
+            // OldItemID and points both parents at the part's new uuid, so the item
+            // folds exactly and the link survives.
+            let archived_item = &archived.parts[index].items[item_index];
+            assert_eq!(
+                archived_item.item_id, want_item.old_item_id,
+                "{at_item}: the pin's OldItemID is the id the document carried"
+            );
+            assert_ne!(
+                item.item_id,
+                uuid(&want_item.old_item_id),
+                "{at_item}: the reset gave the item a new id"
+            );
+            assert!(
+                want_item.parent_is_part_root,
+                "{at_item}: the pin pointed both parents at the part's new uuid"
+            );
+            assert_eq!(item.parent_part_id, part.uuid, "{at_item}: parent part");
+            assert_eq!(item.parent_id, part.uuid, "{at_item}: parent");
+            assert_eq!(item.item_id.get_version_num(), 4, "{at_item}: a fresh random id");
+            assert_eq!(item.inv_type, want_item.inv_type, "{at_item}: type");
+            assert_eq!(item.name, want_item.name, "{at_item}: name");
+            assert_eq!(item.asset_id, uuid(&want_item.asset_id), "{at_item}: asset");
+        }
+    }
+
+    // Every id this side drew is a fresh random one: distinct within the object, and
+    // none of them an id the document carried. The pin's own draws cannot be
+    // recorded at all — `ResetIDs` takes them from a random source, so two runs of
+    // one input disagree and `verify` would refuse them — so what the recording
+    // witnesses on its side is that every item folded back to a distinct archived id
+    // and that no item was left behind, which is the property the reset has.
+    let carried: Vec<Uuid> = archived
+        .parts
+        .iter()
+        .map(|part| uuid(&part.uuid))
+        .chain(
+            archived
+                .parts
+                .iter()
+                .flat_map(|part| part.items.iter().map(|item| uuid(&item.item_id))),
+        )
+        .collect();
+    let drawn: Vec<Uuid> = std::iter::once(new_root)
+        .chain(
+            object
+                .group
+                .parts
+                .iter()
+                .flat_map(|part| part.items.iter().map(|item| item.item_id)),
+        )
+        .collect();
+    let distinct: HashSet<Uuid> = drawn.iter().copied().collect();
+    assert_eq!(
+        distinct.len(),
+        drawn.len(),
+        "case {}: this side drew a repeated uuid",
+        want.name
+    );
+    for id in &drawn {
+        assert!(
+            !carried.contains(id),
+            "case {}: a uuid this side drew is one the document carried",
+            want.name
+        );
+    }
+    let folded: Vec<Uuid> = want
+        .parts
+        .iter()
+        .flat_map(|part| part.items.iter().map(|item| uuid(&item.old_item_id)))
+        .collect();
+    let carried_items: Vec<Uuid> = archived
+        .parts
+        .iter()
+        .flat_map(|part| part.items.iter().map(|item| uuid(&item.item_id)))
+        .collect();
+    let distinct_folded: HashSet<Uuid> = folded.iter().copied().collect();
+    assert_eq!(
+        distinct_folded.len(),
+        folded.len(),
+        "case {}: the pin folded two items onto one archived id",
+        want.name
+    );
+    assert_eq!(
+        folded.len(),
+        carried_items.len(),
+        "case {}: the pin placed every item the document carried",
+        want.name
+    );
+}
+
+#[tokio::test]
+async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
+    let fixture = load_fixture();
+    assert_eq!(
+        fixture.revision,
+        ferroan_diag::TRANQUILLITY_PIN,
+        "the fixture was recorded at another revision"
+    );
+    assert_eq!(fixture.cases.len(), 13, "the oracle records thirteen cases");
+    assert_eq!(fixture.objects.len(), 6, "the oracle records six documents");
+
+    for case in &fixture.cases {
+        let name = case.input.name.as_str();
+        let expected = &case.expected;
+        // Every count below is read out of the pin's own log lines, so a record
+        // without them would compare Ferroan against nothing and pass.
+        assert!(
+            !expected.logs.is_empty(),
+            "case {name}: the oracle recorded no archiver log lines"
+        );
+        assert!(
+            expected.logs[0].starts_with("[ARCHIVER]: Loading "),
+            "case {name}: the first line is not LoadObjects' own: {:?}",
+            expected.logs[0]
+        );
+
+        let run = run_case(&fixture, case).await;
+        let load = &run.load;
+
+        // The abort. `FromXml2Format` answers no group for a member that does not
+        // parse, `LoadObjects` dereferences it, and the throw reaches
+        // `DearchiveRegion`'s catch, whose text Ferroan reports.
+        match expected.abort_type.as_deref() {
+            None => assert!(
+                load.unreadable.is_none(),
+                "case {name}: Ferroan reported an unreadable member the pin placed: {:?}",
+                load.unreadable
+            ),
+            Some(kind) => {
+                assert_eq!(kind, "NullReferenceException", "case {name}");
+                let message = expected
+                    .abort_message
+                    .as_deref()
+                    .expect("the abort carries the message");
+                let reported = load.unreadable.as_deref().unwrap_or_else(|| {
+                    panic!("case {name}: the pin threw {kind} and Ferroan reported nothing")
+                });
+                assert!(
+                    reported.starts_with(message),
+                    "case {name}: Ferroan reported {reported:?}, the pin's message is {message:?}"
+                );
+                let text = format!("[ARCHIVER]: Error loading parcels or objects :{message}");
+                assert_eq!(
+                    load.report.error.as_deref(),
+                    Some(text.as_str()),
+                    "case {name}: the abort text"
+                );
+            }
+        }
+
+        assert_eq!(load.loaded, expected.loaded, "case {name}: loaded");
+        // `ignoredObjects` is the pin's own subtraction and it logs nothing when the
+        // subtraction is not positive, which is the merge-replace case; Ferroan
+        // counts the members it actually skipped, and the two agree there too.
+        assert_eq!(
+            load.mergeskip,
+            expected.mergeskip.unwrap_or(0),
+            "case {name}: mergeskip"
+        );
+        assert_eq!(
+            load.ignored,
+            expected.ignored.unwrap_or(0),
+            "case {name}: ignored"
+        );
+        // The owner rewrite's own lookups, in order. The pin's list also carries the
+        // store's `RemoveObject` for a merge replace, which this side does not call
+        // here: `ObjectEvent::Delete` reports it and the caller's commit takes it, so
+        // that one line is compared against the events below instead.
+        let owner_calls: Vec<String> = expected
+            .calls
+            .iter()
+            .filter(|call| !call.starts_with("SimulationDataService."))
+            .cloned()
+            .collect();
+        assert_eq!(
+            run.calls, owner_calls,
+            "case {name}: the service calls ModifySceneObject made"
+        );
+        let deletes = load
+            .events
+            .iter()
+            .filter(|event| matches!(event, ObjectEvent::Delete { .. }))
+            .count();
+        let removals = expected
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("SimulationDataService.RemoveObject"))
+            .count();
+        assert_eq!(
+            deletes, removals,
+            "case {name}: the deletes the store took for a merge replace"
+        );
+
+        // The two owner options this row does not cover. `--lookup-aliases` and
+        // `--no-defaultuser` are the alias and default-user paths
+        // `fixtures/oar-owners/objects.json` records in its twelve cases; asserting
+        // they are off says so in the test rather than leaving a reader to assume
+        // the rewrite ran in both of its branches here too.
+        assert!(
+            !case.input.lookup_aliases,
+            "case {name}: the alias path is oar-owners' twelve cases"
+        );
+        assert!(
+            !case.input.no_default_user,
+            "case {name}: the default-user path is oar-owners' twelve cases"
+        );
+
+        // The telehub seed names the object it stands for, so the recorded id is that
+        // document's archived root — or, for the sentinel, an id no member of the
+        // archive carries, which is what makes the case the pin's "telehub object not
+        // found" branch at 804 rather than its fix-up at 764.
+        let archived_roots: Vec<Uuid> = fixture
+            .archived
+            .values()
+            .filter_map(|view| view.parts.first())
+            .map(|part| uuid(&part.uuid))
+            .collect();
+        let seeded_root = case.input.telehub.as_deref().map(uuid);
+        match case.input.telehub_object.as_deref() {
+            None => assert!(
+                seeded_root.is_none(),
+                "case {name}: a telehub id with no object named for it"
+            ),
+            Some(object) => match fixture.archived.get(object) {
+                Some(view) => assert_eq!(
+                    seeded_root,
+                    view.parts.first().map(|part| uuid(&part.uuid)),
+                    "case {name}: the telehub seed is {object}'s archived root"
+                ),
+                None => {
+                    let seeded = seeded_root.expect("the sentinel seeds an id");
+                    assert!(
+                        !archived_roots.contains(&seeded),
+                        "case {name}: the telehub seed {seeded} is an archived root, so the load would find it"
+                    );
+                }
+            },
+        }
+
+        let got = placed(load);
+        assert_eq!(
+            got.len(),
+            expected.placed.len(),
+            "case {name}: the number of objects placed"
+        );
+        let mut by_name: BTreeMap<&str, Vec<&PlacedObject>> = BTreeMap::new();
+        for object in &expected.placed {
+            by_name.entry(object.name.as_str()).or_default().push(object);
+        }
+        let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
+        for object in &got {
+            let key = object
+                .group
+                .parts
+                .first()
+                .map(|part| part.name.as_str())
+                .unwrap_or("");
+            let bucket = by_name
+                .get(key)
+                .unwrap_or_else(|| panic!("case {name}: the pin placed no object named {key:?}"));
+            let slot = taken.entry(key).or_insert(0);
+            let want = *bucket
+                .get(*slot)
+                .unwrap_or_else(|| panic!("case {name}: the pin placed no further object named {key:?}"));
+            *slot += 1;
+            compare_placed(name, object, want, &fixture);
+        }
+        for (key, bucket) in &by_name {
+            assert_eq!(
+                taken.get(*key).copied().unwrap_or(0),
+                bucket.len(),
+                "case {name}: every recorded placement of {key:?} was compared"
+            );
+        }
+
+        // The telehub fix-up and the tail's zero-and-clear.
+        let telehub = &expected.telehub;
+        assert_eq!(
+            telehub.is_zero_after,
+            run.state.telehub.is_nil(),
+            "case {name}: the telehub after the load"
+        );
+        assert_eq!(
+            telehub.spawn_points_after,
+            run.state.spawn_points.len(),
+            "case {name}: the spawn points after the load"
+        );
+        let saves = load
+            .events
+            .iter()
+            .filter(|event| matches!(event, ObjectEvent::SaveSettings { .. }))
+            .count();
+        assert_eq!(saves, telehub.saves, "case {name}: the region settings saves");
+        for event in &load.events {
+            if let ObjectEvent::SaveSettings { telehub: saved } = event {
+                assert!(
+                    !saved.is_nil()
+                        && got
+                            .iter()
+                            .any(|object| object.group.parts.first().is_some_and(|part| part.uuid == *saved)),
+                    "case {name}: the save points at a root this load placed"
+                );
+            }
+        }
+        let mut is_a_placed_root = false;
+        if !run.state.telehub.is_nil() {
+            is_a_placed_root = got
+                .iter()
+                .any(|object| object.group.parts.first().is_some_and(|part| part.uuid == run.state.telehub));
+        }
+        assert_eq!(
+            is_a_placed_root, telehub.is_a_placed_root,
+            "case {name}: whether the telehub is a placed root"
+        );
+
+        // The scene graph's own count, and which seeded objects survived.
+        assert_eq!(
+            run.state.roots.len(),
+            expected.entity_count,
+            "case {name}: the roots the scene holds"
+        );
+        let survivors: Vec<Uuid> = expected
+            .seed_survivors
+            .iter()
+            .map(String::as_str)
+            .map(uuid)
+            .collect();
+        for seeded in &case.input.seed_live {
+            let root = uuid(
+                &fixture.archived[seeded.as_str()]
+                    .parts
+                    .first()
+                    .expect("an archived object has a root")
+                    .uuid,
+            );
+            assert_eq!(
+                run.state.roots.contains(&root),
+                survivors.contains(&root),
+                "case {name}: the seeded root of {seeded}"
+            );
+        }
+    }
+}
+
+/// The fold the stored-row compare runs on is positional for parts, so it only
+/// means something if both readers produce the same parts in the same order from
+/// the same document. This is that check, on every document the fixture carries.
+#[test]
+fn both_readers_agree_on_the_order_of_every_part_and_item() {
+    let fixture = load_fixture();
+    assert_eq!(fixture.revision, ferroan_diag::TRANQUILLITY_PIN);
+    for (name, document) in &fixture.objects {
+        let read = crate::from_xml2(document)
+            .unwrap_or_else(|| panic!("{name}: Ferroan's reader answered no group for the pin's own document"));
+        let pinned = fixture
+            .archived
+            .get(name)
+            .unwrap_or_else(|| panic!("{name}: no archived view"));
+        assert_eq!(read.parts.len(), pinned.parts.len(), "{name}: part count");
+        for (index, (mine, theirs)) in read.parts.iter().zip(&pinned.parts).enumerate() {
+            let at = format!("{name} part {index}");
+            assert_eq!(mine.uuid.to_string(), theirs.uuid, "{at}: uuid");
+            assert_eq!(mine.link_num, theirs.link_num, "{at}: link num");
+            assert_eq!(mine.name, theirs.name, "{at}: name");
+            assert_close(
+                &mine.group_position,
+                &theirs.group_position,
+                POSITION_TOLERANCE,
+                &format!("{at}: group position"),
+            );
+            assert_close(
+                &mine.rotation,
+                &theirs.rotation,
+                ROTATION_TOLERANCE,
+                &format!("{at}: rotation"),
+            );
+            assert_eq!(mine.items.len(), theirs.items.len(), "{at}: item count");
+            for (item, want) in mine.items.iter().zip(&theirs.items) {
+                assert_eq!(item.item_id.to_string(), want.item_id, "{at}: item id");
+                assert_eq!(item.name, want.name, "{at}: item name");
+                assert_eq!(item.inv_type, want.inv_type, "{at}: item type");
+            }
+        }
+    }
+}
+
+/// `LoadObjects` builds its rotation with the pinned library's own
+/// `Quaternion.CreateFromAxisAngle` at 686, from `MathF.PI * m_rotation / 180f` at
+/// 684. The oracle records what that returned for each case's `--rotation`, so the
+/// port's half-angle sine and cosine are compared against the reference's output
+/// rather than against another copy of the formula. The tolerance is a seventh of a
+/// millionth, not zero: an exactly-rounded transcendental is a libm property, and
+/// this repository builds on macOS and Windows too.
+#[test]
+fn the_rotation_is_the_pins_own_axis_angle_quaternion() {
+    let fixture = load_fixture();
+    let mut seen = 0;
+    for case in &fixture.cases {
+        let Some(want) = case.expected.rotation_quaternion else {
+            continue;
+        };
+        seen += 1;
+        let mine = super::axis_angle_z(super::rotation_radians(case.input.rotation));
+        assert_close(
+            &mine,
+            &want,
+            1e-7,
+            &format!(
+                "case {}: CreateFromAxisAngle at {} degrees",
+                case.input.name, case.input.rotation
+            ),
+        );
+    }
+    assert_eq!(seen, 2, "two cases carry a non-zero --rotation");
+}
