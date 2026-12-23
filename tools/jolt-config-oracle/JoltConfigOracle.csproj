@@ -95,6 +95,12 @@
          scenario and reads the run's Summary, the scene's gravity and the
          controller's effective parameter set. -->
     <Compile Remove="BalloonOracle.cs" />
+    <!-- The mouselook recorder (Q168). Same reason: it runs the harness's three
+         mouselook scenarios - and `mouselook-hold` a fourth time with the driver out
+         of mouselook - and reads the run's camera, Summary and the controller's
+         effective parameter set, including the angular motor direction the camera's
+         share left. -->
+    <Compile Remove="MouselookOracle.cs" />
     <!-- The motorcycle recorder (Q171). Same reason: it runs a motorcycle
          scenario of its own over the harness's Run API and reads the run's
          Summary, the scene's gravity and the controller's effective parameter

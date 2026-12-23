@@ -2389,7 +2389,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
                 // override are the circuit's, as they are for `RegionInfo`
-                // and `PreloadSound` above.
+                // and `PreloadSound` above. The second of the two, 160, is the
+                // packet Q480c's `llClearCameraParams` sends as well, so its
+                // arm is here and not down beside the setter's.
                 ferroan_scene::AvatarPacket::RemoveInventoryItem(packet) => {
                     out.push(ferroan_client::AvatarPacket::RemoveInventoryItem(packet));
                 }
@@ -2414,6 +2416,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
+                }
+                // The follow-cam setter (Q480c) reaches the granting viewer
+                // alone: the frame built it whole from a granted
+                // `llSetCameraParams`, and it carries no `AgentData`, so as
+                // with the parcel media packets above there is no session for
+                // the circuit to stamp.
+                ferroan_scene::AvatarPacket::SetFollowCamProperties(packet) => {
+                    out.push(ferroan_client::AvatarPacket::SetFollowCamProperties(packet));
                 }
             }
         }
@@ -7601,6 +7611,116 @@ mod tests {
             acquire.contains("simulation.staff_gate()"),
             "the gate is the simulation's staff gate, the estate identities the \
              store loaded"
+        );
+    }
+
+    /// `stage_environment` installs the region's services on the frame before
+    /// the script walk (Q445's review round's FIX), and `serve` holds the
+    /// strong `Arc` the installed doors upgrade weakly.
+    ///
+    /// No test can see these: `key_value_replay` builds its own services and
+    /// calls `frame.set_service_source` on a frame it constructs, the door
+    /// tests in `service_door.rs` build their own source over their own
+    /// holder, and the harness never runs `serve`. What no test could see is
+    /// that the shipped startup performs the install — a stage that drops it
+    /// ships the region this row named: every session boxes the no-services
+    /// door and the six calls answer the pin's missing-module returns (`0,12`
+    /// and the three `*SL` wrapper defaults) while every test stays green. A
+    /// driver that binds the holder with `_` instead of a name drops the `Arc`
+    /// at the `let`, which is the same answer for the rest of the run (D240),
+    /// and an install moved below the walk boxes the first sessions' doors
+    /// from nothing, the thread's admission having already run. A
+    /// source-structure witness in the shape of the `serve_installs_*` tests
+    /// above: the called stages' own text in the driver's call order, so a
+    /// marker that leaves the startup path reddens the test.
+    #[test]
+    fn serve_installs_the_key_value_service_source() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero, and the stages below it are the moved body, one function per
+        // stage. The slice the assertions read is the called stage's own text.
+        let (driver, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let mut calls: Vec<(usize, &str)> = [
+            "stage_config",
+            "stage_environment",
+            "stage_listeners",
+            "stage_caps",
+            "stage_workers",
+            "stage_estate",
+            "stage_http",
+            "stage_register",
+            "stage_circuits",
+            "stage_shutdown",
+        ]
+        .iter()
+        .map(|stage| {
+            let at = driver
+                .find(&format!("{stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the driver does not call the stage"));
+            (at, *stage)
+        })
+        .collect();
+        calls.sort();
+        let mut held: Vec<(&str, String)> = Vec::new();
+        let mut rest_stages = below;
+        for (_, stage) in &calls {
+            let open = rest_stages
+                .find(&format!("async fn {stage}("))
+                .unwrap_or_else(|| panic!("{stage}: the stages do not hold it"));
+            let after = &rest_stages[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            held.push((stage, after[..close + 3].to_owned()));
+            rest_stages = &after[close..];
+        }
+        let stage = held
+            .iter()
+            .find(|(name, _)| *name == "stage_environment")
+            .map(|(_, text)| text)
+            .expect("stage_environment");
+
+        // Whitespace-insensitive: the needles cross rustfmt's line breaks, and
+        // one squashed needle covers the shape the formatter writes.
+        let squashed: String = stage.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            squashed.contains("RegionServices::new().with_experience(config.experience.clone(),"),
+            "the installed services are the region's own, built over the config's \
+             experience connector; a fresh holder answers the same missing-store \
+             returns as no install at all"
+        );
+        assert!(
+            squashed.contains("ScriptServiceDoorSource::new(&services)"),
+            "the source the frame installs is over the holder the stage built"
+        );
+        let install_at = stage
+            .find("frame.set_service_source(source)")
+            .expect("stage_environment installs the service source");
+        assert!(
+            stage[install_at..].contains("pending.wait().await"),
+            "the install is awaited, as the geometry and grid installs above it \
+             are: a dropped `wait` is the fire-and-forget shape the two \
+             `serve_installs_*` tests above refuse"
+        );
+        let walk_at = stage
+            .find("region_scripts::start_loaded_scripts(")
+            .expect("the stage starts the script walk");
+        assert!(
+            install_at < walk_at,
+            "the service source must be installed before the walk starts an \
+             item, the window the row names and Q460's grid install shares"
+        );
+        assert!(
+            squashed.contains("environment_module,services,))"),
+            "the stage hands the strong holder back as the fifth element of its \
+             tuple; dropping it there leaves nothing for the driver to hold"
+        );
+        let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            driver_squashed.contains("environment_module,_services)=stage_environment("),
+            "the driver binds the fifth element as the named `_services`, which \
+             holds the `Arc` the installed doors upgrade weakly for the run; `_` \
+             there drops it at the `let` and the doors answer the pin's \
+             missing-store returns from then on (D240)"
         );
     }
 

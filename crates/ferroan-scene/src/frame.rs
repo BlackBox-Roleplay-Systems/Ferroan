@@ -398,6 +398,12 @@ mod scene_name_facts;
 // carries only the declaration, the two `scene_ids` names the dispatch below
 // matches on and the two arms themselves.
 mod scene_agent_rot;
+// Q445: this row's own child module — not a Q795 move. It holds the service
+// source's install pair (`TerrainFrame::set_service_source` for the region and
+// `Scene::install_service_source` for the request arm below), the only scene
+// methods the row's lane bodies need; the bodies themselves are the
+// scripting crate's `key_value` module, registered per session at admission.
+mod scene_key_value;
 // Q480d's (P4.G9.6d) own module, not a Q795 move: the row adds no banner group
 // to this file, so the four part-camera write handlers live in their own
 // `impl Scene` from the start, and this file carries only the declaration, the
@@ -418,6 +424,11 @@ mod scene_part_camera;
 mod scene_animation;
 mod scene_bot_nav;
 mod scene_camera_getters;
+// Q480c's follow-cam row: the two scene calls, the parameter walk with the
+// pin's code-9 mix-up kept and the one-viewer send. New methods of this row
+// land in `scene_camera_params.rs` and not in this file; the declaration and
+// the dispatch arms below are the only edits it carries.
+mod scene_camera_params;
 // Q474's damage and health row: the two scene calls, the two lane calls' frame
 // half and the per-call delivery. New methods of this row land there and not in
 // this file, which is busy; the declarations, the import names and the dispatch
@@ -3439,8 +3450,9 @@ pub(crate) enum Request {
     /// the frozen-clock seam (`set_region_clock`) and the posted listen
     /// events (`post_listen`) run on the thread, and the test drives a
     /// session as the pin's harness drives one. `None` while the worker has
-    /// no thread. Test-only.
-    #[cfg(test)]
+    /// no thread. It also carries [`TerrainFrame::script_session_state`],
+    /// whose read-back a frame-level replay in another crate's test makes and
+    /// which cannot reach this variant through a `#[cfg(test)]` gate.
     ScriptThreadHandle {
         reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
     },
@@ -3475,6 +3487,14 @@ pub(crate) enum Request {
     /// [`Request::ParcelOut`] (Q482c).
     ServerTeleportOut {
         send: ServerTeleportSender,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's service source (Q445, Q273a's door supply): the region's
+    /// services behind one door per session, handed to the script thread so
+    /// every start after it boxes its session's key-value bodies from it. The
+    /// arm logs a take the thread refused; the answer carries nothing.
+    ServiceSource {
+        source: Arc<dyn ferroan_scripting::ServiceDoorSource>,
         reply: oneshot::Sender<()>,
     },
     /// `set auto_grant_attach_perms` (Q571b): the words after the two the
@@ -8613,8 +8633,10 @@ impl TerrainFrame {
     /// frozen-clock seam (`set_region_clock`) and the posted listen events
     /// (`post_listen`) run on the thread, and the test drives a session as
     /// the pin's harness drives one. `None` while the worker has no thread.
-    /// Tests only.
-    #[cfg(test)]
+    /// Crate-private: the handle is the thread itself, and the one read a
+    /// replay outside this crate makes goes through
+    /// [`TerrainFrame::script_session_state`], which the row's busy-file rule
+    /// keeps out of this file (`frame/scene_key_value.rs`).
     pub(crate) fn script_thread_handle(
         &self,
     ) -> Result<Pending<Option<Arc<ScriptThread>>>, TerrainError> {
@@ -10412,7 +10434,6 @@ fn answer(
                 let _ = reply.send(answer);
             }
         }
-        #[cfg(test)]
         Request::ScriptThreadHandle { reply } => {
             let _ = reply.send(scene.script_clock.thread.clone());
         }
@@ -10436,6 +10457,19 @@ fn answer(
         }
         Request::ServerTeleportOut { send, reply } => {
             scene.server_teleport_out = Some(send);
+            let _ = reply.send(());
+        }
+        Request::ServiceSource { source, reply } => {
+            // Q445: the region installs the source before its script walk
+            // starts an item, while the script thread is idle and the command
+            // it sends runs at once — a thread mid-drive would wait for a
+            // scene call this loop is to answer (`Scene::install_service_source`
+            // documents the window). A take the thread refuses warns as the
+            // run's own installations warn, and the region starts without the
+            // supply: every session boxes the no-services door.
+            if !scene.install_service_source(source) {
+                log::warn!("ferroan-scene: the service source did not reach the script thread");
+            }
             let _ = reply.send(());
         }
         Request::SetAutoGrantAttachPerms { args, reply } => {
@@ -20078,6 +20112,14 @@ impl Scene {
             // frame's own kept camera state (`motion.rs`'s `handle_camera`).
             SCENE_GET_CAMERA_POS => self.scene_get_camera_pos(call),
             SCENE_GET_CAMERA_ROT => self.scene_get_camera_rot(call),
+            // Q480c's two follow-cam calls (P4.G9.6c): the granting viewer
+            // gets one packet per granted call. The bodies are the Phlox
+            // faces in `LSLSystemAPI.cs` 3637-3667 and 3669-3679, ported in
+            // `scene_camera_params.rs`, and neither refused leg shouts — the
+            // pin returns silently on every one of them (3641-3644 for the
+            // setter's three, 3672-3677 for the clearer's three).
+            SCENE_SET_CAMERA_PARAMS => self.scene_set_camera_params(call),
+            SCENE_CLEAR_CAMERA_PARAMS => self.scene_clear_camera_params(call),
             SCENE_SET_POS => self.scene_set_pos(call),
             SCENE_SET_ROT => self.scene_set_rot(call),
             SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
@@ -33961,6 +34003,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_params_replay;
     mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
@@ -56054,13 +56097,19 @@ mod tests {
                 // id: 270's DataBlock names the item that left the inventory
                 // and 160's names the object whose scripted camera was
                 // cleared, which the detach tests read straight off the feed.
+                // 160 is the packet Q480c's `llClearCameraParams` sends too,
+                // and 159 is the setter beside it: both fall on the granting
+                // viewer's own granted call, never on an arrival, and report
+                // no agent id — the setter's blocks name the camera parameter
+                // codes and the clearer names the object's root UUID.
                 // The light-share push (Q569d) falls on an environment
                 // refresh and names the method, not an agent id, in the
                 // packet's own `MethodData`.
                 | AvatarPacket::ScriptControlChange(_)
                 | AvatarPacket::GenericMessage(_)
                 | AvatarPacket::RemoveInventoryItem(_)
-                | AvatarPacket::ClearFollowCamProperties(_) => None,
+                | AvatarPacket::ClearFollowCamProperties(_)
+                | AvatarPacket::SetFollowCamProperties(_) => None,
             })
             .collect()
     }
