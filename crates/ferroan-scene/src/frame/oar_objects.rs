@@ -90,8 +90,9 @@ pub const OAR_OBJECTS_PER_TICK: usize = 64;
 /// `DeleteAllSceneObjects`.
 pub const OAR_OBJECTS_CLEARED_PER_TICK: usize = 256;
 
-/// Why an admission was refused. Only the first is a bound, and it reports its
-/// own id at the refusal; the other is a lifecycle state with no size to cross.
+/// Why an admission was refused. `Running` and `MultipleScenes` are bounds, and
+/// each reports its own id at the refusal — `oar.objects-concurrent` and
+/// `oar.objects-scenes`; `ReaderGone` is a lifecycle state with no size to cross.
 ///
 /// There is no stop variant on purpose. A stopped frame refuses the request
 /// before the admit runs — `TerrainFrame::request` maps a failed send to
@@ -679,11 +680,12 @@ impl TerrainFrame {
     ///
     /// The answer is the admission's and not the load's: it says whether the load
     /// started, and a load that started is still draining when this returns. A
-    /// stopped frame answers [`TerrainError::Stopped`] without a request, a
+    /// stopped frame answers [`TerrainError::Stopped`] without a request. A
     /// second load while one drains answers [`OarObjectsRefusal::Running`] and
-    /// reports `oar.objects-concurrent`, and one with no reader answers
-    /// [`OarObjectsRefusal::ReaderGone`]. None of the three touches the load
-    /// already running.
+    /// reports `oar.objects-concurrent`, one naming more than one scene answers
+    /// [`OarObjectsRefusal::MultipleScenes`] and reports `oar.objects-scenes`, and
+    /// one with no reader answers [`OarObjectsRefusal::ReaderGone`]; no refusal
+    /// touches the load already running.
     ///
     /// The wait is a [`Pending`] for the reason every other request's is: the
     /// caller may be on the async runtime, and a load's answer is worth an await
