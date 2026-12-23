@@ -177,9 +177,9 @@ extern "C" {
  * (the frame posts a part's changed mask to its scripts and the viewer's
  * control flags to the scripts holding the controls), the email kind, Q273a,
  * the link_message kind, Q243, the http_response kind, Q372, the object_rez
- * kind, Q450c and the linkset_data kind, Q440 (the frame posts the linkset
+ * kind, Q450c, the linkset_data kind, Q440 (the frame posts the linkset
  * store's action, name and value to every script of the linkset when a
- * llLinksetData* body changes it)). */
+ * llLinksetData* body changes it) and the damage kind, Q474). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
@@ -260,6 +260,21 @@ extern "C" {
  * each merge behind it published the next kind; main's is the published one
  * each time, so this row takes the next free code, 12. */
 #define FERROAN_HEAD_LINKSET_DATA 12
+/* The damage events (Q474): one kind carrying the engine's event index in
+ * head_event (the slua LSLEvent numbers 42 `on_damage` and 43
+ * `final_damage`, `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1)
+ * and the batch's entry count in head_count (every damage handler reads the
+ * one count, `PhloxEngine.cs` 1882 and 1905's `new object[] { batch.Count }`
+ * at Pin10 `7dbaf74dd6`). The engine's builtins.txt declares the two handler
+ * shapes (`event on_damage( integer num_detected )` 1654 and
+ * `event final_damage( integer num_detected )` 1655). Code 13 — main's Q272
+ * object-event, Q375 dataserver, Q273a email, Q243 link-message, Q507
+ * changed, Q475 control and P4.6 timer/listen/remote-data kinds took 0
+ * through 9 first, then origin/main's Q372 published 10 for the
+ * http_response kind, Q450c published 11 for the object_rez kind and Q440
+ * published 12 for the linkset_data kind; main's are the published ones, so
+ * the chase leaves this row the next free kind, 13. */
+#define FERROAN_HEAD_DAMAGE 13
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -363,6 +378,12 @@ extern "C" {
  * 22 on the two merges behind it, so the row takes the next free code,
  * 23. */
 #define FERROAN_RAN_LINKSET_DATA 23
+/* The two damage events (Q474) take the codes after the linkset_data one,
+ * for the same reason: main's is the published one each time — origin/main's
+ * Q440 published 23 on this merge — so the chase leaves them 24 `ON_DAMAGE`
+ * and 25 `FINAL_DAMAGE`. */
+#define FERROAN_RAN_ON_DAMAGE 24
+#define FERROAN_RAN_FINAL_DAMAGE 25
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an

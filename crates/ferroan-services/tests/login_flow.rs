@@ -35,6 +35,13 @@
 //! headers, the body's length as sent and the folded body — against the
 //! exchanges the oracle recorded, beside the call sequence and the failure
 //! reply's members.
+//!
+//! Q36g1 added the success reply: `fixtures/login/flow/success.json` records
+//! the two cases that drive the Login past the launch's answer at 654 to the
+//! tail at 656–689, and `the_success_reply_matches_the_recording` compares
+//! Ferroan's whole call sequence and both key sets of its reply — byte for
+//! byte on the XML-RPC and member for member on the LLSD, the four members
+//! nothing outside fixes substituted with the recording's own values.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -46,15 +53,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
-use ferroan_llsd::Llsd;
+use ferroan_http::{ReplyBody, XmlValue, serialize_reply};
+use ferroan_llsd::{Llsd, from_xml};
 use ferroan_services::avatar::{AvatarAppearance, AvatarData};
-use ferroan_services::inventory::FolderBase;
+use ferroan_services::friends::FriendInfo;
+use ferroan_services::inventory::{FolderBase, ItemBase};
+use ferroan_services::library::Library;
 use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
     GodKillSender, GridUserInfoRow, LLLoginService, LaunchError, LaunchMethod, LaunchReply,
-    LaunchSender, LoginFuture, LoginRequest, LoginStores, RegionRow, Session, TELEPORT_GODLIKE,
-    TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill, god_kill_body, god_kill_fields, settle,
-    startup,
+    LaunchSender, LoginFuture, LoginReply, LoginRequest, LoginService, LoginStores, RegionRow,
+    Reply, Session, TELEPORT_GODLIKE, TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill,
+    god_kill_body, god_kill_fields, settle, startup, to_hashtable, to_osd_map,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -173,6 +183,13 @@ struct Store {
     /// The avatar stub's stored rows: `None` when the case installed no
     /// avatar service — every case but the launch recording's two.
     avatar: Option<Vec<(String, String)>>,
+    /// The friends stub's rows: `None` when the case installed no friends
+    /// service, which is the pin's null `m_FriendsService` at 658 and every
+    /// case but the success ones.
+    friends: Option<Vec<FriendInfo>>,
+    /// The inventory stub's gestures: `None` is the stub's null list, which
+    /// the pin's `FillOutActiveGestures` (362) leaves as the empty one.
+    gestures: Option<Vec<ItemBase>>,
 }
 
 /// The grid stub's answers, as the recording carries them: the regions the
@@ -292,6 +309,32 @@ impl Store {
                     })
                     .unwrap_or_default()
             }),
+            // The friends and gestures stubs the success cases install; the
+            // admission cases carry neither key, and the pin's tail never ran
+            // for them, so the absent arm is the null service and the empty
+            // list. The friends stub's own description is its rows: the key's
+            // presence is the install marker, the way AppendStubs only adds
+            // the key for a case that installed the service.
+            friends: stubs["friends"]["rows"].as_array().map(|rows| {
+                rows.iter()
+                    .map(|row| FriendInfo {
+                        principal_id: uuid_of(row, "principal"),
+                        friend: text_of(row, "friend"),
+                        my_flags: number_of(row, "my_flags") as i32,
+                        their_flags: number_of(row, "their_flags") as i32,
+                    })
+                    .collect()
+            }),
+            gestures: match inventory["gestures"].as_str().unwrap_or("empty") {
+                "null" => None,
+                "populated" => Some(
+                    inventory["gesture_rows"]
+                        .as_array()
+                        .map(|rows| rows.iter().map(gesture_row).collect())
+                        .unwrap_or_default(),
+                ),
+                _ => Some(Vec::new()),
+            },
         }
     }
 
@@ -308,8 +351,10 @@ impl Store {
 }
 
 /// One region row, as the recording's `RegionRow` renders it: the identity the
-/// lookups key on, the URI the god-kill posts to, and the sizes and location
-/// the clamp (786-787) reads.
+/// lookups key on, the URI the god-kill posts to, the sizes and location
+/// the clamp (786-787) reads, the endpoint the reply's region fields read,
+/// and the host name and port the `ServerURI` getter (IGridService.cs
+/// 150-177) falls back to when the row carries no URI.
 fn region_row(value: &serde_json::Value) -> RegionRow {
     RegionRow {
         server_uri: text_of(value, "server_uri"),
@@ -319,6 +364,74 @@ fn region_row(value: &serde_json::Value) -> RegionRow {
         region_size_y: number_of(value, "size_y") as i32,
         region_loc_x: number_of(value, "loc_x") as i32,
         region_loc_y: number_of(value, "loc_y") as i32,
+        external_endpoint: endpoint_of(value),
+        external_host_name: value
+            .get("external_host_name")
+            .filter(|name| !name.is_null())
+            .map(|name| {
+                name.as_str()
+                    .unwrap_or_else(|| panic!("the recorded host name is not text"))
+                    .to_string()
+            }),
+        http_port: value
+            .get("http_port")
+            .filter(|port| !port.is_null())
+            .map(|port| {
+                port.as_u64()
+                    .unwrap_or_else(|| panic!("the recorded http port is not a number"))
+                    as u32
+            })
+            .unwrap_or(0),
+    }
+}
+
+/// The pin's resolved `ExternalEndPoint` (Util.cs 1835-1883), which the
+/// recording renders only when the region answers one: the fixtures recorded
+/// before Q36g1 carry no such key, and the pin's null answer — the blank host
+/// name, the any-address and the refused port — is the absent key here too.
+fn endpoint_of(value: &serde_json::Value) -> Option<SocketAddr> {
+    match value.get("external_endpoint") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(endpoint) => Some(
+            endpoint
+                .as_str()
+                .unwrap_or_else(|| panic!("the recorded endpoint is not text"))
+                .parse()
+                .unwrap_or_else(|error: std::net::AddrParseError| {
+                    panic!("the recorded endpoint does not parse: {error}")
+                }),
+        ),
+    }
+}
+
+/// One recorded gesture, the reply's section reading `ID` and `AssetID` and
+/// nothing else (FillOutActiveGestures 366-369). The oracle's own helper
+/// builds the item with those two fields and leaves the rest at the CLR
+/// defaults, which is what the zero values here are.
+fn gesture_row(value: &serde_json::Value) -> ItemBase {
+    ItemBase {
+        asset_id: uuid_of(value, "asset_id"),
+        asset_type: 0,
+        name: String::new(),
+        owner: Uuid::nil(),
+        id: uuid_of(value, "id"),
+        inv_type: 0,
+        folder: Uuid::nil(),
+        creator_id: String::new(),
+        creator_data: String::new(),
+        description: String::new(),
+        next_permissions: 0,
+        current_permissions: 0,
+        base_permissions: 0,
+        everyone_permissions: 0,
+        group_permissions: 0,
+        group_id: Uuid::nil(),
+        group_owned: false,
+        sale_price: 0,
+        sale_type: 0,
+        flags: 0,
+        creation_date: 0,
+        experience_id: Uuid::nil(),
     }
 }
 
@@ -575,6 +688,37 @@ impl LoginStores for Store {
             .grid_user
             .clone()
             .unwrap_or_else(GridUserInfoRow::fabricated))))
+    }
+
+    fn friends(
+        &self,
+        principal: Uuid,
+    ) -> LoginFuture<'_, Result<Option<Vec<FriendInfo>>, Failure>> {
+        // 658–660's call: the pin's guard keeps the fetch away from a null
+        // friends service, and the seam's `None` is that service absent — so
+        // the line is recorded only when the case installed one, rendered the
+        // way the oracle's `IFriendsService` stub renders a UUID argument.
+        let Some(friends) = self.friends.clone() else {
+            return Box::pin(std::future::ready(Ok(None)));
+        };
+        self.note(format!("IFriendsService.GetFriends({principal})"));
+        Box::pin(std::future::ready(Ok(Some(friends))))
+    }
+
+    fn active_gestures(
+        &self,
+        principal: Uuid,
+    ) -> LoginFuture<'_, Result<Option<Vec<ItemBase>>, Failure>> {
+        // 670's call: the tail's gestures read. The pin's service is always
+        // there when the read runs — the inventory state the seam carries is
+        // the one the case installed — so the line records only with it, and
+        // an uninstalled inventory answers the refusal the pin's null-service
+        // dereference would throw into the catch at 691–696.
+        if !self.inventory_configured {
+            return Box::pin(std::future::ready(Err(Failure)));
+        }
+        self.note(format!("IInventoryService.GetActiveGestures({principal})"));
+        Box::pin(std::future::ready(Ok(self.gestures.clone())))
     }
 }
 
@@ -913,7 +1057,60 @@ async fn service_for(
     let opened = startup::open(&config, &http)
         .await
         .unwrap_or_else(|error| panic!("the recorded config refuses: {error}"));
-    LLLoginService::new(opened, store, sender, launch)
+    // The library the case's stub answers, or the pin's null service for
+    // every case recorded before Q36g1, which ran no tail.
+    LLLoginService::new(opened, store, sender, launch, library_for(case))
+}
+
+/// The library the case's library stub answers, rebuilt from the same Nini
+/// tree `tests/login_keys.rs` builds: the pin's `StubLibrary` fixes the tree
+/// (Q36f proved the two read byte-equal), so the Rust side rebuilds it from
+/// the file rather than reading the recording's members back. `Library`
+/// holds the loaded tree and not the path, so the temp directory dies with
+/// this function.
+fn library_for(case: &serde_json::Value) -> Option<Library> {
+    if !case["stubs"]["library"]["installed"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let dir = ferroan_testkit::TempDir::new("ferroan-login-flow");
+    std::fs::write(
+        dir.path().join("Libraries.xml"),
+        "<Nini>\n  <Section Name=\"Test Library\">\n    <Key Name=\"foldersFile\" Value=\"folders.xml\"/>\n  </Section>\n</Nini>\n",
+    )
+    .expect("write Libraries.xml");
+    std::fs::write(
+        dir.path().join("folders.xml"),
+        "<Nini>\n\
+         <Section Name=\"Animations\">\n\
+         <Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/>\n\
+         <Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/>\n\
+         <Key Name=\"name\" Value=\"Animations\"/>\n\
+         <Key Name=\"type\" Value=\"8\"/>\n\
+         <Key Name=\"version\" Value=\"2\"/>\n\
+         </Section>\n\
+         <Section Name=\"Poses\">\n\
+         <Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba002\"/>\n\
+         <Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/>\n\
+         <Key Name=\"name\" Value=\"Poses\"/>\n\
+         <Key Name=\"type\" Value=\"8\"/>\n\
+         <Key Name=\"version\" Value=\"3\"/>\n\
+         </Section>\n\
+         <Section Name=\"Sit\">\n\
+         <Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba003\"/>\n\
+         <Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/>\n\
+         <Key Name=\"name\" Value=\"Sit\"/>\n\
+         <Key Name=\"type\" Value=\"8\"/>\n\
+         <Key Name=\"version\" Value=\"1\"/>\n\
+         </Section>\n\
+         </Nini>\n",
+    )
+    .expect("write folders.xml");
+    let library =
+        Library::open(&dir.path().join("Libraries.xml"), "TestLibrary").expect("the library loads");
+    Some(library)
 }
 
 /// The config rows a case installed on the source rather than wrote into the
@@ -1654,7 +1851,7 @@ async fn the_admission_matches_the_recording() {
         if let Some((url, body)) = posts.first().filter(|_| recorded_posts(&case) > 0) {
             let captured = posted(&case, 0);
             // Ferroan posts the god-kill to the region's `server_uri` verbatim
-            // (`native.rs` 1250), and the store hands it the URI the recording
+            // (`native.rs` 1803), and the store hands it the URI the recording
             // carries — the pin's own `ServerURI` with the loopback port already
             // masked — so the two are the same string and no further masking is
             // applied. Q36b masked here because its store fed Ferroan a fixed
@@ -3222,4 +3419,281 @@ fn recorded_members(case: &serde_json::Value, index: usize) -> Vec<String> {
         .iter()
         .map(|member| member.as_str().expect("a member is a string").to_string())
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// the success reply (Q36g1)
+// ---------------------------------------------------------------------------
+
+/// The four members the success recordings substitute rather than capture
+/// (`FlowOracle.cs`'s manifest paragraph): the circuit code, random per
+/// login (990), the session, random per login (367), the caps path inside
+/// `seed_capability`, random per login (`CapsUtil.cs` 53–57), and the epoch,
+/// which is the clock's at 525 and 631 and takes `Program`'s
+/// `FixedSecondsSinceEpoch`. The oracle substitutes each in the pin's reply
+/// with the values here, and this file substitutes the same values into
+/// Ferroan's own reply before it compares — byte for byte on the XML-RPC and
+/// member for member on the LLSD. The values are literals and not read back:
+/// a wrong one here fails the comparison below rather than passing quietly.
+const FIXED_CIRCUIT_CODE: i32 = 1966080123;
+const FIXED_SESSION_ID: &str = "00000000-0000-4000-8000-0000000000f1";
+const FIXED_CAPS_ID: &str = "00000000-0000-4000-8000-0000000000f2";
+const FIXED_EPOCH: i32 = 1796000000;
+
+/// The canonical 8-4-4-4-12 run, the pattern the recording's own fold uses
+/// (`FoldToken`, and `fold_member` above for the launch bodies'): the fold
+/// replaces the runs and keeps the separators around them, so a compound
+/// value's shape survives it.
+const DASHED_UUID: &str =
+    "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
+/// One value with every map's members ordered by key and every array kept in
+/// its own order — the fold `tests/login_keys.rs` carries for the same
+/// reason: the LLSD reply's inner hashes come from `ArrayListToOSDArray`
+/// walking a real `Hashtable` (740), whose enumeration the pin does not fix.
+#[derive(Clone, Debug, PartialEq)]
+enum Folded {
+    Nil,
+    Text(String),
+    Int(i32),
+    Bool(bool),
+    Uuid(String),
+    Array(Vec<Folded>),
+    Map(BTreeMap<String, Folded>),
+}
+
+fn fold_osd(value: &Llsd) -> Folded {
+    match value {
+        Llsd::Undef => Folded::Nil,
+        Llsd::Boolean(flag) => Folded::Bool(*flag),
+        Llsd::Integer(number) => Folded::Int(*number),
+        Llsd::String(text) => Folded::Text(text.clone()),
+        Llsd::Uuid(identifier) => Folded::Uuid(identifier.to_string()),
+        Llsd::Array(items) => Folded::Array(items.iter().map(fold_osd).collect()),
+        Llsd::Map(members) => Folded::Map(
+            members
+                .iter()
+                .map(|(key, value)| (key.clone(), fold_osd(value)))
+                .collect(),
+        ),
+        other => panic!(
+            "the LLSD reply carries {:?}, which no member is",
+            std::mem::discriminant(other)
+        ),
+    }
+}
+
+/// The shapes the four substitutions rest on, asserted before any of them
+/// moves: the session is the v4 uuid 367's `UUID.Random()` made, the circuit
+/// code the non-negative int both sides' draws answer (the pin's
+/// `(uint)Random.Shared.Next()` at 990 and Ferroan's masked draw), the epoch
+/// inside the window the oracle checks its own captured timestamp in, and the
+/// seed capability the server URI over the caps path and the `0000/` suffix
+/// (417).
+fn assert_shapes(id: &str, reply: &Reply) {
+    assert_eq!(
+        reply.sections.session_id.get_version_num(),
+        4,
+        "{id}: the session is not the v4 uuid 367 makes"
+    );
+    assert!(
+        reply.sections.circuit_code >= 0,
+        "{id}: the circuit code is negative"
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is past the epoch")
+        .as_secs() as i64;
+    assert!(
+        (now - 600..=now + 600).contains(&i64::from(reply.seconds_since_epoch)),
+        "{id}: the epoch is outside the 600 s window the oracle checks its own captures in"
+    );
+    let seed = &reply.sections.seed_capability;
+    assert!(
+        seed.contains("/CAPS/"),
+        "{id}: the seed capability carries no caps path"
+    );
+    assert!(
+        seed.ends_with("0000/"),
+        "{id}: the seed capability carries no 0000/ suffix"
+    );
+}
+
+/// The reply's XML-RPC key set with the four members substituted, serialized
+/// as `BaseHttpServer` serializes it — the bytes `reply-keys-*.xml` comparison
+/// `tests/login_keys.rs` carries, over a reply the service built rather than
+/// one the test constructed.
+fn fixed_xml(id: &str, reply: &Reply) -> Vec<u8> {
+    let mut table = to_hashtable(reply);
+    let XmlValue::Struct(members) = &mut table else {
+        panic!("{id}: the reply's key set is not a struct");
+    };
+    // The two i4 members.
+    for (name, fixed) in [
+        ("circuit_code", XmlValue::Int(FIXED_CIRCUIT_CODE)),
+        ("seconds_since_epoch", XmlValue::Int(FIXED_EPOCH)),
+    ] {
+        match members.get(name) {
+            Some(XmlValue::Int(_)) => {}
+            Some(other) => panic!("{id}: {name} is not the i4 the pin writes: {other:?}"),
+            None => panic!("{id}: the key set carries no {name}"),
+        }
+        members.insert(name.to_string(), fixed);
+    }
+    // The session's dashed text.
+    match members.get("session_id") {
+        Some(XmlValue::Text(_)) => {
+            members.insert(
+                "session_id".to_string(),
+                XmlValue::Text(FIXED_SESSION_ID.to_string()),
+            );
+        }
+        Some(other) => panic!("{id}: session_id is not the string the pin writes: {other:?}"),
+        None => panic!("{id}: the key set carries no session_id"),
+    }
+    // The seed capability: the caps run replaced and the separators kept,
+    // the fold the recording's own applies.
+    let seed = match members.get("seed_capability") {
+        Some(XmlValue::Text(text)) => text.clone(),
+        Some(other) => panic!("{id}: seed_capability is not the string the pin writes: {other:?}"),
+        None => panic!("{id}: the key set carries no seed_capability"),
+    };
+    let folded = ferroan_regex::replace(DASHED_UUID, &seed, FIXED_CAPS_ID, -1, 0)
+        .unwrap_or_else(|_| panic!("{id}: the seed capability does not fold"));
+    assert!(
+        folded.contains(FIXED_CAPS_ID),
+        "{id}: the seed capability carries no dashed uuid to fold"
+    );
+    members.insert("seed_capability".to_string(), XmlValue::Text(folded));
+    serialize_reply(&ReplyBody::Param(table))
+}
+
+/// The reply's LLSD key set with the four members substituted. A reply with
+/// no library root answers the catch's `InternalError` map (726–731, TB350),
+/// which carries none of the four and passes through as it came.
+fn fixed_osd(id: &str, reply: &Reply) -> Llsd {
+    let mut osd = to_osd_map(reply);
+    let Llsd::Map(members) = &mut osd else {
+        panic!("{id}: the LLSD reply is not a map");
+    };
+    if members.contains_key("seconds_since_epoch") {
+        for (name, fixed) in [
+            ("circuit_code", Llsd::Integer(FIXED_CIRCUIT_CODE)),
+            ("seconds_since_epoch", Llsd::Integer(FIXED_EPOCH)),
+        ] {
+            match members.get(name) {
+                Some(Llsd::Integer(_)) => {}
+                Some(other) => panic!("{id}: {name} is not the integer the pin writes: {other:?}"),
+                None => panic!("{id}: the LLSD map carries no {name}"),
+            }
+            members.insert(name.to_string(), fixed);
+        }
+        match members.get("session_id") {
+            Some(Llsd::Uuid(uuid)) => {
+                assert_eq!(
+                    uuid.get_version_num(),
+                    4,
+                    "{id}: the session is not the v4 uuid 367 makes"
+                );
+                members.insert(
+                    "session_id".to_string(),
+                    Llsd::Uuid(Uuid::parse_str(FIXED_SESSION_ID).expect("the fixed session")),
+                );
+            }
+            Some(other) => panic!("{id}: session_id is not the uuid the pin writes: {other:?}"),
+            None => panic!("{id}: the LLSD map carries no session_id"),
+        }
+        let seed = match members.get("seed_capability") {
+            Some(Llsd::String(text)) => text.clone(),
+            Some(other) => {
+                panic!("{id}: seed_capability is not the string the pin writes: {other:?}")
+            }
+            None => panic!("{id}: the LLSD map carries no seed_capability"),
+        };
+        let folded = ferroan_regex::replace(DASHED_UUID, &seed, FIXED_CAPS_ID, -1, 0)
+            .unwrap_or_else(|_| panic!("{id}: the seed capability does not fold"));
+        assert!(
+            folded.contains(FIXED_CAPS_ID),
+            "{id}: the seed capability carries no dashed uuid to fold"
+        );
+        members.insert("seed_capability".to_string(), Llsd::String(folded));
+    } else {
+        // The catch's map: the three members it carries, so a reply that
+        // answers neither shape fails here and not in the comparison.
+        for name in ["reason", "message", "login"] {
+            assert!(
+                members.contains_key(name),
+                "{id}: the LLSD reply carries no {name} member, so it is neither the success map nor the catch's"
+            );
+        }
+    }
+    osd
+}
+
+/// The success reply (Q36g1), against both key sets and the whole call
+/// sequence: `full` drives the tail with everything configured —
+/// the friends fetch over the two rows `ConvertFriendListItem` skips beside
+/// the two it answers, the gestures read, the library sections and the
+/// endpoint's region fields — and `no-services` drives it with none,
+/// which is the grid the pin's own null guards answer and the LLSD form's
+/// library-root throw turns into `InternalError`.
+#[tokio::test]
+async fn the_success_reply_matches_the_recording() {
+    let mut compared = 0;
+    for case in cases("success.json") {
+        let id = text_of(&case, "id");
+        let store = Arc::new(Store::from_case(&case));
+        let sender = Sender::new(Outcome::Delivered);
+        let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+        let service = service_for(&case, store.clone(), sender, launch).await;
+
+        // The call sequence, whole: the admission's lines and the tail's two
+        // reads after the login marker at 654, the friends fetch recorded
+        // only for the case that installed the service — the pin's guard at
+        // 658 keeps the call away from the null one.
+        let recorded: Vec<String> = case["calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|call| call.as_str().expect("a call is a string").to_string())
+            .collect();
+        let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
+
+        let reply = service.login(&request_of(&case)).await;
+        assert_eq!(
+            store.log(),
+            expected,
+            "{id}: the login did not make the calls the pin made, in its order"
+        );
+
+        let LoginReply::Success(reply) = reply else {
+            panic!("{id}: the success case answered a failed reply");
+        };
+        assert_shapes(&id, &reply);
+
+        // The XML-RPC key set, byte for byte.
+        let xml_name = text_of(&case, "reply_xml");
+        let recorded_xml = std::fs::read(flow_root().join(&xml_name))
+            .unwrap_or_else(|error| panic!("{xml_name} cannot be read: {error}"));
+        assert_eq!(
+            fixed_xml(&id, &reply),
+            recorded_xml,
+            "{id}: the XML-RPC reply differs from the pin's"
+        );
+
+        // The LLSD key set, member for member with the maps folded.
+        let llsd_name = text_of(&case, "reply_llsd");
+        let recorded_llsd = std::fs::read(flow_root().join(&llsd_name))
+            .unwrap_or_else(|error| panic!("{llsd_name} cannot be read: {error}"));
+        let llsd = from_xml(&recorded_llsd)
+            .unwrap_or_else(|error| panic!("{llsd_name} does not parse: {error}"));
+        assert_eq!(
+            fold_osd(&fixed_osd(&id, &reply)),
+            fold_osd(&llsd),
+            "{id}: the LLSD reply differs from the pin's"
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 2, "the success recording's cases changed count");
 }

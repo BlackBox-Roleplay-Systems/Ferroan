@@ -352,7 +352,9 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q36d | P1.13d: the avatar fetch, the agent launch and the circuit | READY after Q24, Q26b, Q27b1 and Q36b |
 | Q36e | P1.13e: the reply's inventory, library, home, region, seed and DST sections | READY after Q28f and Q36a |
 | Q36f | P1.13f: the reply's key sets, buddy list and both serializers | READY after Q28d and Q36e |
-| Q36g | P1.13g: `--rust login`, the folded reply compare and the bot logins | READY after Q36a, Q36b, Q36c, Q36d and Q36f |
+| Q36g | P1.13g: `--rust login`, the folded reply compare and the bot logins (split 22 Dec 2026: the native login path the row's acceptance needs is Q36g1, delivered on the unmerged branch `feat/q36g1-login-service`; the harness and live half is Q36g2, which runs after the manager answers the two decisions `docs/found/Q36g.md` records) | SPLIT into Q36g1 and Q36g2 |
+| Q36g1 | P1.13g1: the native login path to the wire — the `login` tail, the seam's friends and gestures methods, the production adapter and the `ferroan-robust` mount | IN PROGRESS (`feat/q36g1-login-service`) |
+| Q36g2 | P1.13g2: `--rust login`, the folded reply compare and the bot logins (waits on Q36g1's native path landing, from `feat/q36g1-login-service`, and on the manager's answer to the two decisions in `docs/found/Q36g.md`) | BLOCKED (Q36g1's native login path must land first, from `feat/q36g1-login-service`); then READY after Q36a, Q36b, Q36c, Q36d and Q36f |
 | Q37 | P1.14: hypergrid (split first) | SPLIT into Q37a to Q37f |
 | Q37a | P1.14a: hypergrid harness baseline and link-region part | SPLIT into Q37a1 and Q37a2 |
 | Q37a1 | P1.14a1: the harness's second grid, `/helo`, grid info and the C# baselines | SPLIT into Q37a1a, Q37a1b and Q37a1c |
