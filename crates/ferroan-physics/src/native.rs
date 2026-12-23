@@ -34097,33 +34097,37 @@ mod tests {
     /// Impulse` spends `min(size, allowance)` along the ask's direction
     /// (3978-3987) and `ApplyPushes` never takes the speed past `max(|before|,
     /// cap)` (4049-4050), so the run the port produces is bounded by the same
-    /// cap, and the first assertion below measures the port's **own** per-beat
-    /// sample velocities — `AvatarReplay::velocities`, the `MovedVelocity`
-    /// readout `compare_avatar_sample` closes against the recording — against
-    /// the cap the driver loads from the shipped config. That is the line which
-    /// takes in an ask that reached the solver: an implementation that spent the
-    /// whole 7.2e8 would carry the avatar out at that speed, and this reads the
-    /// speed off what the step left in the body rather than off a file.
+    /// cap. The first assertion below measures that bound off the port's **own**
+    /// per-beat sample velocities — `AvatarReplay::velocities`, the
+    /// `MovedVelocity` readout — against the cap the driver loads from the
+    /// shipped config; on this channel it reads 99.37162 m/s.
     ///
-    /// The second assertion is a different and much narrower check, and it is
-    /// labelled here because the first form of this test read it as the
-    /// implementation's: both of its sides are compile-time constants, the
-    /// fixture an `include_str!` and the cap the shipped default, so it cannot
-    /// go red under any change to `AddCharacterImpulse`, `ApplyPushes` or the
-    /// allowance. What it does catch is the config default moving under a
-    /// recording taken at the old one, and nothing else.
+    /// **It is not the catcher, and the first form of this test said it was.**
+    /// `run_avatar_channel` closes every state line and every sample against the
+    /// recording bit for bit on the pinned host (`near_floats` 32923-32941)
+    /// before this line runs, so a wrong implementation reddens there and never
+    /// reaches any of the three assertions below. Measured at four mutations of
+    /// the push path — the allowance ignored, the allowance ignored with the cap
+    /// removed, the recovery zeroed, and the baseline — the panic comes from
+    /// `near_floats` in all three that redden, the allowance mutation on a
+    /// **one-bit** difference in the asked velocity at the first state, and the
+    /// peak is never read. `docs/found/Q149.md` carries the table. What the
+    /// first assertion therefore is: the invariant stated in the port's own
+    /// terms rather than in the capture's, and a backstop for a host where the
+    /// compare is D150's 0.01 per axis instead of bits.
     ///
-    /// `travel > 1.0` is the third, and it is the one that says the run moved at
-    /// all: an implementation that spent nothing would leave an avatar that
-    /// never leaves the ground.
+    /// The second assertion is narrower still and is labelled because the first
+    /// form of this test read it as the implementation's: both of its sides are
+    /// compile-time constants, the capture an `include_str!` and the cap the
+    /// shipped default, so it cannot go red under any change to
+    /// `AddCharacterImpulse`, `ApplyPushes` or the allowance. All it catches is
+    /// the config default moving under a recording taken at the old one.
     ///
-    /// What none of the three does is catch a mutation on its own. The bit
-    /// compare inside `run_avatar_channel` is strictly stronger on the pinned
-    /// host — it closes every sample position and velocity against the
-    /// recording — and it runs first, so a wrong implementation reddens there
-    /// and these three read as the diagnosis of *which* wrong implementation it
-    /// was rather than as the catcher. `docs/found/Q149.md` carries the
-    /// measured result of the allowance mutation for that reason.
+    /// `travel > 1.0` is the third, and it says the run moved at all: an
+    /// implementation that spent nothing would leave an avatar that never leaves
+    /// the ground. Like the other two it is a statement of what the run is, not
+    /// a detector — the compare above it is the detector, and it is finer by
+    /// nine orders of magnitude than any speed bound here.
     #[test]
     fn avatar_push_flood_matches_the_recording() {
         let replay = run_avatar_channel(push_flood_spec());
