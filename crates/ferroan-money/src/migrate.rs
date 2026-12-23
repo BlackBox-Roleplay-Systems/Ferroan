@@ -432,7 +432,7 @@ fn refuse_past_migrate_rows(len: usize) -> Result<(), StoreError> {
 ///
 /// `None` means the pin's regex did not match and the row is one whose `user`
 /// is already a bare UUID, which both the conversion loop (443) and the delete
-/// loop (462) skip. See the module doc for the newline divergence.
+/// loop (466) skip. See the module doc for the newline divergence.
 fn strip_at_suffix(value: &str) -> Option<&str> {
     value.find('@').map(|at| &value[..at])
 }
@@ -454,7 +454,7 @@ struct BalanceRow {
 /// The pin materialises every row first and reads the array twice — once to
 /// convert, once to delete — and stops converting on the first row whose
 /// write reported false, deleting nothing at all unless every conversion
-/// succeeded (`updatedb` 458). This collects the same rows under
+/// succeeded (456, 461). This collects the same rows under
 /// [`MIGRATE_ROWS`] and does the same two passes.
 async fn update_balances_table1(pool: &MySqlPool) -> Result<(), StoreError> {
     let mut rows: Vec<BalanceRow> = Vec::new();
@@ -481,7 +481,7 @@ async fn update_balances_table1(pool: &MySqlPool) -> Result<(), StoreError> {
         // `getBalance` answers -2 rather than throwing (1002–1006), so its
         // sentinel is what the pin's `balance >= 0` at 447 compares.
         // `getBalance` 991 sits outside its own `try`, so a statement the pool
-        // cannot run throws here exactly as it does at 443; the -2 a *row* fails
+        // cannot run throws here exactly as it does at 446; the -2 a *row* fails
         // to read as still arrives as a sentinel.
         let balance = get_balance(pool, uuid).await?;
         if balance.pin_sentinel() >= 0 {
@@ -493,7 +493,7 @@ async fn update_balances_table1(pool: &MySqlPool) -> Result<(), StoreError> {
             })?;
             updated = update_balance(pool, uuid, total).await?;
         } else {
-            // `addUser(uuid, amount, int.Parse(row[i,2]), 0)` at 452, with
+            // `addUser(uuid, amount, int.Parse(row[i,2]), 0)` at 454, with
             // `balances_rev` still at the version found: the migration has not
             // written Rev.4 yet, so the three-column insert is the pin's own.
             let status = to_int(
@@ -517,7 +517,7 @@ async fn update_balances_table1(pool: &MySqlPool) -> Result<(), StoreError> {
             if strip_at_suffix(&row.user).is_none() {
                 continue;
             }
-            // The delete binds the raw cell, suffix included (469).
+            // The delete binds the raw cell, suffix included (470).
             sqlx::query(&format!("DELETE FROM {} WHERE user = ?", schema::BALANCES))
                 .bind(&row.user)
                 .execute(pool)
