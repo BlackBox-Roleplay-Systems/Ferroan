@@ -197,9 +197,18 @@ fn cam_param_pair(word: &str, what: &str) -> CamParamPair {
 /// The recording, parsed line by line. Every line the file holds is one this
 /// parser knows, so an unrecognised line fails the run rather than being
 /// skipped: the file is the expectation, and a line it grew would otherwise be
-/// silently unmatched.
+/// silently unmatched. The digest comes first and ahead of every caller's own
+/// assertions, as the sibling set's loader does (`camera_getters_replay.rs`
+/// 177-185): a recording edited by hand without its `.sha256` being rewritten
+/// then fails here rather than replaying bytes the pin never sent.
 fn cam_param_recording() -> CamParamRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/camera-params.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/camera-params.sha256");
+    assert_eq!(
+        cam_param_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
     let mut pin = String::new();
     let mut source = String::new();
     let mut sections: Vec<CamParamSection> = Vec::new();
