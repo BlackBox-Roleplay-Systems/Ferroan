@@ -562,7 +562,31 @@ fn sitter_part() -> ObjectPart {
 }
 
 /// A frame holding the recording's two parts over the recording's three
-/// parcels.
+/// parcels, with the region's own `collidable_prim` configuration off. That
+/// sixth argument of `with_object_settings` is the `[Startup] collidable_prim`
+/// the region reads (`config.rs` 935 of `ferroan-region`, default true), and
+/// the door is the pin's own scene and not an engine one: `AgentInfo.cs` 453
+/// builds a `SchedulerHarness`, whose `SceneHelpers.cs` 331-341 sets
+/// `[Startup] physics = basicphysics` and a `BasicScene` that overrides no
+/// `SitAvatar`, so the recorded sit answers the base 0
+/// (`PhysicsScene.cs` 380-383), `PhysicsSit` 3695-3700 zeroes the requested
+/// target and returns false, and the position fallback seats. The harness's
+/// own `Require(sitObj.ParentID != 0)` at `AgentInfo.cs` 530 is the witness,
+/// and the recording's 48 is the seated avatar it produces.
+///
+/// Off places no body at all — `actor_clamps_scale` returns false for every
+/// part (`stored_scene.rs` 434-436), so `physics_prims` collects none and the
+/// startup sync posts nothing — and the sit route then reads the sitter part
+/// as the pin's scene reads it: no actor, and a shape that is `PHYS_PRIM` (0)
+/// and not `PHYS_NONE` (1) (`prim_flags.rs` 75-79), so `PhysicsSit`
+/// 3686-3690 answers false and the direct path seats, setting the `ParentPart`
+/// the body tests (`LSLSystemAPI.cs` 4230-4234). Collidable, the same part is
+/// placed as the zero-scale blank box `blank_shape` carries (`xml_read.rs`
+/// 937), the worker's sit ray answers the ignore status for geometry it cannot
+/// test (`JoltSitAvatar.cs` 72-76 at Pin9), and the pin drops that status bare
+/// (`ScenePresence.cs` 3718-3719), which is the 0 this case answered before
+/// the door. `identity_getters_replay.rs`'s frame takes it for this reason.
+/// The recording, its expected values and the sit gate are untouched.
 fn agent_info_frame() -> TerrainFrame {
     TerrainFrame::with_object_settings(
         None,
@@ -585,7 +609,7 @@ fn agent_info_frame() -> TerrainFrame {
         ]),
         None,
         crate::stored_scene::PhysicsScaleLimits::default(),
-        true,
+        false,
         true,
         String::new(),
         super::super::default_jolt_config().unwrap(),
