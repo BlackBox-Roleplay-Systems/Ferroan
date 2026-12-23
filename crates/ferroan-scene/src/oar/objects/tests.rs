@@ -1277,8 +1277,12 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
     for case in &fixture.cases {
         let name = case.input.name.as_str();
         let expected = &case.expected;
-        // Every count below is read out of the pin's own log lines, so a record
-        // without them would compare Ferroan against nothing and pass.
+        // `mergeskip` and `ignored` below are read out of the pin's own log lines,
+        // so a record without them would compare Ferroan against nothing and pass.
+        // `loaded` is not one of them: it is the length of the list the pin's
+        // `LoadObjects` appended to at 784, the same success that increments the
+        // counter the tail's `Loaded` line at 791 states, so an abort — where the
+        // pin logs no such line — still records what was placed.
         assert!(
             !expected.logs.is_empty(),
             "case {name}: the oracle recorded no archiver log lines"
