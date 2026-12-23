@@ -1898,7 +1898,8 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload
                 }
-                // `SendClearFollowCamProperties` (160, Q571d): `OutPacket` on
+                // `SendClearFollowCamProperties` (160, Q571d's ground detach
+                // and Q480c's `llClearCameraParams`): `OutPacket` on
                 // the task category, the template marks 160 `Trusted
                 // Unencoded` and the packet class sets no header field, so
                 // `encode_payload`'s reliable and plain defaults are the
@@ -2072,6 +2073,19 @@ impl State {
                 // apply as written. The packet carries no AgentData, so there
                 // is no session for this side to stamp.
                 AvatarPacket::ParcelObjectOwners(packet) => encode_payload(packet)?,
+                // `SendSetFollowCamProperties` (Q480c) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 13120) and the template marks 159
+                // `Trusted Unencoded` (`message_template.msg` 3632), so
+                // `encode_payload`'s two rules both apply as written and the
+                // repeated `CameraProperty` block goes out under the one-byte
+                // count the template's `Variable` block gives it. The packet
+                // carries no AgentData, so there is no session for this side
+                // to stamp. Its clearer, 160, is the same shape with the count
+                // gone and an arm further up, where Q571d's ground detach put
+                // it: `OutPacket` on the `Task` category (13127), 160 marked
+                // `Trusted Unencoded` (3646).
+                AvatarPacket::SetFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
