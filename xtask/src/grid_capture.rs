@@ -2443,6 +2443,54 @@ mod tests {
     }
 
     #[test]
+    fn the_rust_regions_substitutions_read_nothing_and_the_capture_path_refuses() {
+        let directory = crate::repo_root()
+            .join(".scratch")
+            .join(format!("rust-regions-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+
+        // Both substitutions answer over a directory holding no capture and
+        // no fixture of their own, which is the claim each makes: the region's
+        // exchanges went to a listener this run does not proxy, so there is
+        // nothing here to read and nothing to compare. A branch that started
+        // depending on the capture or the fixture reddens on the missing file.
+        let arrival = compare_root_arrival(&directory, true).unwrap();
+        assert!(
+            arrival.starts_with(
+                "root arrival http: the Presence report and the GridUser setposition went to the Rust listener"
+            ),
+            "{arrival}"
+        );
+        let logout = compare_logout_region(&directory, true).unwrap();
+        assert!(
+            logout.starts_with("presence logoutregion: not compared"),
+            "{logout}"
+        );
+
+        // The same directory refuses on the capture path, so the flag
+        // substitutes for a comparison that would run and not for the
+        // comparison itself. A zero-byte private capture gets both past the
+        // open and into the capture reader, which refuses it by its own
+        // minimum: that error is the proof each `false` path really reads the
+        // file, and a branch that stopped reading could not produce it.
+        fs::write(directory.join("proxy-robust-private.cap"), []).unwrap();
+        for result in [
+            compare_root_arrival(&directory, false),
+            compare_logout_region(&directory, false),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.contains("capture file is too short"), "{error}");
+        }
+
+        // And with the capture absent both still refuse rather than answer.
+        fs::remove_file(directory.join("proxy-robust-private.cap")).unwrap();
+        assert!(compare_root_arrival(&directory, false).is_err());
+        assert!(compare_logout_region(&directory, false).is_err());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn a_bad_neighbour_udp_record_reports_its_side_index_and_parse_error() {
         let side = side_neighbour();
         let mut captured = records(
