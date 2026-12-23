@@ -52,16 +52,24 @@ than reproduced. The frame's pending removal list is bounded at
 [`region.land-removals`](../../../docs/limits/region.land-removals.md) and the
 excess is refused with the observed count; the pin's list
 (`LandManagementModule.cs` 876-895) is unbounded, so that bound is Ferroan's own.
-Neither the divide nor the join needs Q648's single pending store slot widened:
-`queue_land_write` flushes on its own, so two parcels' stores leave as two
-messages and the slot carries one at a time, which is all either needs. A full
-writer channel hands the first back and the second replaces it, under the
-coalescing rule Q648's entry file already states — the latest edit wins, the row
-upsert being idempotent. `a_full_channel_lets_the_divide_keep_only_the_latest_store`
-pins that rule on a divide: with the channel full, the parent's shrunken row does
-**not** reach the database in that window, only the cut's does, and the parent's
-edit is lost until the next one. That is Q648's coalescing, not this row's, and
-the test says so rather than asserting a stronger guarantee.
+Neither the divide nor the join needs Q648's single pending store slot widened
+in the ordinary case: `queue_land_write` flushes on its own, so two parcels'
+stores leave as two messages and the slot carries one at a time, which is all
+either needs. A full writer channel is the exception, and it is recorded rather
+than fixed. The slot hands the first store back and the second replaces it, under
+the coalescing rule Q648's entry file already states — the latest edit wins, the
+row upsert being idempotent — and that rule holds for two edits of **one**
+parcel, where the newer row already carries the older edit's fields. A divide's
+two parcels are not one parcel. `a_full_channel_lets_the_divide_keep_only_the_latest_store`
+pins what happens: with the channel full the parent's shrunken row does **not**
+reach the database in that window and only the cut's does, so the parent's `land`
+row keeps the whole-region claim it arrived with while the cut's row is written
+with the selection's cells. The two overlap, and the next load's
+`ParcelMap::insert` keeps the first and drops the second with `ignoring
+overlapping parcel` — the region comes back either undivided or as the cut alone.
+That is Q648's coalescing, not this row's; the fix is a bounded pending list
+rather than one slot, which is Q648's mechanism and its entry file states it, and
+the test says what it observes rather than asserting a stronger guarantee.
 
 What those stores carry is each parcel's own cells rather than the bytes its row
 arrived with. Q648's rule answers an edit, which moves no cell; a divide and a
