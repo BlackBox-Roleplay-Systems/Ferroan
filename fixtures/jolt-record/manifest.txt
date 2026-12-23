@@ -101,3 +101,4 @@ attract-pitch
 airplane
 cast-ray-terrain
 balloon
+motorcycle

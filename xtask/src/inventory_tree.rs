@@ -1351,6 +1351,11 @@ mod tests {
         }
     }
 
+    /// Gated with the column list it reads: `inventory_compare` keeps both lists
+    /// `target_os = "linux"` because the row-level dump that reads them is
+    /// Linux-only, and a test a non-Linux build does compile cannot name a
+    /// constant that build does not compile.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_folder_row_covers_the_dump_columns_in_their_order() {
         let tree = tree();
@@ -1363,6 +1368,8 @@ mod tests {
         );
     }
 
+    /// Gated with the other list, for the reason the one above gives.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_item_row_covers_the_dump_columns_in_their_order() {
         let tree = tree();

@@ -180,7 +180,7 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1158-1172 at Pin10): the first item
     /// whose name equals the text, ordinal, over the dictionary's values — the
     /// stored order `ObjectPart::items` keeps.
-    fn scene_item_by_name<'a>(
+    pub(super) fn scene_item_by_name<'a>(
         part: &'a crate::objects::ObjectPart,
         name: &[u8],
     ) -> Option<&'a crate::objects::InventoryItem> {

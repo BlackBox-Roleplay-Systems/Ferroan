@@ -242,6 +242,21 @@ fn parse_recording(value: &serde_json::Value) -> Result<Recording, String> {
     if seed.is_empty() || forms.is_empty() {
         return Err("the fixture carries no seed or no form".to_string());
     }
+    // A statement the fixture puts after its last form has no form to run before:
+    // `post_forms` runs one before each form and iterates the forms, so a statement
+    // placed at `forms.len()` is never reached and would be dropped in silence. That
+    // is the same failure `apply_seed` refuses one step later, where a statement the
+    // store turns down is an error and not a skip, so it is refused here by position
+    // rather than replayed against a state the pin was never recorded in. The
+    // committed fixture ends on a form — measured over its 288 steps: the last is a
+    // post and all 94 of its sql steps sit at or before the 287th — so this refuses a
+    // shape the recording does not have and moves no figure the compare reports.
+    if let Some((at, _)) = late.iter().find(|(position, _)| *position >= forms.len()) {
+        return Err(format!(
+            "the fixture places a statement at {at}, after its last form, where the replay \
+             posts nothing and would drop the statement in silence"
+        ));
+    }
     Ok(Recording {
         seed,
         late,
@@ -443,12 +458,18 @@ pub(crate) const SEEDED_CREATION: i64 = 1700000000;
 pub(crate) const ZERO: &str = "00000000-0000-0000-0000-000000000000";
 /// What a cell or a reply field holding an id no seed wrote renders as, in the
 /// dump and in the fold alike.
-#[cfg(any(target_os = "linux", test))]
+///
+/// `cell` is its only reader and `cell` is Linux-only, so this gate is the
+/// narrow one and not `any(target_os = "linux", test)` like the helpers the
+/// unit tests reach: a constant a test build compiles with nothing left to read
+/// it is dead code on Windows and macOS, and both `checks` jobs there deny
+/// warnings. The two column lists below carry the same gate for the same reason.
+#[cfg(target_os = "linux")]
 const GENERATED: &str = "generated";
 
 /// The `inventoryfolders` and `inventoryitems` columns, in the order the
 /// recording's own seed writes them.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) const FOLDER_COLUMNS: &[&str] = &[
     "folderName",
     "type",
@@ -457,7 +478,7 @@ pub(crate) const FOLDER_COLUMNS: &[&str] = &[
     "agentID",
     "parentFolderID",
 ];
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) const ITEM_COLUMNS: &[&str] = &[
     "assetID",
     "assetType",
@@ -939,10 +960,17 @@ impl Eq for Exchange {}
 
 /// The canonicalising fold. Every UUID in a body that neither the recording's
 /// `known_uuids` nor this row's own seed carries becomes `generated-NN`, NN
-/// counting from 1 by order of first appearance across the run. Both sides run
-/// the same function over the same forms in the same order, so the same reply
-/// draws the same number; a side that draws an id the other does not, or draws
-/// them in another order, fails the comparison rather than hiding the difference.
+/// counting from 1 by order of first appearance within the side being folded.
+/// Each side gets its own `Fold` and both run the same function over the same
+/// forms in the same order, because the pin draws every folder it creates with
+/// `UUID.Random()`, so two runs draw different ids that must not redden the
+/// compare. That is a blind spot and not a guarantee: two sides drawing
+/// different unknown ids in the same slots fold to the same bytes, and one side
+/// drawing the other's set in another order folds to the same bytes too. What
+/// the fold still catches is a differing number of draws, and a known id where
+/// the other side drew an unknown one, since a known id is pushed verbatim and
+/// has no `generated-NN` to match it. The test
+/// `the_fold_numbers_per_side_not_across_the_two_sides` pins all three.
 #[cfg(any(target_os = "linux", test))]
 struct Fold {
     known: Vec<String>,
@@ -1402,6 +1430,10 @@ fn compare_phase(
 /// The read methods: the eleven whose answer is a read of the store and nothing
 /// else. The writes stay out of the cross-read, which reads the state the two
 /// phases left and must not change it.
+///
+/// The eleven are the pin's own set and not this port's: `IsReadOnlyMethod` at
+/// `XInventoryInConnector.cs` 183-200 names them in this order, and the
+/// handler's 21 dispatch arms at 128-172 are those eleven reads and ten writes.
 #[cfg(any(target_os = "linux", test))]
 const READ_METHODS: &[&str] = &[
     "GETINVENTORYSKELETON",
@@ -1417,12 +1449,26 @@ const READ_METHODS: &[&str] = &[
     "GETASSETPERMISSIONS",
 ];
 
+/// The method a recorded body names, or `None` when it names none.
+///
+/// Every `&`-separated pair is scanned and not only the first, because the pin
+/// parses the whole body before it reads the key: `ParseQueryString` at
+/// `ServerUtils.cs` 293-352 walks every term, and for a name it has not seen
+/// keeps that term's value (`if (!result.ContainsKey(name))` at 342), so the
+/// first occurrence wins and no later pair displaces it. The handler reads
+/// `request["METHOD"]` out of that dictionary at `XInventoryInConnector.cs`
+/// 114-119 and refuses a body only when the key is absent, so a body whose
+/// `METHOD` is not first is a read as far as the pin is concerned, and a pair
+/// order rule here would drop it from the cross-read without reddening anything.
+///
+/// Two differences from that parse stay and cannot reach the filter: the pin
+/// URL-decodes every key, and it gives a term with no `=` an empty value rather
+/// than none. Neither can name one of the eleven.
 #[cfg(any(target_os = "linux", test))]
 fn method_of(body: &str) -> Option<&str> {
     body.split('&')
-        .next()
-        .and_then(|pair| pair.split_once('='))
-        .filter(|(key, _)| *key == "METHOD")
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == "METHOD")
         .map(|(_, value)| value)
 }
 
@@ -1504,8 +1550,21 @@ fn run_over(
 /// compare literally is an id a server drew, which renders `generated` under the
 /// same rule the reply fold runs. That costs the dump the parent linkage among the
 /// drawn rows — a drawn row's `parentFolderID` renders `generated` like any other,
-/// so a re-parenting inside a created skeleton would not redden it — and that
-/// claim is the cross-read's, which returns the skeleton through the server.
+/// so a re-parenting inside a created skeleton would not redden it. The
+/// cross-read does not carry that claim either: it replays the recording's own
+/// 79 read forms, and `AGENT_C`, whose inventory the added case creates, is
+/// named in the `PRINCIPAL` of none of them. One of the 79 does reach a
+/// server-drawn id through its answer and not its request — `content of the zero
+/// folder` asks for the zero folder's content and the pin answers with every
+/// root in the store rather than that principal's alone, eleven type-8 roots
+/// under nine owners in the recording — so after the run that enumeration
+/// carries the root each side drew for `AGENT_C` too, folded per side like any
+/// other draw. What the 79 do compare literally is the recording's own agents'
+/// rows, whose folders the recording's statements wrote with fixed ids, so their
+/// `ParentID` cells are compared and not folded: the 107 uuid-shaped values the
+/// 79 bodies name are 14 distinct ones and every one of the 14 is in the
+/// fixture's `known_uuids`. The folds the cross-read makes are not reported
+/// either — it returns the count of forms it compared and drops what it folded.
 #[cfg(target_os = "linux")]
 fn dump_both(
     left: &std::path::Path,
@@ -1731,6 +1790,15 @@ mod tests {
     /// port's `SYSTEM_FOLDERS`
     /// (`crates/ferroan-services/src/inventory/service.rs` 161-181), which cites
     /// the same lines.
+    ///
+    /// The seventeen are the port's to assert and not the port's to invent: the
+    /// recorded rows in `fixtures/inventory/service.json` carry the skeletons
+    /// the pin created for three of the recording's four `CREATEUSERINVENTORY`
+    /// principals, and all nineteen pairs above sit under each of those three
+    /// roots at type 8 with nothing else beneath it. The fourth principal's own
+    /// rows carry all nineteen too, under six further folders and a second root
+    /// at type -1. No skeleton name carries a conflicting type anywhere in the
+    /// 115 folder rows that file records.
     #[test]
     fn the_skeleton_is_the_pins_nineteen_and_the_cases_name_their_folders() {
         assert_eq!(SKELETON.len(), 19);
@@ -1775,6 +1843,71 @@ mod tests {
         }
         assert!(skeleton_position(ROOT_FOLDER_NAME).is_err());
         assert!(skeleton_position("No Such Folder").is_err());
+    }
+
+    /// The nineteen type and name pairs are the pin's own and not the port's, and
+    /// the capture is where that is measured rather than hand-checked. The test
+    /// above pins `SKELETON` against `XInventoryService.cs` 166-210; this one pins
+    /// it against the file the record cites: `rows.folders` carries every one of
+    /// the nineteen under the roots the pin created, 78 of its 115 rows, each at
+    /// exactly the type the skeleton gives it and at no other. So a type number
+    /// that drifted from the pin's `FolderType`, in either direction, reddens here
+    /// -- and so does a fixture regenerated with a name the skeleton does not
+    /// carry at that type. Linux-gated with `FIXTURE`, the path the read needs,
+    /// which is the gate the dump test at the end of this module carries for the
+    /// same reason.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_skeleton_pairs_are_the_ones_the_fixture_records() {
+        let path = crate::repo_root().join(FIXTURE);
+        let text = read(
+            std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display())),
+        );
+        let value: serde_json::Value = read(
+            serde_json::from_str(&text)
+                .map_err(|error| format!("could not parse {}: {error}", path.display())),
+        );
+        // SQLite types a value and not a column, so the capture records every cell
+        // as text -- `type` included -- and the number is parsed here.
+        let pairs: Vec<(String, i32)> = read(
+            value["rows"]["folders"]
+                .as_array()
+                .ok_or_else(|| "the fixture records no rows.folders".to_owned())
+                .and_then(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            let name = row["folderName"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .ok_or_else(|| "a folder row carries no folderName".to_owned())?;
+                            let raw = row["type"]
+                                .as_str()
+                                .ok_or_else(|| "a folder row carries no type".to_owned())?;
+                            let number = raw.parse::<i32>().map_err(|error| {
+                                format!("{name} carries the type {raw:?}, which is not a number: {error}")
+                            })?;
+                            Ok((name, number))
+                        })
+                        .collect()
+                }),
+        );
+        assert_eq!(pairs.len(), 115, "the count the record's text names");
+        for (number, name) in SKELETON {
+            let recorded: Vec<i32> = pairs
+                .iter()
+                .filter(|(recorded_name, _)| recorded_name == name)
+                .map(|(_, recorded_type)| *recorded_type)
+                .collect();
+            assert!(
+                !recorded.is_empty(),
+                "the fixture records no folder named {name}"
+            );
+            assert!(
+                recorded.iter().all(|recorded_type| recorded_type == number),
+                "{name} is recorded at {recorded:?} and the skeleton says {number}"
+            );
+        }
     }
 
     /// The extra seed writes the skeleton, the twelve default-appearance items
@@ -1885,6 +2018,52 @@ mod tests {
         assert_eq!(markup, "<ID>generated-01</ID>");
     }
 
+    /// The fold numbers per side and not across the two sides, which is what
+    /// `compare_linux` wants: the pin draws every folder it creates with
+    /// `UUID.Random()`, so the C# run and the Rust run draw different ids and a
+    /// compare that reddened on a differing draw would redden on every run. The
+    /// cost is the blind spot the first assertion names; the two after it are
+    /// what the fold still catches.
+    #[test]
+    fn the_fold_numbers_per_side_not_across_the_two_sides() {
+        let known = vec![AGENT_A.to_string()];
+        let csharp_draw = "99999999-9999-4999-8999-999999999999";
+        let rust_draw = "88888888-8888-4888-8989-888888888888";
+        let mut csharp_fold = Fold::new(&known);
+        let mut rust_fold = Fold::new(&known);
+        let (csharp, count) = csharp_fold.canonicalise(&format!("<Owner>{csharp_draw}</Owner>"));
+        let (rust, rust_count) = rust_fold.canonicalise(&format!("<Owner>{rust_draw}</Owner>"));
+        assert_eq!((count, rust_count), (1, 1));
+        assert_ne!(csharp_draw, rust_draw, "the two sides drew different ids");
+        assert_eq!(
+            csharp, rust,
+            "and they fold to the same bytes, so a differing draw does not redden the compare"
+        );
+
+        // The other side's own set in another order folds to the same bytes too.
+        let mut swapped = Fold::new(&known);
+        let (swapped_body, _) =
+            swapped.canonicalise(&format!("<A>{rust_draw}</A><B>{csharp_draw}</B>"));
+        assert_eq!(swapped_body, "<A>generated-01</A><B>generated-02</B>");
+
+        // What the fold does catch: a differing number of draws.
+        let mut one_more = Fold::new(&known);
+        let (extra, count) = one_more.canonicalise(&format!(
+            "<Owner>{rust_draw}</Owner><Extra>{csharp_draw}</Extra>"
+        ));
+        assert_eq!(count, 2);
+        assert_ne!(
+            extra, csharp,
+            "the extra draw has no slot on the other side"
+        );
+
+        // And a known id where the other side drew an unknown one.
+        let mut kept = Fold::new(&known);
+        let (kept_body, count) = kept.canonicalise(&format!("<Owner>{AGENT_A}</Owner>"));
+        assert_eq!(count, 0);
+        assert_ne!(kept_body, csharp, "a known id is pushed verbatim");
+    }
+
     /// The encoder matches the recording's own bodies, which spell a space
     /// `%20` and leave the unreserved set alone.
     #[test]
@@ -1954,13 +2133,46 @@ mod tests {
 
     /// The read filter takes the eleven read methods and leaves every write,
     /// including `CREATEUSERINVENTORY`, whose answer changes the store.
+    ///
+    /// The eleven are asserted in full and in order, as [`SKELETON`]'s names
+    /// are, because nothing else counts what the filter let through: a rename
+    /// or a drop leaves `cross_read` replaying fewer of the recording's forms
+    /// and reporting a smaller number without reddening anything.
     #[test]
     fn the_read_filter_takes_the_eleven_read_methods() {
-        assert_eq!(READ_METHODS.len(), 11);
+        let names: Vec<&str> = READ_METHODS.to_vec();
+        assert_eq!(
+            names,
+            vec![
+                "GETINVENTORYSKELETON",
+                "GETROOTFOLDER",
+                "GETFOLDERFORTYPE",
+                "GETFOLDERCONTENT",
+                "GETMULTIPLEFOLDERSCONTENT",
+                "GETFOLDERITEMS",
+                "GETITEM",
+                "GETMULTIPLEITEMS",
+                "GETFOLDER",
+                "GETACTIVEGESTURES",
+                "GETASSETPERMISSIONS",
+            ]
+        );
         assert_eq!(method_of("METHOD=GETFOLDER&ID=x"), Some("GETFOLDER"));
         assert_eq!(method_of("METHOD=nonsense"), Some("nonsense"));
         assert_eq!(method_of("PRINCIPAL=x"), None);
         assert_eq!(method_of(""), None);
+        // The key is found wherever the body puts it, and the first occurrence
+        // wins on a duplicate, as the guard at `ServerUtils.cs` 342 does: a
+        // recorded body the pin reads is not one this filter drops.
+        assert_eq!(method_of("PRINCIPAL=x&METHOD=GETFOLDER"), Some("GETFOLDER"));
+        assert_eq!(
+            method_of("METHOD=GETFOLDER&METHOD=nonsense"),
+            Some("GETFOLDER")
+        );
+        assert_eq!(
+            method_of("PRINCIPAL=x&=y&METHOD=GETFOLDER"),
+            Some("GETFOLDER")
+        );
         for write in [
             "CREATEUSERINVENTORY",
             "ADDFOLDER",
@@ -2045,6 +2257,95 @@ mod tests {
         );
         assert_eq!(parsed.forms.len(), 2);
         assert!(parsed.known.is_empty());
+    }
+
+    /// The same fixture read with its statement last instead of between forms. The
+    /// replay runs a late statement before each form and iterates the forms, so one
+    /// placed after the last has no form to run before; keeping it at that position
+    /// would have dropped it without a word, and the compare would have answered
+    /// against a state the pin was never recorded in.
+    #[test]
+    fn the_recording_refuses_a_statement_the_fixture_places_after_its_last_form() {
+        let value = serde_json::json!({
+            "known_uuids": [],
+            "steps": [
+                {"kind": "sql", "sql": "delete from inventoryfolders"},
+                {"kind": "post", "label": "one", "shard": false, "status": 200,
+                 "contentType": "application/xml", "reply": "", "body": "METHOD=GETFOLDER"},
+                {"kind": "sql", "sql": "insert into inventoryfolders (folderName) values ('two')"},
+            ],
+        });
+        let parsed = parse_recording(&value);
+        assert!(
+            parsed.is_err(),
+            "a statement after the last form must be refused and not kept"
+        );
+        let error = parsed.err().unwrap_or_default();
+        assert!(
+            error.contains("at 1") && error.contains("after its last form"),
+            "the refusal names the position it cannot place: {error}"
+        );
+    }
+
+    /// An empty store to read. `open` does not ask for a missing file to be created
+    /// (sqlx-sqlite 0.8.6 defaults `create_if_missing` to false at
+    /// `src/options/mod.rs:198`, and the live path never needs it because it copies
+    /// the seed store into place first), so the file is made here: a zero-length file
+    /// is an empty SQLite database and takes the statements below.
+    #[cfg(target_os = "linux")]
+    fn empty_store(path: &std::path::Path) -> Result<(), String> {
+        std::fs::write(path, []).map_err(|error| {
+            format!(
+                "could not create the empty store {}: {error}",
+                path.display()
+            )
+        })
+    }
+
+    /// The dump reads a cell's own type and not its column's. The store declares two
+    /// `INTEGER` columns on `inventoryfolders` and twelve on `inventoryitems`
+    /// (docs/found/Q28g2.md), and the first draft of `cell` read every cell as text
+    /// and propagated the refusal, which reddened the first row the dump reached with
+    /// `mismatched types; Rust type Option<String> ... is not compatible with SQL type
+    /// INTEGER`. That fix had no witness: `cell` and `dump_store` are Linux-only and
+    /// no test reached them, so putting the text-first read back would have passed
+    /// this suite. This one does, over a store whose columns declare no type at all --
+    /// the stronger form of the point, SQLite typing the value and not the column --
+    /// and its one folder row covers all five branches of the dispatch: text, integer,
+    /// NULL, a uuid the recording wrote and a uuid a server drew.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_dump_reads_a_cells_own_type_and_not_its_columns() {
+        const KNOWN: &str = "11111111-1111-4111-8111-111111111111";
+        const DRAWN: &str = "22222222-2222-4222-8222-222222222222";
+        let store = std::env::temp_dir().join(format!("q28g2-cell-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&store);
+        read(empty_store(&store));
+        let folder_columns = FOLDER_COLUMNS.join(", ");
+        let statements = vec![
+            format!("CREATE TABLE inventoryfolders ({folder_columns})"),
+            format!("CREATE TABLE inventoryitems ({})", ITEM_COLUMNS.join(", ")),
+            // Positional against FOLDER_COLUMNS' own order, which is the order the
+            // recording's seed writes them and the order the dump selects in.
+            format!(
+                "INSERT INTO inventoryfolders ({folder_columns}) VALUES \
+                 ('Objects', 7, 3, '{KNOWN}', '{DRAWN}', NULL)"
+            ),
+        ];
+        let counts = read(apply_seed(&store, &statements));
+        assert_eq!(counts, (1, 0), "the store the dump reads");
+        let dump = read(dump_store(&store, &[KNOWN.to_string()]));
+        let _ = std::fs::remove_file(&store);
+        assert!(
+            dump.contains(
+                "folderName=Objects type=7 version=3 \
+                 folderID=11111111-1111-4111-8111-111111111111 agentID=generated \
+                 parentFolderID=NULL"
+            ),
+            "each cell renders by its own value's type: {dump}"
+        );
+        assert!(dump.contains("-- inventoryfolders: 1 rows"), "{dump}");
+        assert!(dump.contains("-- inventoryitems: 0 rows"), "{dump}");
     }
 
     /// A phase requires the two sides equal to each other and, where the
