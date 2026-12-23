@@ -58,9 +58,9 @@
 //!    drops its own, but [`RegionStop`] holds one [`Arc`] for as long as the
 //!    caller does, so `TerrainFrame::drop` — which sends this request and then
 //!    *joins* the thread — runs when the last handle goes, not inside the stop.
-//!    That is deliberate: joining is an unbounded wait, and this path
-//!    bounds the waits whose crossing leaves the work owned and names the
-//!    one it does not ("The bounds" below). The
+//!    That is deliberate: joining is an unbounded wait, and this path bounds
+//!    its waits and arranges every crossing to leave the work owned ("The
+//!    bounds" below). The
 //!    pin does not free its scene
 //!    in `Close()` either, and it does not join its heartbeat thread:
 //!    `Scene.Close()` never names `m_heartbeatThread` (`Scene.cs` 455, written
@@ -105,7 +105,7 @@
 //! half-run save is worse than a slow one.
 //!
 //! A bound is worth having only where a crossing leaves the work owned, and the
-//! two waits whose work a drop would lose are each arranged not to. `save-join`
+//! three waits whose work a drop would lose are each arranged not to. `save-join`
 //! holds its handle in `WriterGuard`, which cancels the writer on drop — whether
 //! the bound fired or the caller abandoned this `stop()` future inside the wait —
 //! so a crossing is recorded as a failure rather than answered `Stopped` while a
@@ -117,27 +117,21 @@
 //! abandoned stop invites wait on the task the earlier stop left instead of
 //! starting a second one to block on the same mutex.
 //!
-//! `staged-closes` is the one bounded leg that rule does not cover, and the
-//! exception is named here rather than left to contradict it.
-//! `child_drive::close_staged_after_stop` drains the book before it sends
-//! anything (`crates/ferroan-region/src/child_drive.rs` 102–119 over
-//! `children.rs` 417–436), so a crossing — or a caller abandoned inside the leg
-//! — loses the decided closes not yet sent and a retry finds an empty book.
-//! Unbounding it the way the admission aborts are unbounded would trade that
-//! bounded loss for an unbounded wait, and would not repair the half a caller
-//! abandoned inside the leg loses either, since such a caller drops the unsent
-//! closes from the same local the bound drops them from. The wait is not cheap
-//! to give up: each staged close is one `DELETE` bounded at `CLOSE_TIMEOUT`, ten
-//! seconds (`crates/ferroan-region/src/simulation_client.rs` 75, set at 685),
-//! longer than `STOP_BOUND` on its own, so one slow region end is enough to
-//! cross this bound and a region with a full book is enough to hold this path's
-//! caller — a request handler — for ten seconds per close. Taking the closes
-//! into an owner
-//! held in `Parts` across the crossing is the repair that would, and it means
-//! re-staging what the leg did not reach: a change to a function origin/main's
-//! `stage_shutdown` calls, and to the child book another row owns. So the leg
-//! stays bounded, the crossing reports with `staged-closes` as its route, and the
-//! loss stays recorded in [docs/found/Q805.md](../../../docs/found/Q805.md).
+//! `staged-closes` is the third, and it was the one bounded leg that rule did
+//! not cover until the sends moved into a task. `child_drive::close_staged_closes`
+//! drains the book before it sends anything
+//! (`crates/ferroan-region/src/child_drive.rs` over `children.rs` 417–436), so a
+//! leg awaited inline loses every decided close not yet sent when its wait is
+//! dropped — by the bound firing, or by a caller abandoned inside it — and a
+//! retry finds an empty book. The bound stays, because each `DELETE` is its own
+//! `CLOSE_TIMEOUT`, ten seconds
+//! (`crates/ferroan-region/src/simulation_client.rs` 75, set at 685), longer than
+//! `STOP_BOUND` on its own, and this caller is a request handler; the repair is
+//! an owner. [`Parts::closes_join`] keeps the handle of the task the sends run
+//! in, across the wait, so a crossing leaves the closes with a task that still
+//! holds them and a slot that can still join it. The process shutdown keeps
+//! awaiting `close_staged_after_stop` unbounded and to completion as it always
+//! has; the task is this handle's, not the function's.
 //!
 //! Two waits sit outside every bound, each for a reason it records where it sits.
 //! The admission aborts are unbounded because
@@ -353,11 +347,17 @@ pub async fn finish_object_backup(
         // while a writer task it started is still live. Aborting is safe at the
         // writer's own await points: it holds at most one batch in hand
         // (`run_backup_writer`, `crates/ferroan-region/src/objects.rs`
-        // 104–115), and both store calls it can be inside run in one transaction
-        // each — `save_groups` at `crates/ferroan-scene/src/persist.rs` 382 and
-        // `remove_group` at 423, D72's write rule — so an abort rolls that
-        // transaction back instead of leaving a half-written batch. What it
-        // leaves is the batch unwritten, which is the failure this records.
+        // 104–115), and that batch is one transaction — `write_backup_batch`
+        // runs the saves and every remove beside them in a single transaction on
+        // either backend (`crates/ferroan-scene/src/persist.rs`) — so an abort
+        // rolls the whole batch back instead of leaving a half-written one. What
+        // it leaves is the batch unwritten, which is the failure this records.
+        //
+        // The batch is not two transactions with the abort landing between them.
+        // `save_groups` and `remove_group` each commit their own, and a writer
+        // cancelled between them would leave the saves committed and the deletes
+        // rolled back or never started — a half-written batch under a guard that
+        // then seals, with nothing able to retry the missing deletes.
         let mut writer = WriterGuard(task);
         if within(bound, &mut writer.0, "save-join").await.is_none() {
             tracing::warn!(
@@ -471,6 +471,26 @@ struct Parts {
     /// (`startup.rs` 1835) and flips at 1869. `None` for a region whose dispatch
     /// was never spawned, which is what a frame built without one has.
     kick: Option<watch::Sender<bool>>,
+    /// The task this region's staged-close leg spawned, kept here so the decided
+    /// closes it owns outlive the wait for them.
+    ///
+    /// `child_drive::close_staged_closes` drains the book before it sends the
+    /// first `DELETE`, so from its first statement on the closes exist only in
+    /// that call's own local. A leg awaited inline therefore loses every close
+    /// not yet sent when its wait is dropped — by its bound firing, or by a
+    /// caller abandoned inside it — and a retry finds an empty book, because the
+    /// drain already happened. The sends run in a task instead, and its handle is
+    /// awaited by reference so it stays in this slot across the wait: a crossing
+    /// leaves the task running with the closes and an owner for them, which is
+    /// what [`Parts::chat_join`] arranges for the chat leg.
+    ///
+    /// `None` before the first stop reaches the leg, and again once the task has
+    /// joined. It is empty when the last [`RegionStop`] handle goes, which drops
+    /// the handle and detaches the task — still holding the closes it took, so
+    /// they are still sent, with nothing left to observe them. That is the same
+    /// residue the chat leg's task and the frame's own thread have, for the same
+    /// reason.
+    closes_join: Mutex<Option<tokio::task::JoinHandle<()>>>,
     chat: Option<Arc<std::sync::Mutex<StartChat>>>,
     /// The `spawn_blocking` task this region's chat leg started, kept here so the
     /// task outlives the leg that started it.
@@ -529,17 +549,18 @@ struct Parts {
 /// waits on the task the earlier stop left rather than starting a second one to
 /// block on the route's mutex.
 ///
-/// Two legs are not idempotent when they are cut short, and both are recorded
-/// here rather than left to the next reader. The save is the first: a stop
-/// abandoned after [`finish_object_backup`] took the writer has already handed
-/// both batches to it, so the retry finds no writer and skips the leg rather
-/// than writing a second copy. The staged closes are the second and the worse of
-/// the two: `child_drive::close_staged_after_stop` drains the book before it
-/// sends anything (`crates/ferroan-region/src/child_drive.rs` 102–119 over
-/// `children.rs` 417–436), so a leg cut short — by its bound or by an abandoned
-/// caller — loses the closes not yet sent and no retry recovers them, the book
-/// being already empty. The loss is not silent: `region.stop-bound` reports the
-/// crossing with `staged-closes` as its route.
+/// One leg is not idempotent when it is cut short, and it is recorded here
+/// rather than left to the next reader. The save: a stop abandoned after
+/// [`finish_object_backup`] took the writer has already handed both batches to
+/// it, so the retry finds no writer and skips the leg rather than writing a
+/// second copy. The staged closes were a second such leg and are not one now:
+/// `child_drive::close_staged_closes` drains the book before it sends anything
+/// (`crates/ferroan-region/src/child_drive.rs` over `children.rs` 417–436), so a
+/// leg awaited inline lost the closes not yet sent when its wait was cut short,
+/// by its bound or by an abandoned caller, and no retry recovered them. The
+/// sends now run in a task [`Parts::closes_join`] owns, so a cut-short leg
+/// leaves them with that task, and a crossing still reports `staged-closes`
+/// through `region.stop-bound` while the closes go out.
 ///
 /// The admissions were a second route to that loss and are no longer one. This
 /// module used to bound the leg, and `abort_every_admission` drains the map of
@@ -611,6 +632,7 @@ impl RegionStop {
                 frame,
                 simulation: Mutex::new(simulation),
                 kick,
+                closes_join: Mutex::new(None),
                 chat,
                 chat_join: Mutex::new(None),
                 save: Mutex::new(save),
@@ -712,17 +734,36 @@ impl RegionStop {
         // is also what the pin does — `Scene.Close()` runs to its last step on
         // the RPC worker thread.
         simulation.abort_every_admission().await;
-        if within(
-            Some(self.bound),
-            crate::child_drive::close_staged_after_stop(&simulation),
-            "staged-closes",
-        )
-        .await
-        .is_none()
+        // The staged closes. `close_staged_closes` drains the book before it
+        // sends the first `DELETE`, so every close it has not reached yet exists
+        // only in the local of the future this leg would drop: a crossing, or a
+        // caller abandoned inside the wait, loses them and a retry finds an empty
+        // book. The bound stays — each `DELETE` is its own `CLOSE_TIMEOUT`, ten
+        // seconds, and this caller is a request handler — and what makes a
+        // crossing of it safe is that the sends run in a task whose handle is
+        // owned rather than dropped, [`Parts::closes_join`], the arrangement the
+        // chat leg below uses for its own task. A crossing therefore leaves the
+        // closes with a task that still holds them and a slot that can still join
+        // it, instead of leaving them nowhere.
         {
-            tracing::warn!(
-                "ferroan-region: the region stop ran past its bound taking the staged closes"
-            );
+            let book = simulation.child_book();
+            let mut pending = self.parts.closes_join.lock().await;
+            // A close an earlier, abandoned stop left is joined rather than
+            // started twice, so the slot is consulted before the task is.
+            let handle = pending.get_or_insert_with(move || {
+                tokio::spawn(crate::child_drive::close_staged_closes(book))
+            });
+            match within(Some(self.bound), handle, "staged-closes").await {
+                Some(Ok(())) => *pending = None,
+                Some(Err(error)) => {
+                    *pending = None;
+                    tracing::error!("ferroan-region: the staged closes did not finish: {error}");
+                }
+                None => tracing::warn!(
+                    "ferroan-region: the region stop ran past its bound taking the staged \
+                     closes; the sends are still running and their handle is kept"
+                ),
+            }
         }
         // 2. listeners. The chat route, joined after the admissions as
         // `stage_shutdown` joins it (startup.rs 2046–2050). The join runs off the
@@ -789,9 +830,11 @@ impl RegionStop {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
 
@@ -799,8 +842,10 @@ mod tests {
     use ferroan_config::Config;
     use ferroan_scene::{Presence, TerrainFrame};
 
+    use crate::children::Claim;
     use crate::config::RegionConfig;
     use crate::simulation::SimulationState;
+    use crate::simulation_client::RegionEnd;
 
     use super::{LiveBackup, RegionStop, STOP_BOUND, StopAnswer};
 
@@ -1534,6 +1579,152 @@ mod tests {
             elapsed >= Duration::from_millis(300),
             "the stop did not wait out the admission it aborted: {elapsed:?}"
         );
+    }
+
+    /// A `staged-closes` bound that fires leaves the decided closes owned, and
+    /// still sent.
+    ///
+    /// `child_drive::close_staged_closes` drains the book before it sends the
+    /// first `DELETE`, so from that statement on the closes it has not reached
+    /// exist only in the local of the future the leg would drop. This is the
+    /// witness for the repair: three ready closes pointed at a neighbour that
+    /// answers late, against a bound far shorter than one `DELETE` needs. The
+    /// stop answers `Stopped` having crossed the bound — which the counter delta
+    /// witnesses, since a test that never crossed would prove nothing — and all
+    /// three `DELETE`s still arrive, because the sends run in a task whose handle
+    /// the stop keeps rather than in a local the dropped wait takes with it.
+    ///
+    /// Awaited inline under the same bound, as this leg was before the repair,
+    /// the same three closes give one arrival: the first `DELETE` reaches the
+    /// neighbour before the bound fires and the other two go with the dropped
+    /// future, the book being already empty and no retry able to find them.
+    #[tokio::test]
+    async fn a_crossed_staged_closes_bound_leaves_the_closes_owned_and_still_sent() {
+        let _serial = BOUND_LOCK.lock().await;
+        let before = stop_bound_drops();
+        let simulation = simulation();
+        let agent = Uuid::from_u128(8052);
+        let generation = Uuid::from_u128(8);
+        let replacement = Uuid::from_u128(9);
+        // 150 ms per answer against a 50 ms bound: the first close is in flight
+        // when the bound fires, and the three answers need 450 ms between them.
+        let (addr, seen) = slow_neighbour(3, Duration::from_millis(150)).await;
+        // Three open children of one generation, then a replacement session.
+        // `attach` supersedes the generation and stages a close per open child
+        // with the old session, which is the ready kind `take_ready` returns; a
+        // close an admission task still owns stays staged instead
+        // (`crates/ferroan-region/src/children.rs` 164–177).
+        let book = simulation.child_book();
+        book.attach(agent, generation, Uuid::from_u128(2));
+        for region in 1..=3u128 {
+            let end = closes_end(addr, region);
+            assert!(
+                matches!(book.claim(agent, generation, end.clone()), Claim::New { .. }),
+                "the child for region {region} was not claimed"
+            );
+            let _ = book.accepted(agent, generation, end.region_id);
+        }
+        book.attach(agent, replacement, Uuid::from_u128(70));
+
+        let stop = RegionStop::new(
+            Uuid::nil(),
+            "Keeps Its Closes",
+            None,
+            simulation,
+            None,
+            None,
+            None,
+            Duration::from_millis(50),
+        );
+        let started = tokio::time::Instant::now();
+        let answer = tokio::time::timeout(Duration::from_secs(30), stop.stop())
+            .await
+            .expect("the stop ran past thirty seconds on three staged closes");
+        let elapsed = started.elapsed();
+        assert_eq!(answer, StopAnswer::Stopped);
+        assert!(
+            stop_bound_drops() > before,
+            "the staged-closes bound did not fire, so this witnesses no crossing"
+        );
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "the stop waited out the closes instead of crossing its bound: {elapsed:?}"
+        );
+        // The three answers need 450 ms after the leg was dropped. Waiting them
+        // out is the assertion: a leg awaited inline sent one.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while seen.load(Ordering::Acquire) < 3 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            seen.load(Ordering::Acquire),
+            3,
+            "the crossed bound dropped the decided closes the book had already \
+             given up, so they were never sent"
+        );
+    }
+
+    /// A neighbour that accepts `count` `DELETE`s, records each one as it
+    /// arrives and answers `delay` later.
+    ///
+    /// The late answer is what lets the stop's bound fire while the first close
+    /// is in flight, and the returned counter is what the assertion reads. The
+    /// request head is read before the count goes up so the client is not left
+    /// writing into a socket the test has stopped serving.
+    async fn slow_neighbour(
+        count: usize,
+        delay: Duration,
+    ) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&seen);
+        tokio::spawn(async move {
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let mut head = Vec::new();
+                loop {
+                    let Ok(read) = stream.read(&mut buf).await else {
+                        break;
+                    };
+                    if read == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&buf[..read]);
+                    if head.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                assert!(
+                    head.starts_with(b"DELETE "),
+                    "the staged close was not a DELETE: {:?}",
+                    String::from_utf8_lossy(&head)
+                );
+                counted.fetch_add(1, Ordering::Release);
+                tokio::time::sleep(delay).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\
+                          Connection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+        (addr, seen)
+    }
+
+    /// The region end [`slow_neighbour`] serves, one per claimed region.
+    fn closes_end(addr: std::net::SocketAddr, region: u128) -> RegionEnd {
+        RegionEnd {
+            server_uri: format!("http://{addr}/"),
+            region_id: Uuid::from_u128(region),
+            name: "Neighbour".to_string(),
+            loc_x: 256,
+            loc_y: 256,
+        }
     }
 
     /// Opens a parked delivery thread's gate when the test ends, pass or fail.
