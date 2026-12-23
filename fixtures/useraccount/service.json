@@ -1,0 +1,4940 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "suite": "useraccount",
+  "backend": "sqlite",
+  "fixtures": [
+    "UserAccount.db",
+    "XInventoryStore.db",
+    "Avatar.db"
+  ],
+  "known_uuids": [
+    "00000000-0000-0000-0000-000000000000",
+    "6571e388-6218-4574-87db-f9379718315e",
+    "66c41e39-38f9-f75a-024e-585989bfab73",
+    "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+    "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+    "77c41e39-38f9-f75a-024e-585989bbabbb",
+    "00000000-38f9-1111-024e-222222111110",
+    "00000000-38f9-1111-024e-222222111120",
+    "66c41e39-38f9-f75a-024e-585989bfaba9",
+    "cdc31054-eed8-4021-994f-4e0c6e861b50",
+    "d342e6c1-b9d2-11dc-95ff-0800200c9a66",
+    "77c41e39-38f9-f75a-024e-585989bfabc9",
+    "77c41e39-38f9-f75a-0000-585989bf0000",
+    "77c41e39-38f9-f75a-0000-5859892f1111",
+    "813a0001-0000-4000-8000-000000000001",
+    "813a0002-0000-4000-8000-000000000002",
+    "813a0003-0000-4000-8000-000000000003",
+    "813a0004-0000-4000-8000-000000000004",
+    "813a0005-0000-4000-8000-000000000005",
+    "813a0006-0000-4000-8000-000000000006",
+    "813a0007-0000-4000-8000-000000000007",
+    "813a0008-0000-4000-8000-000000000008",
+    "813a0009-0000-4000-8000-000000000009",
+    "813a000a-0000-4000-8000-00000000000a",
+    "813a000b-0000-4000-8000-00000000000b",
+    "813a000c-0000-4000-8000-00000000000c"
+  ],
+  "services_god": {
+    "principal": "6571e388-6218-4574-87db-f9379718315e",
+    "rows_before_the_first_case": 0,
+    "rows_after_the_last_case": 1,
+    "row": {
+      "PrincipalID": "6571e388-6218-4574-87db-f9379718315e",
+      "ScopeID": "00000000-0000-0000-0000-000000000000",
+      "FirstName": "GRID",
+      "LastName": "SERVICES",
+      "Email": "",
+      "ServiceURLs": "",
+      "Created": {
+        "clock": "clock",
+        "digits": 10,
+        "after_run_start": true
+      },
+      "UserLevel": "240",
+      "UserFlags": "0",
+      "UserTitle": "",
+      "active": "1",
+      "DisplayName": null,
+      "NameChanged": "0",
+      "UserCountry": ""
+    }
+  },
+  "cases": [
+    {
+      "name": "default-entries-on",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0001-0000-4000-8000-000000000001",
+          "first": "Ada",
+          "last": "Entries",
+          "email": "ada.entries@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a0001-0000-4000-8000-000000000001",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Data.Migration",
+              "message": "[MIGRATIONS]: UserAccount data tables already up to date at revision 5"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Data.Migration",
+              "message": "[MIGRATIONS]: XInventoryStore data tables already up to date at revision 3"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Data.Migration",
+              "message": "[MIGRATIONS]: Avatar data tables already up to date at revision 1"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Framework.Util",
+              "message": "[UTIL] TimeStamp clock with period of 1E-06ms"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Ada Entries"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Ada Entries"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default appearance items for 813a0001-0000-4000-8000-000000000001"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default avatar entries for 813a0001-0000-4000-8000-000000000001"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Ada Entries 813a0001-0000-4000-8000-000000000001 created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Ada",
+          "LastName": "Entries",
+          "Email": "ada.entries@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-00",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-56"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-08",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-104",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-112",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-120",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-128",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-136",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-144",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-152",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-16",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-160",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-168",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-24",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-32",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-40",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-48",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-56",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-24"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-64",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-72",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-80",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-88",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "generated-96"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-96",
+          "agentID": "813a0001-0000-4000-8000-000000000001",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "assetID": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+          "assetType": "13",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-00",
+          "parentFolderID": "generated-16",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-00",
+          "assetType": "24",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-06",
+          "parentFolderID": "generated-40",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+          "assetType": "13",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-12",
+          "parentFolderID": "generated-16",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-12",
+          "assetType": "24",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-18",
+          "parentFolderID": "generated-40",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-30",
+          "assetType": "24",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-24",
+          "parentFolderID": "generated-40",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111120",
+          "assetType": "5",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-30",
+          "parentFolderID": "generated-32",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "66c41e39-38f9-f75a-024e-585989bfab73",
+          "assetType": "13",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-36",
+          "parentFolderID": "generated-16",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-36",
+          "assetType": "24",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-42",
+          "parentFolderID": "generated-40",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-54",
+          "assetType": "24",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-48",
+          "parentFolderID": "generated-40",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111110",
+          "assetType": "5",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-54",
+          "parentFolderID": "generated-32",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "77c41e39-38f9-f75a-024e-585989bbabbb",
+          "assetType": "13",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-60",
+          "parentFolderID": "generated-16",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-60",
+          "assetType": "24",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-66",
+          "parentFolderID": "generated-40",
+          "avatarID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "avatars": [
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "AvatarHeight",
+          "Value": "1.9"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "AvatarType",
+          "Value": "1"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "Serial",
+          "Value": "0"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "VisualParams",
+          "Value": "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "Wearable 0:0",
+          "Value": "item-36:66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "Wearable 1:0",
+          "Value": "item-60:77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "Wearable 2:0",
+          "Value": "item-12:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "Wearable 3:0",
+          "Value": "item-00:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "Wearable 4:0",
+          "Value": "item-54:00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "PrincipalID": "813a0001-0000-4000-8000-000000000001",
+          "Name": "Wearable 5:0",
+          "Value": "item-30:00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 12,
+        "links": 6,
+        "avatars": 10
+      }
+    },
+    {
+      "name": "default-entries-off",
+      "config": {
+        "CreateDefaultAvatarEntries": false,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0002-0000-4000-8000-000000000002",
+          "first": "Bo",
+          "last": "Plain",
+          "email": "bo.plain@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a0002-0000-4000-8000-000000000002",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Bo Plain"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Bo Plain"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Bo Plain 813a0002-0000-4000-8000-000000000002 created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0002-0000-4000-8000-000000000002",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Bo",
+          "LastName": "Plain",
+          "Email": "bo.plain@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-01",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-57"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-09",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-105",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-113",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-121",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-129",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-137",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-145",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-153",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-161",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-169",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "1",
+          "folderID": "generated-17",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-25",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "1",
+          "folderID": "generated-33",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "1",
+          "folderID": "generated-41",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-49",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-57",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-25"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-65",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-73",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-81",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-89",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "generated-97"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-97",
+          "agentID": "813a0002-0000-4000-8000-000000000002",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [],
+      "avatars": [],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 0,
+        "links": 0,
+        "avatars": 0
+      }
+    },
+    {
+      "name": "duplicate-user",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0003-0000-4000-8000-000000000003",
+          "first": "Cy",
+          "last": "Duplicate",
+          "email": "cy.duplicate@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a0003-0000-4000-8000-000000000003",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Cy Duplicate"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Cy Duplicate"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default appearance items for 813a0003-0000-4000-8000-000000000003"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default avatar entries for 813a0003-0000-4000-8000-000000000003"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Cy Duplicate 813a0003-0000-4000-8000-000000000003 created successfully"
+            }
+          ]
+        },
+        {
+          "principal": "813a0004-0000-4000-8000-000000000004",
+          "first": "Cy",
+          "last": "Duplicate",
+          "email": "cy.duplicate@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "null"
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Error",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: A user with the name Cy Duplicate already exists!"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Cy",
+          "LastName": "Duplicate",
+          "Email": "cy.duplicate@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-02",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-58"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-10",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-106",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-114",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-122",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-130",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-138",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-146",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-154",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-162",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-170",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-18",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-26",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-34",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-42",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-50",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-58",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-26"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-66",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-74",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-82",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-90",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "generated-98"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-98",
+          "agentID": "813a0003-0000-4000-8000-000000000003",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "assetID": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+          "assetType": "13",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-01",
+          "parentFolderID": "generated-18",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-01",
+          "assetType": "24",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-07",
+          "parentFolderID": "generated-42",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+          "assetType": "13",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-13",
+          "parentFolderID": "generated-18",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-13",
+          "assetType": "24",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-19",
+          "parentFolderID": "generated-42",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-31",
+          "assetType": "24",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-25",
+          "parentFolderID": "generated-42",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111120",
+          "assetType": "5",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-31",
+          "parentFolderID": "generated-34",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "66c41e39-38f9-f75a-024e-585989bfab73",
+          "assetType": "13",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-37",
+          "parentFolderID": "generated-18",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-37",
+          "assetType": "24",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-43",
+          "parentFolderID": "generated-42",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-55",
+          "assetType": "24",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-49",
+          "parentFolderID": "generated-42",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111110",
+          "assetType": "5",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-55",
+          "parentFolderID": "generated-34",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "77c41e39-38f9-f75a-024e-585989bbabbb",
+          "assetType": "13",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-61",
+          "parentFolderID": "generated-18",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-61",
+          "assetType": "24",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-67",
+          "parentFolderID": "generated-42",
+          "avatarID": "813a0003-0000-4000-8000-000000000003",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "avatars": [
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "AvatarHeight",
+          "Value": "1.9"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "AvatarType",
+          "Value": "1"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "Serial",
+          "Value": "0"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "VisualParams",
+          "Value": "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "Wearable 0:0",
+          "Value": "item-37:66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "Wearable 1:0",
+          "Value": "item-61:77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "Wearable 2:0",
+          "Value": "item-13:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "Wearable 3:0",
+          "Value": "item-01:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "Wearable 4:0",
+          "Value": "item-55:00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "PrincipalID": "813a0003-0000-4000-8000-000000000003",
+          "Name": "Wearable 5:0",
+          "Value": "item-31:00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 12,
+        "links": 6,
+        "avatars": 10
+      }
+    },
+    {
+      "name": "inventory-answers-false",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "stub-false",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0005-0000-4000-8000-000000000005",
+          "first": "Di",
+          "last": "False",
+          "email": "di.false@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "threw",
+            "error": {
+              "type": "System.NullReferenceException",
+              "message": "Object reference not set to an instance of an object."
+            }
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Di False"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to create inventory for account Di False"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default appearance items for 813a0005-0000-4000-8000-000000000005"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.InventoryService.XInventoryService",
+              "message": "[XINVENTORY]: Found no root folder for 813a0005-0000-4000-8000-000000000005 in GetFolderForType() when looking for BodyPart"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.InventoryService.XInventoryService",
+              "message": "[XINVENTORY]: Found no root folder for 813a0005-0000-4000-8000-000000000005 in GetFolderForType() when looking for CurrentOutfit"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0005-0000-4000-8000-000000000005",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Di",
+          "LastName": "False",
+          "Email": "di.false@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [],
+      "items": [],
+      "avatars": [],
+      "counts": {
+        "accounts": 1,
+        "folders": 0,
+        "items": 0,
+        "links": 0,
+        "avatars": 0
+      }
+    },
+    {
+      "name": "inventory-throws",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "stub-throws",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0006-0000-4000-8000-000000000006",
+          "first": "Ed",
+          "last": "Throws",
+          "email": "ed.throws@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "threw",
+            "error": {
+              "type": "System.Data.SQLite.SQLiteException",
+              "message": "unable to open database file"
+            }
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Ed Throws"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0006-0000-4000-8000-000000000006",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Ed",
+          "LastName": "Throws",
+          "Email": "ed.throws@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [],
+      "items": [],
+      "avatars": [],
+      "counts": {
+        "accounts": 1,
+        "folders": 0,
+        "items": 0,
+        "links": 0,
+        "avatars": 0
+      }
+    },
+    {
+      "name": "no-inventory-service",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "none",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0007-0000-4000-8000-000000000007",
+          "first": "Fin",
+          "last": "None",
+          "email": "fin.none@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a0007-0000-4000-8000-000000000007",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Fin None"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Fin None 813a0007-0000-4000-8000-000000000007 created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0007-0000-4000-8000-000000000007",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Fin",
+          "LastName": "None",
+          "Email": "fin.none@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [],
+      "items": [],
+      "avatars": [],
+      "counts": {
+        "accounts": 1,
+        "folders": 0,
+        "items": 0,
+        "links": 0,
+        "avatars": 0
+      }
+    },
+    {
+      "name": "no-avatar-service",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "none",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0008-0000-4000-8000-000000000008",
+          "first": "Gil",
+          "last": "Noavatar",
+          "email": "gil.noavatar@example.test",
+          "model": "",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a0008-0000-4000-8000-000000000008",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Gil Noavatar"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Gil Noavatar"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default appearance items for 813a0008-0000-4000-8000-000000000008"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Gil Noavatar 813a0008-0000-4000-8000-000000000008 created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0008-0000-4000-8000-000000000008",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Gil",
+          "LastName": "Noavatar",
+          "Email": "gil.noavatar@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-03",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-59"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-107",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-11",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-115",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-123",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-131",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-139",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-147",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-155",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-163",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-171",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-19",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-27",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-35",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-43",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-51",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-59",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-27"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-67",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-75",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-83",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-91",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "generated-99"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-99",
+          "agentID": "813a0008-0000-4000-8000-000000000008",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "items": [
+        {
+          "assetID": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+          "assetType": "13",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-02",
+          "parentFolderID": "generated-19",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-02",
+          "assetType": "24",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-08",
+          "parentFolderID": "generated-43",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+          "assetType": "13",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-14",
+          "parentFolderID": "generated-19",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-14",
+          "assetType": "24",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-20",
+          "parentFolderID": "generated-43",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-32",
+          "assetType": "24",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-26",
+          "parentFolderID": "generated-43",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111120",
+          "assetType": "5",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-32",
+          "parentFolderID": "generated-35",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "66c41e39-38f9-f75a-024e-585989bfab73",
+          "assetType": "13",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-38",
+          "parentFolderID": "generated-19",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-38",
+          "assetType": "24",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-44",
+          "parentFolderID": "generated-43",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-56",
+          "assetType": "24",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-50",
+          "parentFolderID": "generated-43",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111110",
+          "assetType": "5",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-56",
+          "parentFolderID": "generated-35",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "77c41e39-38f9-f75a-024e-585989bbabbb",
+          "assetType": "13",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-62",
+          "parentFolderID": "generated-19",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-62",
+          "assetType": "24",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-68",
+          "parentFolderID": "generated-43",
+          "avatarID": "813a0008-0000-4000-8000-000000000008",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "avatars": [],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 12,
+        "links": 6,
+        "avatars": 0
+      }
+    },
+    {
+      "name": "model-one-word",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a0009-0000-4000-8000-000000000009",
+          "first": "Hal",
+          "last": "Model",
+          "email": "hal.model@example.test",
+          "model": "OneWord",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a0009-0000-4000-8000-000000000009",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Hal Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Hal Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Establishing new appearance for 813a0009-0000-4000-8000-000000000009 - OneWord"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Invalid model name \u0027OneWord\u0027. Falling back to Ruth for 813a0009-0000-4000-8000-000000000009"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default appearance items for 813a0009-0000-4000-8000-000000000009"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default avatar entries for 813a0009-0000-4000-8000-000000000009"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Hal Model 813a0009-0000-4000-8000-000000000009 created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Hal",
+          "LastName": "Model",
+          "Email": "hal.model@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-04",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-60"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-100",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-108",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-116",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-12",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-124",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-132",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-140",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-148",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-156",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-164",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-172",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-20",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-28",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-36",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-44",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-52",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-60",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-28"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-68",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-76",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-84",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-92",
+          "agentID": "813a0009-0000-4000-8000-000000000009",
+          "parentFolderID": "generated-100"
+        }
+      ],
+      "items": [
+        {
+          "assetID": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+          "assetType": "13",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-03",
+          "parentFolderID": "generated-20",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-03",
+          "assetType": "24",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-09",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+          "assetType": "13",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-15",
+          "parentFolderID": "generated-20",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-15",
+          "assetType": "24",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-21",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-33",
+          "assetType": "24",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-27",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111120",
+          "assetType": "5",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-33",
+          "parentFolderID": "generated-36",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "66c41e39-38f9-f75a-024e-585989bfab73",
+          "assetType": "13",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-39",
+          "parentFolderID": "generated-20",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-39",
+          "assetType": "24",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-45",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-57",
+          "assetType": "24",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-51",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111110",
+          "assetType": "5",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-57",
+          "parentFolderID": "generated-36",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "77c41e39-38f9-f75a-024e-585989bbabbb",
+          "assetType": "13",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-63",
+          "parentFolderID": "generated-20",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-63",
+          "assetType": "24",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-69",
+          "parentFolderID": "generated-44",
+          "avatarID": "813a0009-0000-4000-8000-000000000009",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "avatars": [
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "AvatarHeight",
+          "Value": "1.9"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "AvatarType",
+          "Value": "1"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "Serial",
+          "Value": "0"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "VisualParams",
+          "Value": "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "Wearable 0:0",
+          "Value": "item-39:66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "Wearable 1:0",
+          "Value": "item-63:77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "Wearable 2:0",
+          "Value": "item-15:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "Wearable 3:0",
+          "Value": "item-03:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "Wearable 4:0",
+          "Value": "item-57:00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "PrincipalID": "813a0009-0000-4000-8000-000000000009",
+          "Name": "Wearable 5:0",
+          "Value": "item-33:00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 12,
+        "links": 6,
+        "avatars": 10
+      }
+    },
+    {
+      "name": "model-not-found",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a000a-0000-4000-8000-00000000000a",
+          "first": "Ivy",
+          "last": "Model",
+          "email": "ivy.model@example.test",
+          "model": "Nobody Here",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a000a-0000-4000-8000-00000000000a",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Ivy Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Ivy Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Establishing new appearance for 813a000a-0000-4000-8000-00000000000a - Nobody Here"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Requested model \u0027Nobody Here\u0027 not found. Falling back to Ruth for 813a000a-0000-4000-8000-00000000000a"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default appearance items for 813a000a-0000-4000-8000-00000000000a"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Creating default avatar entries for 813a000a-0000-4000-8000-00000000000a"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Ivy Model 813a000a-0000-4000-8000-00000000000a created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Ivy",
+          "LastName": "Model",
+          "Email": "ivy.model@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-05",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-61"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-101",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-109",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-117",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-125",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-13",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-133",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-141",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-149",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-157",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-165",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-173",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "5",
+          "folderID": "generated-21",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-29",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "3",
+          "folderID": "generated-37",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-45",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-53",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-61",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-29"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-69",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-77",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-85",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-93",
+          "agentID": "813a000a-0000-4000-8000-00000000000a",
+          "parentFolderID": "generated-101"
+        }
+      ],
+      "items": [
+        {
+          "assetID": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+          "assetType": "13",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-04",
+          "parentFolderID": "generated-21",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-04",
+          "assetType": "24",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-10",
+          "parentFolderID": "generated-45",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+          "assetType": "13",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-16",
+          "parentFolderID": "generated-21",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-16",
+          "assetType": "24",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-22",
+          "parentFolderID": "generated-45",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-34",
+          "assetType": "24",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-28",
+          "parentFolderID": "generated-45",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111120",
+          "assetType": "5",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-34",
+          "parentFolderID": "generated-37",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "66c41e39-38f9-f75a-024e-585989bfab73",
+          "assetType": "13",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-40",
+          "parentFolderID": "generated-21",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-40",
+          "assetType": "24",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-46",
+          "parentFolderID": "generated-45",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-58",
+          "assetType": "24",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-52",
+          "parentFolderID": "generated-45",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111110",
+          "assetType": "5",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-58",
+          "parentFolderID": "generated-37",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "77c41e39-38f9-f75a-024e-585989bbabbb",
+          "assetType": "13",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-64",
+          "parentFolderID": "generated-21",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-64",
+          "assetType": "24",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-70",
+          "parentFolderID": "generated-45",
+          "avatarID": "813a000a-0000-4000-8000-00000000000a",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "avatars": [
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "AvatarHeight",
+          "Value": "1.9"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "AvatarType",
+          "Value": "1"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "Serial",
+          "Value": "0"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "VisualParams",
+          "Value": "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "Wearable 0:0",
+          "Value": "item-40:66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "Wearable 1:0",
+          "Value": "item-64:77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "Wearable 2:0",
+          "Value": "item-16:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "Wearable 3:0",
+          "Value": "item-04:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "Wearable 4:0",
+          "Value": "item-58:00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "PrincipalID": "813a000a-0000-4000-8000-00000000000a",
+          "Name": "Wearable 5:0",
+          "Value": "item-34:00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 12,
+        "links": 6,
+        "avatars": 10
+      }
+    },
+    {
+      "name": "model-no-appearance",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a000b-0000-4000-8000-00000000000b",
+          "first": "Jay",
+          "last": "Model",
+          "email": "jay.model@example.test",
+          "model": "Bo Plain",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a000b-0000-4000-8000-00000000000b",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Jay Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Jay Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Establishing new appearance for 813a000b-0000-4000-8000-00000000000b - Bo Plain"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item 66c41e39-38f9-f75a-024e-585989bfaba9 from avie 813a0002-0000-4000-8000-000000000002 for 0 0"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 66c41e39-38f9-f75a-024e-585989bfaba9 to folder generated-38"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item 77c41e39-38f9-f75a-024e-585989bfabc9 from avie 813a0002-0000-4000-8000-000000000002 for 1 0"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-024e-585989bfabc9 to folder generated-38"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item d342e6c1-b9d2-11dc-95ff-0800200c9a66 from avie 813a0002-0000-4000-8000-000000000002 for 2 0"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Error transferring d342e6c1-b9d2-11dc-95ff-0800200c9a66 to folder generated-38"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item cdc31054-eed8-4021-994f-4e0c6e861b50 from avie 813a0002-0000-4000-8000-000000000002 for 3 0"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Error transferring cdc31054-eed8-4021-994f-4e0c6e861b50 to folder generated-38"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item 77c41e39-38f9-f75a-0000-585989bf0000 from avie 813a0002-0000-4000-8000-000000000002 for 4 0"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-0000-585989bf0000 to folder generated-38"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item 77c41e39-38f9-f75a-0000-5859892f1111 from avie 813a0002-0000-4000-8000-000000000002 for 5 0"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Error transferring 77c41e39-38f9-f75a-0000-5859892f1111 to folder generated-38"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Finished establishing appearance for 813a000b-0000-4000-8000-00000000000b"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Jay Model 813a000b-0000-4000-8000-00000000000b created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a000b-0000-4000-8000-00000000000b",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Jay",
+          "LastName": "Model",
+          "Email": "jay.model@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-06",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-62"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-102",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-110",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-118",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-126",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-134",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-14",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-142",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-150",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-158",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-166",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-174",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "1",
+          "folderID": "generated-22",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-30",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "1",
+          "folderID": "generated-38",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "1",
+          "folderID": "generated-46",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-54",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-62",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-30"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-70",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-78",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-86",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-94",
+          "agentID": "813a000b-0000-4000-8000-00000000000b",
+          "parentFolderID": "generated-102"
+        }
+      ],
+      "items": [],
+      "avatars": [
+        {
+          "PrincipalID": "813a000b-0000-4000-8000-00000000000b",
+          "Name": "AvatarHeight",
+          "Value": "1.9"
+        },
+        {
+          "PrincipalID": "813a000b-0000-4000-8000-00000000000b",
+          "Name": "AvatarType",
+          "Value": "1"
+        },
+        {
+          "PrincipalID": "813a000b-0000-4000-8000-00000000000b",
+          "Name": "Serial",
+          "Value": "0"
+        },
+        {
+          "PrincipalID": "813a000b-0000-4000-8000-00000000000b",
+          "Name": "VisualParams",
+          "Value": "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+        }
+      ],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 0,
+        "links": 0,
+        "avatars": 4
+      }
+    },
+    {
+      "name": "model-established",
+      "config": {
+        "CreateDefaultAvatarEntries": true,
+        "inventory": "ini",
+        "avatar": "ini",
+        "GridService": "absent",
+        "AuthenticationService": "absent",
+        "GridUserService": "absent"
+      },
+      "attempts": [
+        {
+          "principal": "813a000c-0000-4000-8000-00000000000c",
+          "first": "Kai",
+          "last": "Model",
+          "email": "kai.model@example.test",
+          "model": "Ada Entries",
+          "outcome": {
+            "kind": "account",
+            "principal": "813a000c-0000-4000-8000-00000000000c",
+            "scope": "00000000-0000-0000-0000-000000000000",
+            "user_level": 0,
+            "user_flags": 0,
+            "created": {
+              "clock": "clock",
+              "digits": 10,
+              "after_run_start": true
+            },
+            "service_url_keys": [
+              "HomeURI",
+              "InventoryServerURI",
+              "AssetServerURI"
+            ]
+          },
+          "logs": [
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.AvatarService.AvatarService",
+              "message": "[AVATAR SERVICE]: Starting avatar service"
+            },
+            {
+              "level": "Warning",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Kai Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Created user inventory for Kai Model"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Establishing new appearance for 813a000c-0000-4000-8000-00000000000c - Ada Entries"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-36 from avie 813a0001-0000-4000-8000-000000000001 for 0 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-41 to folder generated-39"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-60 from avie 813a0001-0000-4000-8000-000000000001 for 1 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-65 to folder generated-39"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-12 from avie 813a0001-0000-4000-8000-000000000001 for 2 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-17 to folder generated-39"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-00 from avie 813a0001-0000-4000-8000-000000000001 for 3 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-05 to folder generated-39"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-54 from avie 813a0001-0000-4000-8000-000000000001 for 4 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-59 to folder generated-39"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[XXX]: Getting item item-30 from avie 813a0001-0000-4000-8000-000000000001 for 5 0"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Added item item-35 to folder generated-39"
+            },
+            {
+              "level": "Debug",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Finished establishing appearance for 813a000c-0000-4000-8000-00000000000c"
+            },
+            {
+              "level": "Information",
+              "category": "OpenSim.Services.UserAccountService.UserAccountService",
+              "message": "[USER ACCOUNT SERVICE]: Account Kai Model 813a000c-0000-4000-8000-00000000000c created successfully"
+            }
+          ]
+        }
+      ],
+      "accounts": [
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "ScopeID": "00000000-0000-0000-0000-000000000000",
+          "FirstName": "Kai",
+          "LastName": "Model",
+          "Email": "kai.model@example.test",
+          "ServiceURLs": "HomeURI= InventoryServerURI= AssetServerURI=",
+          "Created": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "UserLevel": "0",
+          "UserFlags": "0",
+          "UserTitle": "",
+          "active": "1",
+          "DisplayName": null,
+          "NameChanged": "0",
+          "UserCountry": ""
+        }
+      ],
+      "folders": [
+        {
+          "folderName": "All",
+          "type": "2",
+          "version": "1",
+          "folderID": "generated-07",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-63"
+        },
+        {
+          "folderName": "My Inventory",
+          "type": "8",
+          "version": "20",
+          "folderID": "generated-103",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "folderName": "My Outfits",
+          "type": "48",
+          "version": "1",
+          "folderID": "generated-111",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Notecards",
+          "type": "7",
+          "version": "1",
+          "folderID": "generated-119",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Objects",
+          "type": "6",
+          "version": "1",
+          "folderID": "generated-127",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Photo Album",
+          "type": "15",
+          "version": "1",
+          "folderID": "generated-135",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Scripts",
+          "type": "10",
+          "version": "1",
+          "folderID": "generated-143",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Animations",
+          "type": "20",
+          "version": "1",
+          "folderID": "generated-15",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Settings",
+          "type": "56",
+          "version": "1",
+          "folderID": "generated-151",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Sounds",
+          "type": "1",
+          "version": "1",
+          "folderID": "generated-159",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Textures",
+          "type": "0",
+          "version": "1",
+          "folderID": "generated-167",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Trash",
+          "type": "14",
+          "version": "1",
+          "folderID": "generated-175",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Body Parts",
+          "type": "13",
+          "version": "1",
+          "folderID": "generated-23",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Calling Cards",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-31",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Clothing",
+          "type": "5",
+          "version": "7",
+          "folderID": "generated-39",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Current Outfit",
+          "type": "46",
+          "version": "7",
+          "folderID": "generated-47",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Favorites",
+          "type": "23",
+          "version": "1",
+          "folderID": "generated-55",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Friends",
+          "type": "2",
+          "version": "2",
+          "folderID": "generated-63",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-31"
+        },
+        {
+          "folderName": "Gestures",
+          "type": "21",
+          "version": "1",
+          "folderID": "generated-71",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Landmarks",
+          "type": "3",
+          "version": "1",
+          "folderID": "generated-79",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Lost And Found",
+          "type": "16",
+          "version": "1",
+          "folderID": "generated-87",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        },
+        {
+          "folderName": "Materials",
+          "type": "57",
+          "version": "1",
+          "folderID": "generated-95",
+          "agentID": "813a000c-0000-4000-8000-00000000000c",
+          "parentFolderID": "generated-103"
+        }
+      ],
+      "items": [
+        {
+          "assetID": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7",
+          "assetType": "13",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-05",
+          "parentFolderID": "generated-39",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-05",
+          "assetType": "24",
+          "inventoryName": "Default Eyes",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "3",
+          "inventoryID": "item-11",
+          "parentFolderID": "generated-47",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "d342e6c0-b9d2-11dc-95ff-0800200c9a66",
+          "assetType": "13",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-17",
+          "parentFolderID": "generated-39",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-17",
+          "assetType": "24",
+          "inventoryName": "Default Hair",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "2",
+          "inventoryID": "item-23",
+          "parentFolderID": "generated-47",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-35",
+          "assetType": "24",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-29",
+          "parentFolderID": "generated-47",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111120",
+          "assetType": "5",
+          "inventoryName": "Default Pants",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "5",
+          "inventoryID": "item-35",
+          "parentFolderID": "generated-39",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "66c41e39-38f9-f75a-024e-585989bfab73",
+          "assetType": "13",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-41",
+          "parentFolderID": "generated-39",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-41",
+          "assetType": "24",
+          "inventoryName": "Default Shape",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "0",
+          "inventoryID": "item-47",
+          "parentFolderID": "generated-47",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-59",
+          "assetType": "24",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-53",
+          "parentFolderID": "generated-47",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "00000000-38f9-1111-024e-222222111110",
+          "assetType": "5",
+          "inventoryName": "Default Shirt",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "4",
+          "inventoryID": "item-59",
+          "parentFolderID": "generated-39",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "77c41e39-38f9-f75a-024e-585989bbabbb",
+          "assetType": "13",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "581632",
+          "inventoryCurrentPermissions": "581632",
+          "invType": "18",
+          "creatorID": "813a0001-0000-4000-8000-000000000001",
+          "inventoryBasePermissions": "581632",
+          "inventoryEveryOnePermissions": "581632",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-65",
+          "parentFolderID": "generated-39",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "581632",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "assetID": "item-65",
+          "assetType": "24",
+          "inventoryName": "Default Skin",
+          "inventoryDescription": "",
+          "inventoryNextPermissions": "32768",
+          "inventoryCurrentPermissions": "32768",
+          "invType": "18",
+          "creatorID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryBasePermissions": "32768",
+          "inventoryEveryOnePermissions": "32768",
+          "salePrice": "0",
+          "saleType": "0",
+          "creationDate": {
+            "clock": "clock",
+            "digits": 10,
+            "after_run_start": true
+          },
+          "groupID": "00000000-0000-0000-0000-000000000000",
+          "groupOwned": "0",
+          "flags": "1",
+          "inventoryID": "item-71",
+          "parentFolderID": "generated-47",
+          "avatarID": "813a000c-0000-4000-8000-00000000000c",
+          "inventoryGroupPermissions": "32768",
+          "experienceID": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "avatars": [
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "AvatarHeight",
+          "Value": "1.9"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "AvatarType",
+          "Value": "1"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "Serial",
+          "Value": "0"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "VisualParams",
+          "Value": "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "Wearable 0:0",
+          "Value": "item-41:66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "Wearable 1:0",
+          "Value": "item-65:77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "Wearable 2:0",
+          "Value": "item-17:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "Wearable 3:0",
+          "Value": "item-05:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "Wearable 4:0",
+          "Value": "item-59:00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "PrincipalID": "813a000c-0000-4000-8000-00000000000c",
+          "Name": "Wearable 5:0",
+          "Value": "item-35:00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "counts": {
+        "accounts": 1,
+        "folders": 22,
+        "items": 12,
+        "links": 6,
+        "avatars": 10
+      }
+    }
+  ]
+}

@@ -687,6 +687,23 @@ impl Body {
         self.animator.sit_on_object();
     }
 
+    /// `PhysicsSitResponse`'s animation pair (`ScenePresence.cs` 3785–3790 at
+    /// Pin10, Q199a): the sit animation the sit ray's status picks, then
+    /// `SetMovementAnimations("SIT")`. A wide top plays `"SIT_GROUND"`, every
+    /// other seated status plays [`Body::sit_on_object`]'s `"SIT"`.
+    pub(crate) fn sit_on_object_named(&mut self, animation: &'static str) {
+        self.animator.sit_object_with(animation);
+    }
+
+    /// The animator's sit animation name (Q199a): what `PhysicsSitResponse`
+    /// (`ScenePresence.cs` 3785–3788 at Pin10) writes and the pin's own test
+    /// reads back off the presence. Nothing in a region reads it, so it exists
+    /// for the test only.
+    #[cfg(test)]
+    pub(crate) fn sit_animation(&self) -> &'static str {
+        self.animator.sit_animation()
+    }
+
     /// `HandleMoveToTargetUpdate` (`ScenePresence.cs` 3077–3210), the call
     /// `MoveToTarget` makes synchronously at 3304 with a tolerance of 0.5 and
     /// the one `ScenePresence.Update` makes per tick at 4088–4094 (that
@@ -857,14 +874,18 @@ impl Body {
         self.motion.always_run
     }
 
-    /// `ScenePresence.IsColliding` (`ScenePresence.cs` 338–341): the actor's
-    /// contact. Ferroan's stand-in keeps the last kinematic step's contact and
-    /// a fresh presence has none, so a bot that never stepped and one that
-    /// stepped off the ground both answer false; a seated presence keeps its
-    /// last contact here where the pin's null actor answers false
-    /// (docs/found/Q629.md), which the follow path's jump gate is the only
-    /// reader of and the jump impulse is a no-op on the stand-in
-    /// (docs/found/Q634.md).
+    /// `ScenePresence.IsColliding` (`ScenePresence.cs` 338–343): the actor's
+    /// contact — the pin's property is `PhysicsActor != null &&
+    /// PhysicsActor.IsColliding`. Ferroan's stand-in keeps the last kinematic
+    /// step's contact and a fresh presence has none, so a bot that never
+    /// stepped and one that stepped off the ground both answer false; a
+    /// seated presence keeps its last contact here where the pin's null actor
+    /// answers false (docs/found/Q629.md). Its readers are the follow path's
+    /// jump gate (docs/found/Q634.md, the jump impulse a no-op on the
+    /// stand-in) and Q483's in-air arm, which tests [`Self::has_actor`] —
+    /// the pin's null-actor half — beside this one; the ground snap in
+    /// `walk::integrate` sets the contact every step a grounded presence
+    /// takes.
     pub(crate) fn is_colliding(&self) -> bool {
         self.colliding
     }
