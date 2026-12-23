@@ -1169,25 +1169,92 @@ mod tests {
         assert_eq!(registries.pos_len(), 1, "and the target is still stored");
     }
 
+    /// `fixtures/sound/geometry.json`, the capture the sound oracle writes from
+    /// the pin. See `fixtures/sound/README.md`. This file reads it beside
+    /// `sound.rs` rather than sharing a helper, because the two hold separate
+    /// ports of the same shape and each is owed its own check against the
+    /// reference's bits.
+    fn recorded_geometry() -> serde_json::Value {
+        let text = include_str!("../../../fixtures/sound/geometry.json");
+        serde_json::from_str(text).expect("sound geometry fixture")
+    }
+
+    fn geometry_vector(value: &serde_json::Value) -> [f32; 3] {
+        let mut out = [0.0f32; 3];
+        for (slot, item) in out.iter_mut().zip(value.as_array().expect("vector")) {
+            *slot = item.as_f64().expect("number") as f32;
+        }
+        out
+    }
+
+    /// The fixture records the answer's IEEE-754 single precision pattern as
+    /// hex. Comparing the pattern and not a decimal is what catches a port that
+    /// narrowed once too many or squared in `double`.
+    fn geometry_bits(value: &serde_json::Value) -> u32 {
+        u32::from_str_radix(value.as_str().expect("hex bits"), 16).expect("hex bits")
+    }
+
+    /// Every recorded case must be read, so a fixture that lost a section cannot
+    /// pass by iterating over nothing.
+    fn geometry_cases(document: &serde_json::Value, section: &str) -> Vec<serde_json::Value> {
+        let found = document["geometry"][section]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture has no {section} section"));
+        assert!(
+            !found.is_empty(),
+            "the fixture's {section} section is empty"
+        );
+        found.clone()
+    }
+
+    /// 6401's `Vector3.DistanceSquared`, held to the pin's own recorded bits
+    /// rather than to an expression of this file: the capture `sound.rs`
+    /// 506-521 asserts, read here against this file's copy of the shape.
+    ///
+    /// The grouping the name claims is what the capture is for. Two of its 21
+    /// cases move under a reordering: `float-difference`, recorded `485269e8`
+    /// and answered `485269e9` by a right-then-left sum, and
+    /// `double-rounded-square`, recorded `45e235c4` and answered `45e235c3`.
+    /// Both patterns are in the fixture, so a reader can check the claim
+    /// against it. The left-to-right f32 sum reproduces all 21 recorded bits,
+    /// which is what fixes the reference's order as the one `Vector3.cs`
+    /// 723-729 writes.
     #[test]
     fn the_squared_distance_is_summed_left_to_right() {
-        // 6401's `Vector3.DistanceSquared`, at the library's own grouping: three
-        // differences squared and summed left to right, the shape `Vector3.cs`
-        // 723-729 writes and `sound.rs` 160-167 ports over 21 recorded cases in
-        // `distance_squared_matches_the_pinned_vector3` (506-521). The three
-        // assertions below pin this file's own copy of that shape and not a second
-        // capture. The dot below them is the unproved one: TB410 records that
-        // `Quaternion.Dot`'s body is not in the pinned source, and its inputs here
-        // are exact in binary, so no grouping can move it either way.
-        let a = [1.0_f32, 2.0, 3.0];
-        let b = [4.0_f32, 6.0, 9.0];
-        assert_eq!(distance_squared(a, b), 9.0 + 16.0 + 36.0);
-        assert_eq!(distance_squared(a, a), 0.0);
-        let dot = quaternion_dot([1.0, 2.0, 3.0, 4.0], [0.5, 0.25, 0.125, 0.0625]);
+        let document = recorded_geometry();
+        let mut seen = 0;
+        for case in geometry_cases(&document, "distance_squared") {
+            let a = geometry_vector(&case["a"]);
+            let b = geometry_vector(&case["b"]);
+            assert_eq!(
+                distance_squared(a, b).to_bits(),
+                geometry_bits(&case["bits"]),
+                "{}: DistanceSquared({a:?}, {b:?})",
+                case["name"].as_str().unwrap_or("?")
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 21, "every recorded case was read");
+    }
+
+    /// The dot, at the scope TB410 leaves it. `Quaternion.Dot`'s body is not in
+    /// the pinned source, so no recorded case may rest on its last bit and no
+    /// grouping is claimed for it here. What these assert is the formula and not
+    /// the order: a unit quaternion against itself is exactly one, two
+    /// orthogonal unit quaternions are exactly zero, and the third pins which
+    /// slot each factor lands in. Every product is dyadic, so all three hold in
+    /// any precision, and a dropped term, a wrong sign or a swapped axis moves
+    /// one of them.
+    #[test]
+    fn the_dot_is_the_sum_of_four_products_and_claims_no_order() {
+        let unit = [0.5_f32, 0.5, 0.5, 0.5];
+        assert_eq!(quaternion_dot(unit, unit), 1.0, "a unit against itself");
+        let turned = [0.5_f32, -0.5, -0.5, 0.5];
+        assert_eq!(quaternion_dot(unit, turned), 0.0, "orthogonal unit pairs");
         assert_eq!(
-            dot,
-            (0.5 + 0.5) + (0.375 + 0.25),
-            "the pairwise sum, this file's own grouping and not a capture"
+            quaternion_dot([1.0, 0.0, 0.0, 0.0], turned),
+            0.5,
+            "the first slot is the one that carries"
         );
     }
 
