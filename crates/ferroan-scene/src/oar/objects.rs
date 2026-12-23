@@ -26,13 +26,15 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs
 //     (the objects/ branch of DearchiveRegion 475-479, the per-scene tail
-//     545-575, LoadObjects 678-810)
+//     549-577, its catch 570-576, LoadObjects 678-810)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
-//     (ResetIDs 3971-3983, IsAttachment 319-331, AttachmentPoint 445-457,
-//     GroupRotation 634-638)
+//     (ResetIDs 3971-3983, IsAttachment 319-331, AttachmentPoint 445-459,
+//     GroupRotation 634-638, AbsolutePosition 931-1003)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs (ResetIDs 3242-3249)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
 //     (ResetInventoryIDs 165-205)
+//   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
+//     (AddRestoredSceneObject 293-362, AddSceneObject 444-534)
 //   Source/OpenSim.Framework/TaskInventoryItem.cs (ResetIDs 163-170)
 //   Source/OpenSim.Region.Framework/Scenes/Serialization/SceneObjectSerializer.cs
 //     (FromXml2Format 277-347)
@@ -65,8 +67,8 @@
 //!
 //! - `DeserializeGroupFromXml2` (697), which is
 //!   `SceneObjectSerializer.FromXml2Format` and answers no group on a
-//!   malformed member. The pin then dereferences the null at 699 or 711 and its
-//!   `NullReferenceException` reaches `DearchiveRegion`'s catch (566-572): the
+//!   malformed member. The pin then dereferences the null at 700 or 710 and its
+//!   `NullReferenceException` reaches `DearchiveRegion`'s catch (570-576): the
 //!   load aborts with `[ARCHIVER]: Error loading parcels or objects`, the
 //!   objects already placed stay placed, and no later scene is read.
 //!   [`ObjectLoad::unreadable`] reports that path. It does not skip the member:
@@ -75,10 +77,10 @@
 //!   displacement clip and an id the scene graph already holds — are reported
 //!   as [`ObjectLoad::mergeskip`] and [`ObjectLoad::ignored`] and do not end
 //!   the load.
-//! - The merge collision test (698-707): with `--merge`, an archived object
+//! - The merge collision test (698-708): with `--merge`, an archived object
 //!   whose root id the scene already holds counts as `mergeskip` and is either
 //!   deleted (`--mergeReplaceObjects`) or skipped.
-//! - The placement transform (713-757), which every loaded object takes: the
+//! - The placement transform (715-759), which every loaded object takes: the
 //!   deserializer never sets `m_isAttachment` (`SceneObjectGroup.cs` 319-331,
 //!   written only by the `AttachmentPoint` setter at 455), so the
 //!   `!IsAttachment` test is always true and a group read from an archive is
@@ -101,7 +103,7 @@
 //!   periodic save persists it where it stands; the caller's commit takes the
 //!   dirty mark they leave.
 //!
-//! The tail (795-809) logs the loaded, replaced, skipped and ignored counts and
+//! The tail (791-808) logs the loaded, replaced, skipped and ignored counts and
 //! then, when a live telehub matched no loaded object, warns, zeroes the
 //! telehub and clears the spawn points with no save. [`ObjectLoad`] carries
 //! those counts and that outcome; [`SceneObjects`] carries the state the caller
@@ -141,7 +143,7 @@ const MAX_SIMULATION_HEIGHT: f32 = 50_000.0;
 #[derive(Clone, Copy, Debug)]
 pub struct ObjectOptions {
     /// `RegionInfo.RegionSizeX` and `RegionSizeY` of the region loading. The
-    /// displacement clip reads them (748-750).
+    /// displacement clip reads them (750-752).
     pub region_size: [u32; 2],
     /// `m_incomingRegionSize`: the archived region's size, half of which is the
     /// rotation centre (721-722). The control file's `region_size` when it
@@ -157,16 +159,16 @@ pub struct ObjectOptions {
     pub displacement: [f32; 3],
     /// `--rotation`, in degrees. The console clamps it to ±359.
     pub rotation: f32,
-    /// `m_boundingOrigin` (250-259).
+    /// `m_boundingOrigin` (248-259).
     pub bounding_origin: [f32; 3],
-    /// `m_boundingSize` (261-279), after the clip to the destination region.
+    /// `m_boundingSize` (262-281), after the clip to the destination region.
     pub bounding_size: [f32; 3],
     /// `m_boundingBox`.
     pub bounding_box: bool,
 }
 
 impl ObjectOptions {
-    /// The request constructor's own state for one region (240-247): the origin
+    /// The request constructor's own state for one region (248-250): the origin
     /// at `MinSimulationHeight`, the size at the region's sides and the
     /// simulation height range, and no bounding box until an option arrives.
     pub fn new(region_size: [u32; 2]) -> Self {
@@ -267,7 +269,7 @@ pub struct OarObject {
 pub enum ObjectEvent {
     /// `scene.DeleteAllSceneObjects()` (556), before the scene's first object.
     Clear,
-    /// `scene.DeleteSceneObject(oldSog, false)` (701), under `--merge` with
+    /// `scene.DeleteSceneObject(oldSog, false)` (704), under `--merge` with
     /// `--mergeReplaceObjects`.
     Delete {
         /// The live root the archived object's id collided with.
@@ -292,13 +294,13 @@ pub struct ObjectLoad {
     /// The events, in the pin's order. Empty when the walk kept no member or
     /// stopped before the per-scene tail.
     pub events: Vec<ObjectEvent>,
-    /// `sceneObjectsLoadedCount` (782) over every scene: the groups
+    /// `sceneObjectsLoadedCount` (783) over every scene: the groups
     /// `AddRestoredSceneObject` took.
     pub loaded: usize,
-    /// `mergeskip` (700) over every scene: the archived objects whose id the
+    /// `mergeskip` (702) over every scene: the archived objects whose id the
     /// scene already held.
     pub mergeskip: usize,
-    /// `ignoredObjects` (797) over every scene: the kept members the placement
+    /// `ignoredObjects` (792) over every scene: the kept members the placement
     /// transform skipped, an id the scene graph already held, and a member that
     /// read to no parts.
     pub ignored: usize,
@@ -308,7 +310,7 @@ pub struct ObjectLoad {
     /// loaded object matched it, or when the load stopped before a scene's tail.
     pub telehub_missing: Option<Uuid>,
     /// The member that read to no group, and the abort text the pin's
-    /// `NullReferenceException` produces (699, 711, 566-572). `None` when every
+    /// `NullReferenceException` produces (700, 710, 570-576). `None` when every
     /// kept member parsed.
     pub unreadable: Option<String>,
 }
@@ -323,7 +325,7 @@ fn refuse_limit(id: &'static str, max: usize, observed: usize) -> Option<String>
     Some(format!("oar limit {id}"))
 }
 
-/// `DearchiveRegion`'s objects branch (475-479 and 545-575) plus `LoadObjects`
+/// `DearchiveRegion`'s objects branch (475-479 and 549-577) plus `LoadObjects`
 /// (678-810) for one archive.
 ///
 /// `live` is the caller's per-scene state, seeded at region startup. The load
@@ -492,7 +494,7 @@ async fn load_scene<L: OwnerLookups>(
         "[ARCHIVER]: Loading {} scene objects.  Please wait.",
         indices.len()
     );
-    let rot = axis_angle_z(options.rotation);
+    let rot = axis_angle_z(rotation_radians(options.rotation));
     let mut old_telehub = state.telehub;
     let bounding_extent = [
         options.bounding_origin[0] + options.bounding_size[0],
@@ -501,7 +503,7 @@ async fn load_scene<L: OwnerLookups>(
     ];
     // The ids the scene holds while this load runs: the caller's list plus
     // every object this load already placed, which `TryGetSceneObjectGroup`
-    // (699) also sees.
+    // (700) also sees.
     let mut held: HashSet<Uuid> = state.roots.iter().copied().collect();
     let mut placed_roots: Vec<Uuid> = Vec::new();
 
@@ -510,8 +512,8 @@ async fn load_scene<L: OwnerLookups>(
         // `Encoding.UTF8.GetString` on the member, then `FromXml2Format`.
         let text = String::from_utf8_lossy(&entry.body);
         let Some(mut group) = crate::from_xml2(&text) else {
-            // The pin dereferences the null it was handed (699 under a merge,
-            // 711 always) and its `NullReferenceException` reaches
+            // The pin dereferences the null it was handed (700 under a merge,
+            // 710 always) and its `NullReferenceException` reaches
             // `DearchiveRegion`'s catch.
             counters.unreadable = Some(format!(
                 "Object reference not set to an instance of an object. ({})",
@@ -524,7 +526,7 @@ async fn load_scene<L: OwnerLookups>(
             );
             // The throw leaves the scene exactly as the last successful member
             // did, so the roots placed before it stay held and the tail — the
-            // counts, the telehub check — never runs (566-572).
+            // counts, the telehub check — never runs (570-576).
             state.roots.extend(placed_roots.iter().copied());
             return (events, counters);
         };
@@ -536,7 +538,7 @@ async fn load_scene<L: OwnerLookups>(
                     root: archived_root,
                 });
                 held.remove(&archived_root);
-                // `DeleteSceneObject` (701) takes it out of `Entities`, so the
+                // `DeleteSceneObject` (704) takes it out of `Entities`, so the
                 // list loses it with the rest of the deleted roots.
                 state.roots.retain(|root| *root != archived_root);
             } else {
@@ -582,7 +584,7 @@ async fn load_scene<L: OwnerLookups>(
                 counters.ignored += 1;
                 continue;
             }
-            // Only X and Y move; the pin never adjusts Z here (741-742).
+            // Only X and Y move; the pin never adjusts Z here (744-745).
             position[0] -= options.bounding_origin[0];
             position[1] -= options.bounding_origin[1];
         }
@@ -617,7 +619,7 @@ async fn load_scene<L: OwnerLookups>(
         }
         resolver.modify_scene_object(&mut group).await;
         // `AddRestoredSceneObject` answers false for a zero uuid and for an id
-        // the scene graph already holds (`SceneGraph.cs` 452-465). The reset
+        // the scene graph already holds (`SceneGraph.cs` 451-463). The reset
         // gave every part a fresh random id, so only a zero can still collide.
         let Some(root) = root_id(&group) else {
             counters.ignored += 1;
@@ -653,7 +655,7 @@ async fn load_scene<L: OwnerLookups>(
             );
         }
     }
-    // `ignoredObjects` (797) is computed, not counted, and the pin computes it
+    // `ignoredObjects` (792) is computed, not counted, and the pin computes it
     // in `int`: a `--mergeReplaceObjects` load that replaces one of two members
     // counts it once as `mergeskip` and once as loaded, so the subtraction goes
     // negative and the warning is not written. `saturating_sub` keeps that, and
@@ -681,7 +683,7 @@ fn root_id(group: &ObjectGroup) -> Option<Uuid> {
     group.parts.first().map(|part| part.uuid)
 }
 
-/// `SceneObjectGroup.AbsolutePosition`'s getter (706): the root's group
+/// `SceneObjectGroup.AbsolutePosition`'s getter (934): the root's group
 /// position, which every part shares.
 fn absolute_position(group: &ObjectGroup) -> [f32; 3] {
     group
@@ -691,17 +693,34 @@ fn absolute_position(group: &ObjectGroup) -> [f32; 3] {
         .unwrap_or([0.0; 3])
 }
 
-/// `SceneObjectGroup.AbsolutePosition`'s setter (756): the root's group
-/// position, which the pin writes to every part.
+/// `SceneObjectGroup.AbsolutePosition`'s setter (935-1003): the root's group
+/// position, which the pin writes to the root and then to every other part.
+///
+/// Its crossing branch (938-955) cannot be taken here. `LoadObjects` sets the
+/// position at 759, before `AddRestoredSceneObject` at 781 attaches the group,
+/// so `Scene` is still null and the test at 938 fails on its first clause. The
+/// displacement clip has already kept X and Y inside the region and Z inside the
+/// simulation range, and `AttachToScene` allocates the local ids this does not.
 fn set_absolute_position(group: &mut ObjectGroup, position: [f32; 3]) {
     for part in &mut group.parts {
         part.group_position = position;
     }
 }
 
+/// `LoadObjects`' degrees to radians (683-686), which is f32 throughout:
+/// `MathF.PI` is a float constant and `m_rotation` is a float, so the product and
+/// the division are both f32, widened to a double at 684 and cast straight back to
+/// float at 686. [`ObjectOptions::rotation`] holds degrees, as the console's
+/// `--rotation` does, and the conversion happens here and nowhere else.
+fn rotation_radians(degrees: f32) -> f32 {
+    (std::f32::consts::PI * degrees) / 180.0
+}
+
 /// `Quaternion.CreateFromAxisAngle(0, 0, 1, radians)` as OpenMetaverse builds
 /// it: the axis scaled by half the angle, and the cosine of half the angle as
-/// the scalar.
+/// the scalar. `tools/oar-objects-oracle` records the quaternion the pinned
+/// library returns for each case's `--rotation`, and
+/// `the_rotation_is_the_pins_own_axis_angle_quaternion` compares this against it.
 fn axis_angle_z(radians: f32) -> [f32; 4] {
     let half = radians / 2.0;
     [0.0, 0.0, half.sin(), half.cos()]
