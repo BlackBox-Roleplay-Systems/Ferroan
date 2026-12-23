@@ -174,9 +174,10 @@ fn hex(bytes: &[u8]) -> String {
 /// The record's two numbers, read from `PROVENANCE.txt` and from the recipe's
 /// own two constants, and refused when the two disagree.
 pub(crate) fn record(repo: &Path) -> Result<Record, String> {
-    let provenance = read_capped(&repo.join(RECIPE_DIR).join(RECORD))?;
+    let provenance_path = repo.join(RECIPE_DIR).join(RECORD);
+    let provenance = read_capped(&provenance_path)?;
     let provenance = String::from_utf8(provenance)
-        .map_err(|_| format!("{} is not utf-8", repo.join(RECORD).display()))?;
+        .map_err(|_| format!("{} is not utf-8", provenance_path.display()))?;
     let from_provenance = parse_provenance(&provenance)?;
     let recipe_path = repo.join(RECIPE_DIR).join(RECIPE_SCRIPT);
     let recipe = read_capped(&recipe_path)?;
@@ -532,7 +533,11 @@ pub(crate) fn overlay(publish: &Path, library: &Path, record: &Record) -> Result
     let dest = publish.join(LIBRARY);
     let before = match sha256_and_size(&dest) {
         Ok((sha, size)) => format!("sha256 {sha} at {size} bytes"),
-        Err(_) => "no file".to_string(),
+        // The error's own words rather than "no file": a destination that is
+        // missing, one over `live.jolt-native-bytes` and one that cannot be read
+        // are three different refusals. Either way the copy is verified against
+        // the record after it, so this line describes and does not decide.
+        Err(error) => format!("not a readable file - {error}"),
     };
     fs::copy(library, &dest).map_err(|error| {
         format!(

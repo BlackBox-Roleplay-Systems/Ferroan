@@ -1629,7 +1629,7 @@ pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";
 /// value is measured, the root the harness resolved, and the readout reports
 /// one value that broke the rule when the resolved root is not an absolute
 /// UTF-8 path. `FERROAN_JOLT_NATIVE_CACHE`, then `CARGO_TARGET_DIR`'s parent,
-/// then `$XDG_CACHE_HOME` or `$HOME` plus `.cache/ferroan/jolt-native`; a value
+/// then `$XDG_CACHE_HOME` or `$HOME` plus `ferroan/jolt-native`; a value
 /// that is set but empty counts as unset, and one that is set and not absolute
 /// is refused rather than resolved against the run's working directory, because
 /// the recipe writes a 2.7 MB library and a build tree into it and a relative

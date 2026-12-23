@@ -4418,6 +4418,19 @@ fn start_region_with(
         _ => "region.log",
     });
     let config_arg = config.to_str().ok_or("region config path is not utf-8")?;
+    // Q153a: the region's own Serilog file is appended across starts and
+    // nothing truncates it, so measure it before the spawn and let the
+    // evidence check below read only what this start appended. Taken after
+    // `prepare_region_cwd` has made the directory and before anything writes
+    // to it. `run_linux` clears this root once before any region starts
+    // (1226-1230), so the home and neighbour starts find nothing here. A
+    // `store-handoff` or `prim-load` run then starts a second C# region in the
+    // same directory after the first has exited - `RegionStore::Existing` at
+    // 4207 skips `prepare_region_cwd` - and there this snapshot does carry the
+    // first start's bytes. A Docker region points `LOGDIR` at `/app/logdata`,
+    // mounted from `docker.rs`'s `host_log_dir` (1265-1272), which is neither
+    // folder the check joins, so there it reads the capture alone.
+    let window = live::snapshot_region_logs(&log, cwd)?;
     let mut proc = if docker {
         // region-start.sh cds to /app. The prepared working directory holds
         // the harness ini and the config-include links, so the image process
@@ -4498,14 +4511,14 @@ fn start_region_with(
         )?;
     }
     if spec.physics.is_basic() && !spec.ferroan {
-        live::require_basic_physics(&log, cwd, region.name)?;
+        live::require_basic_physics(&log, cwd, region.name, &window)?;
     }
     // Q153a: the C# region must have logged the module's load, the physics
     // value and - past the meshing test, which has no success line of its own -
     // the library the harness overlaid. A Ferroan region runs the stand-in and
     // logs none of it, so it is not checked.
     if spec.physics.is_jolt() && !spec.ferroan {
-        live::require_jolt_physics(&log, cwd, region.name)?;
+        live::require_jolt_physics(&log, cwd, region.name, &window)?;
     }
     live::require_listen(proc.listen_pid, region.http_bind, region.http_port)?;
     live::require_udp(proc.listen_pid, region.udp_bind, region.http_port)?;

@@ -1415,6 +1415,11 @@ fn start_region_with_proxy(
         None
     };
     println!("live: starting the region on 127.0.0.1:{public_port}");
+    // Q153a: the published output folder is the region's working directory and
+    // outlives the run, so the region's own Serilog file carries the previous
+    // runs' lines beside this one's. Measure it before the spawn and let the
+    // evidence check read only what this start appended.
+    let window = snapshot_region_logs(&log, &publish)?;
     let (mut child, tracked) = spawn_region(&binary, &publish, &config, &log, console)?;
     let waited = match wait_region(&mut child, &log, START_TIMEOUT) {
         Ok(waited) => waited,
@@ -1427,14 +1432,14 @@ fn start_region_with_proxy(
     match waited {
         Waited::Ready => {
             if physics.is_basic()
-                && let Err(error) = require_basic_physics(&log, &publish, "Ferroan Test")
+                && let Err(error) = require_basic_physics(&log, &publish, "Ferroan Test", &window)
             {
                 stop_child(&mut child);
                 tracked.forget()?;
                 return Err(error);
             }
             if physics.is_jolt()
-                && let Err(error) = require_jolt_physics(&log, &publish, "Ferroan Test")
+                && let Err(error) = require_jolt_physics(&log, &publish, "Ferroan Test", &window)
             {
                 stop_child(&mut child);
                 tracked.forget()?;
@@ -1978,6 +1983,112 @@ fn wait_region(
     }
 }
 
+/// The region's own Serilog files, as they stood before a start, so the
+/// evidence check judges only the bytes that start appended (Q153a).
+///
+/// Pin10 writes `OpenSim.Server.RegionServerYYYYMMDD.log` into the working
+/// directory and keeps it. `Program.cs` 126-128 takes the log directory from
+/// `LOGDIR` or `"."`, and the harness sets no `LOGDIR` on a native region, so
+/// the file lands in the region's working directory: `root/home` for a grid
+/// region, the published output folder for a standalone one.
+/// `OpenSimLoggingBuilderExtensions.cs` 55-57 names it `{serviceName}.log` and
+/// 81-86 appends it with `RollingInterval.Day` and `shared: true`, and
+/// `prepare_region_cwd` leaves runtime files - `*.log` included - in place
+/// (`grid.rs`'s `published_region_entry` comment and `is_region_runtime_file`).
+/// A standalone run's published output folder is that directory and is never
+/// cleared, `delete_databases` taking the SQLite files from it and nothing
+/// else, so its dated file does carry the previous runs' lines beside this
+/// one's, and a whole-file read cannot tell them apart: an earlier default
+/// run's `[ubODE] ode library configuration` (`ODEModule.cs` 89) refuses a
+/// later Jolt start that did load the module and did log `JoltScene.cs` 481,
+/// and a retained Jolt success satisfies a later start that reached "logins
+/// enabled" without loading the module at all. A grid run clears its root once
+/// before any region starts (`grid.rs` 1226-1230), so the home and neighbour
+/// starts find an empty directory there; a store-handoff or prim-load run
+/// starts a second C# region in the same `home` after the first has exited,
+/// and there the dated file is the first start's, so the window is what makes
+/// that gate correct rather than the clear. The window is each matching file's
+/// length at the snapshot; [`physics_log_text`] reads from there.
+///
+/// The harness's own capture is not windowed, because the spawn truncates it:
+/// `grid.rs`'s `spawn_proc_with_input`, `live.rs`'s `spawn_region` and
+/// `docker.rs`'s `launch` each `fs::File::create` the file they point the
+/// region's stdout and stderr at, so every byte in it is this start's.
+#[derive(Default)]
+pub(crate) struct RegionLogWindow {
+    lengths: Vec<(PathBuf, u64)>,
+}
+
+impl RegionLogWindow {
+    /// The length `path` had at the snapshot, and zero when the snapshot did not
+    /// record it - a file that appeared after the start, whose whole content is
+    /// therefore new.
+    fn length_of(&self, path: &Path) -> usize {
+        self.lengths
+            .iter()
+            .find(|(recorded, _)| recorded == path)
+            .map_or(0, |(_, length)| {
+                usize::try_from(*length).unwrap_or(usize::MAX)
+            })
+    }
+}
+
+/// The directory names [`physics_log_text`] joins: the capture's own folder and,
+/// when it differs, the region's working directory.
+fn physics_log_dirs(log: &Path, cwd: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(parent) = log.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    if cwd != log.parent().unwrap_or(Path::new("")) {
+        dirs.push(cwd.to_path_buf());
+    }
+    dirs
+}
+
+/// The region's Serilog files in one of [`physics_log_dirs`]. The pin names the
+/// service's file `{serviceName}.log` and Serilog's day roll appends the date,
+/// so the name on disk is `OpenSim.Server.RegionServerYYYYMMDD.log`.
+fn is_region_server_log(name: &str) -> bool {
+    name.starts_with("OpenSim.Server.RegionServer") && name.ends_with(".log")
+}
+
+/// Record the length of every region Serilog file before a start. Call it after
+/// the working directory is prepared and before the region is spawned; the
+/// evidence checks read only what is appended from here.
+pub(crate) fn snapshot_region_logs(log: &Path, cwd: &Path) -> Result<RegionLogWindow, String> {
+    let mut lengths = Vec::new();
+    for dir in physics_log_dirs(log, cwd) {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!("could not read {}: {error}", dir.display()));
+            }
+        };
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !is_region_server_log(&name) {
+                continue;
+            }
+            let path = entry.path();
+            match fs::metadata(&path) {
+                Ok(metadata) => lengths.push((path, metadata.len())),
+                // Gone between the listing and the stat: it has no bytes to
+                // window, and the read at the check finds it or does not.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("could not read {}: {error}", path.display()));
+                }
+            }
+        }
+    }
+    Ok(RegionLogWindow { lengths })
+}
+
 /// A `--physics basicphysics` region has started that engine. The scene name
 /// `basicphysics/<region>` is enough. Otherwise the log must name basicphysics
 /// and must not show the ubODE library line. The default harness does not call this.
@@ -1988,8 +2099,13 @@ pub(crate) fn basic_physics_log_ok(text: &str, region: &str) -> bool {
     text.contains("basicphysics") && !text.contains("ode library configuration")
 }
 
-pub(crate) fn require_basic_physics(log: &Path, cwd: &Path, region: &str) -> Result<(), String> {
-    let text = physics_log_text(log, cwd)?;
+pub(crate) fn require_basic_physics(
+    log: &Path,
+    cwd: &Path,
+    region: &str,
+    window: &RegionLogWindow,
+) -> Result<(), String> {
+    let text = physics_log_text(log, cwd, window)?;
     if basic_physics_log_ok(&text, region) {
         Ok(())
     } else {
@@ -2030,8 +2146,14 @@ const ODE_LIBRARY_LINE: &str = "ode library configuration";
 ///   the ini bytes carry the key and the module's own log says it got past the
 ///   test that reads it.
 /// - The ubODE library line and the meshing refusal must both be absent, the
-///   first the way `basic_physics_log_ok` refuses ubODE and the second because
-///   a region that threw at `JoltScene.cs` 431 did not start.
+///   first the same substring `basic_physics_log_ok` refuses and the second
+///   because a region that threw at `JoltScene.cs` 431 did not start. The
+///   predicate reads both absences before it looks for either positive line,
+///   which is the other order from `basic_physics_log_ok`, and that is safe
+///   only because [`RegionLogWindow`] scopes the text to this start's bytes:
+///   one start selects one module, so a ubODE line inside it belongs to this
+///   start, while the same line left by an earlier default run in the same
+///   retained file says nothing about it.
 pub(crate) fn jolt_log_ok(text: &str, record_sha: &str) -> bool {
     if !text.contains(JOLT_ENABLED)
         || text.contains(JOLT_MESHING_REFUSAL)
@@ -2053,29 +2175,30 @@ pub(crate) fn jolt_log_ok(text: &str, record_sha: &str) -> bool {
     })
 }
 
-pub(crate) fn require_jolt_physics(log: &Path, cwd: &Path, region: &str) -> Result<(), String> {
-    let text = physics_log_text(log, cwd)?;
+pub(crate) fn require_jolt_physics(
+    log: &Path,
+    cwd: &Path,
+    region: &str,
+    window: &RegionLogWindow,
+) -> Result<(), String> {
+    let text = physics_log_text(log, cwd, window)?;
     let record = crate::jolt_library::record(&repo_root())?;
     if jolt_log_ok(&text, &record.sha256) {
         Ok(())
     } else {
         Err(format!(
-            "--physics jolt did not select Jolt for {region} on the recorded library: the log carries neither `{JOLT_ENABLED}` nor a `joltc for` line whose sha256 is {} and whose build the module has no record of, or it carries the meshing refusal or the ubODE library line",
+            "--physics jolt did not select Jolt for {region} on the recorded library: this start's log carries neither `{JOLT_ENABLED}` nor a `joltc for` line whose sha256 is {} and whose build the module has no record of, or it carries the meshing refusal or the ubODE library line",
             record.sha256
         ))
     }
 }
 
-fn physics_log_text(log: &Path, cwd: &Path) -> Result<String, String> {
+/// The evidence text for one start: the harness's own capture, then the bytes
+/// each region Serilog file in [`physics_log_dirs`] gained since
+/// [`snapshot_region_logs`] measured it.
+fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<String, String> {
     let mut text = read_capped(log)?;
-    let mut dirs = Vec::new();
-    if let Some(parent) = log.parent() {
-        dirs.push(parent.to_path_buf());
-    }
-    if cwd != log.parent().unwrap_or(Path::new("")) {
-        dirs.push(cwd.to_path_buf());
-    }
-    for dir in dirs {
+    for dir in physics_log_dirs(log, cwd) {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -2088,9 +2211,21 @@ fn physics_log_text(log: &Path, cwd: &Path) -> Result<String, String> {
                 entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("OpenSim.Server.RegionServer") && name.ends_with(".log") {
+            if is_region_server_log(&name) {
+                let bytes = read_capped_bytes(&entry.path())?;
+                // The bytes from the snapshot's length are this start's. A file
+                // the snapshot never recorded, and one that shrank under it - a
+                // roll or a replacement, which leaves no boundary to read from -
+                // start at zero and are read whole. A fragment of a line the
+                // previous run left unfinished is *not* dropped: a process that
+                // appends without seeking writes its first line at the old file's
+                // end, so seeking to the next newline would discard a line this
+                // start wrote. The fragment cannot complete a phrase the old bytes
+                // began, because a match inside `bytes[start..]` lies wholly
+                // inside it.
+                let start = window.length_of(&entry.path()).min(bytes.len());
                 text.push('\n');
-                text.push_str(&read_capped(&entry.path())?);
+                text.push_str(&String::from_utf8_lossy(&bytes[start..]));
             }
         }
     }
@@ -2098,14 +2233,18 @@ fn physics_log_text(log: &Path, cwd: &Path) -> Result<String, String> {
 }
 
 fn read_capped(path: &Path) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&read_capped_bytes(path)?).into_owned())
+}
+
+fn read_capped_bytes(path: &Path) -> Result<Vec<u8>, String> {
     match fs::read(path) {
         Ok(bytes) => {
             if bytes.len() > 32 * 1024 * 1024 {
                 return Err(format!("{} is larger than 32 MiB", path.display()));
             }
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            Ok(bytes)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(format!("could not read {}: {error}", path.display())),
     }
 }
@@ -2544,6 +2683,177 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    /// Q153a: the physics evidence gate judges one start, not the folder.
+    ///
+    /// The pin's region writes `OpenSim.Server.RegionServerYYYYMMDD.log` into
+    /// its working directory and keeps it - `Program.cs` 126-128 takes the log
+    /// directory from `LOGDIR` or `"."`, and the harness sets no `LOGDIR` on a
+    /// native region; `OpenSimLoggingBuilderExtensions.cs` 55-57 names the file
+    /// and 81-86 appends it with `RollingInterval.Day` and `shared: true`; and
+    /// `prepare_region_cwd` leaves runtime files in place. The tree the harness
+    /// normally runs in therefore carries the previous runs' lines beside this
+    /// one's. Both directions are driven over a real folder, and each is also
+    /// driven with the window emptied so the window is the thing that decides: a
+    /// whole-file read refuses a Jolt start that did load the module because an
+    /// earlier default run left the ubODE line, and accepts a start that reached
+    /// "logins enabled" without loading it because an earlier Jolt run left the
+    /// success.
+    ///
+    /// The region-file lines carry the pin's own shape, because the gate reads
+    /// them off disk: `OpenSimLogFileFormatter.cs` 23-28 writes
+    /// `<yyyy-MM-dd HH:mm:ss,fff> <level right-padded to five> <message>` for
+    /// every entry, so `jolt_log_ok`'s `split_once("sha256 ")` has to find the
+    /// hash behind that prefix and not at the start of a line. The capture does
+    /// not carry it, because the ready line is not a Serilog entry at all:
+    /// `RegionReadyModule.cs` 204 sends it through `MainConsole.Instance.Output`,
+    /// and `ConsoleBase.cs` 87-110 writes it to stdout and never to Serilog.
+    #[test]
+    fn the_physics_evidence_judges_one_start_not_the_folder() {
+        const SHA: &str = "3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5";
+        /// One entry as `OpenSimLogFileFormatter.cs` 23-28 writes it.
+        fn entry(stamp: &str, level: &str, message: &str) -> String {
+            format!("{stamp} {level:<5} {message}\n")
+        }
+        // `JoltScene.cs` 465 logs `Describe()`'s line - built at `JoltNative.cs`
+        // 102-106 - at Warning for a build the module has no record of, and 481
+        // logs the enabled line at Information. `JoltNative.cs` 248 prints
+        // upper-case hex, which the predicate compares against the record's
+        // lower-case hash. The two entries below are those two lines in the
+        // pin's own shape, timestamps and level padding included.
+        let loaded = format!(
+            "{}{}",
+            entry(
+                "2026-12-23 06:41:04,274",
+                "WARN",
+                &format!(
+                    "[JOLT SCENE] joltc for linux-x64: /regions/publish/libjoltc.so sha256 {} {JOLT_UNRECORDED}",
+                    SHA.to_ascii_uppercase()
+                ),
+            ),
+            entry("2026-12-23 06:41:04,277", "INFO", JOLT_ENABLED),
+        );
+        // An earlier default run's library line, `ODEModule.cs` 89.
+        let earlier_default = entry(
+            "2026-12-23 04:04:51,004",
+            "INFO",
+            &format!("[ubODE] {ODE_LIBRARY_LINE}: ODE_OPENSIM 0.15"),
+        );
+        // The capture: stdout, so neither the formatter's prefix nor a Serilog
+        // line at all.
+        let ready = "INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED\n";
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q153a-jolt-window");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let retained = cwd.join("OpenSim.Server.RegionServer20261223.log");
+
+        // An earlier default run in the same working directory, then the
+        // snapshot a start takes before it spawns.
+        fs::write(&retained, &earlier_default).unwrap();
+        fs::write(&log, "").unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+
+        // This start selects Jolt, and both files move after the snapshot.
+        fs::write(&log, ready).unwrap();
+        fs::write(&retained, format!("{earlier_default}{loaded}")).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            jolt_log_ok(&text, SHA),
+            "an earlier run's ubODE line refused a Jolt start that loaded the module: {text}"
+        );
+        assert!(
+            !jolt_log_ok(
+                &physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap(),
+                SHA
+            ),
+            "the same folder read whole still carries the earlier run's ubODE line"
+        );
+
+        // The other direction, over a folder whose retained file holds an earlier
+        // Jolt run's success and nothing else: a start that logged nothing past
+        // the ready line must not be satisfied by it.
+        fs::write(&retained, &loaded).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        fs::write(&log, ready).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            !jolt_log_ok(&text, SHA),
+            "a retained success satisfied a start that loaded no module: {text}"
+        );
+        assert!(
+            jolt_log_ok(
+                &physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap(),
+                SHA
+            ),
+            "the same folder read whole still carries the earlier run's success"
+        );
+
+        // A file the snapshot never recorded - the day's roll landing after the
+        // start began - is read whole, because every byte in it is new. The
+        // earlier day goes back to the ubODE run, so the second assertion says
+        // the window held that line back rather than that the folder never held
+        // one.
+        fs::write(&retained, &earlier_default).unwrap();
+        fs::write(&log, ready).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        fs::write(cwd.join("OpenSim.Server.RegionServer20261224.log"), &loaded).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            jolt_log_ok(&text, SHA),
+            "the rolled file was not read: {text}"
+        );
+        let whole = physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap();
+        assert!(
+            whole.contains("ODE_OPENSIM"),
+            "the fixture lost the earlier run's line: {whole}"
+        );
+        assert!(
+            !text.contains("ODE_OPENSIM"),
+            "the windowed read let the earlier day in: {text}"
+        );
+        dir.assert_removed();
+
+        // The same window on the basicphysics gate, through its own entry point.
+        // The line is the pin's: `RegionModulesControllerPlugin.cs` 397 logs the
+        // scene name and the module's own `Name` (`BasicPhysicsScene.cs` 57) at
+        // Debug, and the file sink takes Debug
+        // (`OpenSimLoggingBuilderExtensions.cs` 81-86), so it is in the region's
+        // file and not in the capture. A retained one must not satisfy a start
+        // that logged none, and this start's own line appended after the
+        // snapshot must satisfy it.
+        let dir = ferroan_testkit::TempDir::new("ferroan-q153a-basic-window");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let retained = cwd.join("OpenSim.Server.RegionServer20261223.log");
+        let scene = |stamp: &str| {
+            entry(
+                stamp,
+                "DEBUG",
+                "[REGIONMODULE]: Adding scene Ferroan Test to non-shared module basicphysics",
+            )
+        };
+        fs::write(&retained, scene("2026-12-23 04:04:12,331")).unwrap();
+        fs::write(&log, "").unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let error = require_basic_physics(&log, cwd, "Ferroan Test", &window).unwrap_err();
+        assert!(error.contains("Ferroan Test"), "{error}");
+        assert!(
+            require_basic_physics(&log, cwd, "Ferroan Test", &RegionLogWindow::default()).is_ok()
+        );
+        fs::write(&log, ready).unwrap();
+        fs::write(
+            &retained,
+            format!(
+                "{}{}",
+                scene("2026-12-23 04:04:12,331"),
+                scene("2026-12-23 04:06:30,117")
+            ),
+        )
+        .unwrap();
+        require_basic_physics(&log, cwd, "Ferroan Test", &window).unwrap();
+        dir.assert_removed();
+    }
+
     #[test]
     fn the_region_ini_has_the_const_keys_and_the_report_omits_the_password() {
         let standalone = |capture, public_port, private_port, asset_include, physics| {
@@ -2590,8 +2900,11 @@ mod tests {
         assert!(ini.contains("DefaultEstateOwnerPassword = \"0123456789abcdef\""));
         assert!(ini.contains("regionload_regionsdir = \"regions\""));
         assert!(!ini.contains("physics ="));
+        // The pin's own words, `RegionModulesControllerPlugin.cs` 397: the scene
+        // name and the module's `Name` (`BasicPhysicsScene.cs` 57) with no quotes
+        // around either.
         assert!(basic_physics_log_ok(
-            "Adding scene \"Ferroan Test\" to non-shared module \"basicphysics\"\n",
+            "Adding scene Ferroan Test to non-shared module basicphysics\n",
             "Ferroan Test"
         ));
         assert!(basic_physics_log_ok(
