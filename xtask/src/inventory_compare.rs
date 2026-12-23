@@ -944,10 +944,17 @@ impl Eq for Exchange {}
 
 /// The canonicalising fold. Every UUID in a body that neither the recording's
 /// `known_uuids` nor this row's own seed carries becomes `generated-NN`, NN
-/// counting from 1 by order of first appearance across the run. Both sides run
-/// the same function over the same forms in the same order, so the same reply
-/// draws the same number; a side that draws an id the other does not, or draws
-/// them in another order, fails the comparison rather than hiding the difference.
+/// counting from 1 by order of first appearance within the side being folded.
+/// Each side gets its own `Fold` and both run the same function over the same
+/// forms in the same order, because the pin draws every folder it creates with
+/// `UUID.Random()`, so two runs draw different ids that must not redden the
+/// compare. That is a blind spot and not a guarantee: two sides drawing
+/// different unknown ids in the same slots fold to the same bytes, and one side
+/// drawing the other's set in another order folds to the same bytes too. What
+/// the fold still catches is a differing number of draws, and a known id where
+/// the other side drew an unknown one, since a known id is pushed verbatim and
+/// has no `generated-NN` to match it. The test
+/// `the_fold_numbers_per_side_not_across_the_two_sides` pins all three.
 #[cfg(any(target_os = "linux", test))]
 struct Fold {
     known: Vec<String>,
@@ -1901,6 +1908,52 @@ mod tests {
         let (markup, count) = fold.canonicalise(&format!("<ID>{one}</ID>"));
         assert_eq!(count, 1);
         assert_eq!(markup, "<ID>generated-01</ID>");
+    }
+
+    /// The fold numbers per side and not across the two sides, which is what
+    /// `compare_linux` wants: the pin draws every folder it creates with
+    /// `UUID.Random()`, so the C# run and the Rust run draw different ids and a
+    /// compare that reddened on a differing draw would redden on every run. The
+    /// cost is the blind spot the first assertion names; the two after it are
+    /// what the fold still catches.
+    #[test]
+    fn the_fold_numbers_per_side_not_across_the_two_sides() {
+        let known = vec![AGENT_A.to_string()];
+        let csharp_draw = "99999999-9999-4999-8999-999999999999";
+        let rust_draw = "88888888-8888-4888-8989-888888888888";
+        let mut csharp_fold = Fold::new(&known);
+        let mut rust_fold = Fold::new(&known);
+        let (csharp, count) = csharp_fold.canonicalise(&format!("<Owner>{csharp_draw}</Owner>"));
+        let (rust, rust_count) = rust_fold.canonicalise(&format!("<Owner>{rust_draw}</Owner>"));
+        assert_eq!((count, rust_count), (1, 1));
+        assert_ne!(csharp_draw, rust_draw, "the two sides drew different ids");
+        assert_eq!(
+            csharp, rust,
+            "and they fold to the same bytes, so a differing draw does not redden the compare"
+        );
+
+        // The other side's own set in another order folds to the same bytes too.
+        let mut swapped = Fold::new(&known);
+        let (swapped_body, _) =
+            swapped.canonicalise(&format!("<A>{rust_draw}</A><B>{csharp_draw}</B>"));
+        assert_eq!(swapped_body, "<A>generated-01</A><B>generated-02</B>");
+
+        // What the fold does catch: a differing number of draws.
+        let mut one_more = Fold::new(&known);
+        let (extra, count) = one_more.canonicalise(&format!(
+            "<Owner>{rust_draw}</Owner><Extra>{csharp_draw}</Extra>"
+        ));
+        assert_eq!(count, 2);
+        assert_ne!(
+            extra, csharp,
+            "the extra draw has no slot on the other side"
+        );
+
+        // And a known id where the other side drew an unknown one.
+        let mut kept = Fold::new(&known);
+        let (kept_body, count) = kept.canonicalise(&format!("<Owner>{AGENT_A}</Owner>"));
+        assert_eq!(count, 0);
+        assert_ne!(kept_body, csharp, "a known id is pushed verbatim");
     }
 
     /// The encoder matches the recording's own bodies, which spell a space
