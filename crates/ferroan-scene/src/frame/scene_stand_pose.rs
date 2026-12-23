@@ -125,6 +125,26 @@ impl Scene {
         let (part, seat_offset) = self.seated_stand_seat(agent)?;
         let facts = self.objects.sit_facts(part)?;
         let avatar = self.presences.get(&agent)?;
+        // 3408: the appearance height, the NPC's own look or the viewer's, taken
+        // through `arrival_avatar_height` — 5540-5542's zero default, which the
+        // pin applies in `AddToPhysicalScene` before the actor is made and
+        // Ferroan's stand-in has no actor to take for it. The sit reads the same
+        // field through the same rule (`sit::sit_seat_height`), so one avatar's
+        // height is one figure on both routes; a zero is 1.9 here exactly as it
+        // is there. What 3408's `> 0` refuses — a negative, or a non-finite one,
+        // D210 — reaches 3411's 0.9 as it does in the pin, and this guard does
+        // not take D210's non-finite divergence, which is the seat's and not
+        // 3411's. `None` is the pin's null `Appearance`.
+        let appearance_height = avatar
+            .npc
+            .as_ref()
+            .map(|npc| npc.look.height)
+            .or_else(|| {
+                self.viewers
+                    .get(&agent)
+                    .map(|viewer| viewer.link.look.height)
+            })
+            .map(crate::sit::arrival_avatar_height);
         Some(crate::sit::stand_pose(&StandPoseFacts {
             // 3361–3362: the seat group's root rotation and its absolute
             // position, which the zero-`StandOffset` branch stands from.
@@ -146,14 +166,7 @@ impl Scene {
             // viewer's sit route samples it and the field is not left at its 2.0
             // default.
             sit_avatar_height: avatar.body.sit_avatar_height(),
-            // 3408: the appearance height, the NPC's own look or the viewer's.
-            // `None` is the pin's null `Appearance`, which 3408's guard answers
-            // the way a height of zero or less does and takes 3411's 0.9.
-            appearance_height: avatar.npc.as_ref().map(|npc| npc.look.height).or_else(|| {
-                self.viewers
-                    .get(&agent)
-                    .map(|viewer| viewer.link.look.height)
-            }),
+            appearance_height,
         }))
     }
 }

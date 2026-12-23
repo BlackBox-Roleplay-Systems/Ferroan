@@ -376,16 +376,41 @@ const AVATAR_BOX_ADJUST: f32 = 0.2;
 /// `AvatarAppearance.AVBOXMINZ` (48): the box Z floors at 1.2 (511-512).
 const AVATAR_BOX_MIN_Z: f32 = 1.2;
 
+/// `ScenePresence.AddToPhysicalScene`'s zero default (5540-5542), applied once:
+/// a stored `Appearance.AvatarHeight` of exactly zero becomes 1.9 before the
+/// actor is made, and Ferroan's stand-in avatar carries no actor to take it for
+/// it. The pin's test is `== 0` and not `<= 0`, so a negative height is not
+/// substituted and reaches 3408's `> 0` as itself; a non-finite one is not
+/// substituted either, and D210 records the pin carrying it through.
+///
+/// Every consumer of the inbound height reads it through here, or through
+/// [`seated_avatar_height`] which adds D210's non-finite divergence on top: the
+/// engine seat (3500-3501), the explicit target's lift (3895) and, since Q199b,
+/// the stand's appearance-height arm (3408-3409). D210's own words are that the
+/// guard covers the consumers of that height and not one of them; a consumer
+/// left off reads one avatar's height two ways, and Q199b's self-review found
+/// exactly that at the stand.
+pub(crate) fn arrival_avatar_height(avatar_height: f32) -> f32 {
+    if avatar_height == 0.0 {
+        DEFAULT_AVATAR_HEIGHT
+    } else {
+        avatar_height
+    }
+}
+
 /// The inbound appearance height both seat consumers read, with the pin's own
 /// default and D210's divergence applied once, so the engine seat and the
 /// explicit target's lift cannot disagree about a malformed float.
 ///
-/// A zero height takes the 1.9 default because the pin takes it:
-/// `ScenePresence.AddToPhysicalScene` sets a zero stored `Appearance.AvatarHeight`
-/// to 1.9 (5540-5542) before the actor is made, and Ferroan's stand-in avatar
-/// carries no actor to take it for it. A height that is not finite also takes
-/// it, where the pin would carry a NaN into the position because both clamp
-/// comparisons at 499-503 are false for NaN (D210).
+/// A zero height takes the 1.9 default because the pin takes it, through
+/// [`arrival_avatar_height`]: `ScenePresence.AddToPhysicalScene` sets a zero
+/// stored `Appearance.AvatarHeight` to 1.9 (5540-5542) before the actor is made,
+/// and Ferroan's stand-in avatar carries no actor to take it for it. A height
+/// that is not finite also takes it, where the pin would carry a NaN into the
+/// position because both clamp comparisons at 499-503 are false for NaN (D210).
+/// That second half is this pair's own and not the pin's, so the stand's 3408
+/// does not take it: `> 0` is false for a non-finite height there as well, and
+/// 3411's 0.9 is the pin's own answer for it.
 ///
 /// The same value reaches both seats: the engine branch through
 /// `PhysicsActor.Size.Z * 0.5` (3500-3501) and the explicit target's through
@@ -393,11 +418,10 @@ const AVATAR_BOX_MIN_Z: f32 = 1.2;
 /// other left a non-finite height seating an explicit-target sit at a NaN
 /// position, which is the propagation D210 records the guard as preventing.
 fn seated_avatar_height(avatar_height: f32) -> f32 {
-    if avatar_height == 0.0 || !avatar_height.is_finite() {
-        DEFAULT_AVATAR_HEIGHT
-    } else {
-        avatar_height
+    if !avatar_height.is_finite() {
+        return DEFAULT_AVATAR_HEIGHT;
     }
+    arrival_avatar_height(avatar_height)
 }
 
 /// The engine branch's seat height, `ScenePresence.SendSitResponse`'s
@@ -487,9 +511,11 @@ pub struct StandPoseFacts {
     /// actor-box height the sit kept, or the field's 2.0 default where no actor
     /// was there to sample.
     pub sit_avatar_height: f32,
-    /// `Appearance.AvatarHeight` (3408), or `None` for the pin's null
-    /// `Appearance`, which 3408's guard answers the same way as a height of
-    /// zero or less and takes 3411's 0.9.
+    /// `Appearance.AvatarHeight` (3408) as the presence carries it after
+    /// arrival's substitution, [`arrival_avatar_height`], or `None` for the
+    /// pin's null `Appearance`. A height 3408's `> 0` refuses — a negative, or a
+    /// non-finite one, D210 — and `None` alike take 3411's 0.9. A zero does not
+    /// reach here: the pin made it 1.9 at 5540-5542.
     pub appearance_height: Option<f32>,
 }
 

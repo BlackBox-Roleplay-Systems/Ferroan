@@ -53998,13 +53998,22 @@ mod tests {
         );
     }
 
-    /// `StandUp`'s other lift arm (3410–3411): an appearance with no height
-    /// adds the fixed 0.9 instead of half a height plus 0.1, and the part's
-    /// world rotation is the identity here, so `stand_yaw` leaves it alone and
-    /// the offset is used as written. The two arms differ by 0.125 on this
-    /// seat — 0.9 against 1.025 for the 1.85 the other test's NPC carries —
+    /// `StandUp`'s other lift arm (3410–3411): an appearance height 3408's
+    /// `> 0` refuses adds the fixed 0.9 instead of half a height plus 0.1, and
+    /// the part's world rotation is the identity here, so `stand_yaw` leaves it
+    /// alone and the offset is used as written. The two arms differ by 0.125 on
+    /// this seat — 0.9 against 1.025 for the 1.85 the other test's NPC carries —
     /// which is four orders of magnitude past `close3`'s 1e-5, so the arm is
     /// told apart and not merely taken.
+    ///
+    /// The height is NaN and not zero, and Q199b moved it: 5540–5542 substitutes
+    /// 1.9 for a zero stored `Appearance.AvatarHeight` in `AddToPhysicalScene`,
+    /// which the arrival runs unconditionally (1620–1633), so a zero no longer
+    /// reaches 3408 as one and the gather takes that substitution through
+    /// `sit::arrival_avatar_height`. What the pin's own chain can carry into
+    /// 3411 is a height the comparison refuses and no substitution touches —
+    /// NaN, whose `> 0` is false as a negative's is — and that is what this test
+    /// feeds. The zero's own figure is the test below.
     #[test]
     fn a_stand_on_a_seat_with_no_appearance_height_lifts_by_the_fixed_amount() {
         let mut scene = bare_scene();
@@ -54014,7 +54023,7 @@ mod tests {
             "Npc",
             [100.5, 100.0, 21.0],
         );
-        input.appearance.height = 0.0;
+        input.appearance.height = f32::NAN;
         let part = sit_part(
             &mut scene,
             0x6290_00B8,
@@ -54036,6 +54045,59 @@ mod tests {
             "the standing pose",
             avatar.pose.position,
             [100.3, 99.8, 20.95],
+        );
+    }
+
+    /// Q199b's half of 5540–5542, on the arm that reads it: the pin substitutes
+    /// 1.9 for a zero stored `Appearance.AvatarHeight` in `AddToPhysicalScene`
+    /// before the actor is made, and the arrival runs that unconditionally
+    /// (1620–1633), so a zero never reaches 3408 as one. Ferroan's stand-in
+    /// carries no actor to take the substitution for it, so the gather takes it
+    /// through `sit::arrival_avatar_height` — the rule the sit's box reads
+    /// through `seated_avatar_height`, and D210's words are that the guard covers
+    /// the consumers of that height and not one of them. The stand's
+    /// appearance-height arm was the consumer left off, and it read one avatar's
+    /// height two ways against the sit: 1.05 at the sit and 0.9 at the stand.
+    ///
+    /// This seat carries a stand offset, so 3409's arm is the one that reads the
+    /// height: half of the substituted 1.9 plus 0.1 is 1.05, and the pose is
+    /// `<100.3, 99.8, 21.1>` against the `<100.3, 99.8, 20.95>` a raw zero
+    /// answers — 0.15 m, four orders past `close3`'s 1e-5. The zero is reachable
+    /// from outside: `appearance_from_json` decodes a CreateAgent or AgentData
+    /// body's `height` through `json_f32` (`crates/ferroan-region/src/
+    /// simulation_client.rs`), which answers 0.0 for a body that omits the key,
+    /// and D208's `empty_appearance()` answers it for the bot create's fallback.
+    #[test]
+    fn a_stand_on_a_seat_with_a_zero_appearance_height_lifts_by_the_substituted_default() {
+        let mut scene = bare_scene();
+        let mut input = npc_input(
+            Some(Uuid::from_u128(62928)),
+            "Sitter",
+            "Npc",
+            [100.5, 100.0, 21.0],
+        );
+        input.appearance.height = 0.0;
+        let part = sit_part(
+            &mut scene,
+            0x6290_00B9,
+            119,
+            [100.0, 100.0, 20.0],
+            &Seat {
+                stand_offset: [0.3, -0.2, 0.05],
+                ..Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0)
+            },
+        );
+        let npc = create_npc(&mut scene, input).expect("the npc");
+        assert!(npc_sit(&mut scene, npc, part));
+
+        assert!(npc_stand(&mut scene, npc));
+
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [100.3, 99.8, 21.1],
         );
     }
 
