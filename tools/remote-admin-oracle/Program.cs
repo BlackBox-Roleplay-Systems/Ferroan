@@ -191,6 +191,9 @@ static class Program
             ["create-region.json"] = Json(CreateRegionCases(revision)),
             ["messages.json"] = Json(MessageCases(revision)),
             ["reset-land.json"] = Json(ResetLandCases(revision)),
+            // Last on purpose: it pins the culture and restores it in a finally,
+            // and every section above it records what the ambient culture writes.
+            ["user-exists.json"] = Json(UserExistsCases(revision)),
         };
         var failed = false;
         foreach (var (name, bytes) in outputs)
@@ -2713,7 +2716,7 @@ static class Program
             // The real method writes through `m_application.SceneManager.ForEachScene`
             // (2291), and the uninitialised plugin carries null there: the stub
             // below answers that one read with a scene holding the fixture's world.
-            InstallResetApplication(plugin, world.Scene);
+            InstallSceneApplication(plugin, world.Scene);
             var body = secondParam ? ResetCallWithSecond(members) : ResetCall(members);
             var request = Parse(body);
             var caller = new IPEndPoint(IPAddress.Loopback, 50000);
@@ -2847,22 +2850,38 @@ static class Program
     /// as the body, so the reply is what the server answers and a throw inside
     /// the method lands in the pin's catch (232-239) rather than in the fixture.
     /// </summary>
-    static XmlRpcResponse InvokeReset(object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran)
+    static XmlRpcResponse InvokeReset(object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran) =>
+        InvokeTrackedBody(plugin, request, caller, ran, "XmlRpcResetLand");
+
+    /// <summary>
+    /// <c>InvokeXmlRpcMethod</c> (215-242) with a named body of the plugin as
+    /// the method, so the reply is what the server answers and a throw inside
+    /// the body lands in the pin's catch (232-239) rather than in the fixture.
+    /// <paramref name="ran"/> says whether the body was reached at all, which is
+    /// how a reply that stopped at the checks is told from one that ran to its
+    /// last line. The four-argument <c>InvokeBody</c> above is the P5.75b rows'
+    /// own copy of the same door without that flag, and looks its body up as
+    /// public or private because <c>XmlRpcDialogMethod</c> 458 is public; this
+    /// one is named apart from it rather than folded into it, because folding
+    /// would change how two other rows' fixtures are recorded.
+    /// </summary>
+    static XmlRpcResponse InvokeTrackedBody(
+        object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran, string bodyName)
     {
         var invoke = typeof(RemoteAdminPlugin).GetMethod(
             "InvokeXmlRpcMethod", BindingFlags.Instance | BindingFlags.NonPublic);
         if (invoke is null)
             throw new InvalidOperationException("InvokeXmlRpcMethod is not on RemoteAdminPlugin");
-        var reset = typeof(RemoteAdminPlugin).GetMethod(
-            "XmlRpcResetLand", BindingFlags.Instance | BindingFlags.NonPublic);
-        if (reset is null)
-            throw new InvalidOperationException("XmlRpcResetLand is not on RemoteAdminPlugin");
-        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> body = (req, resp, ep) =>
+        var body = typeof(RemoteAdminPlugin).GetMethod(
+            bodyName, BindingFlags.Instance | BindingFlags.NonPublic);
+        if (body is null)
+            throw new InvalidOperationException($"{bodyName} is not on RemoteAdminPlugin");
+        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> bodyCall = (req, resp, ep) =>
         {
             ran[0] = true;
             try
             {
-                reset.Invoke(plugin, [req, resp, ep]);
+                body.Invoke(plugin, [req, resp, ep]);
             }
             catch (TargetInvocationException error) when (error.InnerException is not null)
             {
@@ -2871,7 +2890,7 @@ static class Program
         };
         try
         {
-            return (XmlRpcResponse)invoke.Invoke(plugin, [request, caller, body]);
+            return (XmlRpcResponse)invoke.Invoke(plugin, [request, caller, bodyCall]);
         }
         catch (TargetInvocationException error) when (error.InnerException is not null)
         {
@@ -2999,15 +3018,18 @@ static class Program
     ];
 
     /// <summary>
-    /// Installs the stub <c>m_application</c> the reset cases need: the field is
-    /// null on an uninitialised plugin, and <c>XmlRpcResetLand</c> writes
-    /// through <c>m_application.SceneManager.ForEachScene</c> (2291). A real
-    /// <c>SceneManager</c> holding the fixture's scene answers that walk — the
-    /// same class the region's own host installs — and a proxy for the interface
-    /// answers the one property the method reads; any other member throws, so an
+    /// Installs the stub <c>m_application</c> the cases whose body reaches the
+    /// scene need: the field is null on an uninitialised plugin, and
+    /// <c>XmlRpcResetLand</c> writes through
+    /// <c>m_application.SceneManager.ForEachScene</c> (2291) while
+    /// <c>XmlRpcUserExistsMethod</c> reads
+    /// <c>CurrentOrFirstScene</c> three times (1280, 1282, 1291). A real
+    /// <c>SceneManager</c> holding the fixture's scene answers both — the same
+    /// class the region's own host installs — and a proxy for the interface
+    /// answers the one property they read; any other member throws, so an
     /// unnoticed dependency cannot pass silently.
     /// </summary>
-    static void InstallResetApplication(object plugin, Scene scene)
+    static void InstallSceneApplication(object plugin, Scene scene)
     {
         var manager = new SceneManager();
         manager.Add(scene);
@@ -3125,6 +3147,353 @@ static class Program
         }
         return array;
     }
+
+    // ---------------------------------------------------------------- user exists
+
+    // Public, not private: `UserExistsSeed` below is a namespace-level type and
+    // reads the password default through `Program.`.
+
+    /// <summary>The password every user-exists case carries, as the checks require.</summary>
+    public const string UserExistsPassword = "s3cret-pass";
+
+    /// <summary>The password the one failing-auth case carries.</summary>
+    public const string UserExistsWrongPassword = "not-the-password";
+
+    /// <summary>
+    /// The scope id the fixture scene carries. <c>XmlRpcUserExistsMethod</c>
+    /// reads it at 1280 and hands it to the account lookup at 1282, so a
+    /// recording that names it says which scope the answer came from.
+    /// </summary>
+    public const string UserExistsScope = "00000000-0000-4000-8000-000000000d01";
+
+    /// <summary>The log lines the user-exists cases capture.</summary>
+    static readonly CapturingLoggerFactory s_userExistsLogs = new();
+
+    /// <summary>
+    /// <c>user-exists.json</c>: <c>XmlRpcUserExistsMethod</c>
+    /// (<c>RemoteAdminPlugin.cs</c> 1264-1301, registered as
+    /// <c>admin_exists_user</c> at 146) run through the plugin's own
+    /// <c>InvokeXmlRpcMethod</c> (215-242), so every reply here is what the
+    /// server answers and a throw inside the body lands in the pin's catch
+    /// (232-239) rather than in the fixture. Each case builds a fresh scene
+    /// carrying the case's own two services, posts one request struct and
+    /// records the reply's bytes and members, the <c>[RADMIN]:</c> lines the
+    /// method and its two guards wrote, and the calls its services took.
+    ///
+    /// <c>Login</c> is a <c>DateTime</c> on the service boundary (1291-1293)
+    /// and a <c>ToString()</c> cell on the wire between the grid-user service
+    /// and the region (IGridUserService.cs 72-73, 95), so every case that
+    /// reaches a row also records the cell that row carries: the text Ferroan
+    /// parses to answer <c>lastlogin</c>, and not an integer the fixture chose.
+    ///
+    /// The culture is fixed to en-US for the run and the previous one restored
+    /// after it, because the cell is a <c>DateTime.ToString()</c>. A section
+    /// that pins a culture and leaves it pinned changes what the next section
+    /// in <c>Main</c>'s initializer records.
+    /// </summary>
+    static JsonNode UserExistsCases(string revision)
+    {
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_userExistsLogs;
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+                ["scope_id"] = UserExistsScope,
+            };
+            var cases = new JsonArray();
+            foreach (var spec in UserExistsSeeds())
+                cases.Add(UserExistsCase(spec));
+            root["cases"] = cases;
+            root["login"] = LoginProbes();
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
+        }
+    }
+
+    /// <summary>One case: a fresh scene, one request, and what came back.</summary>
+    static JsonObject UserExistsCase(UserExistsSeed spec)
+    {
+        var region = new RegionInfo();
+        region.RegionName = "UserExistsFixture";
+        region.ScopeID = new UUID(UserExistsScope);
+        var scene = new Scene(region);
+
+        var accounts = new StubAccountService();
+        if (spec.Account is { } account)
+            accounts.ByName[(account.First, account.Last)] = account.Principal;
+
+        var gridUsers = new StubGridUserService();
+        if (spec.Row is { } row)
+            gridUsers.ById[row.UserID] = row;
+
+        // The case that names a service which does not answer swaps the stub for
+        // the pin's own connector, whose failure path is the one a region meets
+        // in production: an empty server URI leaves the POST's target relative,
+        // the connector's catch takes whatever comes of it
+        // (UserAccountServicesConnector.cs 382-385), and SendAndGetReply hands
+        // the method a null account at 398 — the answer a service that does not
+        // answer gives, and byte-identical to a name the service holds no row
+        // for. Nothing here reaches the network.
+        object accountService = spec.SilentAccounts
+            ? new OpenSim.Services.Connectors.UserAccountServicesConnector(string.Empty)
+            : accounts;
+
+        SetField(scene, "m_UserAccountService", accountService);
+        SetField(scene, "m_GridUserService", gridUsers);
+
+        // The plugin is configured with the good password in every case,
+        // including the two the request fails on: the guard at 253 compares the
+        // member against `m_requiredPassword`, so configuring the plugin with
+        // the case's own password would make the wrong-password case pass.
+        var plugin = Plugin(UserExistsPassword, []);
+        InstallSceneApplication(plugin, scene);
+
+        var body = UserExistsCall(spec.Password, spec.Members);
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+
+        s_userExistsLogs.Lines.Clear();
+        var ran = new[] { false };
+        var reply = InvokeTrackedBody(plugin, request, caller, ran, "XmlRpcUserExistsMethod");
+        var bytes = Serialize(reply);
+        // The catch at 232-239 writes `e.Message` into the reply's `error`
+        // member and into the log line beside the stack trace, so the reply is
+        // what proves the cut below took the message and not part of the trace
+        // or none of it.
+        var error = (reply.Value as Hashtable)?["error"] as string;
+
+        var calls = new JsonArray();
+        foreach (var line in accounts.Calls)
+            calls.Add(line);
+        foreach (var line in gridUsers.Calls)
+            calls.Add(line);
+
+        return new JsonObject
+        {
+            ["label"] = spec.Label,
+            ["request"] = Encoding.UTF8.GetString(body),
+            ["body_ran"] = ran[0],
+            ["reply_hex"] = Convert.ToHexStringLower(bytes),
+            ["reply"] = Encoding.UTF8.GetString(bytes),
+            ["reply_members"] = Members(reply),
+            ["logs"] = RadminLines(s_userExistsLogs, "admin_exists_user", error),
+            ["account_service"] = spec.SilentAccounts
+                ? "UserAccountServicesConnector with an empty server URI"
+                : "StubAccountService",
+            ["service_calls"] = calls,
+            // The two cells the method reads off the wire on its way to the
+            // answer: the account's PrincipalID (1282, read by
+            // `UUID.TryParse` at IUserAccountService.cs 133-134) and the grid
+            // user's Login (1291-1293, a `ToString()` cell at
+            // IGridUserService.cs 95). A replay serves both and compares the
+            // reply, so the recording names the input rather than the answer.
+            ["principal"] = spec.Account is { } seeded ? seeded.Principal.ToString() : null,
+            ["login_cell"] = spec.Row is { } loginRow ? StubGridUserService.LoginCell(loginRow) : null,
+        };
+    }
+
+    /// <summary>
+    /// The captured lines that belong to the method under test. A service the
+    /// case reaches through the pin's own connector writes debug lines of its
+    /// own, and one of them carries the host's URI or socket text rather than
+    /// the pin's, so the fixture keeps the <c>[RADMIN]:</c> lines the body and
+    /// its two guards write (1266, 1300, 234-235, 248, 255) and nothing else.
+    ///
+    /// A line from the catch at 234-235 carries the exception's stack trace
+    /// after its message, and the trace names this file's own line numbers and
+    /// the compiler's closure numbering: it moves when code anywhere above it
+    /// moves, it is not reproducible between builds, and it is not in a reply.
+    /// Ferroan logs the message alone, as Q688 recorded it, so the trace half is
+    /// cut here. The cut is checked against the reply's own <c>error</c> member
+    /// rather than trusted, so a message carrying the trace's own leading spaces
+    /// — or a cut that took too much of one — throws in the recording instead of
+    /// reddening a replay that would read it as an agreement.
+    /// </summary>
+    static JsonArray RadminLines(
+        CapturingLoggerFactory logs, string method, string? error)
+    {
+        const string prefix = "[RADMIN]: ";
+        var failed = $"{prefix}Method {method} failed.  Exception ";
+        var array = new JsonArray();
+        foreach (var (level, text) in logs.Lines)
+        {
+            if (!text.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            if (!text.StartsWith(failed, StringComparison.Ordinal))
+            {
+                array.Add(text);
+                continue;
+            }
+            var message = text[failed.Length..];
+            // .NET frames each stack line with three spaces and the word `at`.
+            var trace = message.IndexOf("   at ", StringComparison.Ordinal);
+            if (trace >= 0)
+                message = message[..trace];
+            if (!string.Equals(message, error, StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"the catch line's message half is {message.Length} characters "
+                    + $"and the reply's error member is {error?.Length.ToString() ?? "absent"}");
+            array.Add(failed + message);
+        }
+        return array;
+    }
+
+    /// <summary>One request struct for the method, with or without the password.</summary>
+    static byte[] UserExistsCall(string password, string members)
+    {
+        var lead = password is null ? "" : Str("password", password);
+        return Encoding.UTF8.GetBytes(
+            "<methodCall><methodName>admin_exists_user</methodName><params>"
+            + "<param><value><struct>" + lead + members + "</struct></value></param>"
+            + "<param><value><string>ignored</string></value></param>"
+            + "</params></methodCall>");
+    }
+
+    /// <summary>
+    /// The cases, in the order the fixture records them: the answers the body
+    /// gives for each thing the account lookup can return, the service that does
+    /// not answer, and the ways the request fails the checks before the body
+    /// reads a name.
+    /// </summary>
+    static UserExistsSeed[] UserExistsSeeds()
+    {
+        var taken = new UUID("00000000-0000-4000-8000-000000000e01");
+        var ghost = new UUID("00000000-0000-4000-8000-000000000e02");
+        var silent = new UUID("00000000-0000-4000-8000-000000000e03");
+        return
+        [
+            new()
+            {
+                Label = "a name the account service holds and the grid user has a login for",
+                Members = Str("user_firstname", "Alpha") + Str("user_lastname", "Avatar"),
+                Account = ("Alpha", "Avatar", taken),
+                Row = new GridUserInfo
+                {
+                    UserID = taken.ToString(),
+                    Login = Util.ToDateTime(1_700_000_000),
+                },
+            },
+            new()
+            {
+                Label = "a user who has never logged in",
+                Members = Str("user_firstname", "Gamma") + Str("user_lastname", "Ghost"),
+                Account = ("Gamma", "Ghost", ghost),
+                // The epoch is what the grid user's own rule answers for a row
+                // whose stored Login is not an integer: GridUserService.ToInfo
+                // leaves it at Util.UnixEpoch (GridUserService.cs 200-203).
+                Row = new GridUserInfo { UserID = ghost.ToString(), Login = Util.UnixEpoch },
+            },
+            new()
+            {
+                Label = "a name no account holds",
+                Members = Str("user_firstname", "Nobody") + Str("user_lastname", "Here"),
+            },
+            new()
+            {
+                Label = "an account whose grid-user row is missing",
+                Members = Str("user_firstname", "Beta") + Str("user_lastname", "User"),
+                Account = ("Beta", "User", taken),
+            },
+            new()
+            {
+                Label = "an account service that does not answer",
+                Members = Str("user_firstname", "Zeta") + Str("user_lastname", "Silent"),
+                Account = ("Zeta", "Silent", silent),
+                SilentAccounts = true,
+            },
+            new()
+            {
+                Label = "the first name is missing",
+                Members = Str("user_lastname", "Avatar"),
+            },
+            new()
+            {
+                Label = "the last name is missing",
+                Members = Str("user_firstname", "Alpha"),
+            },
+            new()
+            {
+                Label = "the first name is empty",
+                Members = Raw("user_firstname", "<string></string>") + Str("user_lastname", "Avatar"),
+            },
+            new()
+            {
+                Label = "the last name is nil",
+                Members = Str("user_firstname", "Alpha") + Raw("user_lastname", "<nil/>"),
+            },
+            new()
+            {
+                Label = "the password is wrong",
+                Password = UserExistsWrongPassword,
+                Members = Str("user_firstname", "Alpha") + Str("user_lastname", "Avatar"),
+            },
+            new()
+            {
+                Label = "the password is missing",
+                Password = null,
+                Members = Str("user_firstname", "Alpha") + Str("user_lastname", "Avatar"),
+            },
+        ];
+    }
+
+    /// <summary>
+    /// D37's two spellings, measured from the pinned runtime rather than written
+    /// down: the instant, the text <c>DateTime.ToString()</c> writes under en-US
+    /// and under the invariant culture, and whether <c>DateTime.TryParse</c>
+    /// reads each back to the same ticks. A region parses either
+    /// (IGridUserService.cs 72-73), so these are the texts Ferroan's parser has
+    /// to accept, and the read-back is the proof that both spellings name the
+    /// instant the cell came from.
+    ///
+    /// The read-back is compared in ticks and not through <c>Util.ToUnixTime</c>:
+    /// the text carries no zone, so <c>TryParse</c> gives
+    /// <c>DateTimeKind.Unspecified</c> and <c>ToUniversalTime</c> would shift it
+    /// by the host's own offset.
+    /// </summary>
+    static JsonNode LoginProbes()
+    {
+        var spellings = new JsonArray();
+        foreach (var seconds in new long[] { 0, 1, -1, 1_700_000_000, int.MaxValue })
+        {
+            var stamp = Util.ToDateTime((int)seconds);
+            var enUs = stamp.ToString(CultureInfo.GetCultureInfo("en-US"));
+            var invariant = stamp.ToString(CultureInfo.InvariantCulture);
+            spellings.Add(new JsonObject
+            {
+                ["unix"] = seconds,
+                ["en_us"] = enUs,
+                ["invariant"] = invariant,
+                ["en_us_reads_back"] = ReadsBackAs(enUs, stamp.Ticks),
+                ["invariant_reads_back"] = ReadsBackAs(invariant, stamp.Ticks),
+            });
+        }
+        return new JsonObject
+        {
+            ["spellings"] = spellings,
+            ["epoch_unix"] = Util.ToUnixTime(Util.UnixEpoch),
+        };
+    }
+
+    /// <summary>Whether <c>DateTime.TryParse</c> reads <paramref name="text"/> back to the given ticks.</summary>
+    static bool ReadsBackAs(string text, long ticks) =>
+        DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+        && parsed.Ticks == ticks;
 
     // ---------------------------------------------------------------- create region
 
@@ -5083,6 +5452,35 @@ sealed class ResetSeed
 }
 
 /// <summary>
+/// One user-exists case: the request it posts and the two services the scene
+/// carries. <see cref="Program.UserExistsSeeds"/> builds them.
+/// </summary>
+sealed class UserExistsSeed
+{
+    public required string Label { get; init; }
+
+    /// <summary>
+    /// The password the member carries, or null to leave the member out. The
+    /// default is <c>Program</c>'s own constant, read through the type: this
+    /// seed type is namespace-level, and a file that declares its types after
+    /// the entry point cannot carry a namespace-level field of its own.
+    /// </summary>
+    public string Password { get; init; } = Program.UserExistsPassword;
+
+    /// <summary>The members beyond the password.</summary>
+    public required string Members { get; init; }
+
+    /// <summary>The name the account service answers and the principal it gives.</summary>
+    public (string First, string Last, UUID Principal)? Account { get; init; }
+
+    /// <summary>The grid-user row that principal finds, when the case seeds one.</summary>
+    public GridUserInfo Row { get; init; }
+
+    /// <summary>True to hand the scene the pin's own connector instead of the stub.</summary>
+    public bool SilentAccounts { get; init; }
+}
+
+/// <summary>
 /// The minimal <c>DispatchProxy</c> the reset fixture's <c>m_application</c>
 /// stands on: the members the code under test reads answer by name, everything
 /// else throws, so an unnoticed dependency cannot pass silently. Not sealed —
@@ -5427,6 +5825,57 @@ sealed class StubAccountService : IUserAccountService
 
     public void InvalidateCache(UUID userID) =>
         throw new NotSupportedException("InvalidateCache is not part of the create fixture");
+}
+
+/// <summary>
+/// The recording <c>IGridUserService</c>: the one lookup
+/// <c>XmlRpcUserExistsMethod</c> makes (1291) answers from the case's seeded
+/// rows, and every other member throws, so an unnoticed dependency cannot pass
+/// silently. <c>GetGridUserInfo(string)</c> hands back the row the case seeded
+/// and records the call; the wire cell that row would carry is
+/// <see cref="LoginCell"/>, which is what the fixture records beside each case.
+/// </summary>
+sealed class StubGridUserService : IGridUserService
+{
+    public List<string> Calls { get; } = new();
+
+    public Dictionary<string, GridUserInfo> ById { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The cell the pinned wire carries for a row:
+    /// <c>GridUserInfo.ToKeyValuePairs</c>'s <c>Login</c> (IGridUserService.cs
+    /// 95), a <c>DateTime.ToString()</c> under the running culture and not an
+    /// integer. <c>GridUserServicesConnector.Create</c> hands that dictionary to
+    /// <c>new GridUserInfo(kvp)</c>, which reads the cell back with
+    /// <c>DateTime.TryParse</c> (72-73) — D37's two spellings.
+    /// </summary>
+    public static string LoginCell(GridUserInfo info) => info.ToKeyValuePairs()["Login"].ToString();
+
+    public GridUserInfo LoggedIn(string userID) =>
+        throw new NotSupportedException("LoggedIn is not part of the user-exists fixture");
+
+    public bool LoggedOut(string userID, UUID sessionID, UUID regionID, Vector3 lastPosition, Vector3 lastLookAt) =>
+        throw new NotSupportedException("LoggedOut is not part of the user-exists fixture");
+
+    public bool LoggedOutRegion(UUID regionID) =>
+        throw new NotSupportedException("LoggedOutRegion is not part of the user-exists fixture");
+
+    public bool SetHome(string userID, UUID homeID, Vector3 homePosition, Vector3 homeLookAt) =>
+        throw new NotSupportedException("SetHome is not part of the user-exists fixture");
+
+    public bool SetLastPosition(string userID, UUID sessionID, UUID regionID, Vector3 lastPosition, Vector3 lastLookAt) =>
+        throw new NotSupportedException("SetLastPosition is not part of the user-exists fixture");
+
+    public GridUserInfo GetGridUserInfo(string userID)
+    {
+        var found = ById.TryGetValue(userID, out var info);
+        Calls.Add(
+            $"GetGridUserInfo id={userID} -> {(found ? "row, Login cell " + LoginCell(info) : "missing")}");
+        return found ? info : null;
+    }
+
+    public GridUserInfo[] GetGridUserInfo(string[] userID) =>
+        throw new NotSupportedException("the array lookup is not part of the user-exists fixture");
 }
 
 /// <summary>
