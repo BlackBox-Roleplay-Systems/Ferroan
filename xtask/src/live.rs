@@ -1333,6 +1333,12 @@ fn start_region_with_proxy(
     require_under_scratch(&publish)?;
     copy_examples(&publish)?;
     delete_databases(&publish)?;
+    // Q153b: build or reuse the deterministic library and overlay it over the
+    // published region output, checking the record on both sides of the copy,
+    // before any region starts. Only a `--physics jolt` run reaches this.
+    if physics.is_jolt() {
+        crate::jolt_library::overlay_for_run(&repo_root(), &publish)?;
+    }
     let public_port = crate::ports::alloc(crate::ports::Slot::StandalonePublic)?;
     let private_port = crate::ports::alloc(crate::ports::Slot::StandalonePrivate)?;
     let password = generate_password()?;
@@ -1408,6 +1414,13 @@ fn start_region_with_proxy(
         Waited::Ready => {
             if physics.is_basic()
                 && let Err(error) = require_basic_physics(&log, &publish, "Ferroan Test")
+            {
+                stop_child(&mut child);
+                tracked.forget()?;
+                return Err(error);
+            }
+            if physics.is_jolt()
+                && let Err(error) = require_jolt_physics(&log, &publish, "Ferroan Test")
             {
                 stop_child(&mut child);
                 tracked.forget()?;
@@ -1968,6 +1981,73 @@ pub(crate) fn require_basic_physics(log: &Path, cwd: &Path, region: &str) -> Res
     } else {
         Err(format!(
             "--physics basicphysics did not select basicphysics for {region}"
+        ))
+    }
+}
+
+/// The two lines a `--physics jolt` region must have logged, and the two it
+/// must not have (Q153a, Q153b).
+const JOLT_ENABLED: &str = "[JOLT SCENE] enabled (physics = Jolt).";
+const JOLT_UNRECORDED: &str = "(NOT a build this module has a record of; allowed by [Jolt] AllowUnrecordedNative; one job pool)";
+const JOLT_MESHING_REFUSAL: &str = "[JOLT SCENE] [Startup] meshing must be set to";
+const ODE_LIBRARY_LINE: &str = "ode library configuration";
+
+/// A `--physics jolt` region has started the Jolt module on the library the
+/// harness overlaid, and on the bytes the record names.
+///
+/// Three facts at Pin10 `7dbaf74dd6` carry the evidence, and each is read
+/// rather than assumed:
+///
+/// - `[JOLT SCENE] joltc for linux-x64: <path> sha256 <HASH> (NOT a build this
+///   module has a record of; allowed by [Jolt] AllowUnrecordedNative; one job
+///   pool)` is `JoltNativeInfo.Describe` (`JoltNative.cs` 102-106), logged at
+///   Warning by `JoltScene.cs` 465 because `Recorded` is false for a build the
+///   module has no record of. It names the file `Locate` found and the hash
+///   computed from it, so requiring the record's hash inside it ties the C#
+///   side's own observation to the bytes this harness checked, and the phrase
+///   in brackets names the key that let it load. The hash is compared ignoring
+///   case because `JoltNative.cs` 248 prints `Convert.ToHexString`, upper-case,
+///   and the record is lower-case.
+/// - `[JOLT SCENE] enabled (physics = Jolt).` is `JoltScene.cs` 481, the last
+///   statement of the branch that selected the module. **Meshing has no success
+///   line at this pin** - it is mentioned only on failure, at `JoltScene.cs`
+///   430 - and the statement after the throw at 431 is unreachable unless
+///   `meshing` is exactly `Meshmerizer`, so this line is the meshing witness:
+///   the ini bytes carry the key and the module's own log says it got past the
+///   test that reads it.
+/// - The ubODE library line and the meshing refusal must both be absent, the
+///   first the way `basic_physics_log_ok` refuses ubODE and the second because
+///   a region that threw at `JoltScene.cs` 431 did not start.
+pub(crate) fn jolt_log_ok(text: &str, record_sha: &str) -> bool {
+    if !text.contains(JOLT_ENABLED)
+        || text.contains(JOLT_MESHING_REFUSAL)
+        || text.contains(ODE_LIBRARY_LINE)
+    {
+        return false;
+    }
+    text.lines().any(|line| {
+        line.contains("joltc for ")
+            && line.contains(JOLT_UNRECORDED)
+            && line
+                .split_once("sha256 ")
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|hash| {
+                    hash.len() == 64
+                        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && hash.eq_ignore_ascii_case(record_sha)
+                })
+    })
+}
+
+pub(crate) fn require_jolt_physics(log: &Path, cwd: &Path, region: &str) -> Result<(), String> {
+    let text = physics_log_text(log, cwd)?;
+    let record = crate::jolt_library::record(&repo_root())?;
+    if jolt_log_ok(&text, &record.sha256) {
+        Ok(())
+    } else {
+        Err(format!(
+            "--physics jolt did not select Jolt for {region} on the recorded library: the log carries neither `{JOLT_ENABLED}` nor a `joltc for` line whose sha256 is {} and whose build the module has no record of, or it carries the meshing refusal or the ubODE library line",
+            record.sha256
         ))
     }
 }
@@ -2538,6 +2618,50 @@ mod tests {
             );
         }
         assert!(jolt.find("meshing = Meshmerizer").unwrap() < jolt.find("[Network]").unwrap());
+        // The evidence check, over the two lines the pin logs and the two it
+        // must not have logged.
+        let sha = "3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5";
+        let loaded = format!(
+            "[JOLT SCENE] joltc for linux-x64: /regions/publish/libjoltc.so sha256 {upper} {unrecorded}\n[JOLT SCENE] enabled (physics = Jolt).\nINITIALIZATION COMPLETE\n",
+            upper = sha.to_ascii_uppercase(),
+            unrecorded = JOLT_UNRECORDED,
+        );
+        assert!(jolt_log_ok(&loaded, sha));
+        // The stock package's hash is not the record's, so an overlay that did
+        // not land is refused rather than read as a load.
+        assert!(!jolt_log_ok(
+            &loaded.replace(
+                &sha.to_ascii_uppercase(),
+                "1ACCF71DC32C4125C161C989AF26D1EDAC9C8361AD7B3DA0EF23B55EC5D43232"
+            ),
+            sha
+        ));
+        // The lower-case form the record carries is the same line.
+        assert!(jolt_log_ok(
+            &loaded.replace(&sha.to_ascii_uppercase(), sha),
+            sha
+        ));
+        // A region that threw on meshing, one that ran ubODE, and one that
+        // loaded a recorded build are each not this.
+        assert!(!jolt_log_ok(
+            &format!("[JOLT SCENE] {JOLT_MESHING_REFUSAL}\n"),
+            sha
+        ));
+        assert!(!jolt_log_ok(
+            &format!("{loaded}[ubODE] {ODE_LIBRARY_LINE}\n"),
+            sha
+        ));
+        assert!(!jolt_log_ok(
+            &loaded.replace(
+                JOLT_UNRECORDED,
+                "(stock JoltPhysics.Native 1.3.0; one job pool)"
+            ),
+            sha
+        ));
+        assert!(!jolt_log_ok(
+            &loaded.replace(JOLT_ENABLED, "[JOLT SCENE] enabled (physics = ubODE)."),
+            sha
+        ));
         let home = 25_000 + crate::ports::Slot::Home as u16;
         let private = 25_000 + crate::ports::Slot::StandalonePrivate as u16;
         let moved = standalone(None, home, private, None, Physics::Shipped);

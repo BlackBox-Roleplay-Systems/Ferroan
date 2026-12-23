@@ -1536,6 +1536,14 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     )?;
     let publish = live::publish_dir();
     live::copy_example(&publish, "GridCommon.ini")?;
+    // Q153b: build or reuse the deterministic library and overlay it over the
+    // published region output before any region starts, checking the record on
+    // both sides of the copy. Each region's working directory symlinks the
+    // publish tree, so one overlay serves the home region and the neighbour.
+    // Only a `--physics jolt` run reaches this.
+    if spec.physics.is_jolt() {
+        crate::jolt_library::overlay_for_run(&crate::repo_root(), &publish)?;
+    }
     let source = live::source_dir();
     println!("live: grid region {HOME_NAME} on {HOME_BIND}:{home_port}");
     let home = RegionStart {
@@ -4224,6 +4232,13 @@ fn start_region_with(
     }
     if spec.physics.is_basic() && !spec.ferroan {
         live::require_basic_physics(&log, cwd, region.name)?;
+    }
+    // Q153a: the C# region must have logged the module's load, the physics
+    // value and - past the meshing test, which has no success line of its own -
+    // the library the harness overlaid. A Ferroan region runs the stand-in and
+    // logs none of it, so it is not checked.
+    if spec.physics.is_jolt() && !spec.ferroan {
+        live::require_jolt_physics(&log, cwd, region.name)?;
     }
     live::require_listen(proc.listen_pid, region.http_bind, region.http_port)?;
     live::require_udp(proc.listen_pid, region.udp_bind, region.http_port)?;

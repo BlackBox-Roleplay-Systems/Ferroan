@@ -83,16 +83,21 @@ builds this library, overlays the result over the package's linux-x64
 `libjoltc.so` in the published region output and writes that key for a
 `--physics jolt` run: `Locate` (`JoltNative.cs` 236) checks
 `runtimes/<rid>/native/` first and the flat copy beside the assemblies second,
-and the harness publishes with `-r linux-x64` (`xtask/src/live.rs` 1787-1788),
+and the harness publishes with `-r linux-x64` (`xtask/src/live.rs` 1802-1803),
 which puts the file in the output folder itself. That overlay, its key, and the
 overlaid file's SHA-256 check against `PROVENANCE.txt` - which the unrecorded
 key makes the only check there is - are the live harness's work under P3.15b
-(Q153b). Today no live run loads any Jolt module
+(Q153b), and a run without the flag loads no Jolt native at all
 ([docs/LIVE.md](../../docs/LIVE.md)).
 
-Nothing here is wired into the harness yet, and building this library does not
-close P3.15. The row is split: P3.15a is the harness's `--physics jolt` switch
-and its two `meshing` keys, P3.15b the overlay and its hash check, P3.15c the
+The harness is wired to it as of Q153a and Q153b: `cargo xtask live run <scenario>
+[grid] --physics jolt` builds this library from the recipe above into a cache
+keyed by the recipe's own bytes (`xtask/src/jolt_library.rs`), checks the bytes
+against `PROVENANCE.txt` and the recipe's two constants, overlays the result
+over the published region output's stock `libjoltc.so` and writes
+`[Jolt] AllowUnrecordedNative = true` for the run. Building this library still
+does not close P3.15. The row is split: P3.15a is the harness's `--physics jolt`
+switch and its two `meshing` keys, P3.15b the overlay and its hash check, P3.15c the
 Ferroan production wiring the Q153 blocker recorded as missing (the character,
 Q152's collision plane, the feet readouts, and writer exclusivity between the
 stand-in and the character), and P3.15d the two-session compare. The version

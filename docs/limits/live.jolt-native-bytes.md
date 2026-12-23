@@ -1,0 +1,5 @@
+# `live.jolt-native-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.jolt-native-bytes` | 8 MiB per file | `xtask/src/jolt_library.rs` | hard | no | No C# counterpart; the pin's loader hashes the file it located with no ceiling (`JoltNative.cs` 245-249, `SHA256.HashData(stream)`). The bound is on the four files one `--physics jolt` run reads off disk: `tools/jolt-native/linux-x64/PROVENANCE.txt`, the two recipe files the cache key is taken over, a cache entry under the root `live.jolt-cache-root` names, and the file overlaid over the published region output. 8 MiB sits above all three libraries the path legitimately holds - the recorded 2,709,968 bytes, the stock JoltPhysics.Native 1.3.0 package file's 2,148,976 and an unstripped build's 3,349,616 - so it refuses a substituted or truncated file before its bytes are hashed or retained, and refuses nothing the recipe or the package produces. The read is taken to the cap plus one, so an over-length file is seen as over-length rather than as a hash of its first 8 MiB. |

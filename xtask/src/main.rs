@@ -473,6 +473,7 @@ mod inventory_probe;
 mod inventory_replay;
 mod inventory_service;
 mod jolt;
+mod jolt_library;
 mod jolt_native;
 mod licence;
 mod limit_ids;

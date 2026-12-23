@@ -81,6 +81,12 @@ impl Physics {
         self == Self::Basic
     }
 
+    /// True when the run selected Jolt, which is the selection that overlays
+    /// the rebuilt library and writes the two keys.
+    pub(crate) fn is_jolt(self) -> bool {
+        self == Self::Jolt
+    }
+
     /// The `[Startup]` lines a C# region's ini carries for this selection:
     /// each on its own line, each indented four spaces, the shape both ini
     /// writers already use, and empty for the shipped default so that no key
@@ -1258,6 +1264,7 @@ mod tests {
         // Q153a: the second value, on the same scenario and the same shape.
         let jolt = run(&["run", "walk", "grid", "--physics", "jolt"]);
         assert_eq!(jolt.physics, Physics::Jolt);
+        assert!(jolt.physics.is_jolt());
         assert!(!jolt.physics.is_basic());
         assert_eq!(jolt.physics.flag(), Some("jolt"));
         // The pin's own casing is the only casing that selects the module, so
