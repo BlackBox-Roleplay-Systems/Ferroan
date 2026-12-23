@@ -175,6 +175,20 @@ impl Report {
                 "persistent grid report does not keep the grid-info surface with C# Robust".into(),
             );
         }
+        // The settle reads Presence and GridUser, and `--rust login` subsumes
+        // both, so a report naming a Rust listener has to put those two there
+        // as well: [`Report::probe_uri`] retargets on the listener alone, and a
+        // report contradicting it would send the settle at a port that no
+        // longer serves either (Q815).
+        if rust.is_some() {
+            for service in ["presence", "griduser"] {
+                if !serves.contains(&format!("{service}=ferroan-robust")) {
+                    return Err(format!(
+                        "persistent grid report names a rust services listener but says {service} stays with csharp-robust"
+                    ));
+                }
+            }
+        }
         if field("account")? != "Test User" {
             return Err("persistent grid did not print its test account".into());
         }
@@ -207,6 +221,25 @@ impl Report {
             tcp,
             udp,
         })
+    }
+
+    /// Where this check's service probes read Presence and GridUser from: the
+    /// Rust listener under `--rust login`, which subsumes both, and C# Robust's
+    /// private port otherwise, which serves both.
+    ///
+    /// This is the persistent form of the retarget `xtask/src/grid.rs` makes
+    /// for the run form, where one name (`presence_upstream`) carries it to
+    /// the settle, the online observation and the bot's own probes. Without
+    /// it the settle here posts to a port that no longer serves the two
+    /// services and waits for a state that service never writes, so the bot's
+    /// login gate never opens; `docs/found/Q36g2.md` names the same failure
+    /// from the other side, a probe "answered by something that is not a
+    /// presence service".
+    fn probe_uri(&self) -> String {
+        match self.rust {
+            Some((http, _)) => format!("http://{http}"),
+            None => self.private_uri.clone(),
+        }
     }
 }
 
@@ -277,10 +310,15 @@ fn run_linux(rust_login: bool) -> Result<String, String> {
             .parent()
             .unwrap_or(secret.as_path())
             .join("home/region.log");
+        // The settle that gates every login, and the offline observation that
+        // follows one, read Presence and GridUser. `--rust login` moves both to
+        // the Rust listener, so they follow it there and stay on C# Robust's
+        // private port in the plain form (Q815).
+        let probe = report.probe_uri();
         let mut harness = crate::live::harness(
             &report.login_uri,
-            &report.private_uri,
-            &report.private_uri,
+            &probe,
+            &probe,
             password.trim(),
             "",
             &region_log,
@@ -305,7 +343,7 @@ fn run_linux(rust_login: bool) -> Result<String, String> {
                         Err(_) => format!("persistent grid login {attempt} failed; could not save private diagnostics"),
                     }
                 })?;
-                crate::grid::login_probe::offline(&report.private_uri).await?;
+                crate::grid::login_probe::offline(&probe).await?;
                 println!("persistent grid: login {attempt} over {}, wire LogoutReply and offline service state passed", report.login_uri);
             }
             Ok::<(), String>(())
@@ -544,6 +582,9 @@ mod tests {
         let valid = Report::parse(&report()).unwrap();
         assert_eq!(valid.login_uri, "http://127.0.0.1:8002/");
         assert!(valid.rust.is_none());
+        // The plain form's probes stay on C# Robust's private port, which
+        // serves Presence and GridUser (Q815).
+        assert_eq!(valid.probe_uri(), "http://127.0.0.1:8003");
         assert!(Report::parse(&report().replacen("8002/", "8003/", 1)).is_err());
         assert!(Report::parse(&report().replace("127.0.0.1", "192.0.2.1")).is_err());
     }
@@ -557,6 +598,21 @@ mod tests {
         assert_eq!(valid.rust, Some(("127.0.0.1:9005".parse().unwrap(), 45)));
         assert!(valid.serves.contains("login=ferroan-robust"));
         assert!(valid.serves.contains("gridinfo=csharp-robust"));
+        // The settle reads the listener both services moved to, not C# Robust's
+        // private port, and a report that says one stayed behind is refused
+        // rather than retargeted wrongly (Q815).
+        assert_eq!(valid.probe_uri(), "http://127.0.0.1:9005");
+        for service in ["presence", "griduser"] {
+            assert!(
+                Report::parse(&rust_report().replacen(
+                    &format!("{service}=ferroan-robust"),
+                    &format!("{service}=csharp-robust"),
+                    1
+                ))
+                .is_err(),
+                "a rust report saying {service} stayed with csharp-robust was accepted"
+            );
+        }
         // The public listener is still reported, so the grid-info probe can
         // name the server that answers it.
         assert_eq!(valid.tcp[0], "127.0.0.1:8002".parse().unwrap());
