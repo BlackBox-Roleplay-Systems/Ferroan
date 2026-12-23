@@ -61,14 +61,14 @@
 //! (1497–1521); a reply is 200 `application/llsd+xml` with the informal LLSD
 //! XML serialization.
 //!
-//! What the merge does change on this connector's wire is one header the
-//! grid-info capture records and the login surface did not set:
-//! `Connection: close`. Both registrations pass `keepAlive: false`, and the
-//! pin's response writer closes the connection on it
-//! (`OSHttpServer/HttpResponse.cs` 286–288), so `fixtures/grid/gridinfo.json`
-//! records `close` on the 200 and not only on its 404s. Both arms now answer
-//! through [`crate::root`]'s reply builders and both carry it; no recorded
-//! login reply names a connection header, and none is lost.
+//! What the merge does change on this connector's wire is two headers on its
+//! error answers, both the pin's and both recorded by
+//! `fixtures/grid/gridinfo.json`: `Connection: close`, from the two
+//! registrations' `keepAlive: false` (`OSHttpServer/HttpResponse.cs`
+//! 286–288), on the 200 and not only on the 404s; and the default
+//! `Content-Type: text/html;charset=UTF-8` (262), which the capture's "an
+//! empty body" step records on the XML-RPC 404 and which the deleted builders
+//! set on none of their answers. No recorded login reply names either header.
 //!
 //! Before the dispatch the pin appends three params — the caller endpoint,
 //! `request.Url` and the `X-Forwarded-For` header (1218–1233) — and the

@@ -351,6 +351,26 @@ fn the_mixed_setup_answers_every_arm_on_the_one_root() {
         "the JSON-RPC arm is not the no-handler answer: {reply:?}"
     );
 
+    // The same arm under a name the connector *does* register, which is the
+    // half the previous pair of assertions cannot see. `-32600` is what an
+    // empty registry and a full one alike answer for a name neither carries,
+    // so only a registered name tells `main.rs`'s hand-off of the connector's
+    // own registry apart from a hand-off of `JsonRpcRegistry::new()` — and
+    // `UserProfilesConnector.cs` 88-105 registers `avatarpicksrequest` among
+    // the eighteen. Whatever its handler answers for an unseeded store, the
+    // answer is the handler's and not the dispatch's no-handler envelope, so
+    // this reddens on an empty registry and stays green on any of them.
+    let body = r#"{"id":"1","jsonrpc":"2.0","method":"avatarpicksrequest","params":{}}"#;
+    let (head, reply) = post(addr, "application/json-rpc", body);
+    assert!(
+        head.starts_with("HTTP/1.1 200"),
+        "the JSON-RPC arm did not answer a registered method: {head:?}, body: {reply:?}"
+    );
+    assert!(
+        !reply.contains("\"code\":-32600"),
+        "a registered name answered the no-handler envelope, so the merged root was handed an empty registry rather than the connector's: {reply:?}"
+    );
+
     // The same XML-RPC body with no `Content-Type` at all takes the pin's
     // `default` arm, so the grid-info table still answers.
     let (head, reply) = post(addr, "", &call("get_grid_info", ""));
