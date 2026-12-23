@@ -216,6 +216,23 @@ fn steps(version: i32, span: (i32, i32)) -> Option<std::ops::RangeInclusive<i32>
 ///
 /// The pin's `Dictionary.Add` throws on a repeated key. One schema holds one
 /// row per table, so it cannot reach that here, and this keeps the row instead.
+///
+/// # The two cells are read as bytes
+///
+/// MySQL 8.4.13 reports `INFORMATION_SCHEMA.TABLES.TABLE_NAME` and
+/// `TABLE_COMMENT` as `VARCHAR` carrying a binary collation, which sqlx's MySQL
+/// driver calls `VARBINARY`, and a `String` is not compatible with that: reading
+/// either as one fails with a `ColumnDecode` mismatch, which is how
+/// `crates/ferroan-money/src/mysql_tests.rs` measured it — a run against a MySQL
+/// 8.4.13 container failed on both cells before this was changed. `Vec<u8>` is
+/// compatible with the same column types with or without the binary flag, so both
+/// cells are read as bytes and decoded here. A name or a comment that is not
+/// UTF-8 is [`StoreError::Input`], a value read from the database that this store
+/// cannot carry, which is the same answer a `NULL` gets — the pin's cast to
+/// `string` reaches it either way, and the wrap at 285–289 rethrows it.
+///
+/// `SELECT DATABASE()` is not one of the two: it carries the connection's own
+/// collation and reads as a `String`.
 pub async fn check_tables(pool: &MySqlPool) -> Result<BTreeMap<String, String>, StoreError> {
     let dbname: Option<String> = sqlx::query_scalar("SELECT DATABASE()")
         .fetch_one(pool)
@@ -234,13 +251,25 @@ pub async fn check_tables(pool: &MySqlPool) -> Result<BTreeMap<String, String>, 
     .bind(&dbname)
     .fetch(pool);
     while let Some(row) = stream.try_next().await? {
-        // A NULL in either cell is an error here, as the pin's cast to
-        // `string` makes it there: the wrap at 285–289 rethrows it.
-        let name: String = row.try_get("TABLE_NAME")?;
-        let comment: String = row.try_get("TABLE_COMMENT")?;
+        let name = utf8(
+            row.try_get::<Option<Vec<u8>>, _>("TABLE_NAME")?,
+            "TABLE_NAME",
+        )?;
+        let comment = utf8(
+            row.try_get::<Option<Vec<u8>>, _>("TABLE_COMMENT")?,
+            "TABLE_COMMENT",
+        )?;
         tables.insert(name, comment);
     }
     Ok(tables)
+}
+
+/// One `INFORMATION_SCHEMA` cell, as text.
+fn utf8(cell: Option<Vec<u8>>, column: &str) -> Result<String, StoreError> {
+    let bytes = cell
+        .ok_or_else(|| StoreError::Input(format!("INFORMATION_SCHEMA.TABLES.{column} is NULL")))?;
+    String::from_utf8(bytes)
+        .map_err(|_| StoreError::Input(format!("INFORMATION_SCHEMA.TABLES.{column} is not UTF-8")))
 }
 
 /// `getTableVersionNum` 293–305: the revision in a `TABLE_COMMENT`.
