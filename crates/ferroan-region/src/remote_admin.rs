@@ -1248,7 +1248,7 @@ impl RemoteAdmin {
         };
         // 2155–2156: `GetSceneFromRegionParams`. Unlike the walk and count
         // bodies this one calls no `CheckRegionParams` first, so a request with
-        // no region parameter reaches the throw at 2500 and not 2469's.
+        // no region parameter reaches the throw at 2502 and not 2471's.
         let (region, frame) = self.region_for(members)?;
         let rows = self.presence_rows(Some(frame)).await?;
         let mut agents = Vec::with_capacity(rows.len());
@@ -1262,10 +1262,10 @@ impl RemoteAdmin {
             }
             // 2176–2198, in the pin's own member set. `Lookat` is the stored
             // camera at axis with Z dropped and normalised (648–655), which
-            // `PresenceRow::look_at` already holds; `currentParcelUUID` is the
-            // pin's `UUID.Zero` field initial (197) when the frame holds no
-            // parcel for the presence, and its `.ToString()` spells that nil
-            // uuid the way 2179 does.
+            // `PresenceRow::look_at` already holds; `currentParcelUUID` is
+            // the pin's `UUID.Zero` field initial (`ScenePresence.cs` 197)
+            // when the frame holds no parcel for the presence, and its
+            // `.ToString()` spells that nil uuid the way 2179 does.
             agents.push(Value::Struct(ordinal(vec![
                 ("name".to_owned(), Value::String(row.name.clone())),
                 ("id".to_owned(), Value::String(row.uuid.to_string())),
