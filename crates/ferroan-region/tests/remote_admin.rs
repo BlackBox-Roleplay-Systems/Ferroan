@@ -1670,7 +1670,7 @@ async fn the_agents_and_the_teleport_answer_the_recording() {
         if method == "XmlRpcGetAgentsMethod" {
             rows += assert_sixteen_members(label, case);
         }
-        assert_transfers(label, case, &host.teleports, host.handle);
+        assert_transfers(label, case, &host.teleports);
         seen += 1;
     }
     assert_eq!(seen, 29, "every recorded case ran");
@@ -1687,13 +1687,21 @@ async fn the_agents_and_the_teleport_answer_the_recording() {
 
 /// One recorded region and the Ferroan frame that seats it: the listener the
 /// cases are driven through, the frame the agent list reads and the teleport
-/// hands to, the region's own handle the recording carries, and every spec the
-/// frame's sink took since the last drain.
+/// hands to, and every spec the frame's sink took since the last drain.
+///
+/// The recording's `handle` is deliberately not carried. The frame is built by
+/// `TerrainFrame::start_region`, whose two parameters are a heightmap and a
+/// parcel map (`crates/ferroan-scene/src/frame/scene_open.rs` 32–34), so the
+/// frame holds no region handle to compare one against, and neither spec does:
+/// `ServerTeleport::WithinRegion` carries no handle because the circuit answers
+/// the one its arrival carries (`crates/ferroan-scene/src/server_teleport.rs`
+/// 47–50). The recorded handle is therefore a fixture value with nothing on the
+/// other side of the comparison, and `parse_transfer` reads the token for its
+/// shape and not for a match.
 struct AgentsHost {
     admin: RemoteAdmin,
     frame: Arc<TerrainFrame>,
     teleports: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>>,
-    handle: u64,
 }
 
 /// The frame that seats one recorded region, and the listener that answers
@@ -1799,11 +1807,6 @@ async fn agent_host(region: &Value) -> AgentsHost {
         admin,
         frame,
         teleports,
-        handle: region["handle"]
-            .as_str()
-            .expect("a handle")
-            .parse()
-            .expect("the recorded handle"),
     }
 }
 
@@ -2018,15 +2021,15 @@ fn assert_sixteen_members(label: &str, case: &Value) -> usize {
 }
 
 /// The specs the frame's sink took against the transfer lines the pin's
-/// entity-transfer module recorded, field for field. `handle` is the region's
-/// own, which the recording carries and which the pin's caller passes at
-/// `Scene.cs` 5403–5405.
-fn assert_transfers(
-    label: &str,
-    case: &Value,
-    teleports: &Mutex<Vec<(Uuid, ServerTeleport)>>,
-    handle: u64,
-) {
+/// entity-transfer module recorded, field for field: the agent, the three
+/// position components, the three look components and the flags.
+///
+/// The handle is not one of the compared fields. The pin's caller passes the
+/// region's own at `Scene.cs` 5404 when the name is this region's, and the
+/// recording carries that same value in `regions[].handle`, so comparing them
+/// would read the fixture against itself and could not redden on anything
+/// Ferroan did; `AgentsHost` carries why neither side has a handle to compare.
+fn assert_transfers(label: &str, case: &Value, teleports: &Mutex<Vec<(Uuid, ServerTeleport)>>) {
     let recorded: Vec<String> = case["transfers"]
         .as_array()
         .expect("the transfers")
@@ -2084,22 +2087,30 @@ fn assert_transfers(
             *look_at, transfer.look_at,
             "{label}: the look the body handed the door"
         );
-        // `WithinRegion` carries no handle, because the circuit answers the
-        // handle from its arrival; the pin's caller passes the region's own when
-        // the name is this region's, which is what this checks and what makes
-        // the two forms the same claim.
-        assert_eq!(
-            transfer.handle, handle,
-            "{label}: the transfer is not to this region's own handle"
-        );
     }
 }
 
 /// One recorded transfer line: `Teleport {agent} {handle} {x} {y} {z} {look x}
-/// {look y} {look z} {flags}`, which `RecordingTransfer` writes at
-/// `tools/remote-admin-oracle/Program.cs`.
+/// {look y} {look z} {flags}`, which `RecordingTransfer.Invoke` writes at
+/// `tools/remote-admin-oracle/Program.cs` 5535–5549.
 fn parse_transfer(label: &str, line: &str) -> Transfer {
-    let mut fields = line.split(' ');
+    // The ten fields are counted before any of them is read, because the second
+    // one is not read at all: `ServerTeleport::WithinRegion` carries no handle,
+    // so the recorded handle has no counterpart here and is consumed below. The
+    // count is what keeps that safe. `RecordingTransfer.Invoke`
+    // (`tools/remote-admin-oracle/Program.cs` 5544–5547) writes the ten fields
+    // with single spaces and no trailing one, so a line that lost the handle
+    // would put a position component where the agent's uuid is read and fail
+    // with a message about an agent, and one that gained a field would read the
+    // first ten and pass; both are caught here instead.
+    let tokens: Vec<&str> = line.split(' ').collect();
+    assert_eq!(
+        tokens.len(),
+        10,
+        "{label}: the transfer line carries {} fields and the recording's format is ten",
+        tokens.len()
+    );
+    let mut fields = tokens.into_iter();
     assert_eq!(
         fields.next(),
         Some("Teleport"),
@@ -2110,11 +2121,12 @@ fn parse_transfer(label: &str, line: &str) -> Transfer {
         .unwrap_or_else(|| panic!("{label}: the transfer line carries no agent"));
     let agent = Uuid::parse_str(text)
         .unwrap_or_else(|error| panic!("{label}: the transfer line's agent {text}: {error}"));
-    let handle = fields
-        .next()
-        .unwrap_or_else(|| panic!("{label}: the transfer line carries no handle"))
-        .parse::<u64>()
-        .unwrap_or_else(|error| panic!("{label}: the transfer line's handle: {error}"));
+    // The handle the pin's caller passed, consumed and not kept: `Scene.cs` 5404
+    // puts this region's own `RegionInfo.RegionHandle` there when the name is
+    // this region's, and the recording carries the same value in
+    // `regions[].handle`, so there is nothing on the Ferroan side of the
+    // comparison for it to be measured against. `AgentsHost` carries the reason.
+    fields.next();
     // The last six fields are the pin's `Text()` of three floats and a flag, so
     // they are read back as floats: the body parsed the same text into the same
     // f32 the recording widened, and an exact comparison holds.
@@ -2127,17 +2139,16 @@ fn parse_transfer(label: &str, line: &str) -> Transfer {
     };
     Transfer {
         agent,
-        handle,
         position: [number("pos_x"), number("pos_y"), number("pos_z")],
         look_at: [number("lookat_x"), number("lookat_y"), number("lookat_z")],
         flags: number("flags") as u32,
     }
 }
 
-/// One parsed transfer line.
+/// One parsed transfer line, with the handle the pin's caller passed left out:
+/// the variant the spec must be to compare against it carries none.
 struct Transfer {
     agent: Uuid,
-    handle: u64,
     position: [f32; 3],
     look_at: [f32; 3],
     flags: u32,
