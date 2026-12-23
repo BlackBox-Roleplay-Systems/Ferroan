@@ -6475,7 +6475,8 @@ impl StoredScene {
     /// the step is unconditional here and its residue — a runtime block CRC
     /// with no offer behind it — is neither sent nor persisted: the persisted
     /// seed `part.pseudo_crc` takes no mutator's steps, as it takes none from
-    /// any of them.
+    /// any of them. `docs/decisions/D-Q448-the-drop-step-ignores-the-clients-gate.md`
+    /// records the deviation, the residue and why the step is not gated.
     ///
     /// The shape is [`Self::set_object_perm_mask`]'s — hidden check, the
     /// group's views, `with_edits` clones, the addressed part mutated, revised
