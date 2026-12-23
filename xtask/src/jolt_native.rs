@@ -744,21 +744,16 @@ USE_TZCNT:BOOL=OFF
         // the `-e` arguments is what makes this pin non-vacuous, and it fails
         // closed: a guard whose patterns are spelled differently enough that
         // none is found reports both alternatives as lost.
-        let mut seen = [false, false];
-        for line in guard.lines() {
-            if let Some(rest) = line.trim_start().strip_prefix("-e '") {
-                if let Some(pattern) = rest.split('\'').next() {
-                    if pattern.contains("ymm") {
-                        seen[0] = true;
-                    }
-                    if pattern.contains("zmm") {
-                        seen[1] = true;
-                    }
-                }
-            }
-        }
-        for (index, needle) in [(0, "ymm"), (1, "zmm")] {
-            if !seen[index] {
+        let patterns: Vec<&str> = guard
+            .lines()
+            .filter_map(|line| {
+                line.trim_start()
+                    .strip_prefix("-e '")
+                    .and_then(|rest| rest.split('\'').next())
+            })
+            .collect();
+        for needle in ["ymm", "zmm"] {
+            if !patterns.iter().any(|pattern| pattern.contains(needle)) {
                 failures.push(format!(
                     "form: no -e pattern carries {needle:?}: the deny list has lost one of the \
                      two alternatives the recorded disassembly gives no witness to"
