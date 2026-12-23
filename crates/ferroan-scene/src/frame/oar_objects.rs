@@ -426,7 +426,7 @@ impl Scene {
                 self.oar_objects.clear_pending = self.oar_object_roots().into();
             }
             // A merge replace: the live root the archived object's id collided
-            // with (`ArchiveReadRequest.cs` 698-707). A uuid the scene no longer
+            // with (`ArchiveReadRequest.cs` 698-708). A uuid the scene no longer
             // holds is the pin's null part — nothing to delete — and the load goes
             // on.
             ObjectEvent::Delete { root } => {

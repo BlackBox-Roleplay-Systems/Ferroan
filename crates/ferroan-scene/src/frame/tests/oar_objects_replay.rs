@@ -950,8 +950,8 @@ fn admit_bytes(
 /// roots there, because `oar/objects.rs` 444 pushes `ObjectEvent::Clear` only
 /// under `!options.merge`. The recorded `merge-duplicate-archived-id` case
 /// supplies those options and its own live state — `merge`, no replace, an empty
-/// `seedLive` — so neither of the pin's merge outcomes, skipping a collision
-/// (`ArchiveReadRequest.cs` 698-702) or replacing it (703-707), can fire against
+/// `seedLive` — so neither of the pin's merge outcomes, replacing a collision
+/// (`ArchiveReadRequest.cs` 703-704) or skipping it (705-706), can fire against
 /// the fresh ids `bulk_archive` derives, and no flag here is invented. The case
 /// differs from `plain` in that one field and in nothing else, so the seeding
 /// load places exactly what the placement bound's load places.
@@ -1161,7 +1161,7 @@ fn a_load_past_the_placement_bound_places_across_frames_and_reports_once() {
 /// placements: a non-merge load clears first and then places the recorded
 /// documents, so a worn root that was one of them would meet its own
 /// re-placement on a uuid the clear had just left standing, and the pin's two
-/// collision outcomes (`ArchiveReadRequest.cs` 698-707) are merge-only. The fresh
+/// collision outcomes (`ArchiveReadRequest.cs` 698-708) are merge-only. The fresh
 /// ids `bulk_archive` derives keep the two loads' objects apart, so every count
 /// below is the clear's and the placement's and nothing else's.
 #[test]
@@ -1247,13 +1247,18 @@ fn the_clear_leaves_a_worn_root_standing() {
 /// A merge load with `--mergeReplaceObjects` replaces the object the live scene
 /// already holds under the archived uuid instead of duplicating it:
 /// `TryGetSceneObjectGroup(sceneObject.UUID)` at `ArchiveReadRequest.cs` 700
-/// finds the live group, `DeleteSceneObject(oldSog, false)` at 704 takes it out
-/// of `Entities`, and the walk goes on to place the incoming one at 781, so two
-/// members give the recording `loaded` 2 and `mergeskip` 1. The replacement is a
-/// different object: `ResetIDs` at 769 gives every incoming group fresh uuids,
-/// under the comment at 766-768 "For now, give all incoming scene objects new
-/// uuids", which is also why two copies of one document inside one load never
-/// collide — `merge-duplicate-archived-id` records `loaded` 2 and no skip line.
+/// finds the live group and `DeleteSceneObject(oldSog, false)` at 704 removes
+/// it: the two-argument form at `Scene.cs` 2923 forwards to the three-argument
+/// one, which reaches `UnlinkSceneObject` at 2971, and that drops it from the
+/// scene graph at 2994, marks it `IsDeleted` at 3009 and calls
+/// `SimulationDataService.RemoveObject` at 3005 — the call the recording holds
+/// for the uuid the seed carries. The walk then goes on to place the incoming
+/// one at 781, so two members give the recording `loaded` 2 and `mergeskip` 1.
+/// The replacement is a different object: `ResetIDs` at 769 gives every incoming
+/// group fresh uuids, under the comment at 766-768 "For now, give all incoming
+/// scene objects new uuids", which is also why two copies of one document
+/// inside one load never collide — `merge-duplicate-archived-id` records
+/// `loaded` 2 and no skip line.
 ///
 /// The seed is the region's own store holding the document the archive carries.
 /// A group admitted from storage keeps its uuid, and an OAR written from that
@@ -1317,7 +1322,9 @@ fn a_merge_replace_deletes_the_object_it_replaces() {
     assert_eq!(tail.loaded, 2, "the recording loaded two");
     assert_eq!(
         tail.mergeskip, 1,
-        "and skipped one, which is the `Replaced 1 scene objects` line at 799"
+        "and merged past one, which the recording's own `expected.logs` holds as \
+         `Replaced 1 scene objects` — the pin's 797 under `m_mergeReplaceObjects`, \
+         not the Skipped line at 799, both outcomes of one `++mergeskip` at 702"
     );
     assert_eq!(
         tail.ignored, 0,
