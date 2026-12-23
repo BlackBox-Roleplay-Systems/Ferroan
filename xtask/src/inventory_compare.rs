@@ -1380,6 +1380,10 @@ fn compare_phase(
 /// The read methods: the eleven whose answer is a read of the store and nothing
 /// else. The writes stay out of the cross-read, which reads the state the two
 /// phases left and must not change it.
+///
+/// The eleven are the pin's own set and not this port's: `IsReadOnlyMethod` at
+/// `XInventoryInConnector.cs` 183-200 names them in this order, and the
+/// handler's 21 dispatch arms at 128-172 are those eleven reads and ten writes.
 #[cfg(any(target_os = "linux", test))]
 const READ_METHODS: &[&str] = &[
     "GETINVENTORYSKELETON",
@@ -1709,10 +1713,13 @@ mod tests {
     /// the same lines.
     ///
     /// The seventeen are the port's to assert and not the port's to invent: the
-    /// recorded rows in `fixtures/inventory/service.json` carry three agents'
-    /// pin-created skeletons, and all nineteen pairs above sit under each of
-    /// those three roots with the root itself at type 8. No skeleton name carries
-    /// a conflicting type anywhere in the 115 folder rows that file records.
+    /// recorded rows in `fixtures/inventory/service.json` carry the skeletons
+    /// the pin created for three of the recording's four `CREATEUSERINVENTORY`
+    /// principals, and all nineteen pairs above sit under each of those three
+    /// roots at type 8 with nothing else beneath it. The fourth principal's own
+    /// rows carry all nineteen too, under six further folders and a second root
+    /// at type -1. No skeleton name carries a conflicting type anywhere in the
+    /// 115 folder rows that file records.
     #[test]
     fn the_skeleton_is_the_pins_nineteen_and_the_cases_name_their_folders() {
         assert_eq!(SKELETON.len(), 19);
@@ -1936,9 +1943,30 @@ mod tests {
 
     /// The read filter takes the eleven read methods and leaves every write,
     /// including `CREATEUSERINVENTORY`, whose answer changes the store.
+    ///
+    /// The eleven are asserted in full and in order, as [`SKELETON`]'s names
+    /// are, because nothing else counts what the filter let through: a rename
+    /// or a drop leaves `cross_read` replaying fewer of the recording's forms
+    /// and reporting a smaller number without reddening anything.
     #[test]
     fn the_read_filter_takes_the_eleven_read_methods() {
-        assert_eq!(READ_METHODS.len(), 11);
+        let names: Vec<&str> = READ_METHODS.to_vec();
+        assert_eq!(
+            names,
+            vec![
+                "GETINVENTORYSKELETON",
+                "GETROOTFOLDER",
+                "GETFOLDERFORTYPE",
+                "GETFOLDERCONTENT",
+                "GETMULTIPLEFOLDERSCONTENT",
+                "GETFOLDERITEMS",
+                "GETITEM",
+                "GETMULTIPLEITEMS",
+                "GETFOLDER",
+                "GETACTIVEGESTURES",
+                "GETASSETPERMISSIONS",
+            ]
+        );
         assert_eq!(method_of("METHOD=GETFOLDER&ID=x"), Some("GETFOLDER"));
         assert_eq!(method_of("METHOD=nonsense"), Some("nonsense"));
         assert_eq!(method_of("PRINCIPAL=x"), None);
