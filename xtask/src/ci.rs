@@ -601,8 +601,68 @@ mod tests {
                 .any(|needed| needed == "script_oracle_compile"),
             "the live gate does not wait for the compile job: {needs}"
         );
-        // The scope job must publish the output the job's own condition reads.
-        assert!(workflow.contains("cargo xtask ci scope"));
+        // The scope job must publish the output the compile job's own condition
+        // reads. GitHub hands a job's step outputs to its dependents only under
+        // a name the job declares in its own `outputs:` map, so an unmapped name
+        // reads the empty string: the condition is false on every event, the job
+        // never runs, and the gate reads `skipped` and passes. The compile step
+        // would then guard nothing while reporting green, and asserting only
+        // that the file runs `cargo xtask ci scope` cannot see it.
+        let (_, rest) = workflow
+            .split_once("\n  scope:\n")
+            .expect("live.yml has no scope job");
+        let scope = rest
+            .split_once("\n\n")
+            .expect("the scope job runs to a blank line")
+            .0;
+        let published: Vec<String> = scope
+            .lines()
+            .skip_while(|line| line.trim_end() != "    outputs:")
+            .skip(1)
+            .take_while(|line| line.starts_with("      ") && !line.trim().is_empty())
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter_map(|line| line.trim().split_once(':').map(|(name, _)| name.to_owned()))
+            .collect();
+        assert!(
+            published.iter().any(|name| name == "script_oracle"),
+            "the scope job does not publish `script_oracle`: {published:?}"
+        );
+        // Every name the file reads through `needs.scope.outputs.` is one the
+        // scope job publishes, so the next job that reads a scope output cannot
+        // repeat the shape.
+        let mut read: Vec<String> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        for line in workflow.lines() {
+            let mut tail = line;
+            while let Some(at) = tail.find("needs.scope.outputs.") {
+                let after = &tail[at + "needs.scope.outputs.".len()..];
+                let name: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !published.contains(&name) {
+                    missing.push(name.clone());
+                }
+                read.push(name);
+                tail = after;
+            }
+        }
+        // Non-vacuity: the eleven live jobs and the gate read `docs_only` and
+        // the compile job reads `script_oracle`, so a `read` that does not carry
+        // both means the parse found nothing rather than that everything matched.
+        assert!(
+            read.iter().filter(|name| *name == "docs_only").count() >= 11,
+            "the parse found {} scope-output reads, not the dozen-odd the file carries",
+            read.len()
+        );
+        assert!(
+            read.iter().any(|name| name == "script_oracle"),
+            "no job reads `script_oracle` from the scope job, so its mapping is untested"
+        );
+        assert!(
+            missing.is_empty(),
+            "live.yml reads scope outputs it never publishes: {missing:?}"
+        );
     }
 
     #[test]

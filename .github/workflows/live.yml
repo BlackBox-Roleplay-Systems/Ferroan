@@ -47,6 +47,11 @@ jobs:
     timeout-minutes: 15
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      # Q810: a job hands its step outputs to its dependents only under a name
+      # declared here, so without this line `script_oracle_compile`'s `if:`
+      # reads empty, the job never runs on any event, and the gate reads
+      # `skipped` and passes.
+      script_oracle: ${{ steps.scope.outputs.script_oracle }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
