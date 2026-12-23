@@ -165,12 +165,13 @@ impl Report {
         // `ferroan-robust` refuses a `[GridInfoService]` beside its
         // `[LoginService]` (`crates/ferroan-robust/src/main.rs` 238-251).
         let serves = field("serves")?;
-        if !serves.contains(&format!("login={login_server}")) {
+        let table = serves_table(serves)?;
+        if serves_owner(&table, "login")? != login_server {
             return Err(format!(
                 "persistent grid report says {login_server} answers login but prints {login_uri} as its login URL"
             ));
         }
-        if !serves.contains("gridinfo=csharp-robust") {
+        if serves_owner(&table, "gridinfo")? != "csharp-robust" {
             return Err(
                 "persistent grid report does not keep the grid-info surface with C# Robust".into(),
             );
@@ -182,7 +183,7 @@ impl Report {
         // longer serves either (Q815).
         if rust.is_some() {
             for service in ["presence", "griduser"] {
-                if !serves.contains(&format!("{service}=ferroan-robust")) {
+                if serves_owner(&table, service)? != "ferroan-robust" {
                     return Err(format!(
                         "persistent grid report names a rust services listener but says {service} stays with csharp-robust"
                     ));
@@ -241,6 +242,54 @@ impl Report {
             None => self.private_uri.clone(),
         }
     }
+}
+
+/// Q815: the report's service table, read as pairs. `contains` on the whole
+/// line cannot see a service named twice: a table carrying both
+/// `presence=ferroan-robust` and `presence=csharp-robust` satisfies every
+/// assertion in [`Report::parse`] and still contradicts itself, and that is the
+/// shape the first `rust_report()` fixture had, because it swapped a prefix of a
+/// hand-written line and left the tail behind. A repeated name and a pair
+/// carrying no server are each refused here, so a fixture cannot carry one by
+/// accident and a report cannot reach the assertions with a contradiction in it.
+/// An empty value lands in the second of those two arms, since splitting an
+/// empty string yields one empty pair.
+///
+/// A name the assertions do not read is not refused: the producer's thirteen
+/// names are pinned by `grid_up.rs`'s own test, and an extra name cannot move a
+/// service. Ungated, because [`Report::parse`] is its only caller and is itself
+/// ungated; the module-level `cfg_attr(not(target_os = "linux"),
+/// allow(dead_code, unused_imports))` at the top of this file is what keeps the
+/// Linux-only half of it from warning on another host.
+fn serves_table(value: &str) -> Result<Vec<(&str, &str)>, String> {
+    let mut table = Vec::new();
+    for pair in value.split(", ") {
+        let (name, server) = pair.split_once('=').ok_or_else(|| {
+            format!("persistent grid report has a service pair with no server: {pair}")
+        })?;
+        if name.is_empty() || server.is_empty() {
+            return Err(format!(
+                "persistent grid report has an empty service pair: {pair}"
+            ));
+        }
+        if table.iter().any(|(seen, _)| *seen == name) {
+            return Err(format!("persistent grid report names {name} twice"));
+        }
+        table.push((name, server));
+    }
+    Ok(table)
+}
+
+/// Q815: who answers one service, by name. A name the table does not carry is
+/// refused here rather than read as absent, so a report missing `griduser` and a
+/// report saying `griduser=csharp-robust` under `--rust login` are told apart
+/// instead of failing one substring test with one message.
+fn serves_owner<'a>(table: &[(&'a str, &'a str)], name: &str) -> Result<&'a str, String> {
+    table
+        .iter()
+        .find(|(service, _)| *service == name)
+        .map(|(_, server)| *server)
+        .ok_or_else(|| format!("persistent grid report does not name who answers {name}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -599,16 +648,30 @@ mod tests {
         "login_uri: http://127.0.0.1:8002/\nrobust_private_uri: http://127.0.0.1:8003\naccount: Test User\npassword_file: /scratch/live/password\nserves: login=csharp-robust, accounts=csharp-robust, auth=csharp-robust, griduser=csharp-robust, grid=csharp-robust, avatar=csharp-robust, inventory=csharp-robust, presence=csharp-robust, gridinfo=csharp-robust, assets=csharp-robust, agentprefs=csharp-robust, profiles=csharp-robust, groups=csharp-robust\nrobust_pid: 42\nhome_pid: 43\nneighbour_pid: 44\nrobust_public_http: 127.0.0.1:8002\nrobust_private_http: 127.0.0.1:8003\nhome_http: 127.0.0.1:9000\nhome_udp: 127.0.0.1:9000\nneighbour_http: 127.0.0.1:9001\nneighbour_udp: 127.0.0.1:9001\nferroan_commit: 5591af8b46ffe5f66b16ba0dd8eb8dcc87ff6acc\n".into()
     }
 
+    /// The Rust form's thirteen pairs: the eight the login subsumes on
+    /// `ferroan-robust`, the five the persistent form never moves on C# Robust,
+    /// the grid-info surface first, because `ferroan-robust` refuses a
+    /// `[GridInfoService]` beside its `[LoginService]`.
+    const RUST_SERVES: &str = "login=ferroan-robust, accounts=ferroan-robust, auth=ferroan-robust, griduser=ferroan-robust, grid=ferroan-robust, avatar=ferroan-robust, inventory=ferroan-robust, presence=ferroan-robust, gridinfo=csharp-robust, assets=csharp-robust, agentprefs=csharp-robust, profiles=csharp-robust, groups=csharp-robust";
+
     /// Q815's form: the login is on `ferroan-robust`, so `login_uri` names the
     /// Rust listener and the report carries its address and its process.
     fn rust_report() -> String {
-        report()
+        // The plain table is read out of the fixture rather than written beside
+        // it, and the whole line is swapped for the Rust form's, so no
+        // replacement can leave a tail of the plain table behind. The first
+        // version of this function swapped a *prefix* of the line and left the
+        // rest, which named seven services twice — once per form — and passed
+        // every assertion in `Report::parse`, because a substring test cannot
+        // see a duplicate (Q815).
+        let plain_text = report();
+        let plain = plain_text
+            .lines()
+            .find_map(|line| line.strip_prefix("serves: "))
+            .expect("the plain fixture carries a service table");
+        plain_text
             .replacen("login_uri: http://127.0.0.1:8002/\n", "", 1)
-            .replacen(
-                "serves: login=csharp-robust,",
-                "serves: login=ferroan-robust, accounts=ferroan-robust, auth=ferroan-robust, griduser=ferroan-robust, grid=ferroan-robust, avatar=ferroan-robust, inventory=ferroan-robust, presence=ferroan-robust,",
-                1,
-            )
+            .replacen(&format!("serves: {plain}"), &format!("serves: {RUST_SERVES}"), 1)
             .replacen(
                 "account: Test User\n",
                 "login_uri: http://127.0.0.1:9005/\nrust_http: 127.0.0.1:9005\nrust_services_pid: 45\naccount: Test User\n",
@@ -635,8 +698,9 @@ mod tests {
         let valid = Report::parse(&rust_report()).unwrap();
         assert_eq!(valid.login_uri, "http://127.0.0.1:9005/");
         assert_eq!(valid.rust, Some(("127.0.0.1:9005".parse().unwrap(), 45)));
-        assert!(valid.serves.contains("login=ferroan-robust"));
-        assert!(valid.serves.contains("gridinfo=csharp-robust"));
+        let table = serves_table(&valid.serves).unwrap();
+        assert_eq!(serves_owner(&table, "login").unwrap(), "ferroan-robust");
+        assert_eq!(serves_owner(&table, "gridinfo").unwrap(), "csharp-robust");
         // The settle reads the listener both services moved to, not C# Robust's
         // private port, and a report that says one stayed behind is refused
         // rather than retargeted wrongly (Q815).
@@ -761,6 +825,90 @@ mod tests {
         assert!(
             !refused_plain.contains("no Rust listener"),
             "{refused_plain}"
+        );
+    }
+
+    /// Q815: the refusal a report earns, read without asking `Report` to be
+    /// `Debug`. `unwrap_err` requires the `Ok` type to implement it; `Report`
+    /// carries sockets, three pids and a password file path, and deriving
+    /// `Debug` on it would make all three printable in a panic message for a
+    /// test that only ever compares refusal text. The error arm is read
+    /// directly instead, so a report that is accepted panics here.
+    fn refuses(text: &str) -> String {
+        match Report::parse(text) {
+            Ok(parsed) => panic!("the report was accepted, login {}", parsed.login_uri),
+            Err(reason) => reason,
+        }
+    }
+
+    /// Q815: the service table is read as pairs, so a service named twice is
+    /// refused instead of answered by whichever copy a substring test finds
+    /// first. Both fixtures carry the producer's thirteen pairs and no name
+    /// twice, which is the clause the draw put on the fixture this replaced;
+    /// then the three refusals a `contains` reader cannot make, each on a report
+    /// whose every other assertion still holds, so only the pair reader can be
+    /// what turns it red.
+    #[test]
+    fn the_service_table_is_read_as_pairs_not_as_substrings() {
+        for (label, text, moved) in [
+            ("plain", report(), "csharp-robust"),
+            ("rust", rust_report(), "ferroan-robust"),
+        ] {
+            let parsed = Report::parse(&text).unwrap();
+            let table = serves_table(&parsed.serves).unwrap();
+            let names: Vec<&str> = table.iter().map(|(name, _)| *name).collect();
+            assert_eq!(
+                names.len(),
+                13,
+                "{label} report carries {} pairs",
+                names.len()
+            );
+            let mut unique = names.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(
+                unique.len(),
+                13,
+                "{label} report names a service twice: {names:?}"
+            );
+            // The eight the login subsumes follow the form and the five it never
+            // moves do not, so a swap that matched nothing leaves `login` on the
+            // wrong server here rather than passing quietly into the parser.
+            assert_eq!(
+                serves_owner(&table, "login").unwrap(),
+                moved,
+                "{label} report"
+            );
+            for name in ["gridinfo", "assets", "agentprefs", "profiles", "groups"] {
+                assert_eq!(
+                    serves_owner(&table, name).unwrap(),
+                    "csharp-robust",
+                    "{label} report puts {name} on the Rust listener"
+                );
+            }
+        }
+        // A service named twice: the shape the first `rust_report()` had, and
+        // which the plain form's assertions all passed before this reader.
+        let twice = report().replace(
+            "presence=csharp-robust",
+            "presence=ferroan-robust, presence=csharp-robust",
+        );
+        let refused = refuses(&twice);
+        assert!(refused.contains("names presence twice"), "{refused}");
+        // A pair carrying no server, on a name no assertion reads.
+        let malformed = report().replace(" groups=csharp-robust", " groups");
+        let refused = refuses(&malformed);
+        assert!(
+            refused.contains("a service pair with no server"),
+            "{refused}"
+        );
+        // A service the assertions read, missing outright: refused by name
+        // rather than by the message a wrong owner would have produced.
+        let missing = rust_report().replace(" griduser=ferroan-robust,", "");
+        let refused = refuses(&missing);
+        assert!(
+            refused.contains("does not name who answers griduser"),
+            "{refused}"
         );
     }
 }
