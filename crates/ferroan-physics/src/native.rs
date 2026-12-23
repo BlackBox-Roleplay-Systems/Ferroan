@@ -28760,6 +28760,99 @@ mod tests {
         );
     }
 
+    /// The per-avatar report bound reads the drops its own loop makes, in the
+    /// step that made them (Q814, P3.14c2).
+    ///
+    /// `finish_character_contacts` raises three kinds of report per step and
+    /// `docs/limits/physics.avatar-contact-reports.md` names the per-note one —
+    /// the `PushCharacterBodyContact` at 3410 — as "the last of the three
+    /// sources to run", so the read that feeds the `physics.avatar-contact-reports`
+    /// readout has to come after it. Read before the loop, a drop the loop
+    /// causes is left in the slot for the next step's readout to report as its
+    /// own, or is lost outright when `remove_character` frees the slot before
+    /// anything reads it again, and the bound then reports a count that does not
+    /// describe the step it was raised for.
+    ///
+    /// What this kills and how: moving the read back above the loop turns this
+    /// test red on a delta of 0 against 1, and nothing else in the crate catches
+    /// it — `the_per_avatar_report_bound_drops_past_its_cap` drives
+    /// `queue_character_report` on a slot of its own and never reaches this
+    /// function. The queue is filled through
+    /// [`RegionScene::finish_contacts_with_a_full_report_queue`] rather than by
+    /// standing `AVATAR_REPORT_CAP` bodies in the scene because Jolt's own
+    /// collection cap is what makes that state expensive to reach: an update's
+    /// body contacts and its avatar-vs-avatar contacts go through one
+    /// `ContactCollector` bounded by `CharacterVirtual::mMaxNumHits` (256,
+    /// `CharacterVirtual.h` 53 and 572 in `oxijolt-sys` 1.6.0), so the two
+    /// sources cannot queue past the cap together and only `OnContactRemoved`'s
+    /// `End`s — diffed against the active contacts, not collected — can. That
+    /// function's doc carries the argument.
+    #[test]
+    fn the_report_bound_reads_the_drops_the_per_note_loop_makes() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = report_bound_drops();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            // The callbacks left the queue at its cap and counted no drop, so
+            // the one contact below is the report that arrives past it — and
+            // the loop is the last source to run, which is the whole of what
+            // this case is about.
+            scene.finish_contacts_with_a_full_report_queue(
+                handle,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                0,
+                1,
+            )?;
+            Ok(())
+        });
+        assert_eq!(
+            report_bound_drops(),
+            before + 1,
+            "the per-note report the loop dropped was not reported in the step \
+             that dropped it"
+        );
+    }
+
+    /// The bound's no-contact exit reports too (Q814, P3.14c2).
+    ///
+    /// A standing avatar notes nothing on most steps and takes
+    /// `finish_character_contacts`'s early return, and what it drops there is
+    /// the callbacks' doing — the `End`s and the avatar-vs-avatar reports the
+    /// extended update raised — so that exit has to read the count as well as
+    /// the loop's. This case is green on either side of the fix the case above
+    /// turns on; it is here because deleting the early return's read would
+    /// leave the common case unreported and no other test the worse for it.
+    #[test]
+    fn the_report_bound_reads_the_drops_on_the_no_contact_exit() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = report_bound_drops();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            // One drop already counted, as the callbacks' would be, and no
+            // contact for the loop to push.
+            scene.finish_contacts_with_a_full_report_queue(
+                handle,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                1,
+                0,
+            )?;
+            Ok(())
+        });
+        assert_eq!(
+            report_bound_drops(),
+            before + 1,
+            "the no-contact exit did not report the drops the callbacks made"
+        );
+    }
+
     /// The wants record's lifecycle on both ends C# keeps: `AddBody`
     /// creates the record with the descriptor's flag and `RemoveBody`
     /// removes it (`JoltPhysicsBackend.cs` 2157, 2168 and 2241, Pin9), so
@@ -29495,6 +29588,19 @@ mod tests {
 
     fn contact_drops() -> u64 {
         let needle = "ferroan_limit_hits_total{limit=\"physics.contacts\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The per-avatar report bound's hit count, read the same way as
+    /// [`contact_drops`] and for the same reason: the two cases below and
+    /// nothing else in the crate report this id, so their deltas are exact
+    /// while the crate's shared limit lock serializes them.
+    fn report_bound_drops() -> u64 {
+        let needle =
+            "ferroan_limit_hits_total{limit=\"physics.avatar-contact-reports\",action=\"drop\"} ";
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(needle)?.parse().ok())

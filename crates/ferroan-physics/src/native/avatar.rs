@@ -451,8 +451,12 @@ pub(crate) struct CharacterSlot {
     /// asks; the ring's own cap is the scene-wide backstop beside it.
     queued: u32,
     /// Reports dropped at [`AVATAR_REPORT_CAP`] in the step now running,
-    /// reported through `physics.avatar-contact-reports` at
-    /// `finish_character_contacts` and zeroed with [`Self::queued`].
+    /// reported through `physics.avatar-contact-reports` by
+    /// [`report_step_report_drops`], which `finish_character_contacts` calls
+    /// after its per-note report loop and not before it, so the readout is of
+    /// the whole step. Unlike [`Self::queued`], which `step_character` resets,
+    /// nothing else clears this: a drop is reported once, in the step that
+    /// raised it.
     report_drops: u64,
 }
 
@@ -822,6 +826,38 @@ unsafe fn queue_character_report(slot: &mut CharacterSlot, report: super::Stored
     // listener's callbacks, which run on the job workers inside `Update2`.
     // Bounds: one report, of at most `AVATAR_REPORT_CAP` per avatar per step.
     unsafe { &*slot.law }.push_report(report);
+}
+
+/// Read and zero the step's report drops, and report them through
+/// `physics.avatar-contact-reports` in the same shape as the note cap's
+/// `physics.avatar-contacts` readout — the configured cap and the observed
+/// count past it, under its own id, so a standing avatar that re-reports its
+/// floor every step leaves a countable trace of what the bound dropped and
+/// which of the two bounds it was.
+///
+/// Where this is called from is the whole reason it is its own function.
+/// `finish_character_contacts` calls it once on each of its two exits, and only
+/// after every report the step queues has been made: the `End`s and the
+/// avatar-vs-avatar reports the extended update raised from inside its
+/// callbacks, and then the per-note report that function makes for each contact
+/// at 3410 — which `docs/limits/physics.avatar-contact-reports.md` names as
+/// "the last of the three sources to run". A read taken before that loop would
+/// report a count that does not describe the step it was raised for, and leave
+/// the loop's own drops in the slot for the next step's readout to report as
+/// its own, or lose them outright when `remove_character` frees the slot before
+/// anything reads them again.
+fn report_step_report_drops(slot: &mut CharacterSlot) {
+    let report_drops = slot.report_drops;
+    slot.report_drops = 0;
+    if report_drops > 0 {
+        ferroan_diag::drop_bound(
+            ferroan_diag::PHYSICS_AVATAR_CONTACT_REPORTS,
+            ferroan_diag::Kind::Hard,
+            AVATAR_REPORT_CAP as u64,
+            (AVATAR_REPORT_CAP as u64).saturating_add(report_drops),
+            "physics.avatar-contact-reports",
+        );
+    }
 }
 
 /// The geometry one character report carries: the contact point, the normal
@@ -2721,7 +2757,9 @@ impl RegionScene {
             // The step's report queue opens at zero, so [`AVATAR_REPORT_CAP`]
             // bounds one step and one avatar, as the row's brief asks. This is
             // the step's one unconditional reset; `finish_character_contacts`
-            // reads and zeroes the drop count at its end.
+            // reads and zeroes the drop count in `report_step_report_drops`,
+            // after its per-note report loop and on its no-contact exit, so the
+            // readout is of the whole step. Nothing else clears it.
             (*slot).queued = 0;
         }
         // The Z-up remap of the stair settings (4242-4254), behind the
@@ -3149,21 +3187,15 @@ impl RegionScene {
         // Bounds: the contact list holds at most `AVATAR_CONTACT_CAP` notes;
         // `struck_by` is cleared here and grows only by strikes, one id per
         // body the scene holds, which `physics.scene-bodies` bounds.
-        let (contacts, drops, report_drops) = unsafe {
+        let (contacts, drops) = unsafe {
             let contacts: Vec<CharacterBodyContact> = (*slot).contacts.clone();
             (*slot).contacts.clear();
             let drops = (*slot).contact_drops;
             (*slot).contact_drops = 0;
-            // The step's report drops, read and zeroed here at the step's end:
-            // `queued` is what [`AVATAR_REPORT_CAP`] counts against and
-            // `step_character` zeroes it before the extended update, so what
-            // this reads is the whole step's.
-            let report_drops = (*slot).report_drops;
-            (*slot).report_drops = 0;
             // `rec.StruckBy.Clear()` (3343): read by this update's contacts;
             // the strikes from here on are for the next.
             (*slot).struck_by.clear();
-            (contacts, drops, report_drops)
+            (contacts, drops)
         };
         // `rec.LooseAtSide = false` (3343), before any contact can set it.
         self.characters[index].loose_at_side = false;
@@ -3176,24 +3208,17 @@ impl RegionScene {
                 "physics.avatar-contacts",
             );
         }
-        if report_drops > 0 {
-            // Q814 (P3.14c2): the per-avatar, per-step report bound. Same shape
-            // as the note cap's readout above — the configured cap and the
-            // observed count past it — under its own id, so a standing avatar
-            // that re-reports its floor every step leaves a countable trace of
-            // what the bound dropped and which of the two bounds it was.
-            ferroan_diag::drop_bound(
-                ferroan_diag::PHYSICS_AVATAR_CONTACT_REPORTS,
-                ferroan_diag::Kind::Hard,
-                AVATAR_REPORT_CAP as u64,
-                (AVATAR_REPORT_CAP as u64).saturating_add(report_drops),
-                "physics.avatar-contact-reports",
-            );
-        }
         if !self.characters[index].resting.is_empty() {
             self.wake_what_no_longer_rests(index, &contacts);
         }
         if contacts.is_empty() {
+            // Nothing for the loop below to push, so this read is of the whole
+            // step's queueing: the `End`s and the avatar-vs-avatar reports the
+            // extended update raised from inside its callbacks.
+            // SAFETY: `slot` is this character's own allocation, as above, and
+            // outlives the call; this thread is the physics thread and holds
+            // `system_lock`, so no callback is running.
+            unsafe { report_step_report_drops(&mut *slot) };
             return;
         }
         let v_char = self.characters[index].step_velocity;
@@ -3337,6 +3362,93 @@ impl RegionScene {
                 );
             }
         }
+        // Every report this step queues has now been made: the `End`s and the
+        // avatar-vs-avatar reports inside the extended update, and then the
+        // per-note report this loop made for each contact — the last of the
+        // three sources `docs/limits/physics.avatar-contact-reports.md` names.
+        // The read goes here and not above the loop, where a drop this loop
+        // caused would be left in the slot for the next step's readout to
+        // report as its own, or lost outright when `remove_character` frees the
+        // slot before anything reads it again.
+        // SAFETY: `slot` is this character's own allocation and outlives the
+        // call, as above; the loop's `&mut *slot` reborrow ended with it, and
+        // this thread holds `system_lock`.
+        unsafe { report_step_report_drops(&mut *slot) };
+    }
+
+    /// Test-only: put one character's report queue at its cap, leave `drops`
+    /// drops already counted against it, note `notes` contacts, and run the
+    /// real [`Self::finish_character_contacts`] over that state.
+    ///
+    /// The state is the one an update that ended [`AVATAR_REPORT_CAP`] contacts
+    /// leaves the slot in, and only `OnContactRemoved`'s `End`s can reach it:
+    /// Jolt collects an update's body contacts and its avatar-vs-avatar contacts
+    /// through **one** `ContactCollector` — `CheckCollision` hands the registry
+    /// the same collector it was given (`CharacterVirtual.cpp` 411) and
+    /// `GetContactsAtPosition` builds it bounded by
+    /// `CharacterVirtual::mMaxNumHits` at 424 — and the collector stops adding
+    /// hits at that bound (258 and 303), which defaults to 256
+    /// (`CharacterVirtual.h` 53; the collector class is at 572, in
+    /// `oxijolt-sys` 1.6.0). The pin never overrides it: `MakeCharacterSettings`
+    /// 3172-3187 sets none. So those two sources together cannot queue more than
+    /// the cap on their own, while the `End`s are diffed against the active
+    /// contacts by `FinishTrackingContactChanges` (1403-1440) and not collected.
+    /// Standing that many bodies in a scene to reach the same state would turn
+    /// the test into a geometry experiment about Jolt's sweep, so this puts the
+    /// slot in the state and then runs the production function over it.
+    ///
+    /// `notes` is 1 for the case the report bound's own readout placement turns
+    /// on — the per-note report the loop makes is the report that arrives past
+    /// the cap — and 0 for the function's early return, which must report what
+    /// the callbacks dropped too.
+    #[cfg(test)]
+    pub(crate) fn finish_contacts_with_a_full_report_queue(
+        &mut self,
+        handle: u32,
+        dt: f32,
+        drops: u64,
+        notes: usize,
+    ) -> Result<(), NativeError> {
+        let index = self
+            .characters
+            .iter()
+            .position(|entry| entry.handle == handle)
+            .ok_or(NativeError::Body)?;
+        let slot = self.characters[index].slot;
+        let ch = self.characters[index].character;
+        // SAFETY:
+        // Ownership: `slot` is this character's own allocation, created by
+        // `add_character` and freed by `remove_character` or `Drop`; the test
+        // holds the scene for the length of the call and nothing else reaches
+        // the slot between here and the call below.
+        // Lifetime: the entry outlives the call and the slot outlives it.
+        // Threading: the caller is the physics thread and holds `system_lock`,
+        // as every caller of `finish_character_contacts` is, so no callback is
+        // running.
+        // Bounds: the queue is set to the cap it is bounded by, the drop count
+        // to a value `saturating_add` already absorbs, and the note list to at
+        // most [`AVATAR_CONTACT_CAP`] entries — `notes` is 0 or 1.
+        unsafe {
+            (*slot).queued = AVATAR_REPORT_CAP as u32;
+            (*slot).report_drops = drops;
+            (*slot).contacts.clear();
+            for _ in 0..notes {
+                (*slot).contacts.push(CharacterBodyContact {
+                    // A body id the scene does not hold, so the loop reads no
+                    // native body state: `find_held` answers `None` for it and
+                    // the note is not loose, which leaves the push as the one
+                    // act this loop performs on it.
+                    body_jolt_id: INVALID_BODY,
+                    sub_shape: 0,
+                    point: [64.0, 64.0, 26.0],
+                    normal: [0.0, 0.0, -1.0],
+                    phase: ContactPhase::Begin,
+                    loose: false,
+                });
+            }
+        }
+        self.finish_character_contacts(index, ch, dt);
+        Ok(())
     }
 
     /// `WakeWhatNoLongerRests` (3300-3311): a body let fall asleep on the
