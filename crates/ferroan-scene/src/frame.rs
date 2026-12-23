@@ -8519,20 +8519,31 @@ impl TerrainFrame {
     /// arrives are dropped without an answer, whose waits answer that error
     /// too. The frame does not restart, and a second call is harmless.
     ///
-    /// Production stops a frame two ways. A region process drops it at
-    /// shutdown, and [`Drop`] sends this request and then joins the thread,
-    /// which finds it finished. A runtime stop of one region —
-    /// `ferroan_region::region_stop::RegionStop::stop`, the path the
-    /// remote-admin listener calls (Q805) — sends it without joining, as
-    /// `Scene.Close()` returns while the pin's heartbeat thread may still be
-    /// inside one more frame (`Scene.cs` 455, written only at 1685–1687, and
-    /// the loop's exit condition at 1752). The tests that drive a stopped
-    /// frame's refusal arms are no longer the only callers: the region's
-    /// admin bodies answer "the region's scene is not running" through the
-    /// pin's catch shape when a door refuses (Q691's review round), and a
-    /// region a runtime stop has closed answers it too once Q690 wires those
-    /// bodies. [`Self::start_without_map`] is the constructor the same tests
-    /// build the frames with.
+    /// A region process stops a frame by dropping it, and [`Drop`] sends this
+    /// request and then joins the thread, which finds it finished. That is the
+    /// only stop reachable from production code today.
+    ///
+    /// The second way the design provides is a runtime stop of one region,
+    /// `ferroan_region::region_stop::RegionStop::stop` (Q805), which sends it
+    /// without joining, as `Scene.Close()` returns while the pin's heartbeat
+    /// thread may still be inside one more frame (`Scene.cs` 455, written only
+    /// at 1685–1687, and the loop's exit condition at 1752). No production code
+    /// constructs a `RegionStop` yet. The attachment is a slot on
+    /// `remote_admin::AdminRegion` (149–162), which carries the region id, the
+    /// name and the frame and nothing else, built in `stage_listeners` before
+    /// the drive workers and the backup writer exist; it belongs to Q690, which
+    /// ports the three method bodies that call it (`RemoteAdminPlugin.cs` 967,
+    /// 1020 and 1934). So `RegionStop::stop` is the first caller in production
+    /// code and not yet a reachable one, and the remote-admin listener does not
+    /// come here until that row lands.
+    ///
+    /// The tests that drive a stopped frame's refusal arms are no longer the
+    /// only callers of the path they drive: the region's admin bodies answer
+    /// "the region's scene is not running" through the pin's catch shape when a
+    /// door refuses (Q691's review round), and a region a runtime stop has
+    /// closed answers it too once Q690 wires those bodies.
+    /// [`Self::start_without_map`] is the constructor the same tests build the
+    /// frames with.
     pub fn stop(&self) {
         let _ = self.tx.send(Request::Stop);
     }
