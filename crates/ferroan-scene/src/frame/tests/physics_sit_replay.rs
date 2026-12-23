@@ -287,8 +287,9 @@ fn the_real_worker_seats_the_viewer_on_the_part_it_holds() {
         "the viewer's camera is stored"
     );
     let physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
-    // The hand-off the region's own start runs (`run.rs` 210): the seat's body
-    // is placed before the sit asks for it.
+    // The hand-off the region's own start runs (`run.rs` 423, the frame
+    // loop's `hand_to_physics`): the seat's body is placed before the sit
+    // asks for it.
     sync_prim_bodies(&physics, &mut scene, true);
     assert!(
         physics
@@ -581,11 +582,109 @@ fn a_reconcile_the_stopped_worker_cannot_answer_drops_the_claims() {
         reconcile_placed(&physics, &mut scene, &[seat], &locals);
         assert!(
             !scene.physics_placed.contains_key(&seat),
-            "shape {shape}: a read the worker cannot answer drops every claim \
-             in the batch"
+            "shape {shape}: a read the gone worker cannot answer drops every \
+             claim in the batch"
         );
         the_dropped_claim_reads_the_no_actor_branch(&mut scene, &feed, agent, alert);
     }
+}
+
+/// The reconcile's keep half (Q199a's second first-pass review): a mixed
+/// batch over the real worker, the one case in the file where the entry
+/// keeps a strict subset of its claims. Two placed parts in one root — the
+/// finite box and a child whose scale is NaN, which admission's clamp lets
+/// through (both of its comparisons are false for NaN) and the finite guard
+/// refuses in `place_prim`, the same refusal
+/// `a_part_the_worker_refused_seats_at_the_fallback` drives — so the sync
+/// answers one-short and the reconcile keeps a partial entry: the refused
+/// child's claim goes, the held root's survives beside it, and the entry is
+/// not removed. Every other case here is a whole-batch loss, where an
+/// unconditional clear of the entry passes; under that mutation the entry
+/// goes, `part_has_actor` reads the held root as a no-actor part, and the
+/// sit below takes the position fallback — two packets and a seat — instead
+/// of the gate's silence and its queued query.
+#[test]
+fn a_mixed_batch_keeps_the_held_part_and_drops_only_the_refused_claim() {
+    let mut root_part = crate::xml::blank_part();
+    root_part.uuid = Uuid::from_u128(SEAT);
+    root_part.group_position = [128.0, 128.0, 25.0];
+    root_part.shape.pcode = 1;
+    root_part.shape.scale = [2.0, 2.0, 1.0];
+    root_part.link_num = 1;
+    root_part.flags = PHYSICS;
+    root_part.sit_active_range = 0.0;
+    let mut child_part = crate::xml::blank_part();
+    child_part.uuid = Uuid::from_u128(CHILD);
+    child_part.group_position = [128.0, 128.0, 25.0];
+    child_part.shape.pcode = 1;
+    child_part.shape.scale = [f32::NAN; 3];
+    child_part.link_num = 2;
+    child_part.offset = [0.5, 0.0, 0.0];
+    child_part.flags = PHYSICS;
+    child_part.sit_active_range = 0.0;
+    let group = crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root_part, child_part],
+    };
+    let (mut scene, feed, agent, root) = sit_scene(group);
+    scene.physics_sit_gate = true;
+    let child = scene
+        .objects
+        .local_of_uuid(Uuid::from_u128(CHILD))
+        .expect("the child is admitted");
+    assert_ne!(child, root, "the refused part is the child, not the root");
+    let physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
+    // The hand-off the region's own start runs (`run.rs` 423, the frame
+    // loop's `hand_to_physics`): the sync places the finite root, refuses
+    // the NaN child and answers one-short, which is what brings the
+    // reconcile. No heartbeat runs, so the root keeps its own body and the
+    // refused child never joins a weld.
+    sync_prim_bodies(&physics, &mut scene, true);
+    assert!(
+        physics
+            .scene_prim_state(root)
+            .expect("the worker answers")
+            .is_some(),
+        "the finite root's body is placed"
+    );
+    assert!(
+        physics
+            .scene_prim_state(child)
+            .expect("the worker answers")
+            .is_none(),
+        "the NaN-scale child is refused by the finite guard"
+    );
+    // The keep half: the entry survives with the held part's claim and
+    // without the refused one.
+    let entry = scene
+        .physics_placed
+        .get(&root)
+        .expect("the held part's entry survives the partial reconcile");
+    assert_eq!(
+        entry.len(),
+        1,
+        "the entry keeps one of the batch's two claims"
+    );
+    assert_eq!(
+        entry[0].local, root,
+        "the held part keeps its claim; the refused child's is gone"
+    );
+    // The sit on the held part still dispatches through the gate: the query
+    // is queued and the sit stops on 3696's 1, where the no-actor branch's
+    // false would run the position fallback and owe the response and block.
+    let packets = sit(&mut scene, &feed, agent);
+    assert!(
+        packets.is_empty(),
+        "a dispatched sit owes nothing until its answer: {packets:?}"
+    );
+    assert_eq!(scene.sit_out.len(), 1, "the query is queued for the worker");
+    assert!(scene.sit_waiting.is_empty());
+    assert!(
+        scene.presences[&agent].seat.is_none(),
+        "nothing seats until the answer lands"
+    );
+    drop(physics);
 }
 
 /// The window between the part becoming visible and the loop's next hand-off:
