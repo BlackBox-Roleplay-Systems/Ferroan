@@ -66,7 +66,14 @@ with the selection's cells, the two overlapped, and the next load's
 came back either undivided or as the cut alone. The slot is now a bounded list:
 `queue_land_write` drains, appends what the bound admits and flushes, and
 `flush_pending_land` drains front first one store per message, so a mutation's
-two stores leave as the pin's two events whether or not the channel has room, and
+two stores leave as the pin's two events whether or not the channel has room. A
+list drained one at a time also lets a store queued *before* a removal reach the
+writer *after* it, and `write_land` runs a message's store before its removals, so
+`queue_land_removals` drops the pending stores whose parcel the incoming removals
+name — the net state the pin's own sequence leaves, and the one-message
+disjointness `write_land`'s doc rests on, both kept; Q648's single slot could not
+produce the stale row this prevents, because its one store and the removals always
+left together. And
 `ForcedBackupAnswer.land` carries the whole list so the shutdown path cannot drop
 one either, and `the_shutdown_answer_carries_a_divide_s_both_stores` holds that
 half of it. `QueuedBackup.land` stays one store per message and the wire is

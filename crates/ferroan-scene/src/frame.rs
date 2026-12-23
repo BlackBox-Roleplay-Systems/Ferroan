@@ -31714,7 +31714,26 @@ impl Scene {
     /// (`LandManagementModule.cs` 876-895), so this is Ferroan's bound and not a
     /// reproduction of one.
     fn queue_land_removals(&mut self, ids: impl IntoIterator<Item = Uuid>) {
-        self.requeue_removals(ids.into_iter().collect());
+        let incoming: Vec<Uuid> = ids.into_iter().collect();
+        // A store already pending for a parcel this mutation removes was queued
+        // **before** the removal, and `flush_pending_land` drains one store per
+        // message while gluing the whole removal list to the first, so the list's
+        // later siblings would reach the writer *after* the message that deletes
+        // them: a divide behind a full channel leaves `[parent, cut]`, a join of
+        // the cut then queues `removals = [cut]`, and the second message would
+        // write the cut's `land` row back after the first removed it (Q224).
+        //
+        // Dropping the superseded store leaves the same net state the pin's own
+        // sequence does — `Subdivide` stores the cut at 1316 and
+        // `performFinalLandJoin` removes it at 916 — and it keeps the property
+        // `write_land`'s doc rests on: inside one message the stored and removed
+        // sets are disjoint, so the order there is unobservable. A parcel would
+        // have to be stored *after* its own removal to need the store kept, and
+        // neither mutation re-adds a parcel it removed.
+        self.land_queue
+            .pending
+            .retain(|land| !incoming.contains(&land.parcel.id));
+        self.requeue_removals(incoming);
         self.flush_pending_land();
     }
 
@@ -60647,6 +60666,133 @@ mod tests {
             "two stores, two messages, and nothing else"
         );
         assert!(scene.land_queue.pending.is_empty());
+    }
+
+    /// Q224: a removal a later mutation queues must not be written over by a
+    /// store an earlier mutation left pending. `flush_pending_land` drains one
+    /// store per message and glues the whole removal list to the first, so a
+    /// divide behind a full channel leaves both of its stores on the list and a
+    /// join of the two halves then queues the removal of whichever the map kept
+    /// as the slave: the first message runs the surviving store and the removal,
+    /// and the second — the store of the parcel that was removed — would write
+    /// its `land` row back after the message that deleted it. That is the stale
+    /// row `region.land-removals`'s own file and `write_land`'s doc both say the
+    /// queue cannot produce, and the next load's `ParcelMap::insert` answers two
+    /// overlapping rows by keeping the first and dropping the second.
+    ///
+    /// The witness is the drained sequence rather than any one message, because
+    /// the property is an order: every id the join removes reaches a message's
+    /// removals and appears in no message's store.
+    #[tokio::test]
+    async fn a_full_channel_does_not_rewrite_a_parcel_a_later_join_removed() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the tests above do.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        // The four-slot channel is full before the divide runs, so nothing below
+        // reaches the writer until the fillers are drained.
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        // The join takes both halves back into one parcel. Which of the two is
+        // the master 917 stores and which the slave 916 removes is the map's own
+        // answer — a tie on area keeps the first sample, and after a divide that
+        // is the cut — so the test reads the removal off the queue rather than
+        // assuming it, and the divide's two stores are both on the list behind a
+        // full channel either way.
+        apply(
+            Inbound::ParcelJoin {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 256,
+                north: 256,
+            },
+            &mut scene,
+        );
+        let removed: Vec<Uuid> = scene.land_queue.removals.clone();
+        assert!(
+            !removed.is_empty(),
+            "the join removes the slave it does not keep, so the sequence is the              one under test"
+        );
+        assert!(
+            !scene
+                .land_queue
+                .pending
+                .iter()
+                .any(|land| removed.contains(&land.parcel.id)),
+            "and no store for a removed parcel is left pending behind the removal \
+             it supersedes"
+        );
+        for _ in 0..4 {
+            let filler = scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .expect("the fillers are still there");
+            assert!(filler.land.is_none() && filler.removals.is_empty());
+        }
+        scene.flush_pending_land();
+
+        let mut held: Vec<(Option<Uuid>, Vec<Uuid>)> = Vec::new();
+        while let Ok(message) = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver")
+            .try_recv()
+        {
+            held.push((
+                message.land.map(|land| land.parcel.id),
+                message.removals.clone(),
+            ));
+        }
+
+        let drained: Vec<Uuid> = held
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        for id in &removed {
+            assert!(
+                drained.contains(id),
+                "the removal {} reached the writer across {} drained message(s)",
+                id,
+                held.len()
+            );
+            assert!(
+                !held.iter().any(|(land, _)| *land == Some(*id)),
+                "and no message writes parcel {}'s row after the one that removed \
+                 it, across {} drained message(s)",
+                id,
+                held.len()
+            );
+        }
     }
 
     /// Q224's store bound at the door the frame actually uses. A full writer
