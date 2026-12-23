@@ -969,6 +969,7 @@ pub(crate) mod tests {
             environment: None,
             environment_version: 0,
             access: Vec::new(),
+            stored_bitmap: None,
         }
     }
 
