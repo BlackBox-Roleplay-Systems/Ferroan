@@ -53,7 +53,12 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// (`ScenePresence.cs` 3681–3692) and a claim the worker refused would
 /// dispatch the sit into the ignore status — which `PhysicsSitResponse`
 /// 3718–3719 drops bare — leaving the viewer unseated where the pin's
-/// no-actor branch seats at the clicked point.
+/// no-actor branch seats at the clicked point. The correction's two error
+/// arms answer the refusal and not the bare `Err`: only an answer that means
+/// the worker is gone (`worker_is_gone`) takes a batch's claims back, and an
+/// error a live worker gave keeps them, because the worker may still hold
+/// the bodies an earlier sync placed under those locals
+/// (docs/found/Q199a.md carries the choice).
 pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let roots = if all {
         scene.objects.physics_roots()
@@ -152,28 +157,59 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         Ok(_) => {}
         Err(error) => {
             log::error!("ferroan-scene: physics prims: {error}");
-            // A sync the worker did not answer — it is stopped, and one that
-            // has stopped does not come back — leaves the frame nothing to
-            // vouch with: every claim this call wrote goes, and the sit route
-            // reads those parts as the pin reads a part with no actor. A
-            // claim on a root this call did not touch stays as it was; the
-            // queries those parts' sits would post are answered by the
-            // stopped worker's refusal and dropped, which is the record's
-            // own disclosed arm (`physics_sit.rs`'s module note).
-            for root in &placed_roots {
-                scene.physics_placed.remove(root);
+            // Only an answer that means the worker is gone takes the batch's
+            // claims back: a sync the stopped worker did not answer leaves
+            // the frame nothing to vouch with, and the sit route reads those
+            // parts as the pin reads a part with no actor. Every other error
+            // is one a live worker gave — the request queue's `Refusal::Full`
+            // among them — and the claims stay, because the worker may still
+            // hold the bodies an earlier sync placed under these locals: a
+            // dropped claim sends those parts' sits down the pin's no-actor
+            // branch for good, and the entry — the `remove` list the part's
+            // next change sends — goes with it. A claim on a root this call
+            // did not touch stays as it was either way; the queries those
+            // parts' sits would post are answered by the stopped worker's
+            // refusal and dropped, which is the record's own disclosed arm
+            // (`physics_sit.rs`'s module note).
+            if worker_is_gone(&error) {
+                for root in &placed_roots {
+                    scene.physics_placed.remove(root);
+                }
             }
         }
     }
 }
 
+/// Whether a failed physics call means the worker is gone: the post found
+/// the thread's channel disconnected, or the thread died before it answered.
+/// `Physics`'s `with_scene` maps the closed reply channel to
+/// `Refused(Refusal::Stopped)` (`ferroan-physics`'s `thread.rs`), so this
+/// one variant is both answers a stopped worker gives. Every other error is
+/// one a live worker gave — the 256-deep request queue's `Refusal::Full`
+/// among them — and the bodies an earlier sync placed under the batch's
+/// locals may still be there, which is why the record's two error arms take
+/// claims back on this answer alone (docs/found/Q199a.md carries the choice
+/// and the measurement that no public call makes a live worker refuse a
+/// scene call, so the keep side has no drive from `ferroan-scene`).
+fn worker_is_gone(error: &ferroan_physics::NativeError) -> bool {
+    matches!(
+        error,
+        ferroan_physics::NativeError::Refused(Refusal::Stopped)
+    )
+}
+
 /// The placement record corrected to the worker's own answer (Q199a): each
 /// root's entry keeps only the locals whose [`Physics::scene_prim_states`]
 /// read is `Some` — the body the worker holds, a lone part or a welded child
-/// alike — and an entry the worker left empty goes. A read the worker cannot
-/// answer drops the whole batch's claims, as the unanswered sync itself does:
-/// the frame counts a part as having an actor only when the worker really
-/// holds its body, and an unread worker holds nothing the frame can vouch for.
+/// alike — and an entry the worker left empty goes. An entry that keeps some
+/// of its locals stays: the refused part's claim goes and the held part's
+/// survives beside it, which is a mixed batch's whole correction. A read the
+/// worker cannot answer because it is gone drops the whole batch's claims,
+/// as the unanswered sync itself does: the frame counts a part as having an
+/// actor only when the worker really holds its body, and an unread worker
+/// holds nothing the frame can vouch for. A read a live worker refused keeps
+/// them, on `worker_is_gone`'s reason — the worker may still hold the bodies
+/// the sync placed — until the next correction.
 ///
 /// `pub(super)` as every other item of this module is, and not private: the
 /// read this function makes is the one a stopped worker cannot answer, and a
@@ -194,8 +230,13 @@ pub(super) fn reconcile_placed(
             .collect(),
         Err(error) => {
             log::error!("ferroan-scene: physics prim states: {error}");
-            for root in placed_roots {
-                scene.physics_placed.remove(root);
+            // The sync's own narrowing: only a gone worker takes the batch's
+            // claims back, and a live worker's refusal leaves them standing
+            // until the next correction.
+            if worker_is_gone(&error) {
+                for root in placed_roots {
+                    scene.physics_placed.remove(root);
+                }
             }
             return;
         }

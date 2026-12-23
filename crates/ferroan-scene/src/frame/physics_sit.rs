@@ -288,10 +288,11 @@ impl Scene {
     /// Whether the worker holds a body for `part`. `physics_placed` is the
     /// frame's own record of what `sync_prim_bodies` placed, by root, and
     /// what the worker's own answer left standing — a sync that placed fewer
-    /// prims than it asked for, or that it did not answer at all, corrects
-    /// the record to the bodies it really holds (`run.rs`'s
-    /// `reconcile_placed`, Q199a) — so the read costs a lookup and no cast,
-    /// and it reads the worker's state rather than the frame's request.
+    /// prims than it asked for, or that a gone worker did not answer at all,
+    /// corrects the record to the bodies it really holds (`run.rs`'s
+    /// `reconcile_placed` and `worker_is_gone`, Q199a) — so the read costs a
+    /// lookup and no cast, and it reads the worker's state rather than the
+    /// frame's request.
     ///
     /// A sit that arrives between the part becoming visible and the loop's
     /// next hand-off therefore reads the answer the pin's no-actor branch
