@@ -7,7 +7,7 @@
 #
 # Derived for Ferroan from
 #   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/native/linux-x64/
-#   build-deterministic.sh (its lines 1-6 are the notice above)
+#   build-deterministic.sh (its lines 2-6 are the notice above)
 #   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 # The body below is that file's, with the two source commits changed and extra
 # checks added; the ported part stays available under MPL-2.0
