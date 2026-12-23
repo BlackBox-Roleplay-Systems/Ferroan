@@ -148,7 +148,7 @@ XML-RPC method on the root dispatch (`crates/ferroan-robust/src/status.rs`
 438–439 and 457, all behind `grid_info_enabled` at 340, read at 430) — but only
 from an ini carrying `[GridInfoService]`, which `assets.rs`'s `services_ini` never
 writes, and it refuses that section beside `[LoginService]`
-(`crates/ferroan-robust/src/main.rs` 238–252): axum gives a path one owner, and
+(`crates/ferroan-robust/src/main.rs` 238–251): axum gives a path one owner, and
 the pin answers the root by content type. So the login port answers neither the
 REST route nor the root dispatch, and **no row owns the port that would**:
 [D-Q34f](decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md)

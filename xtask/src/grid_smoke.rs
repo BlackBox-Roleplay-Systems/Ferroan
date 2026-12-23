@@ -163,7 +163,7 @@ impl Report {
         // to agree with the login URL it printed beside it. The grid-info
         // surface stays with C# Robust in both forms, because
         // `ferroan-robust` refuses a `[GridInfoService]` beside its
-        // `[LoginService]` (`crates/ferroan-robust/src/main.rs` 238-252).
+        // `[LoginService]` (`crates/ferroan-robust/src/main.rs` 238-251).
         let serves = field("serves")?;
         if !serves.contains(&format!("login={login_server}")) {
             return Err(format!(
@@ -416,14 +416,14 @@ fn report_matches_form(rust_login: bool, report: &Report) -> Result<(), String> 
 /// Q815: where the pin's grid-info surface is answered from, and what a viewer
 /// is told to log in at.
 ///
-/// `GridInfoServerInConnector.cs` 47-56 at Pin10 `7dbaf74dd6` registers
+/// `GridInfoServerInConnector.cs` 47-55 at Pin10 `7dbaf74dd6` registers
 /// `/get_grid_info`, `/json_grid_info` and `/get_grid_stats` on the server its
 /// connector is built with, which in this harness is C# Robust's public port:
 /// `grid.rs`'s `robust_ini` templates that connector and its `[GridInfoService]`
 /// section unconditionally. `ferroan-robust` serves the same three routes
 /// (`crates/ferroan-robust/src/status.rs`) but only from an ini carrying
 /// `[GridInfoService]`, and refuses that section beside `[LoginService]`
-/// (`crates/ferroan-robust/src/main.rs` 238-252), so the login port does not
+/// (`crates/ferroan-robust/src/main.rs` 238-251), so the login port does not
 /// answer it and no row owns the port that would.
 ///
 /// This witnesses the divergence in both directions. Closing it — the merged

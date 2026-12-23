@@ -469,10 +469,10 @@ fn up_linux(bind: Ipv4Addr, rust_login: bool) -> Result<String, String> {
 /// `up_linux`, instead of a service this line silently leaves behind. The
 /// other five are the services neither persistent form moves. `gridinfo` is
 /// the family `status.rs::service_label` names, served at the pin by
-/// `GridInfoServerInConnector.cs` 47-56 on the server its connector is built
+/// `GridInfoServerInConnector.cs` 47-55 on the server its connector is built
 /// with — C# Robust in both forms, because `robust_ini` templates that
 /// connector unconditionally and `ferroan-robust` refuses a `[LoginService]`
-/// beside a `[GridInfoService]` (`crates/ferroan-robust/src/main.rs` 238-252).
+/// beside a `[GridInfoService]` (`crates/ferroan-robust/src/main.rs` 238-251).
 //
 // Its only caller outside the test module is `up_linux`, which the Linux
 // harness gates, so the function is unreachable on another host and rustc
