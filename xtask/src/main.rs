@@ -473,6 +473,7 @@ mod inventory_pg;
 mod inventory_probe;
 mod inventory_replay;
 mod inventory_service;
+mod inventory_tree;
 mod jolt;
 mod licence;
 mod limit_ids;
