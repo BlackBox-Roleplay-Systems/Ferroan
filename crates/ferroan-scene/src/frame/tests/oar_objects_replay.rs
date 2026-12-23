@@ -24,9 +24,12 @@
 //! The placement decisions those cases record — the rotation, the bounding
 //! cube, the displacement clip, the merge skip and replace, the id reset, the
 //! owner rewrite — are `oar/objects/tests.rs`'s, and this test does not repeat
-//! them. It picks the cases whose members are all owned by an account the
-//! fixture's own grid knows, so a reader whose lookups answer "every id exists"
-//! places exactly what the pin placed.
+//! them. The one exception is the merge replace, which the walk's `Delete` event
+//! forces: `a_merge_replace_deletes_the_object_it_replaces` reads the frame's
+//! half of it, and no other case in the recording produces an event that is
+//! neither a placement nor a clear. It picks the cases whose members are all
+//! owned by an account the fixture's own grid knows, so a reader whose lookups
+//! answer "every id exists" places exactly what the pin placed.
 //!
 //! The archive is a hand-built tar and not a round trip through this crate's
 //! `TarWriter`, because a container built by the writer would prove the reader
@@ -747,11 +750,16 @@ fn a_load_with_no_reader_is_refused_and_reports_nothing() {
 /// one of its six documents is `PCode 9` with `State 0` — so this case takes one
 /// recorded document and loads it twice, the second time with the shape changed
 /// and nothing else, which is what makes the pair a proof that the shape decides
-/// rather than an assertion about one position. The expectation is that one line
-/// of C#: the archived position sits past the region's east edge, so a clamp that
-/// runs moves it back inside and a clamp that is skipped leaves it. Each of the
-/// two replacements is required to have matched exactly once, so a recording that
-/// stops carrying the field reddens the test instead of quietly testing nothing.
+/// rather than an assertion about one position. The expectation is one line of
+/// C#, `SceneGraph.cs` 311-315 at Pin10: `else if (npos.X > regionSizeX)` at 311
+/// and `npos.X = regionSizeX - 1.0f` at 313, so the archived position sits past
+/// the region's east edge, a clamp that runs moves it back to that exact bound
+/// and a clamp that is skipped leaves it. The `- 1.0` is the pin's and not a
+/// margin Ferroan chose: `clamp_position` (`../../arrival.rs` 155) is that line,
+/// and `clamp_position_follows_the_pin_bounds` (`../../arrival.rs` 203) reads the
+/// bound against the pin on its own. Each of the two replacements is required to
+/// have matched exactly once, so a recording that stops carrying the field
+/// reddens the test instead of quietly testing nothing.
 ///
 /// The pin's second shape gate, the root's `ParentID` zero at
 /// `SceneObjectGroup.cs` 2383-2384, is not reproduced and cannot be witnessed
@@ -840,7 +848,8 @@ fn an_attachment_shaped_root_keeps_its_position() {
     assert_eq!(
         view.part.group_position[0],
         side as f32 - 1.0,
-        "the clamp ran, so the position came back inside the east edge"
+        "the clamp ran, and `SceneGraph.cs` 313 put the position back at \
+         `regionSizeX - 1.0f` rather than anywhere inside the edge"
     );
 }
 /// One limit's refuse count out of a `ferroan_diag::metrics()` snapshot. The
@@ -1233,4 +1242,159 @@ fn the_clear_leaves_a_worn_root_standing() {
         "the scene holds the worn root beside the six the load placed, so the \
          two others went rather than the clear taking nothing"
     );
+}
+
+/// A merge load with `--mergeReplaceObjects` replaces the object the live scene
+/// already holds under the archived uuid instead of duplicating it:
+/// `TryGetSceneObjectGroup(sceneObject.UUID)` at `ArchiveReadRequest.cs` 700
+/// finds the live group, `DeleteSceneObject(oldSog, false)` at 704 takes it out
+/// of `Entities`, and the walk goes on to place the incoming one at 781, so two
+/// members give the recording `loaded` 2 and `mergeskip` 1. The replacement is a
+/// different object: `ResetIDs` at 769 gives every incoming group fresh uuids,
+/// under the comment at 766-768 "For now, give all incoming scene objects new
+/// uuids", which is also why two copies of one document inside one load never
+/// collide — `merge-duplicate-archived-id` records `loaded` 2 and no skip line.
+///
+/// The seed is the region's own store holding the document the archive carries.
+/// A group admitted from storage keeps its uuid, and an OAR written from that
+/// region carries the same one, so the collision at 700 is the case the pin
+/// records and not a synthetic one. The case is then admitted exactly as
+/// recorded, `seedLive: ["linkset"]` and both members, and every figure below is
+/// the fixture's own. What this reads is the frame's half — `applied.deleted`,
+/// the group marked and its uuid free, the replacement standing under a new one
+/// — while the reader's half of the same case stays in `oar/objects/tests.rs`'s
+/// `a_merge_collision_skips_and_a_replace_deletes_first`.
+#[test]
+fn a_merge_replace_deletes_the_object_it_replaces() {
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let case = fixture_case(&fixture, "merge-replace");
+
+    // The document the store holds, parsed the way a stored row is parsed, so
+    // the seed carries the uuid the case seeds the live scene with.
+    let text = fixture["objects"]["linkset"]
+        .as_str()
+        .expect("the fixture records the linkset document");
+    let seeded = crate::from_xml2(text).expect("the recorded document parses");
+    let archived = uuid(
+        fixture["archived"]["linkset"]["parts"][0]["uuid"]
+            .as_str()
+            .expect("the fixture records the archived root uuid"),
+    );
+    assert_eq!(
+        seeded.parts[0].uuid, archived,
+        "the seed carries the uuid the case's `seedLive` names, and the uuid the \
+         recording's `SimulationDataService.RemoveObject` call carries"
+    );
+    assert_eq!(
+        seeded.parts.len(),
+        case["expected"]["placed"][0]["parts"]
+            .as_array()
+            .expect("the recording lists the placed linkset's parts")
+            .len(),
+        "and the document is the linkset the recording places, part for part"
+    );
+
+    let frame = link_test_frame(link_parcels(OWNER), vec![seeded]);
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
+    let inbox = frame
+        .oar_object_inbox()
+        .expect("the region holds the OAR job queue");
+    runtime.spawn(drive::run(inbox.jobs, inbox.events, || Known));
+
+    let stored_root = frame
+        .objects
+        .root_of_uuid(archived)
+        .expect("the store's group stands before the load");
+    assert!(
+        frame.objects.runtime_roots().is_empty(),
+        "and it is not a runtime root, so every root below is one this load placed"
+    );
+
+    assert_eq!(admit(&frame, &fixture, &case), Ok(()));
+    let after = drained(&frame);
+    let tail = after.tail.expect("the tail arrived");
+    assert_eq!(tail.loaded, 2, "the recording loaded two");
+    assert_eq!(
+        tail.mergeskip, 1,
+        "and skipped one, which is the `Replaced 1 scene objects` line at 799"
+    );
+    assert_eq!(
+        tail.ignored, 0,
+        "the pin's `ignoredObjects` at 792 is 2 - 2 - 1, negative, and its \
+         warning is not written"
+    );
+    assert_eq!(
+        after.applied.deleted, 1,
+        "the frame deleted the root the walk named"
+    );
+    assert_eq!(
+        after.applied.placed, 2,
+        "and placed both of the archive's own"
+    );
+    assert_eq!(
+        after.applied.cleared, 0,
+        "a merge load emits no clear, so the root left by the replace arm at 704 \
+         and not by the clear"
+    );
+    assert_eq!(
+        after.applied.refused, 0,
+        "and refused neither, so every count above is the arm's and not a gate's"
+    );
+
+    assert!(
+        frame.objects.is_removed(stored_root),
+        "the group the store held is marked, which is `SceneObjectGroup.IsDeleted` \
+         (`Scene.cs` 3009) after the pin's delete"
+    );
+    assert!(
+        frame.objects.root_of_uuid(archived).is_none(),
+        "and its uuid is free again, so the scene no longer answers to it"
+    );
+
+    let placed: Vec<(String, Uuid, [f32; 3], Uuid)> = frame
+        .objects
+        .runtime_roots()
+        .into_iter()
+        .map(|root| group_facts(&frame, root))
+        .collect();
+    assert_eq!(
+        placed.len(),
+        case["expected"]["entityCount"]
+            .as_u64()
+            .expect("the pin counted entities") as usize,
+        "the scene holds the two the recording placed, and neither the object it \
+         replaced nor a duplicate of it"
+    );
+    for recorded in case["expected"]["placed"]
+        .as_array()
+        .expect("a case records what it placed")
+    {
+        let name = recorded["name"]
+            .as_str()
+            .expect("a placed object has a name");
+        let fact = placed
+            .iter()
+            .find(|fact| fact.0 == *name)
+            .unwrap_or_else(|| panic!("the scene holds no object named {name}"));
+        let part = &recorded["parts"][0];
+        assert_close(
+            &fact.2,
+            &triple(&part["groupPosition"]),
+            1e-3,
+            &format!("{name}: group position"),
+        );
+        assert_eq!(
+            fact.3,
+            uuid(part["ownerId"].as_str().expect("an owner")),
+            "{name}: owner"
+        );
+        if name == "linkset" {
+            assert_ne!(
+                fact.1, archived,
+                "the replacement carries the fresh uuid `ResetIDs` at 769 gave it, \
+                 and not the archived one the load deleted"
+            );
+        }
+    }
 }
