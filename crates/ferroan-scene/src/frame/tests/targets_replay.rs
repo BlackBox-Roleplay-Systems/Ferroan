@@ -1519,6 +1519,17 @@ fn nonfinite_post_drops() -> u64 {
 /// two queued events and no counter.
 #[test]
 fn an_infinite_waypoint_is_refused_at_the_post_and_reported() {
+    // The lock, as this crate's other bound tests take it
+    // (`estate_floater.rs` 619): `ferroan_limit_hits_total` is process-global,
+    // cargo runs one binary's tests in parallel, so the equality below is only
+    // this test's while the lock is held. The id has one raiser,
+    // `report_nonfinite_post` (`frame/scene_targets.rs` 154) at the walk's
+    // refused post (392), and this is the one test that reaches it: the
+    // infinity below is the only non-finite value any frame test puts in a
+    // store, and `targets.rs`'s NaN cases exercise the registries directly
+    // and never reach `post_target`; without the lock a second raiser would
+    // redden this on one run and green it on the next.
+    let _limits = crate::parcels::limits_lock();
     let source = rule_script_with(
         RULE_AT_TARGET,
         "        integer h = llTarget(<101.0,100.0,20.0>, 1.0);\n\
