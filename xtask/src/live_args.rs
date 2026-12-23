@@ -156,6 +156,38 @@ impl RunSpec {
             .iter()
             .any(|service| service == "profiles")
     }
+
+    /// True when this grid run serves login from `ferroan-robust`.
+    ///
+    /// Q36g2's decision one: the flag **subsumes** the seven-service wiring
+    /// rather than riding beside it. A login the pin's `LLLoginService`
+    /// answers reads the account, authentication, grid-user, grid, presence,
+    /// avatar and inventory services, and Ferroan's mount refuses a section
+    /// carrying fewer than all seven (`ferroan-robust`'s `run()`, the
+    /// `required` list), so a run that serves login either configures the
+    /// seven or is not a login run. The harness therefore turns the other
+    /// six on with it — `grid.rs`'s `run_linux` ORs each into its own flag,
+    /// so `--rust login,accounts` and `--rust login` wire the same run — and
+    /// wires the C# side to the one Rust process: Robust's `[ServiceList]`
+    /// drops `LLLoginServiceInConnector` and its service sections point at
+    /// the Rust listener.
+    ///
+    /// Two of the seven are not existing `--rust` names and are wired
+    /// separately. Inventory has no name of its own, so `services_ini`
+    /// writes its section when login is on. Presence does have one, but
+    /// `--rust presence` on SQLite means the opposite of what a login run
+    /// needs — it deliberately leaves presence in C# (`docs/LIVE.md`) — so
+    /// login's presence is a section of its own on the Null provider, and
+    /// the regions' `PresenceServerURI` and the settle probes point at it:
+    /// a passed admission's `LoginAgent`/`LogoutAgent` write the presence
+    /// service the mount opened, and a run whose regions read another
+    /// prints its pass lines over divergent state.
+    ///
+    /// The caller lives in the Linux harness; tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_login(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "login")
+    }
 }
 
 pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> {
@@ -170,9 +202,10 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "grid"
             && service != "groups"
             && service != "profiles"
+            && service != "login"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, grid, groups and profiles"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, grid, groups, profiles and login"
             ));
         }
     }
@@ -986,11 +1019,45 @@ mod tests {
         assert!(both.rust_grid());
         assert!(both.ferroan_region);
         assert!(require_known_services(&both.rust_services).is_ok());
-        // The refusal message ends on the list's last entry, profiles
-        // (Q34f), with groups (Q33f) the entry before it.
+        // The refusal message ends on the list's last entry, login (Q36g2),
+        // with profiles (Q34f) and groups (Q33f) the entries before it.
         let error = require_known_services(&["neighbour".into()]).expect_err("unknown service");
-        assert!(error.contains("groups and profiles"));
+        assert!(error.contains("groups, profiles and login"));
         assert!(error.starts_with("neighbour is not served"));
+    }
+
+    /// Q36g2: `--rust login` parses, is known, and reads as its own flag
+    /// beside the seven it subsumes. The union itself is wired in
+    /// `grid.rs::run_linux`; this test pins the argument half and the
+    /// refusal's last three entries, which the list's growth moved twice.
+    #[test]
+    fn rust_login_parses_alone_and_beside_the_other_services() {
+        let login = run(&["run", "login", "grid", "--rust", "login"]);
+        assert!(login.rust_login());
+        assert!(!login.rust_presence());
+        assert!(!login.rust_accounts());
+        assert!(!login.ferroan_region);
+        assert!(require_known_services(&login.rust_services).is_ok());
+        let both = run(&[
+            "run",
+            "login",
+            "grid",
+            "--region",
+            "ferroan",
+            "--rust",
+            "login,griduser",
+        ]);
+        assert!(both.rust_login());
+        assert!(both.rust_griduser());
+        assert!(both.ferroan_region);
+        assert!(require_known_services(&both.rust_services).is_ok());
+        // The subsumed flags are the argument parser's answer, not a claim
+        // the user named them: `--rust login` alone does not set them here.
+        // `grid.rs` ORs them in, and `a_login_run_wires_the_seven_services`
+        // in that file's tests pins the union.
+        assert!(!login.rust_grid());
+        let error = require_known_services(&["loginn".into()]).expect_err("typo");
+        assert!(error.starts_with("loginn is not served"));
     }
 
     #[test]
