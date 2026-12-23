@@ -33397,6 +33397,15 @@ mod tests {
         /// sample position, which `compare_avatar_sample` closes bit for bit
         /// (`Harness.Read` 2007-2018 reads `a.Position`).
         positions: Vec<[f32; 3]>,
+        /// The character's velocity after each heartbeat, the port's own
+        /// readout (`SceneCharacterState::linear_velocity`, the record's
+        /// `MovedVelocity`) against which `compare_avatar_sample` closes the
+        /// recording's sample velocity (`Harness.Read` 2011 reads `a.Velocity`).
+        /// It is kept beside `positions` so a test that measures a speed over
+        /// it is measuring what the step left in the body and not what the
+        /// capture recorded: the capture's own samples are a compile-time
+        /// fixture and cannot answer for an implementation.
+        velocities: Vec<[f32; 3]>,
         /// The harness's sample times: `Read(r, (k + 1) * r.Dt)` at 1921, with
         /// `Dt = 1.0 / RateHz` (1849) and `Sample.T` its first field (214).
         times: Vec<f64>,
@@ -33690,6 +33699,7 @@ mod tests {
         // after heartbeat k.
         compare_avatar_state(name, 0, &states[0], &rec.states[0]);
         let mut positions = Vec::with_capacity(rec.frames);
+        let mut velocities = Vec::with_capacity(rec.frames);
         // The scenario's own `Released` flag: a push it makes once is made once.
         let mut pushed = false;
 
@@ -33774,6 +33784,7 @@ mod tests {
                 compare_avatar_state(name, beat + 1, &states[0], &rec.states[beat + 1]);
             }
             positions.push(states[0].position);
+            velocities.push(states[0].linear_velocity);
             // The harness multiplies rather than divides (`(k + 1) * r.Dt` with
             // `r.Dt = 1.0 / RateHz`), so the two differ in the last ulp.
             times.push((beat + 1) as f64 * (1.0 / HEARTBEAT_HZ));
@@ -33843,6 +33854,7 @@ mod tests {
         }
         AvatarReplay {
             positions,
+            velocities,
             times,
             slope: rec.slope,
             intent: attach_desired,
@@ -34074,40 +34086,80 @@ mod tests {
         );
     }
 
+    /// The length of a velocity vector in m/s.
+    fn speed_of(v: [f32; 3]) -> f32 {
+        (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    }
+
     /// Q149 (P3.14c): the flood. 1e9 newtons on two axes every heartbeat for six
     /// seconds, against an allowance that starts at the cap (`PushAllowance`
     /// 3077) and refills at `AvatarPushRecovery` per second (4040). `AddCharacter
     /// Impulse` spends `min(size, allowance)` along the ask's direction
     /// (3978-3987) and `ApplyPushes` never takes the speed past `max(|before|,
-    /// cap)` (4049-4050), so the pin's own numbers bound the run: the fastest
-    /// sample the recording holds is read off that run and held against the cap
-    /// the port ships from the same config the driver loads. The bit compare
-    /// already says every position; the two assertions below say the run is the
-    /// bounded one it claims to be and that it moved at all, which between them
-    /// take in both errors — a spend of the whole ask that the cap then takes
-    /// back to nothing leaves an avatar that never leaves the ground, and one
-    /// that reached the solver would leave it at 7.2e8 m/s.
+    /// cap)` (4049-4050), so the run the port produces is bounded by the same
+    /// cap, and the first assertion below measures the port's **own** per-beat
+    /// sample velocities — `AvatarReplay::velocities`, the `MovedVelocity`
+    /// readout `compare_avatar_sample` closes against the recording — against
+    /// the cap the driver loads from the shipped config. That is the line which
+    /// takes in an ask that reached the solver: an implementation that spent the
+    /// whole 7.2e8 would carry the avatar out at that speed, and this reads the
+    /// speed off what the step left in the body rather than off a file.
+    ///
+    /// The second assertion is a different and much narrower check, and it is
+    /// labelled here because the first form of this test read it as the
+    /// implementation's: both of its sides are compile-time constants, the
+    /// fixture an `include_str!` and the cap the shipped default, so it cannot
+    /// go red under any change to `AddCharacterImpulse`, `ApplyPushes` or the
+    /// allowance. What it does catch is the config default moving under a
+    /// recording taken at the old one, and nothing else.
+    ///
+    /// `travel > 1.0` is the third, and it is the one that says the run moved at
+    /// all: an implementation that spent nothing would leave an avatar that
+    /// never leaves the ground.
+    ///
+    /// What none of the three does is catch a mutation on its own. The bit
+    /// compare inside `run_avatar_channel` is strictly stronger on the pinned
+    /// host — it closes every sample position and velocity against the
+    /// recording — and it runs first, so a wrong implementation reddens there
+    /// and these three read as the diagnosis of *which* wrong implementation it
+    /// was rather than as the catcher. `docs/found/Q149.md` carries the
+    /// measured result of the allowance mutation for that reason.
     #[test]
     fn avatar_push_flood_matches_the_recording() {
         let replay = run_avatar_channel(push_flood_spec());
-        let rec = AvatarRecording::parse(push_flood_spec().fixture);
         let config = ferroan_config::Config::parse(
             "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
         )
         .expect("ini");
         let jolt = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32).config;
-        let speed = |sample: &AvatarSample| {
-            let v = [
-                f32::from_bits(sample.velocity[0]),
-                f32::from_bits(sample.velocity[1]),
-                f32::from_bits(sample.velocity[2]),
-            ];
-            (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-        };
-        let fastest = rec.samples.iter().map(speed).fold(0.0f32, f32::max);
+        let fastest = replay
+            .velocities
+            .iter()
+            .copied()
+            .map(speed_of)
+            .fold(0.0f32, f32::max);
         assert!(
             fastest <= jolt.avatar_push_max_speed,
-            "the pin's own flood run reached {fastest} m/s against a cap of {}",
+            "the replay's own flood run reached {fastest} m/s against a cap of {}",
+            jolt.avatar_push_max_speed
+        );
+        // The capture's own peak against the same cap: a fixture-and-config
+        // guard, not an implementation check. Both sides are constants.
+        let rec = AvatarRecording::parse(push_flood_spec().fixture);
+        let pinned = rec
+            .samples
+            .iter()
+            .map(|sample| {
+                speed_of([
+                    f32::from_bits(sample.velocity[0]),
+                    f32::from_bits(sample.velocity[1]),
+                    f32::from_bits(sample.velocity[2]),
+                ])
+            })
+            .fold(0.0f32, f32::max);
+        assert!(
+            pinned <= jolt.avatar_push_max_speed,
+            "the pin's own flood run reached {pinned} m/s against a cap of {}",
             jolt.avatar_push_max_speed
         );
         let last = replay.positions.len() - 1;
