@@ -132,6 +132,7 @@ pub mod inventory_edits;
 mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;
+pub mod item_delete;
 mod keyframe;
 pub mod land_id;
 pub mod light_share;

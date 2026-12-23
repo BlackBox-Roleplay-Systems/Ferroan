@@ -794,6 +794,22 @@ struct RuntimeObjects {
     /// a new group around a delinked part starts without them, so a commit
     /// supplies them and a solo drops them (Q71).
     link_meta: HashMap<u32, (Uuid, Option<String>)>,
+    /// `FromItemID` a ground detach zeroed on an admitted root
+    /// (`AttachmentsModule.cs` 866), keyed by the root's local id. An admitted
+    /// group's metadata is its immutable startup row and carries no
+    /// group-level field to write, so the pin's clear lands as an overlay of
+    /// its own — the shape `StoredScene::set_sale`'s `sale` and `text` already
+    /// give a write onto an admitted part. The two readers of the admitted
+    /// row, `StoredScene::group_meta` and `StoredScene::snapshot_group`,
+    /// consult it, so the frame's read, the viewer replies, a crossing, a take,
+    /// a buy copy and the backup all carry the cleared id and no store puts
+    /// the deleted inventory row back. No commit site retires it: a link commit
+    /// or a solo carries the pair forward in the metadata its caller reads from
+    /// `group_meta`. `remove_group` does, on the arm that drops a runtime group
+    /// and on the arm that drops an admitted one, because local ids come from
+    /// one region-wide allocator and are never reused, so an entry that
+    /// outlived its root could only mark the next group handed that id. (Q571d)
+    from_item_zeroed: HashSet<u32>,
     /// Selection for admitted parts. Their groups stay immutable.
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
@@ -875,11 +891,13 @@ struct RuntimeObjects {
     /// store the way `??= new LinksetData()` (17175) does. The parsed
     /// payload `ObjectPart.linkset` is a different figure — the store the
     /// object XML read carried and the link plan's collection merged
-    /// (`payloads::merge_linkset_data`, `link.rs` 452) — and bridging the
-    /// two, reading a stored store live and routing a live store into the
-    /// `prims.linksetdata` cell, is the column work
-    /// [Q667's note](../../../docs/found/Q667.md) records; the stage-2 plan
-    /// defers the save-and-reopen check to P5.50. The entry retires with its owner at
+    /// (`payloads::merge_linkset_data`, `link.rs` 452) — and the two are
+    /// bridged at the column since Q668 (P5.50a): [`Self::admit`] reads a
+    /// stored cell into this overlay and [`Self::stamp_linkset_column`] routes
+    /// it back into the `prims.linksetdata` cell as the backup prepares the
+    /// group, the two ends the pin reads and writes the column at, so an
+    /// emptied store writes no cell and a child keeps the text the load read
+    /// ([Q668's note](../../../docs/found/Q668.md)). The entry retires with its owner at
     /// `commit_link`, where the pin's `LinkPartsToGroup` 4335-4350 merge
     /// runs on it, and at every site that drops a group's runtime state.
     /// `commit_solo` keeps it: the pin's delink path touches no store —
@@ -1312,6 +1330,18 @@ fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
     part.offset = link.offset;
     part.rotation = link.rotation;
     part.shape.scale = link.scale;
+}
+
+/// The ground detach's three writes to the root's own part:
+/// `RootPart.Shape.LastAttachPoint` (`AttachmentsModule.cs` 863),
+/// `AbsolutePosition`'s `m_rootPart.GroupPosition` (975) and
+/// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880), the last of which is
+/// the pin's bare `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209) and
+/// schedules nothing of its own.
+fn ground_root_writes(part: &mut ObjectPart, point: u8, pos: [f32; 3]) {
+    part.shape.last_attach_point = point;
+    part.group_position = pos;
+    part.flags &= !TEMPORARY_ON_REZ;
 }
 
 fn link_of(part: &ObjectPart) -> LinkPart {
@@ -2387,7 +2417,7 @@ impl StoredScene {
             }
         }
         let spans = group_spans(&groups, &parts);
-        Self {
+        let scene = Self {
             groups,
             parts,
             by_local_id,
@@ -2412,7 +2442,36 @@ impl StoredScene {
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
+        };
+        // Q668, the read half of the column bridge: every admitted root's
+        // `prims.linksetdata` cell is read into the overlay here, which is
+        // where the pin reads it — `BuildPrim` on MySQL (`MySQLSimulationData.cs`
+        // 1286–1290) and on PostgreSQL (`PGSQLSimulationData.cs` 1484–1491)
+        // each assign `DeserializeLinksetData` of the cell, and
+        // `SQLiteSimulationData.cs` does the same at 1952–1958. The write half
+        // is [`Self::stamp_linkset_column`], which the backup calls.
+        //
+        // A cell that is NULL, whitespace, or not a document the pin's
+        // `DeserializeLinksetData` 69–115 answers a store for leaves no entry,
+        // and the pin's null store answers the same through every
+        // `llLinksetData*` call, so the two figures stay equal. A cell past
+        // [`LinksetStore::from_column`]'s bound is refused there and reports
+        // through `region.linkset-column-bytes`, and also leaves no entry.
+        {
+            let mut runtime = scene.runtime();
+            for group in scene.groups.iter() {
+                let Some(root) = group.parts.first() else {
+                    continue;
+                };
+                let Some(text) = root.raw.linkset_data.as_deref() else {
+                    continue;
+                };
+                if let Some(store) = LinksetStore::from_column(text) {
+                    runtime.linkset.insert(root.local_id, store);
+                }
+            }
         }
+        scene
     }
 
     /// The ticks `IsViewerCachable` compares against and `HasGroupChanged`
@@ -8056,9 +8115,10 @@ impl StoredScene {
 
     /// The inventory metadata of the group that contains `root` now: a runtime
     /// prim carries what its commit supplied — the linkset metadata or the
-    /// solo's own — and an admitted group its startup metadata. A runtime solo
-    /// a delink made around a part passes the nil metadata a fresh C# group
-    /// starts with (Q71).
+    /// solo's own — and an admitted group its startup metadata, less a
+    /// `FromItemID` a ground detach zeroed (866), which the `from_item_zeroed`
+    /// overlay carries over the row. A runtime solo a delink made around a
+    /// part passes the nil metadata a fresh C# group starts with (Q71).
     pub(crate) fn group_meta(&self, root: u32) -> (Uuid, Option<String>) {
         {
             let runtime = self.runtime();
@@ -8073,7 +8133,14 @@ impl StoredScene {
         if let Some(&index) = self.by_local_id.get(&root)
             && let Some(stored) = self.groups.get(self.parts[index].group)
         {
-            return (stored.from_item_id, stored.rez_parameter.clone());
+            // The row is immutable, so a clear the detach raised lands in the
+            // overlay and is read here ahead of it (Q571d).
+            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
+                Uuid::nil()
+            } else {
+                stored.from_item_id
+            };
+            return (from_item_id, stored.rez_parameter.clone());
         }
         (Uuid::nil(), None)
     }
@@ -8234,6 +8301,7 @@ impl StoredScene {
                     runtime.windows.remove(id);
                     runtime.rezzed.remove(id);
                     runtime.link_meta.remove(id);
+                    runtime.from_item_zeroed.remove(id);
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
@@ -8330,6 +8398,8 @@ impl StoredScene {
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
         runtime.rezzed.remove(&root_local_id);
+        // The admitted root's cleared item id leaves with the group (Q571d).
+        runtime.from_item_zeroed.remove(&root_local_id);
         runtime.physics_dirty.insert(root_local_id);
         true
     }
@@ -8792,6 +8862,205 @@ impl StoredScene {
             }
         }
         self.revise_attachment_blocks(root);
+    }
+
+    /// `SceneObjectGroup.ClearPartAttachmentData` (476–490) whole — 478's
+    /// `AttachmentPoint = 0` leg over the root, and 488–489's every-part clear
+    /// behind the tree skip at 480–484 — together with the three writes the
+    /// ground detach makes to the group around it (`AttachmentsModule.cs` 863,
+    /// 874 and 880): one edit pass over those four, which land inside one lock
+    /// with no read between them.
+    /// The 882 dirty mark the door raises after the pass is not one of the
+    /// four; the caller's account of the door counts it, and so counts five.
+    ///
+    /// `point` is the attachment point the root carried before the lift, which
+    /// the pin saves into `RootPart.Shape.LastAttachPoint` (863) from
+    /// `so.AttachmentPoint`, the root's `Shape.State` (445–451), before
+    /// `ClearPartAttachmentData` zeroes it. `pos` is the absolute position the
+    /// 874 write takes, which the group's `AbsolutePosition` setter lands as
+    /// `m_rootPart.GroupPosition` (975); Ferroan derives every child's
+    /// absolute position from the root's `group_position` turned against its
+    /// own `offset` ([`absolute_position`], 239–255), so the root's write IS
+    /// the setter's per-child restuff (977–984) and not one more field.
+    ///
+    /// The setter's own legs are not here and cannot be at this part: the
+    /// crossing branch (937–954) belongs to the object-crossing row, the
+    /// status-sandbox refusal (957–965) has no Ferroan sandbox, the sitting
+    /// avatars' `sitSOGmoved` (986–989) has no sitter on a group that stops
+    /// being an attachment, and `TriggerParcelPrimCountTainted` (998) is the
+    /// parcel row's "not fired" stance (Q649). `rootPart.SetParentLocalId(0)`
+    /// (873) is a no-op on a root, whose parent is already 0, and
+    /// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880) is the bit clear
+    /// below — the pin's `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209),
+    /// which schedules no update of its own.
+    ///
+    /// The mark the pin's `so.ApplyPhysics()` (882) leaves is the dirty set
+    /// the frame's physics sync reads (`take_physics_dirty`), and the `Rezzed`
+    /// stamp at 884 is [`Self::stamp_rezzed`], which the caller raises beside
+    /// it. `false` is a hidden or unknown root. (Q571d)
+    pub(crate) fn detach_to_ground(&self, root: u32, point: u8, pos: [f32; 3]) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let Some((_links, mut back)) = self.gather_edit(root) else {
+            return false;
+        };
+        // "Don't zap trees" (480–484) skips the every-part clear alone: 478's
+        // `AttachmentPoint = 0` runs above it, so a tree's root loses its byte
+        // while its children keep theirs, and the three writes the ground
+        // detach makes land either way.
+        let tree = back.root_part_mut().is_some_and(|part| {
+            part.shape.pcode == crate::rez::PCODE_TREE
+                || part.shape.pcode == crate::rez::PCODE_NEW_TREE
+        });
+        match &mut back {
+            EditBack::Runtime { part, .. } => {
+                ground_root_writes(part, point, pos);
+                // 478's leg over the one part a runtime solo holds, which is
+                // also 489's every-part clear: one byte, one write, and the
+                // tree skip below spares neither.
+                part.shape.state = 0;
+            }
+            EditBack::Stored { parts, .. } | EditBack::Linkset { parts, .. } => {
+                if let Some(part) = parts.first_mut() {
+                    ground_root_writes(part, point, pos);
+                    // 478: `AttachmentPoint = 0` writes `m_rootPart.Shape.State`
+                    // (450–457), and it is above the skip at 480–484, so the
+                    // root's byte goes for a tree as it does for any other
+                    // group. (Q571d)
+                    part.shape.state = 0;
+                }
+                // `foreach (SceneObjectPart part in Parts) part.Shape.State = 0`
+                // (488–489): every part, the root included, and this is the leg
+                // the tree skip returns at. A child of a group that was never an
+                // attachment in Ferroan carries none.
+                if !tree {
+                    for part in parts.iter_mut() {
+                        part.shape.state = 0;
+                    }
+                }
+            }
+        }
+        self.store_edit(back);
+        self.runtime().physics_dirty.insert(root);
+        true
+    }
+
+    /// `so.FromItemID = UUID.Zero` (`AttachmentsModule.cs` 866): the group's
+    /// inventory item id leaves and its rez parameter stays, the pin clearing
+    /// the one field and not the pair. A runtime group carries the pair in its
+    /// link metadata, which is where the write lands ([`Self::group_meta`]
+    /// reads the same entry). An admitted group's metadata is its immutable
+    /// startup row and `EditBack::Stored` carries parts and updates with no
+    /// group-level field, so the write lands as the `from_item_zeroed` overlay
+    /// instead — the shape [`Self::set_sale`] gives a write onto an admitted
+    /// root — and [`Self::group_meta`] and [`Self::snapshot_group`] both read
+    /// it ahead of the row. That is what makes the clear visible to the frame's
+    /// own read at `AttachmentsModule.cs` 842, to the two viewer replies and
+    /// to every later store of the group, so a backup, a crossing, a take or a
+    /// copy cannot put back the item id whose inventory row the 891 delete
+    /// already took. An earlier account of this door ended "and no attachment
+    /// is admitted at this part (Q571a)", which the detach fixture falsifies: a
+    /// wear puts an attachment on an admitted group, and that is the scene
+    /// `fixtures/attachments/detach.txt` records, so its three ground cases all
+    /// reached the admitted arm and the pin's 866 write had no counterpart
+    /// there. `false` is a root the scene does not know. (Q571d)
+    pub(crate) fn clear_from_item(&self, root: u32) -> bool {
+        let mut runtime = self.runtime();
+        if let Some((_, rez)) = runtime.link_meta.get(&root) {
+            let rez = rez.clone();
+            runtime.link_meta.insert(root, (Uuid::nil(), rez));
+            return true;
+        }
+        // An admitted group has no link metadata slot of its own: its row is
+        // immutable, so the clear is the overlay both admitted readers consult.
+        if !self.by_local_id.contains_key(&root) {
+            return false;
+        }
+        runtime.from_item_zeroed.insert(root);
+        true
+    }
+
+    /// `SceneObjectGroup.RemoveScriptsPermissions` (SceneObjectGroup.Inventory.cs
+    /// 111–116) over every part's `SceneObjectPartInventory
+    /// .RemoveScriptsPermissions` (879–924): the bits the caller names leave
+    /// every script item's `PermsMask` (`curmask &= permissions` over the `permissions = ~permissions` at 892 and 905)
+    /// and an item whose mask reaches zero loses its granter (907–908). The
+    /// ground detach names `4 | 2048`, take and camera control
+    /// (`AttachmentsModule.cs` 898). The answer is how many items changed and
+    /// no pin caller reads it; the two legs the pin hangs off the write have
+    /// no Ferroan counterpart — `UnRegisterControlEventsToScript` (912–920)
+    /// is the taken-controls state Q475 owns, and the detach registers no
+    /// control event for a group it is lifting, and
+    /// `TriggerScriptPermissionsRemoved` (923) is an event with no subscriber
+    /// at this part (docs/found/Q571d.md). The write follows
+    /// [`Self::set_item_grant`]'s shape: the item's two words are not part of
+    /// the part's update block, so the block is not revised and the viewers
+    /// are offered nothing, and the group takes the persistence stamp the
+    /// pin's `HasGroupChanged` at 901 raises beside it. `0` is a hidden,
+    /// unknown or scriptless group. (Q571d)
+    pub(crate) fn remove_scripts_permissions(&self, root: u32, permissions: i32) -> usize {
+        let Some(ids) = self.group_local_ids(root) else {
+            return 0;
+        };
+        let mut changed = 0;
+        for id in &ids {
+            changed += self.clear_script_perms(*id, permissions).unwrap_or(0);
+        }
+        changed
+    }
+
+    /// One part's share of [`Self::remove_scripts_permissions`]: the mask
+    /// clear over its script items and the persist stamp, in
+    /// [`Self::set_item_grant`]'s shape. `None` is a hidden or unknown part,
+    /// which the pin's `m_scripts.Count == 0` early return (882–886) skips
+    /// without writing.
+    fn clear_script_perms(&self, local_id: u32, permissions: i32) -> Option<usize> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let mut changed = 0;
+        for item in owned.items.iter_mut() {
+            if item.inv_type != crate::region_start::INV_TYPE_LSL {
+                continue;
+            }
+            let old = item.perms_mask;
+            let mask = old & !permissions;
+            if mask == old {
+                continue;
+            }
+            item.perms_mask = mask;
+            if mask == 0 {
+                item.perms_granter = Uuid::nil();
+            }
+            changed += 1;
+        }
+        if changed == 0 {
+            return Some(0);
+        }
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant (`Self::set_item_grant` scopes its guard the same
+        // way).
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(changed)
     }
 
     /// Rebuild every part of `root`'s group cached update block with the live
@@ -9433,6 +9702,7 @@ impl StoredScene {
             }
             let rewritten = self.rewrite_attach_state(root, &mut group);
             crate::persist::stamp_backup_copy(&mut group, &mut *clock);
+            self.stamp_linkset_column(root, &mut group);
             prepared.full.extend(rewritten);
             prepared.batch.save.push(group);
             prepared.roots.push(root);
@@ -9445,6 +9715,69 @@ impl StoredScene {
                 .any(|group| group.parts.first().is_some_and(|part| part.uuid == *uuid))
         });
         prepared
+    }
+
+    /// The `prims.linksetdata` cell this backup carries (Q668, the write half
+    /// of the column bridge): the root's live store, serialised, or nothing.
+    ///
+    /// Both C# stores bind the part's live field and nothing else. MySQL
+    /// (`MySQLSimulationData.cs` 1765–1771) tests `prim.LinksetData is not
+    /// null` and then adds `SerializeLinksetData`, or adds a null parameter;
+    /// PostgreSQL (`PGSQLSimulationData.cs` 1982–1985) does the same through
+    /// `CreateParameter`, which turns a null argument into empty text
+    /// (`PGSQLManager.cs` 269). `SerializeLinksetData` (`LinksetData.cs`
+    /// 60–67) answers null for a null `Data` and for an empty store, so a null
+    /// store and an empty store both reach the cell as NULL on MySQL and as
+    /// empty text on PostgreSQL, and the two backends' binds keep that
+    /// difference (`persist.rs` 760, `persist_mysql.rs` 378,
+    /// `persist_pgsql.rs` 398).
+    ///
+    /// The overlay at [`RuntimeObjects::linkset`] is that field: [`Self::admit`]
+    /// reads a stored cell into it and [`Self::linkset_write`] creates it the
+    /// way `??= new LinksetData()` does, so an entry here is a non-null store
+    /// and no entry is the pin's null. [`LinksetStore::to_column`] is therefore
+    /// the whole figure, and the stored text the load passed through is not
+    /// carried alongside it — the pin re-serialises what it loaded rather than
+    /// echoing the cell, and a cell this bridge did not read into a store
+    /// (NULL, whitespace, or one `DeserializeLinksetData` answers no store for)
+    /// is a cell the pin writes as NULL too. A cell past
+    /// [`LinksetStore::column_past_bound`] is the one exception the match below
+    /// makes: the pin bounds nothing, so it would load that cell and
+    /// re-serialise it, Ferroan cannot, and the text the load read stays rather
+    /// than being deleted by a bound on a read (Q668).
+    ///
+    /// Only the root is stamped. The overlay is keyed by the root's local id,
+    /// as the pin's `SceneObjectGroup.LinksetData` re-reads off the root part,
+    /// and a child's own cell is not addressable by any `llLinksetData*` call;
+    /// it keeps the text the load read, which is byte-exact against the cell
+    /// the store holds.
+    fn stamp_linkset_column(&self, root: u32, group: &mut crate::ObjectGroup) {
+        let column = {
+            let Some(root_part) = group.parts.first() else {
+                return;
+            };
+            let loaded = root_part.raw.linkset_data.as_deref();
+            match self.runtime().linkset.get(&root) {
+                Some(store) => store.to_column(),
+                // No entry, so the cell is the pin's null store and nothing is
+                // written for it — unless the load refused the cell on the bound
+                // rather than on the document. A NULL cell, a whitespace cell and
+                // a document `DeserializeLinksetData` 69–115 catches are all
+                // null at the pin, which writes nothing for them and so does
+                // this. A cell past [`LinksetStore::column_past_bound`] is the
+                // one figure where the two cannot be equal (the other is a
+                // document the pin parses where `from_column` refuses, recorded
+                // in docs/found/Q668.md), because the pin bounds
+                // nothing and would load it and re-serialise it; Ferroan cannot
+                // load it, and deleting it would turn a bound on a read into a
+                // loss of the cell, so the text the load read stays (Q668).
+                None if loaded.is_some_and(LinksetStore::column_past_bound) => return,
+                None => None,
+            }
+        };
+        if let Some(part) = group.parts.first_mut() {
+            part.raw.linkset_data = column;
+        }
     }
 
     pub(crate) fn commit_backup(&self, roots: &[u32]) {
@@ -9514,6 +9847,16 @@ impl StoredScene {
             }
             let group_index = self.parts[index].group;
             let stored = &self.groups[group_index];
+            // The row is immutable, so a `FromItemID` the ground detach zeroed
+            // (866) is read out of the overlay ahead of it: the backup, the
+            // crossing, the take and the buy copy all serialize this snapshot,
+            // and none of them may put back the item id whose inventory row
+            // the detach's 891 delete already took (Q571d).
+            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
+                Uuid::nil()
+            } else {
+                stored.from_item_id
+            };
             let mut parts = Vec::with_capacity(stored.parts.len());
             for part in stored.parts.iter() {
                 if self.hidden(part.local_id) {
@@ -9523,7 +9866,7 @@ impl StoredScene {
                 parts.push((*self.with_edits(Arc::clone(&view.part))).clone());
             }
             return Some(crate::ObjectGroup {
-                from_item_id: stored.from_item_id,
+                from_item_id,
                 rez_parameter: stored.rez_parameter.clone(),
                 parts,
             });
@@ -14647,6 +14990,407 @@ mod scale_factor_tests {
         // The root's own OffsetPosition is not its position and stays: 4.0
         // where a scaled root offset would answer 2.0.
         assert!(same(scene.part_offset(root_id).unwrap()[0], 4.0));
+    }
+}
+
+/// The ground detach's three scene doors (Q571d): [`StoredScene::detach_to_ground`],
+/// [`StoredScene::clear_from_item`] and [`StoredScene::remove_scripts_permissions`].
+/// The frame's own tests in `frame/tests/detach.rs` drive the pin's sequence
+/// through them; these cover the writes themselves, including the runtime arms
+/// an admitted fixture cannot reach.
+#[cfg(test)]
+mod detach_tests {
+    use super::*;
+
+    /// The worn item's id, which the fixture group carries as its
+    /// `FromItemID` and which [`StoredScene::clear_from_item`] nils.
+    fn worn_item() -> Uuid {
+        Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0002)
+    }
+
+    /// The script item's id and its granter, the two words the 898 clear writes.
+    fn script_item() -> Uuid {
+        Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0003)
+    }
+
+    fn granter() -> Uuid {
+        Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0001)
+    }
+
+    /// The two inventory permission bits the ground detach names, "take
+    /// controls and camera control" (`AttachmentsModule.cs` 898). These are the
+    /// inventory namespace's bits and not `ferroan_types::PERM_TRANSFER`, which
+    /// is an object next-owner mask at `1 << 13`.
+    const TAKE_AND_CAMERA_CONTROL: i32 = 4 | 2048;
+
+    /// One LSL task item carrying `mask`, granted by [`granter`].
+    fn lsl_item(item_id: Uuid, mask: i32) -> InventoryItem {
+        let mut item = crate::xml::blank_item(0);
+        item.item_id = item_id;
+        item.inv_type = crate::region_start::INV_TYPE_LSL;
+        item.perms_mask = mask;
+        item.perms_granter = granter();
+        item.running = true;
+        item
+    }
+
+    /// A two-prim attachment admitted with local ids from 10, at `pcode`: the
+    /// root wears point 4 with the temporary-on-rez flag, the worn item's id
+    /// and one running script item; the child carries the same flag and no
+    /// item. Both parts' `Shape.State` is 4, so the 868 clear has something to
+    /// take from each.
+    fn worn_group(pcode: u8) -> (StoredScene, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = pcode;
+        root.shape.state = 4;
+        root.flags = crate::prim_flags::TEMPORARY_ON_REZ;
+        root.items
+            .push(lsl_item(script_item(), TAKE_AND_CAMERA_CONTROL));
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        child.shape.pcode = pcode;
+        child.shape.state = 4;
+        child.flags = crate::prim_flags::TEMPORARY_ON_REZ;
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: worn_item(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        (scene, root_id, child_id)
+    }
+
+    /// The live part the writes land on, as every read below takes it.
+    fn part(scene: &StoredScene, local_id: u32) -> Arc<ObjectPart> {
+        scene.view(local_id).expect("the live view").part
+    }
+
+    /// 863, 869, 874 and 880 on an admitted group, plus 882's mark: the three
+    /// root writes, every part's state byte and the physics dirty set.
+    #[test]
+    fn the_ground_detach_writes_the_root_and_zeroes_every_part_state() {
+        let (scene, root_id, child_id) = worn_group(9);
+        assert!(scene.detach_to_ground(root_id, 4, [66.5, 64.0, 25.0]));
+        let root = part(&scene, root_id);
+        assert_eq!(root.shape.last_attach_point, 4, "863");
+        assert_eq!(root.group_position, [66.5, 64.0, 25.0], "874");
+        assert_eq!(root.flags & crate::prim_flags::TEMPORARY_ON_REZ, 0, "880");
+        assert_eq!(root.shape.state, 0, "869, the root");
+        assert_eq!(part(&scene, child_id).shape.state, 0, "869, the child");
+        // 882's `ApplyPhysics` leaves the mark the frame's physics sync reads.
+        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        // 884's `Rezzed` stamp is deliberately not one of this door's writes:
+        // `detach_to_ground`'s doc names `stamp_rezzed` as the caller's, and
+        // `Scene::detach_single_attachment_to_ground_at` does. The witness is
+        // therefore on the frame's side, where the caller is: the fixture
+        // replay reads the stamp through `rezzed_for_test` and compares the
+        // oracle's `stamped`/`not-stamped` split on all nine group cases.
+    }
+
+    /// "Don't zap trees" (480–484) skips the every-part clear alone. 478's
+    /// `AttachmentPoint = 0` writes `m_rootPart.Shape.State` (450–457) above
+    /// it, so a tree's root loses its byte while the children keep the ones
+    /// that name their species, and the three root writes land anyway.
+    #[test]
+    fn the_ground_detach_zaps_a_tree_root_and_keeps_its_children() {
+        let (scene, root_id, child_id) = worn_group(crate::rez::PCODE_TREE);
+        assert!(scene.detach_to_ground(root_id, 4, [1.0, 2.0, 3.0]));
+        assert_eq!(
+            part(&scene, root_id).shape.state,
+            0,
+            "478 zeroes the root above the skip"
+        );
+        assert_eq!(part(&scene, child_id).shape.state, 4, "the child keeps it");
+        assert_eq!(part(&scene, root_id).group_position, [1.0, 2.0, 3.0]);
+        assert_eq!(part(&scene, root_id).shape.last_attach_point, 4);
+    }
+
+    /// The runtime arm: a rezzed solo the runtime layer holds takes the same
+    /// three writes and its own state clear, which the admitted fixture cannot
+    /// reach.
+    #[test]
+    fn the_ground_detach_writes_a_runtime_solo() {
+        let (scene, root_id, _child_id) = worn_group(9);
+        let view = scene.view(root_id).expect("the live view");
+        let mut live = (*view.part).clone();
+        live.shape.state = 4;
+        let update = Arc::clone(&view.update);
+        scene.runtime().parts.insert(
+            root_id,
+            RuntimePrim {
+                part: live,
+                update,
+                flags: FULL_UPDATE,
+                selected: false,
+            },
+        );
+        assert!(scene.detach_to_ground(root_id, 2, [9.0, 8.0, 7.0]));
+        let root = part(&scene, root_id);
+        assert_eq!(root.group_position, [9.0, 8.0, 7.0]);
+        assert_eq!(root.shape.last_attach_point, 2);
+        assert_eq!(root.flags & crate::prim_flags::TEMPORARY_ON_REZ, 0);
+        assert_eq!(root.shape.state, 0);
+        // The stored row stays the admitted seed: the runtime layer holds the
+        // write, as every other runtime edit does.
+        assert!(scene.take_physics_dirty().contains(&root_id));
+    }
+
+    /// The runtime arm over a tree. The root is the group's only part there, so
+    /// 478's leg and 489's every-part clear are one byte and the skip at
+    /// 480–484 spares neither; without this the arm's tree case has no witness,
+    /// because the tree test above takes the stored arm.
+    #[test]
+    fn the_ground_detach_zaps_a_runtime_tree_root_too() {
+        let (scene, root_id, _child_id) = worn_group(crate::rez::PCODE_TREE);
+        let view = scene.view(root_id).expect("the live view");
+        let mut live = (*view.part).clone();
+        live.shape.state = 4;
+        let update = Arc::clone(&view.update);
+        scene.runtime().parts.insert(
+            root_id,
+            RuntimePrim {
+                part: live,
+                update,
+                flags: FULL_UPDATE,
+                selected: false,
+            },
+        );
+        assert!(scene.detach_to_ground(root_id, 4, [3.0, 2.0, 1.0]));
+        let root = part(&scene, root_id);
+        assert_eq!(root.shape.state, 0, "478 zeroes the root above the skip");
+        assert_eq!(root.group_position, [3.0, 2.0, 1.0]);
+        assert_eq!(root.shape.last_attach_point, 4);
+    }
+
+    /// A hidden root refuses and writes nothing, and so does an unknown one.
+    #[test]
+    fn the_ground_detach_refuses_a_hidden_and_an_unknown_root() {
+        let (scene, root_id, child_id) = worn_group(9);
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(root_id);
+        assert!(!scene.detach_to_ground(root_id, 4, [1.0, 2.0, 3.0]));
+        assert!(!scene.detach_to_ground(999, 4, [1.0, 2.0, 3.0]));
+        assert_eq!(part(&scene, child_id).shape.state, 4, "nothing was written");
+        assert!(scene.take_physics_dirty().is_empty());
+    }
+
+    /// 866's `so.FromItemID = UUID.Zero` over both arms the group can be in — a
+    /// runtime group's link metadata and an admitted group's immutable row,
+    /// which the overlay answers instead — with the rez parameter left alone:
+    /// the pin clears the one field and not the pair.
+    #[test]
+    fn clear_from_item_nil_the_runtime_metadata_and_keeps_the_parameter() {
+        let (scene, root_id, _child_id) = worn_group(9);
+        let view = scene.view(root_id).expect("the live view");
+        let live = (*view.part).clone();
+        let update = Arc::clone(&view.update);
+        scene.runtime().parts.insert(
+            root_id,
+            RuntimePrim {
+                part: live,
+                update,
+                flags: FULL_UPDATE,
+                selected: false,
+            },
+        );
+        scene
+            .runtime()
+            .link_meta
+            .insert(root_id, (worn_item(), Some("rez param".to_owned())));
+        // The runtime read answers what the metadata carries, not the row's.
+        assert_eq!(scene.group_meta(root_id).0, worn_item());
+        assert!(scene.clear_from_item(root_id));
+        assert_eq!(
+            scene.group_meta(root_id),
+            (Uuid::nil(), Some("rez param".to_owned()))
+        );
+
+        // An admitted group has no runtime metadata slot either, and its row is
+        // immutable: the clear lands on the `from_item_zeroed` overlay, which
+        // the admitted readers take ahead of the row. This is the arm the
+        // fixture's scene reaches — a wear puts an attachment on a group the
+        // region admitted — so the pin's 866 write has to show here as it does
+        // over a runtime group (Q571d).
+        let (scene, root_id, _child_id) = worn_group(9);
+        assert_eq!(scene.group_meta(root_id).0, worn_item());
+        assert!(scene.clear_from_item(root_id));
+        assert_eq!(
+            scene.group_meta(root_id),
+            (Uuid::nil(), None),
+            "866 clears the item id and leaves the rez parameter the row carried"
+        );
+        // The snapshot every store of the group takes carries the cleared id,
+        // so a backup, a crossing, a take or a copy cannot put back the item id
+        // whose inventory row the detach's 891 delete already took.
+        let snapshot = scene.snapshot_group(root_id).expect("the root's snapshot");
+        assert_eq!(snapshot.from_item_id, Uuid::nil());
+        // A root the scene does not know still answers false and writes nothing.
+        assert!(!scene.clear_from_item(999));
+    }
+
+    /// The overlay retires with the group at both arms `remove_group` has, so an
+    /// entry cannot outlive its root: local ids come from one region-wide
+    /// allocator and are never reused, and a lingering entry could only mark the
+    /// next group the allocator hands that id with an item id (Q571d).
+    #[test]
+    fn the_cleared_item_id_retires_with_the_group() {
+        // The admitted arm: the root leaves while it is still admitted.
+        let (scene, root_id, _child_id) = worn_group(9);
+        assert!(scene.clear_from_item(root_id));
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            worn_item(),
+            "the row answers again once the overlay left with the group"
+        );
+
+        // The runtime arm: the root is cleared while admitted, committed into
+        // the runtime layer, which takes the pair over, and removed from it.
+        // Both retirements have to land or the row's id never comes back.
+        let (scene, root_id, _child_id) = worn_group(9);
+        assert!(scene.clear_from_item(root_id));
+        let view = scene.view(root_id).expect("the live view");
+        {
+            let mut runtime = scene.runtime();
+            runtime.link_meta.insert(root_id, (worn_item(), None));
+            runtime.parts.insert(
+                root_id,
+                RuntimePrim {
+                    part: (*view.part).clone(),
+                    update: Arc::clone(&view.update),
+                    flags: FULL_UPDATE,
+                    selected: false,
+                },
+            );
+        }
+        assert_eq!(scene.group_meta(root_id).0, worn_item());
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            worn_item(),
+            "the runtime arm retires the admitted overlay beside the metadata"
+        );
+    }
+
+    /// 898's `RemoveScriptsPermissions(4 | 2048)`: the two bits leave the
+    /// script item's mask, an item whose mask reaches zero loses its granter,
+    /// an item that carried neither bit is left alone and counted as nothing,
+    /// and a non-LSL item is never read.
+    #[test]
+    fn remove_scripts_permissions_clears_the_two_bits_and_the_granter() {
+        let (scene, root_id, child_id) = worn_group(9);
+        // Two more items on the child: an LSL one carrying a bit the detach
+        // does not name, and a notecard carrying both named bits, which the
+        // `INV_TYPE_LSL` filter (903) never reads.
+        let mut child = (*part(&scene, child_id)).clone();
+        child.items.push(lsl_item(
+            Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0004),
+            8,
+        ));
+        child.items.push({
+            let mut item = lsl_item(
+                Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0005),
+                TAKE_AND_CAMERA_CONTROL,
+            );
+            item.inv_type = crate::notecard::INV_TYPE_NOTECARD;
+            item
+        });
+        let child_update = Arc::clone(&scene.view(child_id).expect("the view").update);
+        scene.runtime().posed.insert(
+            child_id,
+            PosedPart {
+                part: Arc::new(child),
+                update: child_update,
+            },
+        );
+        assert_eq!(
+            scene.remove_scripts_permissions(root_id, TAKE_AND_CAMERA_CONTROL),
+            1,
+            "only the root's item carried either bit"
+        );
+        let root = part(&scene, root_id);
+        let item = root
+            .items
+            .iter()
+            .find(|item| item.item_id == script_item())
+            .expect("the script item");
+        assert_eq!(item.perms_mask & TAKE_AND_CAMERA_CONTROL, 0);
+        assert_eq!(item.perms_granter, Uuid::nil(), "the mask reached zero");
+        // The child's two items are untouched: one carried no named bit and
+        // the other is not an LSL task.
+        let child = part(&scene, child_id);
+        let untouched = child
+            .items
+            .iter()
+            .find(|item| item.item_id == Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0005))
+            .expect("the notecard");
+        assert_eq!(untouched.perms_mask, TAKE_AND_CAMERA_CONTROL);
+        assert_eq!(untouched.perms_granter, granter());
+        // A second clear of the same group changes nothing more.
+        assert_eq!(
+            scene.remove_scripts_permissions(root_id, TAKE_AND_CAMERA_CONTROL),
+            0
+        );
+    }
+
+    /// A hidden or unknown group answers zero and writes nothing. A hidden
+    /// part has no view at all, so the read that proves the write did not land
+    /// restores the part first: the proof is the mask surviving the refused
+    /// call, not the view being gone.
+    #[test]
+    fn remove_scripts_permissions_refuses_a_hidden_group() {
+        let (scene, root_id, _child_id) = worn_group(9);
+        let before = part(&scene, root_id);
+        let worn = before
+            .items
+            .iter()
+            .find(|item| item.item_id == script_item())
+            .expect("the script item");
+        let (mask, granter) = (worn.perms_mask, worn.perms_granter);
+        assert_eq!(mask, TAKE_AND_CAMERA_CONTROL);
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(root_id);
+        assert_eq!(
+            scene.remove_scripts_permissions(root_id, TAKE_AND_CAMERA_CONTROL),
+            0
+        );
+        assert_eq!(
+            scene.remove_scripts_permissions(999, TAKE_AND_CAMERA_CONTROL),
+            0
+        );
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&root_id);
+        let root = part(&scene, root_id);
+        let item = root
+            .items
+            .iter()
+            .find(|item| item.item_id == script_item())
+            .expect("the script item");
+        assert_eq!(item.perms_mask, mask);
+        assert_eq!(item.perms_granter, granter);
     }
 }
 
