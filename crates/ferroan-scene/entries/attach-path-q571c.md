@@ -43,6 +43,16 @@ purpose — a derez never reaches the check, TB184 and `DeRezObjects`
 one case that tautology was written without. The duplicate refusal at 684 has no
 caller on this path for the same reason: 1973–1975 lands first.
 
+The gate's other arm is `CanTakeObject`'s own false answer, and what drives it is
+a seated stranger. The method gives the owner 1977–1978 and a god 1980–1981 with
+no mask test, so past those the fixture group meets the transfer test at
+1983–1984: a `blank_part` carries `owner_mask` and `base_mask` both zero, and
+`LinksetPermissions::from_parts` (`client_flags.rs` 133–137) forces `Transfer`
+and then strips it against `base_mask & PERM_ALL_EFFECTIVE`, leaving
+`effective_owner` 0. `a_stranger_is_refused_at_the_gate_and_the_owner_is_told_nothing`
+is that case — the group stays unworn, the requester alone is told, and the
+owner's feed holds nothing.
+
 Wear against add is `WearReplacesAll`, read from the resolved section Q571b
 installs. Without the append bit every group at the resolved point joins the
 removal set, and 697–698 stops the check at the first match when the option is

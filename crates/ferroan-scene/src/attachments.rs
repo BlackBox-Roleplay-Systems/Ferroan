@@ -659,7 +659,10 @@ mod tests {
         );
         assert_eq!(
             LAST_VALID_POINT,
-            *defined.iter().max().expect("the table records a defined value"),
+            *defined
+                .iter()
+                .max()
+                .expect("the table records a defined value"),
             "671's bound is the pin's highest defined member, and 55 is that \
              member rather than a number typed here"
         );

@@ -61,12 +61,12 @@ fn install_attach_module(
 }
 
 /// The group's owner, which is also the wearer the scene seats:
-/// `CanTakeObject` (1977–1980) answers true for an owner, and that is the arm
-/// the positive cases ride. A stranger's refusal is not built here — Q212's
-/// take tests witness the ownership, god, friend and group arms of the same
-/// method, and this row witnesses only that the handler calls it and sends the
-/// one alert 1481 names, which the already-worn case does deterministically
-/// through 1973–1975.
+/// `CanTakeObject` (1964–2003) answers true for the owner at 1977–1978 and for a
+/// god at 1980–1981, and the owner is the arm every positive case here rides.
+/// `a_stranger_is_refused_at_the_gate_and_the_owner_is_told_nothing` carries the
+/// gate's false arm, which the already-worn case cannot reach because the pin's
+/// 1973–1975 arm is read ahead of it; the ownership, god, friend and group arms
+/// of the method itself are Q212's take tests and this row does not repeat them.
 fn wearer() -> Uuid {
     Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_0004)
 }
@@ -529,6 +529,74 @@ fn the_refusals_send_nothing_but_the_take_alert() {
         "the second wear is refused with the pin's alert"
     );
     assert_eq!(scene.attachments_count(wearer()), 1, "still one worn");
+}
+
+/// 1479–1483's gate answering false, which the already-worn case above cannot
+/// reach: the pin reads `IsAttachment` at 1973–1975 inside `CanTakeObject`, ahead
+/// of the owner arm at 1977, and Ferroan mirrors that read at
+/// `scene_attachments.rs` 550, so a worn group returns before `can_take` is
+/// called. What answers false here is the requester. The pin's `CanTakeObject`
+/// (1964–2003) gives the owner 1977–1978 and a god 1980–1981 unconditionally, and
+/// past those the first test the stranger meets is the transfer test at
+/// 1983–1984, which `object_permissions.rs` 247 mirrors: the fixture group is a
+/// `blank_part`, whose `owner_mask` and `base_mask` are both zero, so
+/// `LinksetPermissions::from_parts` (`client_flags.rs` 133–137) forces `Transfer`
+/// and then strips it against `base_mask & PERM_ALL_EFFECTIVE`, leaving
+/// `effective_owner` 0 and no transfer right to pass. 1984 returns, so the
+/// friend arm at 1986–1987 and the group arm at 1989–2001 are never reached,
+/// whether or not the stranger holds a grant or a membership. The method's own arms
+/// are Q212's take tests and this row does not repeat them; what only this case
+/// witnesses is the handler's half — that it reaches the gate at all, that a
+/// false answer leaves the group unworn and tells the owner nothing, and that
+/// the alert it does send is the one 1481 names.
+#[test]
+fn a_stranger_is_refused_at_the_gate_and_the_owner_is_told_nothing() {
+    let (mut scene, owner_feed, _save) = one_group_scene();
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
+    let stranger = other_agent(0x52);
+    let stranger_feed = seat_viewer(&mut scene, stranger);
+    // The refusal is only a witness if the group is unworn before the call and
+    // the requester is a viewer the gate can read, so both are asserted here and
+    // not assumed from the refusal.
+    assert!(
+        !scene.objects.is_attachment(local),
+        "the group starts unworn, which is what keeps 550 from answering first"
+    );
+    assert!(
+        scene.presences.contains_key(&stranger),
+        "the stranger is seated, so 1465–1470 does not answer first"
+    );
+    drain(&owner_feed);
+    drain(&stranger_feed);
+
+    attach_post(&mut scene, stranger, local, 1);
+
+    assert!(
+        !scene.objects.is_attachment(local),
+        "the group stays where it is"
+    );
+    assert_eq!(
+        scene.attachments_count(stranger),
+        0,
+        "the requester wears nothing"
+    );
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        0,
+        "and neither does the owner, who never asked"
+    );
+    assert_eq!(
+        alerts_of(&stranger_feed),
+        vec!["You don't have sufficient permissions to attach this object"],
+        "the gate answered false and 1481's alert is the one it sent"
+    );
+    assert!(
+        alerts_of(&owner_feed).is_empty(),
+        "the refusal goes to the requester and not to the owner"
+    );
 }
 
 /// A group an avatar sits on is not attachable (619–626): the count is above
