@@ -355,6 +355,11 @@ mod scene_position;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
+// Q480a's own module, not a Q795 move: the row adds no banner group to this
+// file, so the two constant-getter relays (ids 48002-48003) live in their own
+// `impl Scene` from the start and this file carries only the declaration and
+// the two dispatch arms, the shape Q528's and Q456's rows set.
+mod scene_camera_constants;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -19582,6 +19587,15 @@ impl Scene {
             SCENE_MODIFY_LAND => self.scene_modify_land(call),
             SCENE_SET_GROUND_TEXTURE => self.scene_set_ground_texture(call),
             SCENE_GET_GROUND_TEXTURE => self.scene_get_ground_texture(call),
+            // Q480a's two constant getters: the pin's bodies are the two
+            // literals the scripting crate's camera bodies carry, relayed
+            // over the bridge the way the wallclock's is (D181: a float
+            // answer exists only on a scene marker). The two handlers live
+            // in their own module, `frame/scene_camera_constants.rs`, as
+            // Q528's and Q456's rows' do; this file carries the declaration
+            // and the arms.
+            SCENE_GET_CAMERA_ASPECT => self.scene_get_camera_aspect(),
+            SCENE_GET_CAMERA_FOV => self.scene_get_camera_fov(),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -33436,6 +33450,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
