@@ -20253,9 +20253,9 @@ mod tests {
                 // d.Z * n.Z` returned `80000000`, every time. That is the reference
                 // library's evaluation of its own dot product, not a difference in
                 // what the port computes, and the port reproduces the scalar form the
-                // source text writes. So this field compares up to the sign of an
-                // exact zero, and every nonzero value still compares bit for bit —
-                // both cases' first report among them, at `BEE43A3E`.
+                // source text writes. So this field compares up to the sign of an exact zero, and
+                // every nonzero value still compares bit for bit — both cases' first report among them, at `BEE43A3E`.
+                // The divergence is registered in [D-Q814-the-signed-zero-relative-speed](../../../docs/decisions/D-Q814-the-signed-zero-relative-speed.md).
                 let signed_zero = |bits: u32| bits == 0 || bits == 0x8000_0000;
                 if report.speed != got_report.relative_speed.to_bits() {
                     assert!(
@@ -28299,10 +28299,10 @@ mod tests {
     /// the two capsules and `OnCharacterContactAdded` never fires.
     ///
     /// The shape is `PushCharacterCharacterContact`'s (3718-3739): both sides
-    /// invalid, both user-data pairs the controllers' own ids (3728-3731), and
-    /// the relative speed the two controllers close along the normal (3726-3727)
+    /// invalid, both user-data pairs the controllers' own ids (3729-3732), and
+    /// the relative speed the two controllers close along the normal (3724)
     /// — zero here, both at rest. The gate is this avatar's own flag alone
-    /// (3724-3725), so an unsubscribed avatar still raises its `Begin`.
+    /// (3721-3722), so an unsubscribed avatar still raises its `Begin`.
     #[test]
     fn two_avatars_report_each_other() {
         let _hold = hold_jolt();
@@ -64007,5 +64007,93 @@ mod tests {
                 .expect("pose set after the toggle"),
             "a pose was taken on a part the toggle left supported"
         );
+    }
+
+    /// A subscribed avatar reports the avatar pair it touches, once
+    /// (Q814, P3.14c2).
+    ///
+    /// The pair's callbacks are the registrations at `WireCharacter`'s
+    /// 3162-3165 and what each forwards is gated on the reporting avatar's own
+    /// flag alone (3721-3722). The `Persist` registration had no test behind
+    /// it and no scene could give it one: across the twelve beats this scene
+    /// runs, the pair contact measures one-shot — one `Begin` and nothing
+    /// after it, no `Persist` and no second `Begin` — and the recording's pair
+    /// case gates its persist beats (`wants 0`), so it records neither either.
+    /// The notification reaches the first-added avatar alone: the recording's
+    /// one pair `Begin` is its first-added avatar 7's, and this scene's single
+    /// pair report is the subscribed first-added side's, the second-added
+    /// avatar's listener hearing nothing. The wiring test in `avatar.rs`'s
+    /// test module pins the registration itself; this test pins what a scene
+    /// reaches — the subscribed avatar, standing first at the recording's own
+    /// 0.3 m pair separation, receives exactly one pair report, the `Begin`,
+    /// both sides invalid and both avatars named on both of their words.
+    #[test]
+    fn a_subscribed_avatar_reports_the_pair_once() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // The recording's `pair` case stands its two avatars 0.3 m apart,
+            // capsules of radius 0.225 overlapping, and its one pair report is
+            // the first-added avatar's (avatar 7, `ua=00000007`). The
+            // subscribed avatar goes in first here, so the pair report the
+            // assertions below read is the subscribed side's.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 11, true))
+                .expect("subscribed");
+            scene
+                .add_character(&contact_avatar([64.3, 64.0, 26.05], 7, false))
+                .expect("unsubscribed");
+            let reports = character_reports(scene, 12);
+            let pairs: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b == 0)
+                .collect();
+            // One pair report in twelve beats: the `Begin` of beat 0 and
+            // nothing after it, from this side or the other's.
+            assert_eq!(
+                pairs.len(),
+                1,
+                "the pair reported {} times in {} reports, not once",
+                pairs.len(),
+                reports.len()
+            );
+            for report in &pairs {
+                assert_eq!(report.phase, SceneContactPhase::Begin);
+                // Both sides invalid: an avatar is not a solver body, and the
+                // pair's two sides are both invalid (3727-3728). Each side
+                // names itself on both of its words (3729-3732): the avatar is
+                // its own struck part (3731), and side B is the other avatar's
+                // own id.
+                assert_eq!(
+                    report.user_a, 11,
+                    "the pair report did not name the subscribed avatar on side A"
+                );
+                assert_eq!(
+                    report.user_b, 7,
+                    "the pair report did not name the other avatar on side B"
+                );
+                assert_eq!(
+                    report.child_user_a, report.user_a,
+                    "side A is its own part (3731)"
+                );
+                assert_eq!(
+                    report.child_user_b, report.user_b,
+                    "side B is its own part (3731)"
+                );
+                // Both avatars at rest: the closing speed is the registry's own
+                // nudge, under the floor `two_avatars_report_each_other`
+                // measures (1.77e-7 m/s on that scene).
+                assert!(
+                    report.relative_speed.abs() < 1e-3,
+                    "two avatars at rest close at {:?} m/s",
+                    report.relative_speed
+                );
+                assert_eq!(
+                    report.impulse, 0.0,
+                    "a controller-resolved contact (3735)"
+                );
+            }
+            Ok(())
+        });
     }
 }

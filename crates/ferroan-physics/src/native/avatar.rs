@@ -967,9 +967,9 @@ unsafe fn push_character_body_contact(
 /// pair apart at `JoltScene.cs` 3359 by both sides being invalid and both being
 /// avatars it knows.
 ///
-/// The gate is this avatar's own flag alone (3721-3722): the other avatar
-/// reports its own side symmetrically, so gating on the pair would drop one of
-/// the two.
+/// The gate is this avatar's own flag alone (3721-3722). The pin's note
+/// beside it claims the other avatar reports its own side symmetrically; the
+/// recording's pair case and the port's pair scene each show one side only.
 ///
 /// # Safety
 /// As [`push_character_body_contact`], and `character` must be the controller
@@ -5631,6 +5631,61 @@ mod tests {
             law.drain_reports().0.len(),
             1,
             "the next step's first report was still dropped"
+        );
+    }
+
+    /// The character listener's eleven slots mirror `WireCharacter`'s
+    /// subscriptions: the body's three and the pair's two —
+    /// `OnCharacterContactAdded` and `OnCharacterContactPersisted` (3162-3165)
+    /// — are `Some`, and the six the static's own doc names are `None`. The
+    /// pair's `Persisted` registration is a wiring fact no scene can witness:
+    /// a pair contact measures one-shot, so that callback never fires in a
+    /// two-avatar scene, and this test is what turns its deletion red.
+    #[test]
+    fn the_character_procs_mirror_what_wire_character_registers() {
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnAdjustBodyVelocity.is_none(),
+            "the pin subscribes to no OnAdjustBodyVelocity"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactValidate.is_none(),
+            "the pin subscribes to no OnContactValidate"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactValidate.is_none(),
+            "the pin subscribes to no OnCharacterContactValidate"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactAdded.is_some(),
+            "the pin registers OnContactAdded for the body"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactPersisted.is_some(),
+            "the pin registers OnContactPersisted for the body"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactRemoved.is_some(),
+            "the pin registers OnContactRemoved for the body"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactAdded.is_some(),
+            "the pin registers OnCharacterContactAdded (3162-3163)"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactPersisted.is_some(),
+            "the pin registers OnCharacterContactPersisted (3164-3165)"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactRemoved.is_none(),
+            "the pin subscribes to no OnCharacterContactRemoved"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactSolve.is_none(),
+            "the pin subscribes to no OnContactSolve"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactSolve.is_none(),
+            "the pin subscribes to no OnCharacterContactSolve"
         );
     }
 }
