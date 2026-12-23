@@ -359,7 +359,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q37a | P1.14a: hypergrid harness baseline and link-region part | SPLIT into Q37a1 and Q37a2 |
 | Q37a1 | P1.14a1: the harness's second grid, `/helo`, grid info and the C# baselines | SPLIT into Q37a1a, Q37a1b and Q37a1c |
 | Q37a1a | P1.14a1a: the harness's second grid — its own HG Robust, regions, stores and accounts, up and down in one run | READY |
-| Q37a1b | P1.14a1b: the Pin10-to-Pin10 baselines — `/helo`, grid info and `link_region` both ways, recorded before Ferroan is involved | READY after Q37a1a and Q29e |
+| Q37a1b | P1.14a1b: the Pin10-to-Pin10 baselines — `/helo`, grid info and `link_region` both ways, recorded before Ferroan is involved | READY after Q37a1a and Q29e (dependency text corrected 23 December 2026, the manager's option (b) decision on the open question `docs/found/Q37a1b.md` records: this row owns the pair harness — `cargo xtask live hg-pair` starts two HG grids from the one `grid_hg.rs` template, each with its own port slots, MySQL region store, account and region — so both grids carry Q37a1a's connectors; no third dependency is wanted, and Q37b1 is not a prerequisite because the baselines record the pin's own C# gatekeeper, not Ferroan's) |
 | Q37a1c | P1.14a1c: the stock OpenSimulator leg of the baselines | BLOCKED (the stock revision is the maintainer's to name; the row cites none and the repository has no path to a stock checkout); then READY after Q37a1a |
 | Q37a2 | P1.14a2: the grid service's link-region part | READY after Q37a1, Q29a and Q29d |
 | Q37b | P1.14b: gatekeeper and user agent service | SPLIT into Q37b1 to Q37b3 |
