@@ -91,7 +91,7 @@ maintainer records the Firestorm version and the result in its row of
 
 From a fresh checkout, with `FERROAN_REF` naming the directory that holds the
 reference `OpenSim-Tranquillity` checkout at the pin
-[REFERENCES.md](../REFERENCES.md) records:
+[REFERENCES.md](REFERENCES.md) records:
 
 ```sh
 cargo xtask live build
@@ -149,7 +149,7 @@ writes, and it refuses that section beside `[LoginService]`
 (`crates/ferroan-robust/src/main.rs` 238–252): axum gives a path one owner, and
 the pin answers the root by content type. So the login port answers neither the
 REST route nor the root dispatch, and **no row owns the port that would**:
-[D-Q34f](../decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md)
+[D-Q34f](decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md)
 records the merged root router that would close this as a row of its own, and it
 has no row. P1.6e (Q29e) owns the grid-info surface's content, not this port.
 [docs/found/Q815.md](found/Q815.md) records the reading, the measurements and
