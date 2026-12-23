@@ -389,10 +389,25 @@ fn run_linux(rust_login: bool) -> Result<String, String> {
 /// root router `docs/decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md`
 /// records as a row of its own — turns the second arm red, and that row then
 /// updates this assertion and `docs/found/Q815.md` rather than deleting it.
+/// Whether one fetch of `/get_grid_info` answered with the pin's grid-info
+/// body. The pin writes `<gridinfo>`, one `<key>value</key>` per entry of its
+/// `_info` map, and `</gridinfo>` (`GridInfoHandlers.cs` 218-229 at Pin10
+/// `7dbaf74dd6`), and `_info["platform"] = "OpenSim"` (121) is one of those
+/// entries, so both elements have to be present: a body carrying only the root
+/// element is another server's.
+///
+/// Pure and beside the probe that reads it, because the live check witnesses
+/// the two arms end to end but cannot tell a correct predicate from a weak
+/// one. A predicate testing only the root element would pass the Rust arm,
+/// whose login port answers 404 either way, and the plain arm, whose real body
+/// carries both elements either way, so nothing but a test reddens on it.
+#[cfg(any(target_os = "linux", test))]
+fn grid_info_is_served(status: u16, body: &str) -> bool {
+    status == 200 && body.contains("<gridinfo>") && body.contains("<platform>OpenSim</platform>")
+}
+
 #[cfg(target_os = "linux")]
 fn probe_grid_info(report: &Report) -> Result<(), String> {
-    let served =
-        |body: &str| body.contains("<gridinfo>") && body.contains("<platform>OpenSim</platform>");
     let (status, body) =
         crate::grid::http_get_url(&report.login_uri, "/get_grid_info").map_err(|error| {
             format!(
@@ -404,7 +419,7 @@ fn probe_grid_info(report: &Report) -> Result<(), String> {
         // The plain form's login URL is C# Robust's public port, which is
         // where the pin serves it, so one fetch witnesses both.
         None => {
-            if status != 200 || !served(&body) {
+            if !grid_info_is_served(status, &body) {
                 return Err(format!(
                     "C# Robust did not serve the pin's grid info on {}: status {status}",
                     report.tcp[0]
@@ -416,7 +431,7 @@ fn probe_grid_info(report: &Report) -> Result<(), String> {
             );
         }
         Some((http, _)) => {
-            if status == 200 && served(&body) {
+            if grid_info_is_served(status, &body) {
                 return Err(format!(
                     "ferroan-robust serves the pin's grid info on its login port {http}; the merged root router landed, so update probe_grid_info and docs/found/Q815.md"
                 ));
@@ -427,7 +442,7 @@ fn probe_grid_info(report: &Report) -> Result<(), String> {
             let url = format!("http://{}/", report.tcp[0]);
             let (status, body) = crate::grid::http_get_url(&url, "/get_grid_info")
                 .map_err(|error| format!("could not fetch /get_grid_info from {url}: {error}"))?;
-            if status != 200 || !served(&body) {
+            if !grid_info_is_served(status, &body) {
                 return Err(format!(
                     "C# Robust did not serve the pin's grid info on {}: status {status}",
                     report.tcp[0]
@@ -667,5 +682,31 @@ mod tests {
         assert_eq!(parsed.pids, [42, 43, 44]);
         assert_eq!(parsed.login_uri, "http://127.0.0.1:8002/");
         assert!(Report::parse(&format!("{output}home_pid: 45\n")).is_err());
+    }
+
+    /// Q815: the grid-info probe's predicate, which the live check's two arms
+    /// cannot separate from a weak one. The body is the shape the pin writes:
+    /// `<gridinfo>`, the `_info` entries as `<key>value</key>`, and
+    /// `</gridinfo>` (`GridInfoHandlers.cs` 218-229 at Pin10 `7dbaf74dd6`),
+    /// with `platform` (121) and the login fallback (139) among them.
+    #[test]
+    fn the_grid_info_predicate_needs_both_the_root_and_the_platform_element() {
+        let pin = "<gridinfo><platform>OpenSim</platform><login>http://127.0.0.1:9000/</login></gridinfo>";
+        assert!(grid_info_is_served(200, pin));
+        // What the Rust form's login port answers, and what a listener that is
+        // not Robust answers: no body and no success.
+        assert!(!grid_info_is_served(404, ""));
+        // The pin's body behind a failure is not a served reply.
+        assert!(!grid_info_is_served(500, pin));
+        // The two weakenings neither live arm can see: the root element without
+        // the platform element, which is another server's body, and the platform
+        // element without the root.
+        assert!(!grid_info_is_served(
+            200,
+            "<gridinfo><login>http://127.0.0.1:9000/</login></gridinfo>"
+        ));
+        assert!(!grid_info_is_served(200, "<platform>OpenSim</platform>"));
+        // A fallback handler's plain-text body at a success status.
+        assert!(!grid_info_is_served(200, "Not Found"));
     }
 }
