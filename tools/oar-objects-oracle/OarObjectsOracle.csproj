@@ -14,6 +14,15 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <!-- The xtask runner reads FERROAN_REF itself (reference_root in
+         xtask/src/http_oracle.rs), checks the pin out under
+         <repo>/.scratch/oracle-sources and passes that prepared clone as
+         -p:FerroanRef, which is a global property and wins over every condition
+         below. The FERROAN_REF line is for a caller who runs `dotnet build` on
+         this project directly, so that both spellings the two errors below name
+         work there too. OarOwnersOracle.csproj, which this file was copied from,
+         has no such line and so falls through to HOME for that caller. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
