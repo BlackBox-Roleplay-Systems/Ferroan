@@ -81,6 +81,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut remote_load_drive,
         mut response_drive,
         mut notecard_drive,
+        mut landmark_drive,
         region_write_drive,
         teleport_hub,
     ) = stage_workers(
@@ -156,6 +157,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut remote_load_drive,
         &mut response_drive,
         &mut notecard_drive,
+        &mut landmark_drive,
         &mut http,
         stop_http,
         &mut metrics_task,
@@ -198,6 +200,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut region_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
+        &mut landmark_drive,
         &mut start_chat,
         &mut http,
         stop_http,
@@ -709,7 +712,7 @@ async fn stage_caps(
 }
 
 /// The simulation state and the region's workers: the admission
-/// queue, the thirteen worker tasks and the frame senders.
+/// queue, the fifteen worker tasks and the frame senders.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_workers(
@@ -745,6 +748,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -754,6 +758,32 @@ async fn stage_workers(
     let mut simulation =
         SimulationState::with_meters(&config, caps.clone(), accepted, meters.clone());
     simulation.set_environment(environment_module);
+    // Q803: the environment module's door. The state now holds the module, so
+    // the frame is given the same `Arc` — not a second instance, which would be
+    // a second `m_DefaultEnv` for one region — and a getter can be read on the
+    // frame thread through `TerrainFrame::environment_region_day_length`. The
+    // pin's LSL code reaches the module through
+    // `World?.RequestModuleInterface<IEnvironmentModule>()` once
+    // `EnvironmentModule.AddRegion` (108-116) has registered it; this is the
+    // install that replaces the registry for a script. Installed before the
+    // state is cloned onto another task and before the listener serves, as the
+    // world-map door is.
+    if let Some(frame) = terrain {
+        match frame.set_environment_module(simulation.environment()) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the environment module was not installed on the frame: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the environment module was not installed on the frame: {error}"
+                );
+            }
+        }
+    }
     simulation.bind_circuit(circuit.clone());
     // Child HTTP runs on this task. The scene thread only try_sends a notice.
     // Abort the task on the way out: it holds the frame, and the frame holds
@@ -772,6 +802,7 @@ async fn stage_workers(
     let mut remote_load_drive = None;
     let mut response_drive = None;
     let mut notecard_drive = None;
+    let mut landmark_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
     // the two sides: the frame checks the presence and queues the spec to
@@ -1248,6 +1279,40 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the notecard queue was already taken");
             }
         }
+        // The landmark fetch worker (Q448). `llRequestInventoryData`'s hits
+        // queue their asset read here, as the pin queues every one on the
+        // thread pool (`LSLSystemAPI.cs` 5912), and the worker runs the asset
+        // GET the frame thread may not (D39). A missing asset service URI
+        // leaves the queue without a worker: the inbox drops with this block,
+        // the frame's queue closes, and every hit answers its query key with no
+        // event and the frame's own log line — the row's one refusal, and not
+        // `region.landmark-fetch-jobs`, which bounds the queue only while a
+        // worker holds it open.
+        match frame.landmark_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match assets {
+                    Some(assets) => {
+                        landmark_drive = Some(ferroan_region::landmark_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: landmark fetches will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the landmark queue was already taken");
+            }
+        }
         let caps_out = caps.clone();
         let installed = frame.set_parcel_sender(Arc::new(move |agent, element| {
             if let Err(error) = caps_out.enqueue_raw_for(agent, element, "parcel-properties") {
@@ -1328,6 +1393,7 @@ async fn stage_workers(
         remote_load_drive,
         response_drive,
         notecard_drive,
+        landmark_drive,
         region_write_drive,
         teleport_hub,
     ))
@@ -1536,12 +1602,37 @@ async fn stage_estate(
         // the fan-out, in the pin's order. It starts after the model and the
         // terrain state are installed and the listener does not serve until
         // after this block, so no job can precede either.
-        region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
-            Arc::clone(frame),
-            region_info_inbox,
-            config.object_store.clone(),
-            config.id,
-        ));
+        //
+        // Q803 gives it a second leg: the frame's script-driven settings-save
+        // queue, drained by the same task so the stored row's
+        // read-modify-write stays serialised and a save never runs on the frame
+        // thread. The queue is the frame's own and bounded by
+        // `region.settings-saves`; the worker takes it here and once, as it
+        // takes the other inboxes.
+        match frame.settings_save_inbox() {
+            Some(settings) => {
+                region_write_drive = Some(
+                    ferroan_region::region_info_write::spawn_write_worker_with_settings(
+                        Arc::clone(frame),
+                        region_info_inbox,
+                        settings,
+                        config.object_store.clone(),
+                        config.id,
+                    ),
+                );
+            }
+            None => {
+                tracing::warn!(
+                    "ferroan-region: the settings-save queue was already taken, so the write worker serves the viewer-driven paths only"
+                );
+                region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
+                    Arc::clone(frame),
+                    region_info_inbox,
+                    config.object_store.clone(),
+                    config.id,
+                ));
+            }
+        }
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -1760,6 +1851,7 @@ async fn stage_register(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
     metrics_task: &mut Option<tokio::task::JoinHandle<std::io::Result<()>>>,
@@ -1859,6 +1951,13 @@ async fn stage_register(
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The landmark fetch worker goes with it (Q448): a fetch in flight is
+        // abandoned the way the notecard worker's is, and the answers it owed
+        // are left without their events as the pin leaves them.
+        if let Some(task) = landmark_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1990,6 +2089,7 @@ async fn stage_shutdown(
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -2079,6 +2179,10 @@ async fn stage_shutdown(
     // abandoned the way the buy worker's is, and the reads it owed are left
     // without their events as the pin leaves them.
     if let Some(task) = notecard_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = landmark_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

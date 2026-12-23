@@ -150,6 +150,22 @@ pub(super) struct Scene {
     /// the key commented out at `RegionServerDefaults.ini` 503, so it resolves
     /// to its `"WorldMap"` default and the module registers.
     pub(super) world_map: crate::map_refresh::WorldMapModule,
+    /// The region's environment module, installed before logins (Q803): the
+    /// same [`Arc`](crate::environment_door::SharedEnvironment) the region's
+    /// `SimulationState::environment` holds, so the frame reads the module the
+    /// cap handlers, the stores and the light-share push write and there is one
+    /// `m_DefaultEnv` per region and not one per half of it. `None` before the
+    /// region installs it, and a getter read answers `None` — the pin's
+    /// pre-`RegionLoaded` state, which its `GetRegionEnvironment`
+    /// (`EnvironmentModule.cs` 1007-1010) reaches as a throw on `m_scene`.
+    ///
+    /// The guard is tokio's because the region awaits its row write under it;
+    /// the frame thread reads with `blocking_lock`, which a plain thread may do
+    /// (D6, and `TerrainFrame::thread` is a `std::thread::JoinHandle`). No
+    /// region-side completion holds the guard across an await that waits on
+    /// this thread: `light_share_push`'s three all scope it to their store and
+    /// drop it before they post the refresh.
+    pub(super) environment: Option<crate::environment_door::SharedEnvironment>,
     /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
     /// two-minute map regeneration cooldown every client's
     /// `refreshmapvisibility` shares (Q740). The region is one process with
@@ -606,6 +622,16 @@ pub(super) struct Scene {
     /// thread admits a script rez job into the region's script-rez queue from
     /// here, because the checks that decide whether to admit it run here (Q450d).
     pub(super) script_rez_tx: tokio::sync::mpsc::Sender<ScriptRezSlot>,
+    /// A clone of the handle the frame's script-driven settings save sends on
+    /// (Q803): the frame thread admits one into the queue the region's write
+    /// worker drains from here, because the admit runs here and the worker must
+    /// not be the frame thread. The sender lives on the scene and the handle
+    /// keeps only the receiver, to hand the worker once, as Q450d's script rez
+    /// does for the same reason. Bounded by
+    /// [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS) and
+    /// reporting `region.settings-saves` when it is full.
+    pub(super) settings_save_tx:
+        tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     pub(super) backup: crate::persist::BackupPolicy,
     pub(super) backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -739,6 +765,14 @@ pub(super) struct Scene {
     /// the receiver. The value is held for its drop, so nothing reads it.
     pub(super) _notecard_asset_hold:
         Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
+    /// Landmark assets `llRequestInventoryData` admitted, bound for the
+    /// region's landmark worker (Q448), bounded by
+    /// [`crate::inventory_edits::LANDMARK_JOBS`].
+    pub(super) landmark_tx: tokio::sync::mpsc::Sender<crate::inventory_edits::LandmarkJob>,
+    /// Keeps the landmark channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _landmark_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
