@@ -327,9 +327,9 @@ async fn the_first_gate_reads_the_region_setting_for_a_join() {
 }
 
 /// Q224: the pin's `performFinalLandJoin` removes each slave (916,
-/// `TriggerLandObjectRemoved` → `RemoveLandObject` through `Scene.cs` 953) and
+/// `TriggerLandObjectRemoved` → `RemoveLandObject` through `Scene.cs` 954) and
 /// then stores the master (917, `UpdateLandObject` → `TriggerLandObjectAdded` →
-/// `StoreLandObject` through `Scene.cs` 952). The frame answers those two events
+/// `StoreLandObject` through `Scene.cs` 953). The frame answers those two events
 /// with two messages on the persistence channel, removals first, which is the
 /// pin's own order; a store and a removal in one message would run the other way
 /// round, because the writer stores before it removes.

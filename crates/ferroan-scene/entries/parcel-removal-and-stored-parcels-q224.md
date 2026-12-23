@@ -2,7 +2,7 @@
 
 `StoreLandObject` and `RemoveLandObject` are ported for every parcel, not only the
 default whole-region one, and on all three databases (Q224, P2.0e4.w1).
-`Scene.cs` 952-953 wires `OnLandObjectAdded` to `simDataService.StoreLandObject`
+`Scene.cs` 953-954 wires `OnLandObjectAdded` to `simDataService.StoreLandObject`
 and `OnLandObjectRemoved` to `simDataService.RemoveLandObject`, and
 `LandManagementModule` fires those events from `AddLandObject` (825), from
 `removeLandObject` (866), from `performFinalLandJoin` (916-917) and from `Clear`
@@ -55,7 +55,7 @@ excess is refused with the observed count; the pin's list
 The frame's pending **store** list is bounded too, at
 [`region.land-stores`](../../../docs/limits/region.land-stores.md), and the pin
 holds no queue of either: its `StoreLandObject` is a synchronous call on the
-edit's own thread (`Scene.cs` 952). Q648 held one store in `LandQueue::pending`,
+edit's own thread (`Scene.cs` 953). Q648 held one store in `LandQueue::pending`,
 which is right for two edits of a single parcel — the newer row already carries
 the older edit's fields and the upsert is idempotent — and wrong for the two
 parcels one mutation stores. A divide's two parcels are not one parcel, so behind

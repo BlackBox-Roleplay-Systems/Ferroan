@@ -16600,7 +16600,7 @@ impl Scene {
         self.parcels = Some(Arc::clone(&next));
         // Q224: `Subdivide` stores two parcels and in one order. `UpdateLandObject`
         // for the parent whose area shrank runs at 1313, then `AddLandObject` for
-        // the cut at 1316, and each fires an event `Scene.cs` 952 wires to
+        // the cut at 1316, and each fires an event `Scene.cs` 953 wires to
         // `StoreLandObject` — `UpdateLandObject` reaching
         // `TriggerLandObjectAdded` (`EventManager.cs` 2015) exactly as the join's
         // master does. Both stores go here, parent first, and the order is the
@@ -31666,9 +31666,9 @@ impl Scene {
     /// Queue one stored parcel's `StoreLandObject` (Q648, opened to every
     /// parcel by Q224): the pin's `UpdateLandObject` reaches it through
     /// `TriggerLandObjectUpdated` (LandObject.cs 719, LandManagementModule.cs
-    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 952 wiring), and
+    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring), and
     /// `AddLandObject`'s `TriggerLandObjectAdded` (825, 1977) reaches the same
-    /// handler through `Scene.cs` 952. The frame posts; the region task writes
+    /// handler through `Scene.cs` 953. The frame posts; the region task writes
     /// (D6, Q74).
     ///
     /// The store **appends** to the pending list rather than replacing it
@@ -31694,7 +31694,7 @@ impl Scene {
     }
 
     /// Queue the `RemoveLandObject` calls for parcels that left the region's map
-    /// (Q224): `Scene.cs` 953 wires `OnLandObjectRemoved` to
+    /// (Q224): `Scene.cs` 954 wires `OnLandObjectRemoved` to
     /// `simDataService.RemoveLandObject`, and `LandManagementModule` fires that
     /// event from `removeLandObject` (866) and from `Clear` for every old parcel
     /// (894). A join removes its slaves this way (`parcels/join.rs`'s `Join::removed`,
@@ -31810,7 +31810,7 @@ impl Scene {
     /// parcel at that local id.
     ///
     /// Q648 gated this on D39's ordinary path, which writes the default
-    /// whole-region parcel only. The pin has no such gate: `Scene.cs` 952 wires
+    /// whole-region parcel only. The pin has no such gate: `Scene.cs` 953 wires
     /// `OnLandObjectAdded` to `simDataService.StoreLandObject` for every parcel
     /// the land module adds or updates, and `StoreLandObject`
     /// (`SQLiteSimulationData.cs` 1073-1125) finds its row by `GlobalID` and
@@ -60420,7 +60420,7 @@ mod tests {
     /// Q224: the divide stores both parcels it changes, in the pin's order.
     /// `Subdivide` runs `UpdateLandObject` for the parent whose area shrank
     /// (LandManagementModule.cs 1313) and then `AddLandObject(newLand)` for the
-    /// cut (1316), and each fires an event `Scene.cs` 952 wires to
+    /// cut (1316), and each fires an event `Scene.cs` 953 wires to
     /// `StoreLandObject` — `UpdateLandObject` reaching `TriggerLandObjectAdded`
     /// (`EventManager.cs` 2015) as the join's master does. The two stores leave
     /// as two messages, parent first, which is what the pin's own order is; a
@@ -60644,7 +60644,7 @@ mod tests {
     /// channel keeps every store the bound admits and refuses the next through
     /// `region.land-stores` rather than growing the list: the pin holds no queue
     /// here at all — its `StoreLandObject` is a synchronous call on the edit's
-    /// own thread (`Scene.cs` 952) — so the bound is Ferroan's, and
+    /// own thread (`Scene.cs` 953) — so the bound is Ferroan's, and
     /// `the_store_queue_keeps_what_fits_and_refuses_the_rest` holds the
     /// arithmetic this drives.
     ///
@@ -62734,7 +62734,7 @@ mod tests {
     }
 
     /// Q224 removed D39's gate: the pin wires `OnLandObjectAdded` to
-    /// `StoreLandObject` for every parcel (`Scene.cs` 952) and
+    /// `StoreLandObject` for every parcel (`Scene.cs` 953) and
     /// `SQLiteSimulationData.StoreLandObject` (1073-1125) upserts the row its
     /// `GlobalID` names whatever the parcel is, so an edit that landed on another
     /// parcel — here the generated remainder at local id 3 — stores in memory

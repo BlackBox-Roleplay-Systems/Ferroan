@@ -251,7 +251,7 @@ pub fn land_removals_accepted(pending: usize, count: usize) -> usize {
 /// [`LandQueue::pending`]'s depth (Q224). One entry is one parcel's store write
 /// waiting for the region task to run the pin's `StoreLandObject`. The pin holds
 /// no such queue — its store is a synchronous call on the edit's own thread
-/// (`Scene.cs` 952 wiring `OnLandObjectAdded` to `simDataService.StoreLandObject`)
+/// (`Scene.cs` 953 wiring `OnLandObjectAdded` to `simDataService.StoreLandObject`)
 /// — so the bound is Ferroan's, and it is small because the list only grows
 /// while the writer's channel is full: that channel is four deep
 /// (`backup_channel`), so 64 pending stores means 60 land edits queued behind a
@@ -645,7 +645,7 @@ pub async fn store_default_parcel_if_absent(
 /// `m_scene.LandChannel.UpdateLandObject` (LandObject.cs 719),
 /// `LandManagementModule.UpdateLandObject` (252-275) fires
 /// `TriggerLandObjectUpdated`, which fires `TriggerLandObjectAdded`
-/// (EventManager.cs 2057-2060), and `Scene.cs` 952 wires that to
+/// (EventManager.cs 2057-2060), and `Scene.cs` 953 wires that to
 /// `simDataService.StoreLandObject`.
 ///
 /// The `land` row is one upsert on its `UUID` primary key — the pin's
@@ -775,7 +775,7 @@ pub async fn store_land_object(
     Ok(())
 }
 
-/// `RemoveLandObject` for one parcel (Q224), the call `Scene.cs` 953 wires to
+/// `RemoveLandObject` for one parcel (Q224), the call `Scene.cs` 954 wires to
 /// `EventManager.OnLandObjectRemoved` and `LandManagementModule` fires from
 /// `removeLandObject` (866) and from `Clear` (894) for every old parcel.
 ///
@@ -2057,7 +2057,7 @@ mod tests {
 
     /// Q224's store bound, the same shape and for the same reason. The pin holds
     /// no queue here at all — its `StoreLandObject` is a synchronous call on the
-    /// edit's own thread (`Scene.cs` 952) — so [`MAX_PENDING_LAND_STORES`] is
+    /// edit's own thread (`Scene.cs` 953) — so [`MAX_PENDING_LAND_STORES`] is
     /// Ferroan's, and the excess is refused through `region.land-stores` with the
     /// observed count rather than growing the list without bound.
     /// `the_store_list_refuses_past_its_bound_and_keeps_what_fits` drives the

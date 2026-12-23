@@ -89,9 +89,9 @@ impl Scene {
         // Q224: the pin's `performFinalLandJoin` (899-918) sums the slave's dwell
         // into the master, then `removeLandObject(slave)` (916) and
         // `UpdateLandObject(master)` (917) — the first firing
-        // `TriggerLandObjectRemoved`, which `Scene.cs` 953 wires to
+        // `TriggerLandObjectRemoved`, which `Scene.cs` 954 wires to
         // `RemoveLandObject`, the second firing `TriggerLandObjectUpdated` and so
-        // `TriggerLandObjectAdded`, which `Scene.cs` 952 wires to
+        // `TriggerLandObjectAdded`, which `Scene.cs` 953 wires to
         // `StoreLandObject`. `Join::removed` is the pin's own list of the local
         // ids 916 dropped; the id each removal takes is that parcel's
         // `GlobalID`, read from the map the join replaces, because a removed
