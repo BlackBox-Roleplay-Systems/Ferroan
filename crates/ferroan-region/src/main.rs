@@ -7604,6 +7604,89 @@ mod tests {
         );
     }
 
+    /// `serve` installs the environment module's door on the frame and hands
+    /// the frame's settings-save queue to the write worker (Q803), and no unit
+    /// test can see either: every region test in the crate builds a frame with
+    /// `TerrainFrame::start_without_map` and calls the stage's own work, and
+    /// none starts a region, because the harness the wiring needs is the whole
+    /// of this driver's start path. This row's own frame tests drive the two
+    /// entry points — `TerrainFrame::set_environment_module` and
+    /// `spawn_write_worker_with_settings` — so both startup hunks could be
+    /// deleted and they would stay green. That is the blind spot Q669's review
+    /// round recorded for the experience handles and answered the same way: a
+    /// source-structure witness over the two stages' own text, in the shape of
+    /// the two `serve_installs_*` tests above, so a startup that drops the
+    /// install or the handoff reddens the test instead of shipping the region.
+    #[test]
+    fn serve_installs_the_environment_door() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver and the stages below it are its moved body, one
+        // function per stage, exactly as `serve_binds_the_experience_handles`
+        // reads them.
+        let (_, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let stage = |name: &str| -> String {
+            let open = below
+                .find(&format!("async fn {name}("))
+                .unwrap_or_else(|| panic!("{name}: the stages do not hold it"));
+            let after = &below[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            after[..close + 3].to_owned()
+        };
+
+        let workers = stage("stage_workers");
+        let at_guard = workers
+            .find("if let Some(frame) = terrain")
+            .expect("stage_workers holds the loaded frame");
+        let at_install = workers
+            .find("frame.set_environment_module(simulation.environment())")
+            .expect("stage_workers installs the environment module on the frame");
+        let at_circuit = workers
+            .find("simulation.bind_circuit(")
+            .expect("stage_workers binds the circuit");
+        let at_clone = workers
+            .find("simulation.clone()")
+            .expect("stage_workers clones the state onto another task");
+        assert!(
+            at_guard < at_install && at_install < at_circuit && at_circuit < at_clone,
+            "the door installs over the loaded frame, before the state is bound \
+             to the circuit and cloned onto another task, so the frame holds the \
+             module before anything downstream reads it: \
+             {at_guard} < {at_install} < {at_circuit} < {at_clone}"
+        );
+        assert_eq!(
+            workers.matches("set_environment_module(").count(),
+            1,
+            "one install, and it hands the frame the state's own `Arc` rather \
+             than building a module: a second instance would be a second \
+             `m_DefaultEnv` for one region, the process static the pin's \
+             `EnvironmentModule` carries (60)"
+        );
+
+        let estate = stage("stage_estate");
+        let at_inbox = estate
+            .find("frame.settings_save_inbox()")
+            .expect("stage_estate takes the frame's settings-save queue");
+        let at_worker = estate
+            .find("spawn_write_worker_with_settings(")
+            .expect("stage_estate starts the worker that drains the queue");
+        let at_plain = estate
+            .find("spawn_write_worker(")
+            .expect("stage_estate keeps the worker the queue-less arm starts");
+        assert!(
+            at_inbox < at_worker && at_worker < at_plain,
+            "the queue is taken once and the worker that drains it starts with \
+             it, and the plain worker after it is the `None` arm's fallback: \
+             {at_inbox} < {at_worker} < {at_plain}"
+        );
+        assert!(
+            estate[at_worker..].contains("config.object_store.clone()"),
+            "the worker the saves join is the one over the region's own object \
+             store, so a stored settings row is the same write the five \
+             viewer-driven paths make and not a second connection"
+        );
+    }
+
     /// The dwell oracle's own recording of the fixture region's handle — the
     /// top-level `handle` field of `fixtures/dwell/observations.json`, what
     /// the pin's `RegionInfo` carried for `Location=256,256`

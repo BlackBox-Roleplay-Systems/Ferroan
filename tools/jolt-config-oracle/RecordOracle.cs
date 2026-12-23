@@ -168,6 +168,17 @@
 // effective vehicle parameters as the exact corrective commands, the scene's own
 // gravity, the lift and settle figures measured off the pin's samples and the
 // pin's own summary figures (BalloonOracle.cs).
+// It also writes motorcycle.txt (Q171, P3.24a): InWorldz's VEHICLE_TYPE_MOTORCYCLE
+// (10002) with the shipped presets at physics rate 0 - the pin's harness has no
+// motorcycle scenario, so the recorder assembles one from the pin's own Scenario
+// and Run API, the way the other recorders here assemble scenarios of their own -
+// with the forward key and the turn key held for 6 s, released for 4 s, the
+// forward key alone held for 8 s and released for the last 6 s of the 24 s run:
+// the preset as its own case over time, its motors disabled and enabled twice
+// inside it, the run's whole effective vehicle parameter set as the exact
+// corrective commands, the motor schedule as it ran, the motor-height rule's own
+// state at every heartbeat, the drive figures measured off the pin's samples and
+// the pin's own summary figures (MotorcycleOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -413,6 +424,7 @@ static partial class RecordOracle
         // stock InWorldz balloon under the region's own gravity, with the
         // run's effective vehicle parameters as the exact corrective commands.
         manifest.Append("balloon").Append('\n');
+        manifest.Append("motorcycle").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -710,6 +722,13 @@ static partial class RecordOracle
         string balloon = BalloonText();
         RejectMachinePaths(balloon, reference);
         File.WriteAllText(Path.Combine(directory, "balloon.txt"), balloon);
+        // Q171 (P3.24a): the motorcycle channel, the InWorldz type's preset as
+        // its own case over time. The pin's harness has no motorcycle scenario,
+        // so the recorder assembles one from the pin's own Scenario and Run API
+        // and drives the motors off, on and off again inside the run.
+        string motorcycle = MotorcycleText();
+        RejectMachinePaths(motorcycle, reference);
+        File.WriteAllText(Path.Combine(directory, "motorcycle.txt"), motorcycle);
     }
 
 
