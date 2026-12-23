@@ -6816,14 +6816,14 @@ mod tests {
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", store.path.display()))
             .await
             .expect("the temp copy opens");
-        let rows = sqlx::query_as::<_, (String,)>(
-            "SELECT UUID FROM land ORDER BY rowid"
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("the land table reads");
+        let rows = sqlx::query_as::<_, (String,)>("SELECT UUID FROM land ORDER BY rowid")
+            .fetch_all(&pool)
+            .await
+            .expect("the land table reads");
         ferroan_db::close_sqlx_pool(&pool).await;
-        rows.into_iter().map(|(uuid,)| uuid.to_lowercase()).collect()
+        rows.into_iter()
+            .map(|(uuid,)| uuid.to_lowercase())
+            .collect()
     }
 
     /// The `land` table's DELETEs and upserts in the order the writer ran them.
@@ -6835,7 +6835,7 @@ mod tests {
             .await
             .expect("the temp copy opens");
         let rows = sqlx::query_as::<_, (i64, String, String)>(
-            "SELECT seq, tag, parcel FROM q224_land_order ORDER BY seq"
+            "SELECT seq, tag, parcel FROM q224_land_order ORDER BY seq",
         )
         .fetch_all(&pool)
         .await
@@ -6888,7 +6888,11 @@ mod tests {
     }
 
     /// A writer over `store`, with a sender the test holds.
-    fn live_backup(store: &LandStore, region: Uuid, cover: &ferroan_scene::parcels::Parcel) -> LiveBackup {
+    fn live_backup(
+        store: &LandStore,
+        region: Uuid,
+        cover: &ferroan_scene::parcels::Parcel,
+    ) -> LiveBackup {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         LiveBackup {
             tx,
@@ -6952,9 +6956,15 @@ mod tests {
         // The startup UPSERT of the default parcel lands before the writer's
         // loop, and it lands on the cover row - this test's removal target - so
         // drain past it with a message of its own and mark the log after it.
-        send_backup(&live, ferroan_scene::BackupBatch::default(), None, Vec::new(), false)
-            .await
-            .expect("the writer answers a message of its own");
+        send_backup(
+            &live,
+            ferroan_scene::BackupBatch::default(),
+            None,
+            Vec::new(),
+            false,
+        )
+        .await
+        .expect("the writer answers a message of its own");
         let mark = land_log(&store).await.len() as i64;
 
         let saved = send_shutdown_backup(
