@@ -106,7 +106,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::form_compare::{Engine, clip};
+// Both of these carry the gate of their definition, the way
+// `profiles_compare.rs` carries `clip`'s: `clip` exists on Linux and in every
+// test build, and this run's two callers of it — `first_difference` and
+// through it `compare_fixture` — carry the same gate so the comparison and
+// its tests compile on every host. `Engine` names a MySQL store and is the
+// Linux harness's alone.
+#[cfg(target_os = "linux")]
+use crate::form_compare::Engine;
+#[cfg(any(target_os = "linux", test))]
+use crate::form_compare::clip;
 use crate::live;
 
 /// The pin the baselines are recorded at: the read-only reference checkout
@@ -495,6 +504,10 @@ fn obj(pairs: Vec<(&str, Value)>) -> Value {
 /// The first difference between two recorded values, as a message naming
 /// the path and the label. Objects compare key by key in any order; arrays
 /// compare entry by entry, each keyed by its `label` when it carries one.
+///
+/// Gated with the `clip` import it reads: Linux and every test build, which
+/// is where the comparison runs and where its tests are.
+#[cfg(any(target_os = "linux", test))]
 fn first_difference(path: &str, want: &Value, got: &Value) -> Option<String> {
     match (want, got) {
         (Value::Object(wanted), Value::Object(found)) => {
@@ -1378,7 +1391,10 @@ fn write_fixture(value: &Value) -> Result<(), String> {
 }
 
 /// The comparison: the pin first, with the regeneration guidance, then
-/// every field through [`first_difference`].
+/// every field through [`first_difference`]. Gated with it, for the reason
+/// its own comment gives: this is the comparison's only caller outside the
+/// tests, and it lives in the Linux run.
+#[cfg(any(target_os = "linux", test))]
 fn compare_fixture(committed: &Value, fresh: &Value) -> Result<(), String> {
     if committed.get("pin").and_then(Value::as_str) != Some(PIN) {
         return Err(format!(
