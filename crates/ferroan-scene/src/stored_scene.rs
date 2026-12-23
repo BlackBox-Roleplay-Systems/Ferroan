@@ -138,6 +138,10 @@ const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 /// (`SceneObjectPart.cs` 2158-2169), so the write rides the block the
 /// replacement's own schedule revises.
 const SCRIPTED: u32 = 0x40;
+/// The largest `mask` argument `llSetInventoryPermMask` writes (Q448):
+/// `MASK_NEXT` (`SlConst.cs` 153 at Pin10), the pin's `default: return`
+/// (`LSLSystemAPI.cs` 5550-5551) leaving every index past it writing nothing.
+const PERM_MASK_ITEM_NEXT: u8 = 4;
 pub(crate) const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const PHYS_SHAPE_CONVEX: u8 = 2; // PhysShapeType.convex
@@ -2156,6 +2160,30 @@ pub(crate) enum ScriptFieldEdit {
         friction: f32,
         density: f32,
     },
+    /// `llSetCameraEyeOffset` (Q480d): `SceneObjectPart.SetCameraEyeOffset`
+    /// (`SceneObjectPart.cs` 5509-5512 at Pin10 7dbaf74dd6), which assigns
+    /// `m_cameraEyeOffset` and nothing else. The pin's body
+    /// (`LSLSystemAPI.cs` 3627-3630) is that one call, so the write carries no
+    /// CRC step, pushes no properties and marks the group nothing. The value
+    /// arrives as the LSL vector is — no clamp and no finiteness test, because
+    /// the setter runs neither — and reaches a viewer through the sit response
+    /// (`ScenePresence.cs` 3530-3531, 3556-3558) and the part's own columns
+    /// (`PGSQLSimulationData.cs` 1901-1903).
+    CameraEye { eye: [f32; 3] },
+    /// `llSetCameraAtOffset` (Q480d): `SceneObjectPart.SetCameraAtOffset`
+    /// (`SceneObjectPart.cs` 5504-5507), the eye offset's twin — `m_cameraAtOffset`
+    /// and nothing else (`LSLSystemAPI.cs` 3632-3635), so the same three
+    /// empties and the same two readers (`ScenePresence.cs` 3530, 3556-3558;
+    /// `PGSQLSimulationData.cs` 1905-1907).
+    CameraAt { at: [f32; 3] },
+    /// `llForceMouselook` (Q480d): `SceneObjectPart.SetForceMouselook`
+    /// (`SceneObjectPart.cs` 5514-5517), which assigns `m_forceMouselook` and
+    /// nothing else. The pin's body (`LSLSystemAPI.cs` 3691-3694) is
+    /// `m_host.SetForceMouselook(mouselook != 0)`, so the caller hands over the
+    /// comparison's result and every non-zero integer, negative ones included,
+    /// stores true. The column is `PGSQLSimulationData.cs` 1909-1912 and the
+    /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
+    ForceMouselook { on: bool },
 }
 
 /// What one script field write did: the `ScheduleFullUpdate` counts as CRC
@@ -2250,6 +2278,23 @@ pub(crate) struct PartStatusState {
     pub restitution: f32,
     pub friction: f32,
     pub density: f32,
+}
+
+/// The three part-camera fields Q480d's replay reads back through the frame:
+/// `ObjectPart.camera_eye`, `camera_at` and `force_mouselook`
+/// (`objects.rs` 228-230), the stored counterparts of the pin's
+/// `m_cameraEyeOffset`, `m_cameraAtOffset` and `m_forceMouselook`
+/// (`SceneObjectPart.cs` 418-420 at Pin10 7dbaf74dd6). No LSL function reads
+/// any of the three back — the pin's only readers are the sit response
+/// (`ScenePresence.cs` 3530-3533, 3556-3558) and the part's own columns
+/// (`PGSQLSimulationData.cs` 1901-1912) — so the recording cannot carry a
+/// value and the replay compares these. Tests only.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartCameraState {
+    pub camera_eye: [f32; 3],
+    pub camera_at: [f32; 3],
+    pub force_mouselook: bool,
 }
 
 // The Q440 linkset data figures: the pin's answer codes and event actions,
@@ -3869,6 +3914,22 @@ impl StoredScene {
             restitution: part.restitution,
             friction: part.friction,
             density: part.density,
+        })
+    }
+
+    /// The three part-camera fields Q480d's replay reads back after the
+    /// script's calls landed: the part through [`Self::script_part`]'s
+    /// resolution, so a runtime part reports its live state and an admitted
+    /// one the state its own script wrote, exactly as
+    /// [`Self::part_status_state`] does for Q469's. A hidden or unknown part is
+    /// absent, as every live-state read is.
+    #[cfg(test)]
+    pub(crate) fn part_camera_state(&self, local_id: u32) -> Option<PartCameraState> {
+        let part = self.script_part(local_id)?;
+        Some(PartCameraState {
+            camera_eye: part.camera_eye,
+            camera_at: part.camera_at,
+            force_mouselook: part.force_mouselook,
         })
     }
 
@@ -6432,6 +6493,232 @@ impl StoredScene {
         Some(())
     }
 
+    /// `llAllowInventoryDrop`'s write (Q448): the pin's
+    /// `m_host.ParentGroup.RootPart.AllowedDrop = (add != 0)`
+    /// (`LSLSystemAPI.cs` 5695 at Pin10) on the linkset's **root**, not the
+    /// calling part, followed by `RootPart.aggregateScriptEvents()` (5698).
+    /// The aggregation (`SceneObjectPart.cs` 5451-5502) folds the part's
+    /// `AllowedDrop` field into `m_localFlags` as `PrimFlags.AllowInventoryDrop`
+    /// (5478-5483, the bit 65536 in the pin's OpenMetaverse dependency) and,
+    /// called on the root, takes the `ParentGroup.RootPart == this` branch
+    /// (5491-5493) into the group's own aggregation
+    /// (`SceneObjectGroup.cs` 3076-3129), which ends at
+    /// `ScheduleGroupForFullUpdate()` (3128, 4047-4063): with a viewer
+    /// connected that runs `ScheduleFullUpdate` on the root and on every child,
+    /// and `ScheduleFullUpdate` increments `PseudoCRC` before the send
+    /// (`SceneObjectPart.cs` 3399-3414).
+    ///
+    /// Both halves land here, each where the pin keeps it. The stored
+    /// `AllowedDrop` field is written — it is the column and the archive
+    /// element that persist (`MySQLSimulationData.cs` 171, 1187 and
+    /// 1692-1695 bind it separately from `flags`) — and the group's wire CRC
+    /// takes one step per part, the group schedule's per-part
+    /// `++PseudoCRC`. The stored flags word takes **no** bit: the pin's `Flags`
+    /// setter strips `Touch`, `Money` and `AllowInventoryDrop` from every
+    /// stored word (`SceneObjectPart.cs` 1605-1615), the bit lives only in
+    /// `m_localFlags`, and the wire word ORs it in at send time through
+    /// `GetEffectiveObjectFlags` (2644-2651) into `GenerateClientFlags`
+    /// (`Scene.Permissions.cs` 204) and every `ObjectUpdate` and
+    /// `ObjectUpdateCompressed` (`LLClientView.cs` 7571-7589, 8133-8151).
+    /// Ferroan has no `m_localFlags`; `prim_update.rs`'s `from_store` derives
+    /// the bit from the field at block build, which is what puts it on the
+    /// wire for a part an archive or database load restored with the field
+    /// set and the word clear — the state both loaders leave, the pin's
+    /// `Flags` setter and Ferroan's own strips keeping the bit out of the
+    /// word (`objects.rs` 990, 1891, 2672; `xml_read.rs` `FLAG_STRIP`). The
+    /// pin gates the bit on the part's own fold having run — `m_localFlags`
+    /// is runtime-only, no load path re-derives it, and the fold's triggers
+    /// are the part's script events and the drop call itself — while the
+    /// derivation here is ungated because Ferroan tracks no script events to
+    /// fold on; `docs/decisions/D-Q448-the-drop-bit-rides-without-the-fold-gate.md`
+    /// records the gate and the window it opens.
+    ///
+    /// The pin's group schedule returns before any step while no client is
+    /// connected (`SceneObjectGroup.cs` 4051-4052); `StoredScene` keeps no
+    /// client state and the frame's offer reaches nobody without a viewer, so
+    /// the step is unconditional here and its residue — a runtime block CRC
+    /// with no offer behind it — is neither sent nor persisted: the persisted
+    /// seed `part.pseudo_crc` takes no mutator's steps, as it takes none from
+    /// any of them. `docs/decisions/D-Q448-the-drop-step-ignores-the-clients-gate.md`
+    /// records the deviation, the residue and why the step is not gated.
+    ///
+    /// The shape is [`Self::set_object_perm_mask`]'s — hidden check, the
+    /// group's views, `with_edits` clones, the addressed part mutated, revised
+    /// blocks, the runtime write, the stamp — with the root as the addressed
+    /// part, since the pin's body addresses `RootPart` and not `m_host`, and
+    /// with every part of the group revised where that shape revises only the
+    /// changed ones, because the group schedule steps every part's CRC and not
+    /// only the addressed part's. `None` is the gone, hidden or partless local
+    /// id, which the pin's null guards (5694) answer.
+    pub(crate) fn set_allowed_drop(&self, local_id: u32, allow: bool) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        let ids = self.group_local_ids(root)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        // The pin's aggregation runs on the root, so the root is the part that
+        // carries the field. The stored word takes no bit: the pin's `Flags`
+        // setter strips it (`SceneObjectPart.cs` 1612) and the wire word
+        // derives it from the field at build time (`from_store`, Q448).
+        let root_part = parts.first_mut()?;
+        root_part.allowed_drop = allow;
+        let root_local = ids[0];
+        let (root_only, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_only, children);
+        let is_attachment = self.is_attachment(root_local);
+        // `ScheduleGroupForFullUpdate` runs `ScheduleFullUpdate` on the root
+        // and on every child (`SceneObjectGroup.cs` 4047-4063), and each steps
+        // that part's `PseudoCRC` once (`SceneObjectPart.cs` 3404), so every
+        // part is revised with one step even where its content does not move.
+        for (view, part) in views.iter().zip(parts.iter()) {
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root_local, 1, is_attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root_local, window);
+        Some(())
+    }
+
+    /// `llSetInventoryPermMask`'s write (Q448): one task-inventory item's
+    /// permission word, found by name under the pin's
+    /// `m_host.Inventory.GetInventoryItem(itemName)` (`LSLSystemAPI.cs` 5530
+    /// at Pin10), written through `LSLPermToPermissionMask` (5560-5571) and
+    /// `FixedCopyTransfer` (5573-5574). `field` is the `mask` argument and
+    /// picks the item's category — 0 base, 1 owner (the pin's
+    /// `CurrentPermissions`), 2 group, 3 everyone, 4 next — and a value
+    /// outside 0..=4 is the pin's `default: return` (5550-5551), which writes
+    /// nothing and invalidates nothing, so this answers `None` for it before
+    /// touching a part.
+    ///
+    /// The shape is [`Self::set_object_perm_mask`]'s, with the addressed part
+    /// the one the call names (the pin writes `m_host.Inventory`, the calling
+    /// part's own) and the item the first row whose name matches, the walk
+    /// [`Self::script_part`] and Q447's by-name reads run unsorted. The CRC
+    /// takes no steps and the frame offers nothing, and **that offer is a
+    /// recorded divergence and not a match**. Where `llSetObjectPermMask` ends
+    /// at `InvalidateDeepEffectivePerms()` alone (11650), this body ends at
+    /// `InvalidateDeepEffectivePerms()` **and** `AggregatePerms()` (5554-5555),
+    /// and `AggregatePerms` (`SceneObjectGroup.Inventory.cs` 346) recomputes
+    /// each part's `AggregatedInner*Perms` from the inventory
+    /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2701, folding
+    /// `Inventory.AggregateInnerPerms`) and ends at
+    /// `if (needUpdate) RootPart.ScheduleFullUpdate()` (442-443). The fold
+    /// reads `CurrentPermissions`, `GroupPermissions` and `EveryonePermissions`
+    /// of every non-landmark item (1773-1783), so a write to slot 1, 2 or 3
+    /// moves a word the aggregates are folded from and the pin schedules the
+    /// root's full update, while slots 0 and 4 write words the fold reads
+    /// nothing of and the pin leaves unscheduled. Ferroan caches no effective
+    /// permissions to compare against — `client_flags::LinksetPermissions::from_parts`
+    /// folds the linkset's on read, off the very item rows this writes, so the
+    /// next read already answers the new fold — and so cannot see that the
+    /// aggregate moved; it offers neither the schedule the pin makes nor the
+    /// withholding it makes when the aggregate does not move.
+    /// `docs/decisions/D-Q448-inventory-perm-mask-schedule.md` is that record and
+    /// carries the two ways to close it, and `docs/found/Q448.md` carries the
+    /// measurement beside it. `Some(false)` is the name the part holds nothing
+    /// under (5531), `Some(true)` the write.
+    pub(crate) fn set_item_perm_mask(
+        &self,
+        local_id: u32,
+        name: &str,
+        field: u8,
+        value: u32,
+    ) -> Option<bool> {
+        if local_id == 0 || self.hidden(local_id) || field > PERM_MASK_ITEM_NEXT {
+            return None;
+        }
+        let ids = self.group_local_ids(local_id)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
+        let Some(item) = addressed.items.iter_mut().find(|item| item.name == name) else {
+            return Some(false);
+        };
+        let old = match field {
+            0 => item.base_permissions,
+            1 => item.current_permissions,
+            2 => item.group_permissions,
+            3 => item.everyone_permissions,
+            _ => item.next_permissions,
+        };
+        // BASE, OWNER and NEXT run the value through `FixedCopyTransfer`; the
+        // other two take it as it comes (5533-5552).
+        let fixed = if matches!(field, 0 | 1 | 4) {
+            crate::inventory_edits::fixed_copy_transfer(value as i32) as u32
+        } else {
+            value
+        };
+        let written = crate::inventory_edits::lsl_perm_to_permission_mask(fixed as i32, old);
+        match field {
+            0 => item.base_permissions = written,
+            1 => item.current_permissions = written,
+            2 => item.group_permissions = written,
+            3 => item.everyone_permissions = written,
+            _ => item.next_permissions = written,
+        }
+        let root = ids[0];
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let is_attachment = self.is_attachment(root);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(true)
+    }
+
     /// `PermsChange`'s write of the release's grant end (`LSLSystemAPI.cs`
     /// 3201-3221 at Pin10, Q475): the calling script's own task item's
     /// `PermsGranter` and `PermsMask`, the two words the pin's `WhileOurs`
@@ -6773,6 +7060,32 @@ impl StoredScene {
                     + u32::from(before.2 != part.friction)
                     + u32::from(before.3 != part.restitution);
                 (steps, false, steps > 0)
+            }
+            // Q480d's three part-camera writes. Each is the pin's setter and
+            // nothing else (`SceneObjectPart.cs` 5504-5517 at Pin10
+            // 7dbaf74dd6): the field is assigned, no group is marked, no full
+            // update is scheduled and no script changed event is raised, so
+            // all three arms carry `(0, false, false)` — the shape the Q469
+            // plain-property writes above carry. The value is stored as the LSL
+            // vector arrived, with no clamp and no finiteness test, because the
+            // setters run neither, so a NaN or an infinity lands in the part as
+            // the pin's would: the recording's `non-finite` section carries one
+            // NaN and both infinities, in the root's eye, the root's at and the
+            // child's eye, and the replay compares all three. The
+            // region-store columns are past these setters and `persist.rs`
+            // 723-728 binds the six floats as plain parameters, so what a
+            // backend makes of a non-finite value there is not settled here.
+            ScriptFieldEdit::CameraEye { eye } => {
+                part.camera_eye = *eye;
+                (0, false, false)
+            }
+            ScriptFieldEdit::CameraAt { at } => {
+                part.camera_at = *at;
+                (0, false, false)
+            }
+            ScriptFieldEdit::ForceMouselook { on } => {
+                part.force_mouselook = *on;
+                (0, false, false)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);
@@ -7353,7 +7666,7 @@ impl StoredScene {
     }
 
     /// The commit the pin's exclusive removal leaves standing when the add
-    /// that follows it aborts: `RemoveInventoryItem` (1472-1500 at Pin10) has
+    /// that follows it aborts: `RemoveInventoryItem` (1472-1514 at Pin10) has
     /// already run when `AddInventoryItem` answers the empty name (1075-1076),
     /// Ferroan's cap or a taken item id (1098-1099), so the removal's own
     /// effects answer with it — the item gone, the inventory serial stepped
@@ -7409,7 +7722,7 @@ impl StoredScene {
     /// addressed part's task inventory as `AddInventoryItemExclusive`
     /// (`SceneObjectPartInventory.cs` 1041-1059) lands it. The pin's
     /// exclusive removal of the first same-name item (1046-1056) runs first —
-    /// its `RemoveInventoryItem` (1472-1500) commits before the add — then
+    /// its `RemoveInventoryItem` (1472-1514) commits before the add — then
     /// `AddInventoryItem` (1072-1108): the name
     /// `FindAvailableInventoryName` (1011-1024) chooses, `ParentID`,
     /// `ParentPartID` and `GroupID` from the part (1078-1081), the random id
