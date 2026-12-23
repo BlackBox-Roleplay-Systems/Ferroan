@@ -308,17 +308,24 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 ///
 /// The login moved the GridUser `setposition` to that listener too, and no
 /// capturing proxy sits in front of that half, so under `Some` the Presence
-/// report is compared here and the setposition is not, and the line names the
-/// two things that witnessed it instead: the settle probe read the
+/// report is compared here and the setposition is not. The line names the one
+/// thing that witnessed it in this run — the settle probe, which read the
 /// `LastPosition` the region stored from that listener, compared its XY axes
 /// with the C# baseline and the row with the arrival the same observation
-/// recorded over UDP, and `live compare griduser` posts the same
-/// `setposition` forms to the pin's connector and to this service. The
-/// settle probe makes that last comparison itself on this path — its ferroan
-/// arm requires the stored row to equal the observed arrival exactly
-/// (`grid_probe.rs`'s `online_matches`) — so the C# run's
-/// `verify_rust_login_position`, needed only because the C# settle allows a
-/// terrain Z step, is not this run's witness and the line does not name it.
+/// recorded over UDP — and beside it names `cargo xtask live compare griduser`
+/// as the command that compares the `setposition` forms themselves with C#,
+/// saying in the same breath that this run does not invoke it. The settle
+/// probe makes that comparison exact on this path — its ferroan arm requires
+/// the stored row to equal the observed arrival (`grid_probe.rs`'s
+/// `online_matches`) — so the one witness is a real one and not a restatement
+/// of the login. A report line is the run's own statement of what it checked,
+/// so a command the run does not run is not a witness of the run. The same
+/// rule is why the C# run's `verify_rust_login_position` is not named at all:
+/// that one this run cannot reach, its only production call site sitting
+/// inside `if compare == Compare::Login && !ferroan` (`grid.rs` 2207–2222),
+/// whereas `live compare griduser` does run, as a later step of the same
+/// `live.yml` job, and is named as where the form comparison lives rather than
+/// as a witness of this run.
 /// This is the shape `compare` already carries for `--rust grid`'s
 /// register and deregister exchanges (Q29f), and a reader must not take the
 /// fixture comparison for having covered both. The condition is the capture
@@ -400,7 +407,7 @@ pub(super) fn compare_root_arrival(
         }
     }
     if presence_capture.is_some() {
-        return Ok("root arrival http: the Presence report matches C# (terrain Z pending), read from the capture in front of the Rust presence listener; of the two exchanges the fixture holds, the GridUser setposition is the one with no capturing proxy in front of it, and two things witnessed it instead: the settle probe read the `LastPosition` the region stored from that listener, compared its XY axes with the C# baseline and the row with the arrival the same observation recorded over UDP, and `live compare griduser` posts that form to the pin's connector and to this service".to_string());
+        return Ok("root arrival http: the Presence report matches C# (terrain Z pending), read from the capture in front of the Rust presence listener; of the two exchanges the fixture holds, the GridUser setposition is the one with no capturing proxy in front of it, and this run has one witness for it: the settle probe read the `LastPosition` the region stored from that listener, compared its XY axes with the C# baseline and the row with the arrival the same observation recorded over UDP; the form itself is compared with C# by `cargo xtask live compare griduser`, which this run does not invoke".to_string());
     }
     Ok(
         "root arrival http: Presence report and GridUser setposition match C# (terrain Z pending)"
@@ -2630,18 +2637,24 @@ mod tests {
             line.contains("read from the capture in front of the Rust presence listener"),
             "{line}"
         );
-        // The two witnesses the line names for the exchange it skips, each
-        // under the name a reader would look up, and the C# run's position
-        // check is not among them: this run's settle probe performs the
-        // row-versus-arrival comparison itself, so naming
-        // `verify_rust_login_position` here would name a witness this run does
-        // not have.
+        // The one witness the line names for the exchange it skips, under the
+        // name a reader would look up, and the words that keep the command
+        // named beside it from reading as a witness of this run: a report line
+        // is the run's own statement of what it checked, so `live compare
+        // griduser` is named as where the form comparison lives and the line
+        // says in so many words that this run does not invoke it. The C# run's
+        // position check is not named at all, because this run cannot reach
+        // it, and the claim this line used to make about two witnesses is
+        // refused so that putting it back reddens here.
         assert!(line.contains("the settle probe"), "{line}");
+        assert!(line.contains("this run has one witness"), "{line}");
         assert!(line.contains("live compare griduser"), "{line}");
+        assert!(line.contains("which this run does not invoke"), "{line}");
         assert!(
             line.contains("the row with the arrival the same observation recorded over UDP"),
             "{line}"
         );
+        assert!(!line.contains("two things witnessed"), "{line}");
         assert!(!line.contains("verify_rust_login_position"), "{line}");
         // The line the substitution answered before claimed no proxy of the run
         // sat in front of the listener at all; this one does not, and the
