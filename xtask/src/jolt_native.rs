@@ -53,10 +53,12 @@ mod tests {
         SSE2 (VEX, SSE3-SSE4.2, lzcnt, ymm, or zmm)";
 
     /// The forced-include argument the recipe hands the compiler, and the one
-    /// its two flag entries must read back as. It names a stand-in root rather
-    /// than the build directory that produced the recorded cache, because the
-    /// fixture must not carry one host's path; the shape of the argument, which
-    /// is what the read-back and the flag check both compare, is unchanged.
+    /// its two flag entries must read back as. The recorded cache's own value
+    /// names the header under the working tree of the repository that ran the
+    /// build; this names a stand-in root instead, because the fixture is a
+    /// tracked file and may not carry a host's path. The shape of the argument,
+    /// which is what the read-back and the flag check both compare, is
+    /// unchanged.
     const FORCED_INCLUDE: &str = "-include /opt/ferroan-jolt/glibc-fmodf-symver.h";
 
     /// Every key the recipe reads back out of `CMakeCache.txt`, in the order
@@ -68,12 +70,21 @@ mod tests {
     /// `CMAKE_DIAGNOSTIC_INIT`, the one value in the recorded cache that
     /// carries `=` inside itself.
     ///
-    /// A slice of the `CMakeCache.txt` the recorded build wrote at the two
-    /// pinned commits, with its own comment lines dropped and two paths made
-    /// into stand-ins, as [`FORCED_INCLUDE`] says. The twenty-four `:BOOL=OFF`
-    /// entries, `CROSS_PLATFORM_DETERMINISTIC:BOOL=ON`, `OBJECT_LAYER_BITS`
-    /// and `CMAKE_BUILD_TYPE:STRING=Release` are the values the recipe asks
-    /// for, which is why the option probe's `recorded` case passes on it.
+    /// A slice of the 677-line `CMakeCache.txt` one recorded build wrote at
+    /// the two pinned commits, compared against it entry by entry: the real
+    /// file holds 171 entries and this holds the 33 the probe names, thirty
+    /// byte-identical and three different, and all three differences are
+    /// paths - the two flag entries of [`FORCED_INCLUDE`] and
+    /// `JOLT_PHYSICS_ROOT`, whose real value names the build's own scratch
+    /// directory. Of the real file's seventeen comment lines this keeps the
+    /// four that introduce the syntax, with the build directory made a
+    /// stand-in. The six lines that name a `/home/` toolchain path - one
+    /// comment and five `INTERNAL` entries the read-back never asks for - are
+    /// all dropped, which is the measured reason no host path can sit in a
+    /// tracked file here. The twenty-four `:BOOL=OFF` entries,
+    /// `CROSS_PLATFORM_DETERMINISTIC:BOOL=ON`, `OBJECT_LAYER_BITS` and
+    /// `CMAKE_BUILD_TYPE:STRING=Release` are the values the recipe asks for,
+    /// which is why the option probe's `recorded` case passes on it.
     const RECORDED_CACHE: &str = r#"# This is the CMakeCache file.
 # For build in directory: /srv/build/q153/cmake-build
 # The syntax for the file is as follows:
