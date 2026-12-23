@@ -716,8 +716,26 @@ async fn the_scene_side_home_reads_the_column_the_csharp_store_wrote() {
 /// admitted and the region's worker has not taken fit, and the fifth is
 /// refused with its own readout. No worker is started, so the four stay in the
 /// queue and the fifth meets a full one.
+///
+/// The bound's *value* is pinned by the assertion below and not by the loop.
+/// The loop reads `SETTINGS_SAVE_JOBS`, so on its own it passes for any bound:
+/// raise the constant and N admits still fit and the N+1th is still refused,
+/// green, while `docs/limits/region.settings-saves.md` and the `catalog.rs` doc
+/// comment both still say four. The literal is the documented number and the
+/// shape is the three the crate's siblings already use — `INVENTORY_REZ_JOBS`,
+/// `GIVE_JOBS` and `RESPONSE_JOBS` each assert their own constant against the
+/// number the limits record, in `frame.rs`'s test module — so raising the
+/// constant reddens here and the limit row has to move with it. The mutation
+/// that proves the assertion is `SETTINGS_SAVE_JOBS: usize = 5` in
+/// `crates/ferroan-scene/src/environment_door.rs`, which reddens this test and
+/// no other in the file.
 #[tokio::test]
 async fn the_settings_save_queue_is_bounded_and_reports() {
+    assert_eq!(
+        ferroan_scene::SETTINGS_SAVE_JOBS,
+        4,
+        "docs/limits/region.settings-saves.md documents four queued saves"
+    );
     let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
     let mut answered = Vec::new();
     for index in 0..ferroan_scene::SETTINGS_SAVE_JOBS {
