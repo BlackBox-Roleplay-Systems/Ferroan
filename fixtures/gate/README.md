@@ -97,9 +97,21 @@ above and written into both files, because neither side prints one —
 `cargo xtask take verify` prints `take: 20 cases verify passed` and a replay is
 a `cargo test` line — and the gate faults a literal that differs between the
 two files, so recording each side's own printed string would fault the row
-rather than pass it. What carries the verdict for those four is their `outcome`
-field, read on both sides and accepted as exactly `pass` or `fail`. The
-commands, their actual output and their tips are recorded in
+rather than pass it. Neither of the two remedies for that is open to this row,
+and the found doc measures both: `literal` cannot be dropped, because
+`push_record` in `xtask/src/gate.rs` refuses a record carrying an empty one as
+an incomplete result, and it cannot carry a value each side computed for
+itself, because `measure_faults` compares the two for equality — the only
+per-side fields, `mode` and `asset`, are read when the shipped baseline names
+the member, and `asset` holds one UUID and one digest where these members have
+ten assets or none. A comparable printed line would mean editing the two
+oracles and the two replay tests, which belong to Q212 (#546) and Q73 (#613),
+and agreeing the shared form with the green run, Q81's (P2.12). What carries
+the verdict for those four is their `outcome` field, read on both sides and
+accepted as exactly `pass` or `fail`, over measurements taken against the pin:
+each `verify` run re-observes every case through the pinned module and requires
+the re-observation to equal the fixture byte for byte. The commands, their
+actual output and their tips are recorded in
 [docs/found/Q28g.md](../../docs/found/Q28g.md). A green run re-measures
 all of it; these files are the record of this round's measurements and the
 input the green run compares against.
