@@ -1887,10 +1887,26 @@ mod tests {
             .iter()
             .filter(|row| row.starts_with("insert into inventoryitems"))
             .count();
-        // Two agents, each a root, the nineteen system folders, Friends and All,
-        // and the two folders of the cycle chain over the first agent's Objects.
-        assert_eq!(folders, 2 * (1 + SKELETON.len() + 2) + 2, "{folders}");
-        assert_eq!(items, 2 * DEFAULT_ITEMS.len() * 2, "{items}");
+        // The two figures are literals and not `SKELETON.len()` and
+        // `DEFAULT_ITEMS.len()`, because an expected count computed from a
+        // constant of the module under test shrinks together with it: a dropped
+        // skeleton entry or a dropped default-appearance item would lower the
+        // seed and the expectation by the same amount and leave this test green.
+        // The pin's own calls give the same two figures. `CreateUserInventoryLocked`
+        // (`XInventoryService.cs` 146-213) writes the root at 158, the nineteen
+        // `EnsureSystemFolder` calls at 166-210 and Friends and All under Calling
+        // Cards at 173-174, so 22 folders an agent; the two folders of the cycle
+        // chain this row adds over the first agent's Objects make 46.
+        // `CreateDefaultAppearanceEntries` (`UserAccountService.cs` 856-960) adds
+        // six items at 877, 893, 909, 925, 943 and 959, each followed by its
+        // Current Outfit link at 878, 894, 910, 926, 944 and 960, so 12 rows an
+        // agent and 24 for the two. What those counts are made of is pinned
+        // elsewhere and not here: the nineteen name and type pairs by
+        // `the_skeleton_is_the_pins_nineteen_and_the_cases_name_their_folders`
+        // and `the_skeleton_pairs_are_the_ones_the_fixture_records`, the six
+        // names, their asset ids and their four rows each by the loops below.
+        assert_eq!(folders, 46, "{folders}");
+        assert_eq!(items, 24, "{items}");
         for name in [
             "Default Eyes",
             "Default Shape",
