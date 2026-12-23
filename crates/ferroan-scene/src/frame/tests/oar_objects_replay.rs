@@ -1118,3 +1118,119 @@ fn a_load_past_the_placement_bound_places_across_frames_and_reports_once() {
         "an empty scene's clear has no roots and reports nothing"
     );
 }
+
+/// The clear's worn-attachment rule: `Scene.DeleteAllSceneObjects` deletes every
+/// group the scene holds but one an avatar is wearing (`Scene.cs` 2895), and the
+/// filter in `oar_object_roots` is the whole of that rule on this side (Q219b).
+///
+/// The pin states it twice, in the doc comment of both overloads — "Delete every
+/// object from the scene.  This does not include attachments worn by avatars"
+/// (`Scene.cs` 2875 and 2883) — and runs it at 2890-2907, where the walk deletes
+/// a group only inside `if (!sog.IsAttachment)`. `ArchiveReadRequest.cs` 556
+/// calls the parameterless overload at 2877-2879, which passes `exceptNoCopy`
+/// false, so the pin's no-copy branch at 2897-2904 is dead for a load and
+/// `returnObjects` at 2911 never runs: every group but a worn one goes.
+/// Ferroan's clear reads the same rule off the wear registry
+/// `StoredScene::is_attachment` answers (`stored_scene.rs` 8896), which is a
+/// runtime write and not the group's shape, so an attachment-shaped root that no
+/// avatar wears is deleted and a shaped-zero root that one does is not.
+///
+/// No recorded case can carry the expectation. A fixture case names the archive's
+/// documents and the live state the reader seeds, and neither wears a group: wear
+/// has no archive byte behind it, so no observation of a worn root surviving a
+/// load exists to replay. The expectation is therefore the pin's own rule read
+/// off `Scene.cs` above, and the shape is the one `frame.rs`'s
+/// `the_owners_recount_drops_a_runtime_attachment` already sets for this same
+/// read in the owners recount (Q655) — wear the root through
+/// `StoredScene::set_attachment`, which needs no avatar on the frame, and assert
+/// the dependent behaviour changes. Two of this crate's other frame tests wear a
+/// root that way with nobody logged in, `lookat_replay.rs` 1239 and
+/// `position_replay.rs` 822.
+///
+/// The three roots are seeded by a merge load for the reason the clear-bound test
+/// gives, and the worn one is among them and not among the load's own six
+/// placements: a non-merge load clears first and then places the recorded
+/// documents, so a worn root that was one of them would meet its own
+/// re-placement on a uuid the clear had just left standing, and the pin's two
+/// collision outcomes (`ArchiveReadRequest.cs` 698-707) are merge-only. The fresh
+/// ids `bulk_archive` derives keep the two loads' objects apart, so every count
+/// below is the clear's and the placement's and nothing else's.
+#[test]
+fn the_clear_leaves_a_worn_root_standing() {
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let seeded = 3;
+
+    // No viewer: this test reads the clear's count and the scene's roots, and a
+    // feed would only interleave the kills with them.
+    let frame = link_test_frame(link_parcels(OWNER), vec![]);
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
+    let inbox = frame
+        .oar_object_inbox()
+        .expect("the region holds the OAR job queue");
+    runtime.spawn(drive::run(inbox.jobs, inbox.events, || Known));
+
+    assert_eq!(
+        admit_bytes(
+            &fixture,
+            &frame,
+            &fixture_case(&fixture, "merge-duplicate-archived-id"),
+            bulk_archive(&fixture, "north", seeded)
+        ),
+        Ok(()),
+        "a merge load of {seeded} copies is admitted"
+    );
+    let first = drained(&frame);
+    assert_eq!(
+        first.applied.placed, seeded,
+        "the merge load placed every copy"
+    );
+    assert_eq!(
+        first.applied.cleared, 0,
+        "a merge load clears nothing, which is what leaves them standing"
+    );
+
+    let roots = frame.objects.runtime_roots();
+    assert_eq!(roots.len(), seeded, "the scene holds the seeded roots");
+    let worn = roots[0];
+    frame.objects.set_attachment(worn, 4);
+    assert!(
+        frame.objects.is_attachment(worn),
+        "the wear registry holds it, which is the read the filter makes"
+    );
+
+    assert_eq!(
+        admit(&frame, &fixture, &fixture_case(&fixture, "plain")),
+        Ok(())
+    );
+    let after = drained(&frame);
+    assert_eq!(
+        after.applied.cleared,
+        seeded - 1,
+        "the clear took the roots no avatar is wearing"
+    );
+    assert_eq!(
+        after.applied.refused, 0,
+        "and refused none of them, so the count above is the filter's and not a placement's"
+    );
+    assert_eq!(
+        after.applied.placed, 6,
+        "the load then placed the six its own archive holds"
+    );
+
+    let standing = frame.objects.runtime_roots();
+    assert!(
+        standing.contains(&worn),
+        "the worn root stands, which is `Scene.cs` 2895's `!sog.IsAttachment`"
+    );
+    assert!(
+        frame.objects.is_attachment(worn),
+        "and it stands as worn: nothing detached it on the way past the clear"
+    );
+    assert_eq!(
+        standing.len(),
+        1 + 6,
+        "the scene holds the worn root beside the six the load placed, so the \
+         two others went rather than the clear taking nothing"
+    );
+}
