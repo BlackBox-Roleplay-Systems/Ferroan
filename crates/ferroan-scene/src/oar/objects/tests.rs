@@ -1393,9 +1393,15 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
                     !dearchive.tail_ran,
                     "case {name}: the pin wrote the tail's Loaded line after the abort"
                 );
+                // The same fact read out of the run's own lines, so the boolean the
+                // fixture names cannot drift from the lines it was read from.
                 assert!(
-                    !dearchive.logs.iter().any(|line| line.starts_with("[ARCHIVER]: Loaded ")),
-                    "case {name}: the run's own logs carry the tail's line"
+                    !dearchive
+                        .logs
+                        .iter()
+                        .any(|line| line.starts_with("[ARCHIVER]: Loaded ")),
+                    "case {name}: tailRan says the tail did not run and the run's logs carry \
+                     its line"
                 );
                 assert_eq!(
                     dearchive.oar_file_loaded.len(),

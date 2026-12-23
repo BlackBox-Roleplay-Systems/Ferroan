@@ -648,9 +648,10 @@ static class Program
             // What the scene holds afterwards: the member placed before the throw,
             // which the abort leaves in place.
             entitiesAfter = scene.Entities.Count,
-            // The tail's own line, which an abort must not write. Recorded rather
-            // than inferred from `logs` so a port cannot pass by dropping the
-            // check: false is the expectation.
+            // Whether the tail ran. An abort must not reach it, so false is the
+            // expectation; it is read out of `logs` here and the test reads the
+            // same fact out of them again, so the named boolean cannot drift from
+            // the lines it was taken from.
             tailRan = logs.Any(line => line.StartsWith("[ARCHIVER]: Loaded ", StringComparison.Ordinal)),
         };
     }
