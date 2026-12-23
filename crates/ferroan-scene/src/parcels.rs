@@ -55,6 +55,7 @@ pub mod info;
 pub mod join;
 pub mod oar;
 mod overlay;
+mod owners;
 pub mod ownership;
 mod properties;
 pub mod returning;
@@ -62,6 +63,8 @@ pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
+pub(crate) use owners::object_owners;
+pub use owners::{OwnerEntry, ParcelOwners, object_owner_reply};
 pub(crate) use properties::{LivePrim, PosedRoot, forced_select_ids, prim_counts, select_over};
 pub use properties::{ParcelPropertiesSend, ParcelRegion, PrimCounts, PropertiesRequest};
 
@@ -358,6 +361,16 @@ pub struct ParcelMap {
 impl ParcelMap {
     pub fn parcels(&self) -> &[Parcel] {
         &self.parcels
+    }
+
+    /// The cell grid's side and height, the two `LandBitmap.GetLength` bounds
+    /// the geometry walks read (`LandObject.cs` 1219-1223's loop and 197's
+    /// index). An empty map answers (0, 0).
+    pub fn extents(&self) -> (i32, i32) {
+        if self.width == 0 {
+            return (0, 0);
+        }
+        (self.width as i32, (self.cells.len() / self.width) as i32)
     }
 
     /// Parcel at a four-metre cell, with (0, 0) in the southwest.
@@ -1081,6 +1094,65 @@ pub fn test_parcel_media_bands(bands: &[ParcelMediaBand]) -> ParcelMap {
         for row in 0..rows {
             for column in first..=last {
                 cells[row * map.width + column] = id;
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
+/// One rectangle of parcels for [`test_parcel_rects`]: the integer-metre box a
+/// parcel covers and the `LandData` values its row carries.
+#[cfg(test)]
+pub struct ParcelRect {
+    /// Inclusive lower bound in integer metres.
+    pub min_x: i32,
+    /// Inclusive lower bound in integer metres.
+    pub min_y: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_x: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_y: i32,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// `LandData.GroupID`.
+    pub group: Uuid,
+    /// `LandData.IsGroupOwned`.
+    pub group_owned: bool,
+    /// `LandData.Name`.
+    pub name: String,
+}
+
+/// A test fixture builder, not a region input: a 256 m region covered by
+/// rectangles, each the box `[min_x, max_x) x [min_y, max_y)` in integer
+/// metres, with nothing outside them, so a lookup in a gap answers no parcel —
+/// the branch `LandManagementModule.GetLandObject` (1029-1055) takes when its
+/// cell holds no local id. The local ids run 1 up in the order the rectangles
+/// are given, the order `AddLandObject` (746-828) assigns them at the pin, and
+/// the area is the box's, as `UpdateGeometryValues` (1329-1330) leaves it.
+/// This is what the object-owners replay (Q655) builds its parcels from, and
+/// like [`test_parcel_bands`] it is `cfg(test)`, so it is never part of the
+/// library a region links.
+#[cfg(test)]
+pub fn test_parcel_rects(rects: &[ParcelRect]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let cells = Arc::make_mut(&mut map.cells);
+    for (index, rect) in rects.iter().enumerate() {
+        let id = (index + 1) as u32;
+        let mut parcel = Parcel::estate_land(Uuid::nil(), 1);
+        parcel.local_id = id as i32;
+        parcel.owner = rect.owner;
+        parcel.group = rect.group;
+        parcel.group_owned = rect.group_owned;
+        parcel.name = rect.name.clone();
+        parcel.area = (rect.max_x - rect.min_x).max(0) * (rect.max_y - rect.min_y).max(0);
+        parcel.simwide_area = parcel.area;
+        map.parcels.push(parcel);
+        for y in rect.min_y.clamp(0, 256)..rect.max_y.clamp(0, 256) {
+            for x in rect.min_x.clamp(0, 256)..rect.max_x.clamp(0, 256) {
+                cells[(y / 4) as usize * map.width + (x / 4) as usize] = id;
             }
         }
     }
