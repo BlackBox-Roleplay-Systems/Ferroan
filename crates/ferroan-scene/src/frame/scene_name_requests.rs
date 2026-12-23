@@ -64,7 +64,7 @@
 //! The pin has a pending-query set (`m_PendingDataserver`, 843-851) and drops a
 //! reply whose query is not in it, which is how a reset or a state change stops
 //! an old answer reaching a new one. Ferroan has no such set — Q375 recorded
-//! the same gap at `frame.rs` 24743-24746 — so a late account answer posts to
+//! the same gap at `frame.rs` 24964-24967 — so a late account answer posts to
 //! whatever scripts the prim holds when it lands. `docs/found/Q484b.md`
 //! records it.
 //!
@@ -85,8 +85,8 @@ use super::*;
 use std::sync::atomic::Ordering;
 
 use crate::name_requests::{
-    ACCOUNT_JOBS, AccountAnswer, AccountJob, AccountQuery, NamePresence, NAME_REQUEST_PLACES,
-    NAME_REQUEST_WAITING,
+    ACCOUNT_JOBS, AccountAnswer, AccountJob, AccountQuery, NAME_REQUEST_PLACES,
+    NAME_REQUEST_WAITING, NamePresence,
 };
 
 /// The pause the pin's `SysReturn` leaves on the call at 4905: the query key
@@ -306,11 +306,11 @@ impl Scene {
     fn name_place_freed(&mut self) {
         // A place the frame never took cannot be given back: a duplicate answer
         // would drive the count negative and free a place that was never held.
-        let _ = self.name_places.try_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |held| held.checked_sub(1),
-        );
+        let _ = self
+            .name_places
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                held.checked_sub(1)
+            });
         self.name_fill();
     }
 
@@ -366,7 +366,7 @@ impl Scene {
         }
         let owner_part = self.scene_owner_local(&call.owner);
         // The reply the call owes is parked exactly as Q376's synchronous
-        // notecard read parks one (`frame.rs` 25655-25693): the handler takes
+        // notecard read parks one (`frame.rs` 25882-25889): the handler takes
         // the arm's sender out of the scene reply slot, so the arm has nothing
         // to answer with and the script thread waits for the worker instead of
         // for the call. At most one is parked, as Q376's is, because the

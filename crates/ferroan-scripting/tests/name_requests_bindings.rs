@@ -93,11 +93,7 @@ fn lsl_arg(is_key: bool) -> String {
 /// The argument one name takes, as Luau source. Luau has no `(key)` cast, so
 /// both take a bare string — see the header.
 fn luau_arg(is_key: bool) -> &'static str {
-    if is_key {
-        ZERO_KEY
-    } else {
-        LOOKUP_NAME
-    }
+    if is_key { ZERO_KEY } else { LOOKUP_NAME }
 }
 
 /// The Luau source for the two `populate_print` entries: each name called with

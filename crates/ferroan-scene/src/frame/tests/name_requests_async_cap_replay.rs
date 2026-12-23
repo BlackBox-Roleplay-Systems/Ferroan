@@ -264,7 +264,9 @@ fn async_scripts() -> Vec<(String, [u8; 16])> {
     let mut names: Vec<String> = Vec::new();
     for line in SERVICE_LSL.lines() {
         if let Some(rest) = line.strip_prefix("// == ") {
-            let stripped = rest.strip_suffix(" ==").expect("a marker ends with the name");
+            let stripped = rest
+                .strip_suffix(" ==")
+                .expect("a marker ends with the name");
             if stripped.starts_with("async-") {
                 names.push(stripped.to_owned());
             }
@@ -375,8 +377,10 @@ fn the_async_cap_section_replays_against_the_frame() {
     let mut part = crate::xml::blank_part();
     part.uuid = Uuid::from_u128(CAP_ROOT_UUID);
     for index in 0..CAP_SCRIPTS {
-        part.items
-            .push(script_row(CAP_ITEM_BASE + index as u128, &format!("async-{index}")));
+        part.items.push(script_row(
+            CAP_ITEM_BASE + index as u128,
+            &format!("async-{index}"),
+        ));
     }
     let frame = notecard_frame(notecard_config(""), vec![part]);
     frame
