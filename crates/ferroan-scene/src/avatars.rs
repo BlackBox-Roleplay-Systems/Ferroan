@@ -405,6 +405,13 @@ pub enum AvatarPacket {
     /// models, so nothing deviates; the `MAXPAYLOAD` split at 1380-1393 is
     /// unreachable for the light-share block's single 249-byte parameter.
     GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
+    /// `SendLandObjectOwners` (Q655): the parcel's object owners for the one
+    /// viewer the permission check admitted, built by
+    /// [`crate::parcels::object_owner_reply`]. `LLClientView.SendLandObjectOwners`
+    /// (`LLClientView.cs` 6975–7007) sets `Header.Zerocoded` and writes the
+    /// packet with `OutPacket` on the task category (7006), so the circuit
+    /// encodes it reliable and zero-coded as the template marks 57.
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

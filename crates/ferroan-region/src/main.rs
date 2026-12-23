@@ -2378,6 +2378,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_scene::xfer::send_xfer_packet(&chunk),
                     ));
                 }
+                ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
+                }
             }
         }
         out

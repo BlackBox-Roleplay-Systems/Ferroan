@@ -40,7 +40,7 @@ use crate::ossl_gate::{GateFacts, NoWorld, OsslGate, ThreatLevel};
 
 use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
-    SceneExpect, SceneOwner, SceneValue, SessionId,
+    SceneExpect, SceneOwner, SceneValue, SessionId, drive_session_runtime,
 };
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
@@ -429,6 +429,13 @@ pub enum RanEvent {
     /// A posted `linkset_data` event ran to completion (Q440): one of the
     /// linkset's scripts took the store change the frame posted to it.
     LinksetData,
+    /// A posted `on_damage` event ran to completion (Q474): one of the worn
+    /// attachment's scripts took the batch the region's damage delivery
+    /// posted to it, and may have adjusted it through `llAdjustDamage`.
+    OnDamage,
+    /// A posted `final_damage` event ran to completion (Q474): one of the
+    /// worn attachment's scripts took what landed.
+    FinalDamage,
     /// A posted `run_time_permissions` event ran to completion (Q809): the
     /// script whose `llRequestPermissions` the granter's viewer answered took
     /// the mask the frame posted with it.
@@ -471,15 +478,33 @@ impl RanEvent {
             | Self::OnRez
             | Self::LinkMessage
             | Self::HttpResponse
-            | Self::LinksetData
             | Self::ObjectRez
+            | Self::LinksetData
+            | Self::OnDamage
+            | Self::FinalDamage
             | Self::RunTimePermissions => return None,
         })
     }
 
+    /// The damage event this ran event is, when it is one of the two the
+    /// damage posts carry (Q474): the script thread matches a delivered
+    /// damage head against the drive's ran list with it, the way the object
+    /// event's matcher does, to signal the door's completion when the
+    /// handler finished.
+    pub fn damage_event(self) -> Option<crate::events::DamageEventKind> {
+        match self {
+            Self::OnDamage => Some(crate::events::DamageEventKind::OnDamage),
+            Self::FinalDamage => Some(crate::events::DamageEventKind::FinalDamage),
+            _ => None,
+        }
+    }
+
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-four). The
-    /// codes are `ferroan_executor.h`'s ran-event codes.
+    /// (the drive's own completion list only carries these twenty-six: the
+    /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
+    /// `linkset_data`, the two damage events Q474 adds and Q809's
+    /// `run_time_permissions`). The codes are `ferroan_executor.h`'s ran-event
+    /// codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -505,7 +530,9 @@ impl RanEvent {
             21 => Some(Self::HttpResponse),
             22 => Some(Self::ObjectRez),
             23 => Some(Self::LinksetData),
-            24 => Some(Self::RunTimePermissions),
+            24 => Some(Self::OnDamage),
+            25 => Some(Self::FinalDamage),
+            26 => Some(Self::RunTimePermissions),
             _ => None,
         }
     }
@@ -550,6 +577,8 @@ impl fmt::Display for RanEvent {
             Self::HttpResponse => "HTTP_RESPONSE",
             Self::ObjectRez => "OBJECT_REZ",
             Self::LinksetData => "LINKSET_DATA",
+            Self::OnDamage => "ON_DAMAGE",
+            Self::FinalDamage => "FINAL_DAMAGE",
             Self::RunTimePermissions => "RUN_TIME_PERMISSIONS",
         })
     }
@@ -1779,7 +1808,7 @@ pub(crate) fn set_drive_facts(facts: Option<GateFacts>) {
 /// the script stop. The world is [`NoWorld`]: the estate, parcel and god
 /// tokens need Phase 5 data, and a call allowed only for one of them is
 /// refused with the pin's text, as the gate's own row records.
-fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
+pub(crate) fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
         return Ok(());
@@ -3051,6 +3080,67 @@ fn region_continue_inner(
             head_hr_body_len = 0;
             head_rtp_mask = 0;
         }
+        // A damage head (Q474) carries the engine's event index (`on_damage`
+        // 42, `final_damage` 43) and the batch's entry count, the one integer
+        // argument the handler reads (`PhloxEngine.cs` 1882 and 1905's
+        // `new object[] { batch.Count }`). The detect records stay on the
+        // scene side until the `llDetectedDamage` row lands them, so the
+        // head carries no array; code 13 — `FERROAN_HEAD_DAMAGE`, one past
+        // the linkset_data kind's, which origin/main's Q440 published at 12
+        // on this merge and main's is the published one each time.
+        Some(crate::events::PostRef::Damage(damage)) => {
+            head_kind = 13;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = damage.kind.index();
+            head_count = damage.count;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            // head_lm_key_len is Q371's link-message key length, added on
+            // origin/main after this arm was written; a damage head carries no
+            // link-message key, so it takes the default the `None` arm gives
+            // it, like the http_response fields below.
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            // Q372's http_response fields (added on origin/main after this
+            // arm was written): a damage head carries none of them, and the
+            // call below reads all five whatever the kind, so they take the
+            // defaults the `None` arm gives them.
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            // head_rtp_mask is Q809's run-time-permissions mask, newer than
+            // this arm, which origin/main wrote for Q474; a damage head carries
+            // no permission mask, so it takes the default the `None` arm gives
+            // it, like the http_response fields above.
+            head_rtp_mask = 0;
+        }
         // A linkset_data head (Q440) carries none of the listen,
         // remote_data, object, dataserver, link-message, packed-mail,
         // http-response or object-rez payloads: its three figures — the
@@ -3106,10 +3196,11 @@ fn region_continue_inner(
         // (`LSLSystemAPI.cs` 3283 and 3319 at Pin10), so the frame hands the
         // mask over with the post and the shim pushes it as the handler's one
         // LSL argument (`event run_time_permissions( integer perm )`,
-        // `builtins.txt` 1636). Code 13 — `FERROAN_HEAD_RUN_TIME_PERMISSIONS`
-        // in `ferroan_executor.h`, one past the linkset_data kind's 12.
+        // `builtins.txt` 1636). Code 14 — `FERROAN_HEAD_RUN_TIME_PERMISSIONS`
+        // in `ferroan_executor.h`, one past the damage kind's 13, which
+        // origin/main's Q474 published on the merge this round lands on.
         Some(crate::events::PostRef::RunTimePermissions(mask)) => {
-            head_kind = 13;
+            head_kind = 14;
             head_channel = 0;
             head_name = core::ptr::null();
             head_name_len = 0;
@@ -3282,7 +3373,11 @@ fn region_continue_inner(
     // posted and again at the boundary. An object head's `head_count` is the detect
     // record count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
     // `head_event` is one the shim checks against the engine's
-    // touch-to-land-collision range; the three `head_pos_*` floats are the
+    // touch-to-land-collision range; a damage head's `head_event` is one of
+    // the two indices the shim checks against (`on_damage` 42,
+    // `final_damage` 43) and its `head_count` is the batch's entry count,
+    // bounded upstream where the frame built the batch at the region's
+    // damage bound (Q474); the three `head_pos_*` floats are the
     // post's vector argument and hold finite values the post checked. A
     // control head's agent is the queue's fixed 16 bytes
     // (`ControlPost::agent`), non-null by shape, and a changed head's mask
@@ -4271,8 +4366,9 @@ impl Drop for SavedThread {
 /// the lane to take once after the drive that parked the session (P4.21).
 ///
 /// The wire the shim packs is `[u32 fn_len][fn bytes][u32 count][args...]`,
-/// each argument either `[u8 kind][u32 len][bytes]` or `[u8 kind][i64
-/// value]`, little endian; the lane parses it (see `crate::lane`). The take
+/// each argument either `[u8 kind][u32 len][bytes]`, `[u8 kind][i64 value]`
+/// or `[u8 kind][u32 float bits]`, little endian; the lane parses it (see
+/// `crate::lane`). The take
 /// is two-phase because the request's size is not known ahead: the first call
 /// with a null buffer reports the size, the second copies the request into a
 /// buffer of exactly that size and clears it. The copy is the script's own
@@ -6361,6 +6457,75 @@ pub unsafe extern "C" fn ferroan_codec_sleep_clear() {
     crate::halcyon::codec_sleep_clear();
 }
 
+/// The two statuses [`ferroan_adjust_damage`] answers with: the adjustment
+/// took (or the index was out of range and the pin stays silent), or the
+/// call is not inside an `on_damage` handler and the pin shouts.
+pub(crate) const ADJUST_DAMAGE_OK: c_int = 0;
+pub(crate) const ADJUST_DAMAGE_SHOUT: c_int = 1;
+
+/// The `llAdjustDamage` the shim runs inside a damage handler (Q474), as the
+/// pin's body reads its own two things off the running script state
+/// (`LSLSystemAPI.cs` 20143-20155 at Pin10 `7dbaf74dd6`): `m_thisScript
+/// ?.ScriptState?.RunningEvent` null or not `ON_DAMAGE` is the shout, the
+/// detect array's length is the bound a negative or past-the-end number
+/// stays silent against, and the entry's `AdjustDamage` hook is the write —
+/// `vars[number].AdjustDamage?.Invoke(newDamage)`, the null-conditional
+/// writing nothing when the record carries no hook.
+///
+/// The handoff the entry reads through is the one the drive published for
+/// the session's running damage event (`crate::scene::drive_session_runtime`
+/// names the two thread-locals it reads): the pin's detect record has no
+/// Ferroan counterpart yet — the damage posts' detect array stays empty
+/// until the `llDetectedDamage` row lands it (`docs/found/Q493.md`) — so the
+/// hook is the whole of the write here, and the record's own `Damage` field
+/// the pin also writes has nothing to write to.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run, and both thread
+/// locals it reads are the script thread's own: the drive installs the
+/// context around every drive and the thread installed its runtime once at
+/// its start. `number` and `new_damage` are plain scalars: no pointer
+/// crosses the boundary and nothing is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_adjust_damage(number: c_int, new_damage: f32) -> c_int {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        // No drive runs: the pin's `RunningEvent` is null and its body
+        // shouts (20146-20148).
+        return ADJUST_DAMAGE_SHOUT;
+    };
+    let Some(handoff) = runtime.damage(session) else {
+        // The session's running event is not a damage one: the pin's
+        // `EventType != ON_DAMAGE` test answers the same shout.
+        return ADJUST_DAMAGE_SHOUT;
+    };
+    if handoff.kind != crate::events::DamageEventKind::OnDamage {
+        // A `final_damage` handler, or a state the delivery did not publish
+        // a handoff for: the pin shouts anywhere but inside `on_damage`.
+        return ADJUST_DAMAGE_SHOUT;
+    }
+    if number < 0 {
+        // The pin's `number < 0` is the silent return (20150).
+        return ADJUST_DAMAGE_OK;
+    }
+    let Some(index) = usize::try_from(number).ok() else {
+        // Unreachable past the test above on every platform the engine
+        // runs; the silent answer is the same one a past-the-end index
+        // takes, so nothing is lost by taking it here.
+        return ADJUST_DAMAGE_OK;
+    };
+    if let Some(hook) = &handoff.hook {
+        // The pin's bound is the detect array's length, which is the batch's
+        // entry count (one record per entry, `PhloxEngine.cs` 1917-1919); a
+        // past-the-end index is the silent half of the same test, and the
+        // hook's own adjust writes nothing past the end.
+        if index < hook.len() {
+            hook.adjust(index, new_damage);
+        }
+    }
+    ADJUST_DAMAGE_OK
+}
+
 /// The shout text a killed `iwStringCodec` call parked (Q350), written
 /// NUL-terminated into `buf` cut at a character boundary the way [`write_err`]
 /// cuts, and the channel cleared for the next call; it answers the bytes
@@ -7662,6 +7827,20 @@ pub unsafe extern "C" fn ferroan_scene_call(
         answer
     });
     let Some(answer) = answer else {
+        // The pin's bodies open with the gate test, before any host fact, so
+        // a thread with no scene context still dies with the master switch's
+        // text under `AllowOSFunctions = false`. The dispatch's arm runs the
+        // same test, but the arm runs only under a context, and this entry
+        // is where a frameless call is refused — the routing recording's
+        // `disabled` section, whose function Q545 bound, drives one. The
+        // generated `scene_ids::ossl_gate_check` names the ids from the one
+        // marker scan the arms come from, so the two paths test the same
+        // set, and `gate=none` and `gate=handler` markers are in neither,
+        // as the pin's own bodies decide.
+        if let Err(text) = crate::scene_ids::ossl_gate_check(func) {
+            write_err(err, err_cap, &text);
+            return SCENE_KILL;
+        }
         write_err(
             err,
             err_cap,
@@ -9840,9 +10019,11 @@ fn format_gate_check() -> Result<(), String> {
 /// where the pin answers. `Err` carries the pin's thrown text, `(OWNER)`
 /// included; a denial dies as the pin's throw the tick catch stops the
 /// script with, the [`SCENE_KILL`] status the shim raises the text from as a
-/// kill. A thread that never received a gate runs with the switch on, as the
-/// pin's `OsslGate(null)` does.
-fn ossl_scene_gate_check() -> Result<(), String> {
+/// kill. The generated `scene_ids::ossl_gate_check` keys this by function id
+/// for the scene entry's frameless path, which runs it where the dispatch
+/// never runs (Q545). A thread that never received a gate runs with the
+/// switch on, as the pin's `OsslGate(null)` does.
+pub(crate) fn ossl_scene_gate_check() -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
         return Ok(());

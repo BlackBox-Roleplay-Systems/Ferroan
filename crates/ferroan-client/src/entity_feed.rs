@@ -317,6 +317,12 @@ pub enum AvatarPacket {
     /// `Task`, which the task outbox models, and the parameter cut at 255
     /// (1377-1378) is the `var1` writer's own.
     GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
+    /// `SendLandObjectOwners` (Q655): the admitted viewer's parcel object
+    /// owners. The frame builds the packet
+    /// (`ferroan_scene::parcels::object_owner_reply`); `OutPacket` on the task
+    /// category writes it reliable and zero-coded
+    /// (`LLClientView.cs` 6975–7007, template 57).
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`

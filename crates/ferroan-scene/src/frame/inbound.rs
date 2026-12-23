@@ -162,6 +162,13 @@ pub(super) enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. The gate, the
+    /// recount and the reply all run on the frame thread
+    /// (`LandManagementModule.cs` 1711-1727).
+    ParcelObjectOwners {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ParcelDwellRequest` (Q654): the `ParcelDwellReply` for the addressed
     /// parcel, or silence when the parcel is missing, its `LandData` is null
     /// or the `[Dwell]` module is off (`DwellModule.cs` 92-106).
@@ -953,6 +960,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelObjectOwners { agent, local_id } => {
+            scene.apply_parcel_object_owners(agent, local_id)
+        }
         Inbound::ParcelDwellRequest { agent, local_id } => {
             scene.answer_parcel_dwell(agent, local_id)
         }

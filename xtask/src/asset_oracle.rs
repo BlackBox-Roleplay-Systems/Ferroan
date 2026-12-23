@@ -1297,11 +1297,17 @@ pub fn inventory_cross_sqlite() -> ExitCode {
 /// cross-read's before-and-after counts. No PostgreSQL, no HTTP and no live
 /// harness; PostgreSQL is P1.5c.
 pub fn inventory_cross_mysql() -> ExitCode {
-    run_plugin_cross(
+    // Two, not the one `run_plugin_cross` asks for: the filter names the
+    // cross-read and the row bound's refusal test, both gated on
+    // `FERROAN_INVENTORY_MYSQL_CROSS`, so the verdict's count has to be the pair
+    // or a command whose both tests passed reads as a failure. The profiles
+    // MySQL leg, whose filter runs the same pair, already counts two.
+    run_plugin_cross_counted(
         &INVENTORY_CROSS,
         "inventory_mysql",
         "FERROAN_INVENTORY_MYSQL_CROSS",
         true,
+        2,
     )
 }
 
@@ -2092,7 +2098,7 @@ fn cross_read_verdict_reason(succeeded: bool, text: &str, expected: u64) -> Opti
 /// the output carries a copy of the harness's line, and the two cannot be told
 /// apart, so both are refused rather than guessed between. A line has to start
 /// at column 0, where the harness prints it.
-fn reported_counts(text: &str) -> Option<(u64, u64)> {
+pub(crate) fn reported_counts(text: &str) -> Option<(u64, u64)> {
     let mut counts: Option<(u64, u64)> = None;
     for line in text
         .lines()
