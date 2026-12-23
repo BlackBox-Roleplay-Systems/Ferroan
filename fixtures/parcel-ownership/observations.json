@@ -3033,6 +3033,151 @@
     },
     {
       "input": {
+        "id": "reclaim-any-av-sounds-off",
+        "op": "reclaim",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": false,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-any-av-sounds-off",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": false,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
         "id": "deed-owner-with-power",
         "op": "deed",
         "actor": "owner",

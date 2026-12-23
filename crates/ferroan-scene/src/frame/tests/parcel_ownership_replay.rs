@@ -392,13 +392,32 @@ async fn a_stranger_s_reclaim_stores_and_sends_nothing() {
 
 /// The reclaim's stored fields (1785-1794): the estate owner, this
 /// instant's claim time, the group gone, the sale fields cleared and the
-/// three avatar fields back on — West stores SeeAVs false and
-/// GroupAVSounds false, so both turns are observable. The audience is the
+/// three avatar fields back on. West stores SeeAVs and GroupAVSounds false
+/// out of the region fixture, and this case seeds AnyAVSounds false through
+/// the store's own replace path before the scene is built, so all three
+/// writes at 1791-1793 are turns from false to true — in the stored parcel
+/// and in the element the acting root hears. The stock fixture carries
+/// AnyAVSounds true, where the pin's write moves nothing and a port that
+/// drops it is indistinguishable from one that makes it. The audience is the
 /// abandon's: the acting root at the stored sequence with snap, the root
 /// over no parcel at -10000.
 #[tokio::test]
 async fn a_reclaim_stamps_the_claim_time_and_the_three_avatar_fields() {
-    let parcels = loaded_region_parcels().await;
+    let loaded = loaded_region_parcels().await;
+    let local_id = loaded.at_metres(6.0, 2.0).unwrap().local_id;
+    // The seed: `replaced` is the store's own write path for a changed
+    // parcel, so the scene is built over a West whose AnyAVSounds is already
+    // off rather than over a map the handler swaps out from under it.
+    let mut west = loaded
+        .by_local_id(local_id)
+        .cloned()
+        .expect("West is in the region fixture");
+    west.any_av_sounds = false;
+    let parcels = Arc::new(
+        loaded
+            .replaced(local_id, west)
+            .expect("the parcel the accessor answered"),
+    );
     let mut scene = scene_with(&parcels);
     let sent = record_parcels_by_agent(&mut scene);
     let owner = west_owner();
@@ -408,7 +427,6 @@ async fn a_reclaim_stamps_the_claim_time_and_the_three_avatar_fields() {
     let (ghost_feed, _) = open_viewer_flags(&mut scene, ghost, true, 1 << 7);
     arrive_in(&mut scene, owner, [6.0, 2.0, 30.0]);
     arrive_in(&mut scene, ghost, [-56.0, 128.0, 25.0]);
-    let local_id = parcels.at_metres(6.0, 2.0).unwrap().local_id;
     let before = scene
         .parcels
         .as_ref()
@@ -417,8 +435,11 @@ async fn a_reclaim_stamps_the_claim_time_and_the_three_avatar_fields() {
         .cloned()
         .unwrap();
     assert!(
-        !before.see_avs && !before.group_av_sounds,
-        "the fixture's avatar fields"
+        !before.see_avs && !before.any_av_sounds && !before.group_av_sounds,
+        "all three avatar fields start off: {}, {}, {}",
+        before.see_avs,
+        before.any_av_sounds,
+        before.group_av_sounds
     );
     let start = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -482,6 +503,17 @@ async fn a_reclaim_stamps_the_claim_time_and_the_three_avatar_fields() {
         "{}",
         owner_elements[0]
     );
+    // The element carries the same three turns the store made, read off the
+    // wire text. All three started off in this case, so a `1` is the flip
+    // the pin's 1791-1793 writes and not a value the fixture already held.
+    for key in ["SeeAVs", "AnyAVSounds", "GroupAVSounds"] {
+        assert_eq!(
+            keyed_boolean(&owner_elements[0], key),
+            Some(true),
+            "the acting root's element carries {key} on: {}",
+            owner_elements[0]
+        );
+    }
     let ghost_elements = heard(ghost);
     assert_eq!(
         ghost_elements.len(),
@@ -1070,7 +1102,7 @@ fn seat_child(scene: &mut Scene, child: Uuid, owner: Uuid) {
 async fn every_recorded_audience_walk_matches_the_pin() {
     let fx = fixture();
     assert!(
-        fx.cases.len() >= 37,
+        fx.cases.len() >= 38,
         "the fixture carries {} cases",
         fx.cases.len()
     );

@@ -1,7 +1,7 @@
 # Parcel ownership observations from Pin10
 
 `observations.json` records what the pinned ownership handlers store, stamp
-and send for 37 inputs:
+and send for 38 inputs:
 `LandManagementModule.ClientOnParcelAbandonRequest` (1750-1772),
 `ClientOnParcelReclaim` (1774-1799) and `ClientOnParcelDeedToGroup`
 (1884-1901), with the gates they call (`CanAbandonParcel` 1157-1163,
@@ -33,7 +33,7 @@ clock (`Util.UnixTimeSinceEpoch`, 1786), and the byte-for-byte `verify` would
 differ on every run. The top-level `claim` pair carries it instead —
 `seededClaim`, the date every parcel starts with (1700000000), and per case
 `stamped`, whether the stored claim landed inside the handler's window. The
-eight stamped cases are exactly the eight admitted reclaims; no abandon or
+nine stamped cases are exactly the nine admitted reclaims; no abandon or
 deed stamps.
 
 Each audience record carries the member's `tag`, `agentId`, `kind`
@@ -56,10 +56,13 @@ handler, which is what a delivered packet reaches.
   `LandData`'s own default flags (`0x2800204b`, disjoint from the sale bits),
   a sale price of 41, an authorised buyer, the seeded claim date and the
   stock avatar fields (`SeeAVs` false, `AnyAVSounds` true, `GroupAVSounds`
-  false), so every stored field is observable in both directions: the mask
-  (1766, 1794, LandObject.cs 780) clears the four and keeps the base
-  (`0x280130cf` to `0x2800204b`), and the reset fields show the stored value
-  moving or staying.
+  false), so the mask clears the four and keeps the base
+  (`0x280130cf` to `0x2800204b`, 1766, 1794, LandObject.cs 780) and two of
+  the three resets move from false to true on every stored reclaim. The
+  third, `AnyAVSounds`, has the stock value as its own reset value and so
+  moves nowhere on a stock case: `reclaim-any-av-sounds-off` seeds it false
+  and is the case that shows the write at 1792. Between the two, every
+  stored field is observable in both directions.
 - The sequence clock (`LandObject.m_lastSeqId`, 52) is primed to 7, so a root
   over the parcel's snap send — `SendLandProperties(0, true, ...)` reusing the
   stored clock (510-513) — records 7, a value neither 0 nor -10000. The
@@ -91,14 +94,16 @@ handler, which is what a delivered packet reaches.
   (`IsEstateManagerOrOwner` includes the owner, but the branch is dropped).
   `abandon-no-groups-module` records `IsGroupMember` answering false with no
   module registered (532-533).
-- Reclaim (10 cases: 8 stored, 2 refused) covers `allowEstateManager` true
+- Reclaim (11 cases: 9 stored, 2 refused) covers `allowEstateManager` true
   (1170) — the estate manager and the estate owner admitted where the same
   actors are refused an abandon — and the zero-power fold: the gate asks no
   power, so a membership row holding anything answers (539's first disjunct)
   and a row holding nothing answers too (`(0 & 0) == 0`);
   `reclaim-no-groups-module` and `reclaim-stranger` refuse. Each stored case
   records the claim stamp and the three avatar fields (1791-1793) turning on
-  beside the abandon reset.
+  beside the abandon reset, and `reclaim-any-av-sounds-off` records the
+  third of those three moving: its `AnyAVSounds` is seeded false, so the
+  recorded pair is false before the handler and true after it.
 - Deed (13 cases: 5 stored, 8 refused) covers the group check at 1894 running
   before the gate — a wrong group, a zero group and an ungrouped parcel refuse
   even an administrator or an owner holding `LandDeed` (4096) — and

@@ -146,7 +146,10 @@ static class Program
         // "keeps" are both observable: the sale price and buyer, the claim
         // date seed, and the three avatar fields reclaim turns on (1791-1793)
         // with their stock values (SeeAVs false, AnyAVSounds true,
-        // GroupAVSounds false).
+        // GroupAVSounds false). One case departs from stock:
+        // reclaim-any-av-sounds-off seeds AnyAVSounds false, because the
+        // stock value is already the value the reset writes and so leaves
+        // that one of the three writes unobserved.
         int StartSalePrice = 41,
         string StartAuthBuyer = null,
         bool StartSeeAvs = false,
@@ -234,6 +237,13 @@ static class Program
         new("reclaim-bypass", Op: "reclaim", Actor: "stranger", GroupId: ParcelGroup.ToString(),
             Settings: new Settings(serverside_object_permissions: false)),
         new("reclaim-no-module", Op: "reclaim", Actor: "stranger", GroupId: ParcelGroup.ToString(), NoPermissionsModule: true),
+        // The stock parcel already carries AnyAVSounds true, so on every case
+        // above the write at 1792 moves nothing and a port that drops it
+        // records the same bytes. This case seeds the field off, which makes
+        // the before/after pair show the flip the other two avatar fields
+        // show at stock, and the three resets separately observable.
+        new("reclaim-any-av-sounds-off", Op: "reclaim", GroupId: ParcelGroup.ToString(),
+            StartAnyAvSounds: false),
 
         // Deed: the group check (1894) runs before CanDeedParcel (1173-1196),
         // and DeedToGroup (LandObject.cs 772-784) writes owner, group,
