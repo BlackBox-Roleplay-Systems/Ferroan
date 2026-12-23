@@ -1088,6 +1088,10 @@ impl SceneBridge for FrameBridge {
     fn release_listens(&self, item: Option<Uuid>, forget: bool) {
         self.deliver_release(item, forget);
     }
+
+    fn end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.deliver_end_permissions(owner, item);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1146,6 +1150,40 @@ impl FrameBridge {
             .send(Request::ListenRelease {
                 item,
                 forget,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One permission end on the frame's request channel, blocked until it has
+    /// landed (Q809's review FIX). The shape is [`Self::deliver_release`]'s and
+    /// for the same reason: the grant, the open question and the control
+    /// registrations are scene state the frame thread owns alone (D39), and the
+    /// reset's ordering is a fact rather than an argument about the channel only
+    /// once the script thread has waited for the answer — the drive's next slice
+    /// runs the fresh `state_entry`, whose own `llGetPermissions` has to read the
+    /// zeroed grant.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states: the end is the same thread's,
+    /// made between two of its own calls and never beside one, the drive's reset
+    /// arm running it straight after the listen release above.
+    ///
+    /// A closed channel or a dropped reply means the frame has stopped and the
+    /// region is closing, as it does for the release: there is no grant left to
+    /// end and no manager to end it from, so this returns nothing and reports
+    /// nothing. The pin's `EndPermissions` answers void too.
+    pub(super) fn deliver_end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::PermsEnd {
+                owner,
+                item,
                 reply: reply_tx,
             })
             .is_err()

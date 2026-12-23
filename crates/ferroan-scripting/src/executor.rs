@@ -8516,6 +8516,42 @@ pub unsafe extern "C" fn ferroan_scene_release_listens(forget: c_int) -> c_int {
     .unwrap_or(1)
 }
 
+/// Ends one script item's permissions at a script reset (Q809's review FIX):
+/// the open question the item left against its granter's viewer, the grant the
+/// answer wrote and any controls taken under it. The pin's `OnScriptReset`
+/// (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`) runs
+/// `ReleaseScriptResources(ScriptEnd.Reset)` — whose `CancelPermissionRequests`
+/// at 837 ends the question under `end != ScriptEnd.StateChange` — and then
+/// `EndPermissions(ALL_PERMISSIONS, releaseControls: true, forgetControls: true)`
+/// (3472-3503). [`ferroan_scene_release_listens`] is that release's listen half;
+/// this is the other two, and it posts no event because neither half of the pin's
+/// raises one.
+///
+/// The shim runs it from the drive's reset arm only. A state change reaches
+/// `ReleaseScriptResources(ScriptEnd.StateChange)` (704), whose guard at 829
+/// excludes the cancel and whose caller ends nothing, so the pin leaves the
+/// question, the grant and the controls standing there and so does this; a fresh
+/// start (`OnFreshStart` 703) removes the listens and nothing else. The item and
+/// the part are the drive's own, read from this thread's scene context, so no
+/// pointer crosses the boundary. The answer is 1 when the thread runs no drive —
+/// a script the region did not start, which holds no question in any registry —
+/// and 0 otherwise. The shim discards it: the pin's end cannot fail and the
+/// script carries on either way.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside the drive it is running. It
+/// reads this thread's context slot and keeps nothing across the call, and the
+/// bridge it reaches is the one the thread was given.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_end_permissions() -> c_int {
+    crate::scene::with_scene_context(|owner, _session, item, bridge| {
+        bridge.end_permissions(owner, item);
+        0
+    })
+    .unwrap_or(1)
+}
+
 #[repr(C)]
 struct FerroanQuanta {
     _private: [u8; 0],

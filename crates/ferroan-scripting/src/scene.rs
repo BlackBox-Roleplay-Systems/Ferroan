@@ -413,6 +413,39 @@ pub trait SceneBridge: Send + Sync {
     /// there to release, which is the honest answer for one. `None` is the pin's
     /// null item and releases nothing, as `Remove(UUID)`'s empty-map guard is.
     fn release_listens(&self, _item: Option<Uuid>, _forget: bool) {}
+
+    /// Ends one script item's permissions at a script reset (Q809's review
+    /// FIX), and answers when they have gone.
+    ///
+    /// The pin's `OnScriptReset` (`LSLSystemAPI.cs` 691-697 at Pin10
+    /// `7dbaf74dd6`) runs `ReleaseScriptResources(ScriptEnd.Reset)`, then
+    /// `ClearGrantClaim`, then `EndPermissions(ALL_PERMISSIONS, releaseControls:
+    /// true, forgetControls: true)`. The release's first half is the listen
+    /// removal [`Self::release_listens`] carries; `CancelPermissionRequests`
+    /// (3186-3194), reached from `ReleaseScriptResources` at 837 under
+    /// `end != ScriptEnd.StateChange`, ends the item's open question, and
+    /// `EndPermissions` (3472-3503) releases the controls taken under the grant
+    /// and zeroes the grant's two words. This is those two, in that order, and
+    /// it posts no event: neither half of the pin's raises one.
+    ///
+    /// It is a method of its own and not a scene call for the reason
+    /// [`Self::release_listens`] states — no LSL function reaches it — and it
+    /// takes the same shape for the same reason: the frame answers it on the
+    /// thread that owns the grant and the controls (D39) while the script thread
+    /// waits, so the reset's own ordering is a fact and not an argument about
+    /// the channel. A state change does not reach it (`OnStateChange` 704 runs
+    /// `ReleaseScriptResources(ScriptEnd.StateChange)`, whose guard at 829
+    /// excludes the cancel), and neither does a fresh start (`OnFreshStart` 703
+    /// removes the listens only).
+    ///
+    /// The default is the no-op: a bridge with no frame behind it holds no
+    /// question, no grant and no registration to end, which is the honest answer
+    /// for one. `None` is the pin's null item, which `CancelPermissionRequests`
+    /// still reaches — it sits outside `ReleaseScriptResources`' `WhileHeld`
+    /// (830-838) and so runs with no inventory — but Ferroan's registry is keyed
+    /// by the item, so an end naming no script names no entry and the end itself
+    /// has no item to end.
+    fn end_permissions(&self, _owner: SceneOwner, _item: Option<Uuid>) {}
 }
 
 /// Decodes one list argument's flat array into the value tree. `tops` is the

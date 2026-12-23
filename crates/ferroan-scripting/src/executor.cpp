@@ -2442,6 +2442,21 @@ int32_t ferroan_scene_has_host();
 /// and 0 otherwise; the drive discards it, because the pin's release cannot
 /// fail and the script carries on either way.
 int32_t ferroan_scene_release_listens(int32_t forget);
+/// Ends one script item's permissions at a script reset (Q809's review FIX):
+/// the open question, the grant's two words and any controls taken under it.
+/// `OnScriptReset` (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`) runs
+/// `ReleaseScriptResources(ScriptEnd.Reset)`, whose `CancelPermissionRequests`
+/// (837) ends the question under the `end != ScriptEnd.StateChange` guard at
+/// 829, and then `EndPermissions(ALL_PERMISSIONS, releaseControls: true,
+/// forgetControls: true)` (3472-3503). `ferroan_scene_release_listens` is that
+/// release's listen half, and this is the other two; neither half of the pin's
+/// posts an event. The drive runs it from its reset arm alone — a state change
+/// (704) and a fresh start (703) end nothing — and the part and the item are the
+/// calling drive's own, read on the Rust side from this thread's scene context,
+/// so no pointer crosses the boundary. The answer is 1 when the thread runs no
+/// drive and 0 otherwise; the drive discards it, because the pin's end cannot
+/// fail and the script carries on either way.
+int32_t ferroan_scene_end_permissions();
 }
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
@@ -13613,6 +13628,22 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // gave.
             ferroan_scene_release_listens(0);
             session.record.active_listens = 0;
+            // OnScriptReset also ends the script's permissions
+            // (LSLSystemAPI.cs 691-697 at Pin10 7dbaf74dd6): the release's
+            // CancelPermissionRequests (837, under the end != StateChange guard
+            // at 829) drops the question the item left open against its
+            // granter's viewer, and EndPermissions(ALL_PERMISSIONS,
+            // releaseControls: true, forgetControls: true) (3472-3503) lets go
+            // of the controls taken under the grant and zeroes its two words, so
+            // the fresh state's llGetPermissions reads 0. Both halves are frame
+            // state under D39 and both are reached the way the release above is
+            // — a call the frame answers on its own thread before this drive's
+            // next slice runs — and neither posts an event, as the pin's post
+            // none. This arm only: the state change below releases the listens
+            // and ends nothing, which is the pin's guard at 829 and its
+            // OnStateChange (704), and a fresh start removes the listens alone
+            // (703). Q809's review FIX.
+            ferroan_scene_end_permissions();
             session.record.reset = true;
             // The reset reloaded the default state, which zeroes the sleep
             // (Script.cpp loadDefaultState): no host sleep stands, and the

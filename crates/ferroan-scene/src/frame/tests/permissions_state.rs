@@ -22,16 +22,26 @@
 //! open-question cap, which the pin reaches nowhere and bounds nowhere, and
 //! the sweep of a departed granter's question before that cap bites.
 //!
-//! Four cases are not branch cases at all. Each composes the region-start
+//! Six cases are not branch cases at all. Each composes the region-start
 //! harness `controls_state.rs` already drives (682-724 to start one and 954
 //! factored out) with this file's viewer and answer, starts a real script on
-//! the frame's real thread, and observes the granted mask coming out of that
-//! script's own `run_time_permissions` handler as a say — the delivery the
-//! twelve branch cases above cannot see, a frame with no script thread
-//! answering `post_run_time_permissions` at its `script_clock` guard. They
-//! are the granted answer, the sitter's implicit grant, the attachment
-//! wearer's implicit grant, and a sitter's refusal of a bit its implicit
-//! mask does not carry.
+//! the frame's real thread, and observes what comes out of that script's own
+//! handlers — the delivery the branch cases above cannot see, a frame with no
+//! script thread answering `post_run_time_permissions` at its `script_clock`
+//! guard. They are the granted answer, the sitter's implicit grant, the
+//! attachment wearer's implicit grant, a sitter's refusal of a bit its
+//! implicit mask does not carry, the script reset's clear
+//! (`a_script_reset_ends_the_grant_an_answer_wrote_and_posts_no_event`) and
+//! the state change that ends nothing
+//! (`a_state_change_leaves_the_grant_and_the_open_question_standing`): the
+//! pin's `OnScriptReset` (691-697) and `OnStateChange` (704), with the guard
+//! at 829 between them.
+//!
+//! Two frame cases read the same clear at the frame's door, raising
+//! `Request::PermsEnd` the way the drive's reset arm raises it through the
+//! bridge — `a_reset_ends_the_open_question_the_grant_and_the_taken_controls`
+//! for the three things it ends and `a_reset_naming_no_item_ends_no_question_and_writes_no_grant`
+//! for its null item.
 //!
 //! The pin's bodies are `LSLSystemAPI.cs` 3324-3404 (`llRequestPermissions`),
 //! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`),
@@ -49,7 +59,7 @@
 //! [docs/found/Q809.md](../../../../../docs/found/Q809.md).
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs, SceneOwner, ScriptThread};
+use ferroan_scripting::{RegionEvent, RegionNote, SceneArgs, SceneOwner, ScriptThread};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use uuid::Uuid;
@@ -937,6 +947,155 @@ fn a_no_answer_releases_the_controls_registered_on_the_granted_item() {
     );
 }
 
+/// The permission end a script reset asks for, read at the frame's own door:
+/// `Request::PermsEnd` is what `ferroan_scene_end_permissions` raises through
+/// the bridge, so this is the frame half of the reset's clear and the
+/// end-to-end case below is the half that proves the drive raises it.
+///
+/// The pin's `OnScriptReset` (691-697 at Pin10 `7dbaf74dd6`) ends three things
+/// and no case above ends them together. `CancelPermissionRequests` (837, under
+/// the guard at 829) drops the open question, which is the reason the pin's own
+/// comment at 3308 gives for an answer after a reset writing nothing;
+/// `EndPermissions(ALL_PERMISSIONS, releaseControls: true, forgetControls: true)`
+/// (694, 3472-3503) then lets go of the controls the grant took and zeroes its
+/// two words. So this case opens a question, takes the controls under a grant
+/// that answers for it, raises the end and reads all three observables: the
+/// reply, which is what ends the drive's wait and lets its next slice run the
+/// fresh `state_entry`; the grant and the registration gone; and the late answer
+/// writing nothing, the question having gone with the reset.
+#[test]
+fn a_reset_ends_the_open_question_the_grant_and_the_taken_controls() {
+    // The seed carries the take bit the item is granted below: `llTakeControls`
+    // needs it (3356-3357's revoke is what strips it from a request that asks
+    // without), and the reset has to zero a grant that is not already zero.
+    let frame = perm_frame(granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    let feed = rooted(&frame, granter_uuid());
+    // The granter asks for the take bit and the question opens against it.
+    let opened = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    assert_eq!(opened, SceneAnswer::Value(SceneValue::Void));
+    // A granted take registers the item's controls on the granter's presence,
+    // the shape `a_no_answer_releases_the_controls_registered_on_the_granted_item`
+    // sets up and then answers away.
+    let take = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![crate::controls::CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(matches!(take, SceneAnswer::Value(SceneValue::Void)));
+    let registered = frame
+        .control_state(granter_uuid())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the state was read")
+        .expect("the agent is logged in");
+    assert!(
+        !registered.registrations.is_empty(),
+        "the take registered the item before the reset"
+    );
+    // The take's packets are drained so the release's two are the only ones read.
+    feed.take_avatar_packets(usize::MAX);
+
+    // The reset's end, raised the way the drive's reset arm raises it: from the
+    // script thread, through the bridge, answered on the frame's thread.
+    let (tx, rx) = std::sync::mpsc::channel();
+    frame
+        .request(Request::PermsEnd {
+            owner: SceneOwner::Part(part_uuid()),
+            item: Some(item_uuid()),
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(PERM_WAIT)
+        .expect("the frame answered the reset's end, which is what ends the drive's wait");
+
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "EndPermissions(ALL_PERMISSIONS) zeroed both words (3498-3501)"
+    );
+    let released = frame
+        .control_state(granter_uuid())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the state was read")
+        .expect("the agent is logged in");
+    assert!(
+        released.registrations.is_empty(),
+        "the release leg let go of the controls the grant took"
+    );
+    let packets = feed
+        .take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter(|packet| matches!(packet, AvatarPacket::ScriptControlChange(_)))
+        .count();
+    assert_eq!(
+        packets, 2,
+        "the release sent the pin's two deregistration packets (6661-6662)"
+    );
+
+    // The question went with it, so the granter's answer to the dialog the pin
+    // has unsubscribed writes nothing and the zeroed grant stands.
+    answer(&frame, granter_uuid(), PERM_TAKE);
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "the reset dropped the question, so the answer writes nothing (3308-3309)"
+    );
+}
+
+/// The end's null-item leg: the drive's thread can run with no script item in
+/// its context, and the pin's `EndPermissions` returns at 3497 on `item == null`
+/// — with the question already dropped, since `CancelPermissionRequests` (837)
+/// sits outside the `WhileHeld` that wraps the release's other legs (830-838).
+/// So an end naming no script names nothing: the grant stands and the question
+/// survives to be answered.
+#[test]
+fn a_reset_naming_no_item_ends_no_question_and_writes_no_grant() {
+    let frame = perm_frame(granter_uuid(), PERM_TRIGGER);
+    let _feed = rooted(&frame, granter_uuid());
+    let opened = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    assert_eq!(opened, SceneAnswer::Value(SceneValue::Void));
+    let (tx, rx) = std::sync::mpsc::channel();
+    frame
+        .request(Request::PermsEnd {
+            owner: SceneOwner::Part(part_uuid()),
+            item: None,
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(PERM_WAIT)
+        .expect("the frame answered the itemless end");
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TRIGGER),
+        "an end naming no script ends no grant"
+    );
+    // The question stands, so the granter's answer still writes the asked mask.
+    answer(&frame, granter_uuid(), PERM_TAKE);
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the question outlived the itemless end, so the answer writes the grant"
+    );
+}
+
 /// Every note the sink has already handed over — the read
 /// `controls_state.rs` 535-547 makes, which is private to that module: a
 /// synchronous drive leaves its notes in the channel before its reply.
@@ -972,6 +1131,18 @@ fn asked_script(
     let source = format!(
         "default\n{{\n    state_entry()\n    {{\n        llRequestPermissions(llGetOwner(), {perm_word});\n    }}\n    run_time_permissions(integer perm)\n    {{\n        llSay(0, \"perm \" + (string)perm);\n    }}\n}}\n"
     );
+    started_script(frame, &source)
+}
+
+/// Start `source` as the test's region script over the test's item and return
+/// the note channel and the frame's script thread — the plumbing
+/// [`asked_script`] runs, factored out because the reset and the state change
+/// below carry their own sources: each is a witness of one drive arm, and one
+/// source that took a flag would make the two arms' cases read as one.
+fn started_script(
+    frame: &TerrainFrame,
+    source: &str,
+) -> (std::sync::mpsc::Receiver<RegionNote>, Arc<ScriptThread>) {
     let item = RegionScriptItem {
         item_id: item_uuid(),
         part_id: part_uuid(),
@@ -1066,6 +1237,171 @@ fn a_granted_answer_reaches_the_scripts_run_time_permissions_handler() {
         perm_grant(&frame),
         (granter_uuid(), PERM_TAKE),
         "the answer wrote the granter and the mask the reader answers from"
+    );
+}
+
+/// The reset's clear end to end, and the case the review's FIX turned on: the
+/// drive raises it. A region script whose `run_time_permissions` handler says
+/// the mask it was handed and then calls `llResetScript()` runs the drive's
+/// reset arm, which raises `ferroan_scene_end_permissions()` from the script
+/// thread — the D39 crossing the earlier round read as unreachable from
+/// `apply_reset`'s release-hook shape and which the bridge's `end_permissions`
+/// now carries as a call the frame answers on its own thread, the way the
+/// listen release beside it already is.
+///
+/// What it proves that `a_reset_ends_the_open_question_the_grant_and_the_taken_controls`
+/// cannot: that one raises `Request::PermsEnd` itself, so it witnesses the
+/// frame's half and not the drive's. Here the grant is written by an answer
+/// first, so the case reads `(nil, 0)` before it and `(granter, 4)` after the
+/// ask and the answer, and `(nil, 0)` again once the reset has run: a drive arm
+/// that raised nothing, or raised it where the frame refused, leaves that last
+/// reading red.
+///
+/// The says are the other half. The reset re-runs the default state, whose
+/// `state_entry` asks again, and neither half of the pin's end raises an event
+/// — `PermsChange` (3201-3222) writes the two words and marks the item
+/// persisted, and raises nothing — so a `run_time_permissions` delivered to the
+/// fresh instance would say `perm 0` and the list would hold two. It has to
+/// hold exactly the one say the granted answer made.
+///
+/// The reset is raised from a touch and not from the `run_time_permissions`
+/// handler that wrote the grant, because the frame's own loop drives the script
+/// thread: a handler that reset itself would run the arm inside `answer`'s
+/// frames, and the grant this case reads between the two would be the one the
+/// arm had already zeroed. A touch posts through
+/// [`ScriptThread::region_post`], so the case chooses the moment.
+#[test]
+fn a_script_reset_ends_the_grant_an_answer_wrote_and_posts_no_event() {
+    let frame = perm_frame_owned(Uuid::nil(), 0, granter_uuid());
+    let feed = rooted(&frame, granter_uuid());
+    let source = concat!(
+        "default\n{\n",
+        "    state_entry()\n    {\n",
+        "        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);\n    }\n",
+        "    run_time_permissions(integer perm)\n    {\n",
+        "        llSay(0, \"perm \" + (string)perm);\n    }\n",
+        "    touch_start(integer number)\n    {\n        llResetScript();\n    }\n",
+        "}\n",
+    );
+    let (rx, thread) = started_script(&frame, source);
+
+    // The script's ask reached the granter's viewer against the seeded zero.
+    let questions = questions_of(&feed);
+    assert_eq!(
+        questions.len(),
+        1,
+        "the region-start script's llRequestPermissions reached the granter's viewer"
+    );
+    assert_eq!(perm_grant(&frame), (Uuid::nil(), 0), "nothing is granted yet");
+
+    // The grant is written by the answer, and stands until the reset is raised.
+    answer(&frame, granter_uuid(), PERM_TAKE);
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the answer wrote the grant the reset has to end"
+    );
+
+    // The touch, and the drive's reset arm runs behind it.
+    thread
+        .region_post(item_uuid(), RegionEvent::TouchStart)
+        .expect("the touch was posted");
+    let says = perm_says(&thread, &rx);
+    assert_eq!(
+        says,
+        vec![format!("perm {}", PERM_TAKE)],
+        "the handler ran once and the reset posted it no event"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "the reset ended every permission, so the fresh state reads a zero grant"
+    );
+    // The fresh `state_entry` asked again, which is the reset having run and not
+    // the end having swallowed the script.
+    assert_eq!(
+        questions_of(&feed).len(),
+        1,
+        "the fresh state's own ask opened a second question"
+    );
+}
+
+/// The state change is the release the FIX does not touch, and this is the case
+/// that turns a wrong call there red. The pin's `OnStateChange` (704) runs
+/// `ReleaseScriptResources(ScriptEnd.StateChange)`, whose guard at 829 excludes
+/// `CancelPermissionRequests` and whose caller ends nothing, so the question,
+/// the grant and any registration stand; the drive's state-change arm releases
+/// the listens and ends no permissions. A script that answers and is then
+/// touched into asking again and changing state leaves the first answer's grant
+/// and the second ask's question both in place.
+///
+/// The second ask and the change ride a touch and not the `run_time_permissions`
+/// handler, for the reason the reset case above gives: the frame's own loop
+/// drives the script thread, so a handler that changed state would run the arm
+/// inside `answer`'s frames and the grant read between the two would be the one
+/// the arm had already ended.
+///
+/// That ask carries the take bit beside the trigger bit, which is the
+/// request-time revoke at 3356-3357's own condition and not a convenience: a
+/// request that asks without the bit revokes it now, and with the grant's only
+/// bit being the take bit that revoke would zero the grant and leave this case
+/// red for a reason that has nothing to do with the state change.
+#[test]
+fn a_state_change_leaves_the_grant_and_the_open_question_standing() {
+    let frame = perm_frame_owned(Uuid::nil(), 0, granter_uuid());
+    let feed = rooted(&frame, granter_uuid());
+    let source = concat!(
+        "default\n{\n",
+        "    state_entry()\n    {\n",
+        "        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);\n    }\n",
+        "    run_time_permissions(integer perm)\n    {\n",
+        "        llSay(0, \"perm \" + (string)perm);\n    }\n",
+        "    touch_start(integer number)\n    {\n",
+        "        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS | PERMISSION_TRIGGER_ANIMATION);\n",
+        "        state next;\n    }\n",
+        "}\n",
+        "state next\n{\n    state_entry()\n    {\n        llSay(0, \"next\");\n    }\n}\n",
+    );
+    let (rx, thread) = started_script(&frame, source);
+
+    assert_eq!(
+        questions_of(&feed).len(),
+        1,
+        "the first ask reached the granter's viewer"
+    );
+    answer(&frame, granter_uuid(), PERM_TAKE);
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the answer wrote the grant before the state change"
+    );
+
+    // The touch asks again and changes state, and the drive's state-change arm
+    // runs behind it.
+    thread
+        .region_post(item_uuid(), RegionEvent::TouchStart)
+        .expect("the touch was posted");
+    let says = perm_says(&thread, &rx);
+    assert_eq!(
+        says,
+        vec![format!("perm {}", PERM_TAKE), "next".to_owned()],
+        "the handler asked again and the state change ran"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the state change ended no permission (829's guard, 704's caller)"
+    );
+    let questions = questions_of(&feed);
+    assert_eq!(
+        questions.len(),
+        1,
+        "the touch's ask opened a question that outlives the state change"
+    );
+    assert_eq!(
+        questions[0].questions,
+        PERM_TAKE | PERM_TRIGGER,
+        "and it is the mask the touch asked for, not the first's"
     );
 }
 

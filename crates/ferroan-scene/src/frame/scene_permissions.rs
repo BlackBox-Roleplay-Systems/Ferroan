@@ -41,17 +41,17 @@
 //! lives on the NPC module's own record behind `Scene::npc_attachments` and
 //! that trait carrying no owner reader; `RequestParcelCheck` (3493-3494), which
 //! Q475 recorded as a no-op until Phase 5 supplies parcel script rules; and
-//! `CancelPermissionRequests` (3186-3194), whose two call sites —
-//! `ReleaseScriptResources` at 837 under `end != ScriptEnd.StateChange`, which a
-//! reset and an unload reach, and `OwnerChanged` at 3559. The reset seam is this
-//! row's own — the pin's `OnScriptReset` (691-697) answers to `apply_reset`
-//! (`crates/ferroan-scripting/src/thread.rs`), which already runs the HTTP
-//! release hook there — but its permission end is not carried: the grant and
-//! the controls are frame state under D39, and `apply_reset`'s synchronous
-//! release-hook shape reaches only self-contained state, while the grant is
-//! written by `StoredScene::set_item_grant` (frame write-back under a
-//! non-reentrant runtime mutex) and the control release needs the per-presence
-//! `ControlState` and the viewer feed (docs/found/Q809.md). What the pin does
+//! `CancelPermissionRequests` (3186-3194), whose three triggers this row
+//! carries one of. The reset is this row's own and is carried: the pin's
+//! `OnScriptReset` (691-697) ends the question and every permission, and the
+//! drive reaches `Scene::scene_perms_end` for it through the bridge's
+//! `end_permissions` and `Request::PermsEnd`, answered on the frame thread
+//! the way the listen release of the same reset is — the grant and the
+//! controls being frame state under D39 that `apply_reset`'s own thread
+//! cannot write, and `set_item_grant`'s runtime mutex (6465-6468) forbidding
+//! a second lock there. An unload and `OwnerChanged` at 3559 reach none of
+//! it: Ferroan holds no path that unloads a held session, and the owner
+//! change is another row's seam (docs/found/Q809.md). What the pin does
 //! on a granter's disconnect this module does carry: `handleConnectionClosed`
 //! (3296-3299) clears the wait, and Ferroan's `Request::Remove` handler now
 //! retains the leaving agent's own questions as their presence goes — the item
@@ -556,6 +556,65 @@ impl Scene {
             self.objects
                 .set_item_grant(local_id, item, new_granter, new_mask);
         }
+    }
+
+    /// The permission end a script reset asks for (Q809's review FIX):
+    /// `CancelPermissionRequests` (`LSLSystemAPI.cs` 3186-3194 at Pin10
+    /// `7dbaf74dd6`, called from `ReleaseScriptResources` at 837 under the
+    /// `end != ScriptEnd.StateChange` guard at 829) and then `EndPermissions`
+    /// (694, 3472-3503) with every permission, the controls released and the
+    /// record forgotten. [`Scene::scene_request_permissions`] and
+    /// [`Scene::script_answer`] reach [`Scene::end_permissions`] from a request
+    /// or an answer; this reaches it from the drive's reset arm, through
+    /// [`ferroan_scripting::SceneBridge::end_permissions`] and
+    /// [`Request::PermsEnd`], which is why it runs here on the frame thread
+    /// rather than from `apply_reset` on the script thread's (D39).
+    ///
+    /// Nothing is posted. The pin's two halves raise no event, which is what
+    /// separates this from [`Scene::script_answer`]'s post and the absent
+    /// granter's post of the zero mask: a reset gives the script a fresh
+    /// `state_entry`, and a `run_time_permissions` delivered to it would be one
+    /// the pin never delivers.
+    ///
+    /// The order is the pin's. The question goes first and goes whatever the
+    /// item is, because `CancelPermissionRequests` sits outside the `WhileHeld`
+    /// that wraps the release's other legs (830-838) and so runs with no
+    /// inventory at all; it is the pin's `m_waitingForScriptAnswer` and
+    /// `m_requestedPerms` (3166-3168) dying with the instance. The end then runs
+    /// against the part the owner resolves, and a part the store no longer holds
+    /// has no grant row to zero — the pin's `item == null` return at 3497,
+    /// reached with the question already dropped.
+    ///
+    /// A state change does not reach this. `OnStateChange` (704) runs
+    /// `ReleaseScriptResources(ScriptEnd.StateChange)`, whose guard at 829
+    /// excludes the cancel and whose caller ends nothing, so the pin leaves the
+    /// question, the grant and any registration standing there; a fresh start
+    /// (703) removes the listens and nothing else. An unload and `OwnerChanged`
+    /// (3559) are the pin's other two triggers and other rows' seams, Ferroan
+    /// holding no path that unloads a held session (docs/found/Q809.md).
+    pub(super) fn scene_perms_end(&mut self, owner: &SceneOwner, item: Option<Uuid>) {
+        // The pin's null item: `None` names no script, so there is no question
+        // keyed to one and no grant to end, as `Remove(UUID)`'s empty-map guard
+        // is for the release.
+        let Some(item) = item else {
+            return;
+        };
+        // 837 and 3186-3194: `ClearWaitingForScriptAnswer(m_waitingForScriptAnswer)`
+        // and `m_requestedPerms = 0`. The registry is keyed by the item, so this
+        // is that pair, and an answer arriving after the reset finds no entry and
+        // writes nothing — the pin's own test at 3309, under its comment at 3308:
+        // "The question this answer belongs to must still be waiting: a reset, an
+        // owner change or an unload ends it."
+        self.perms_questions.remove(&item);
+        // 3327's `IsOurs()`: a part the store no longer holds resolves to no
+        // local id, and the grant is keyed by one.
+        let Some(local_id) = self.scene_owner_local(owner) else {
+            return;
+        };
+        // 694: `EndPermissions(ALL_PERMISSIONS, releaseControls: true,
+        // forgetControls: true)`, the one shape every caller here uses and the
+        // one [`Scene::end_permissions`] documents.
+        self.end_permissions(local_id, item, ALL_PERMISSIONS);
     }
 
     /// One `ScriptQuestion` to one viewer (Q809):
