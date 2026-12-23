@@ -61,7 +61,28 @@ const EDITS_GONE: u128 = 0x4480_0fff;
 /// The asset-type numbers the row's items carry: `AssetType.Landmark` (3) and
 /// `AssetType.Notecard` (7), with `InventoryType.Landmark` for the landmark's
 /// own inventory row.
-const ASSET_LANDMARK: i32 = crate::inventory_edits::ASSET_TYPE_LANDMARK;
+///
+/// [`ASSET_LANDMARK`] is a literal and not a read of
+/// [`crate::inventory_edits::ASSET_TYPE_LANDMARK`], for the reason
+/// [`LANDMARK_ROW_JOBS`] states: the pin's walk matches
+/// `kvp.Value.Type == (int)AssetType.Landmark` (`LSLSystemAPI.cs` 5892) against
+/// that same constant, so a fixture that took its number from the constant under
+/// test would move with it and leave the type filter unobserved — the one filter
+/// this row's walk has and the row's other three bodies do not. The number's
+/// record is `docs/found/Q448.md`'s 2026-12-17 bullet, which establishes 3 three
+/// ways, its third being the `OpenMetaverse.Types` assembly the harness links
+/// answering `Landmark = 3` on reflection; the pin's own tree carries no
+/// `AssetType` enum to cite, so the literal's machine-checked ties are Ferroan's
+/// two other ports of it — `oar/save_assets.rs` 117's `pub const LANDMARK: i8 =
+/// 3` and `oar/assets.rs` 537's `"_landmark.txt" => 3`. The hit case asserts the
+/// ported constant and the export's copy both agree with the literal, so a move
+/// off the number fails there by name. Moving the constant to 4 was measured
+/// green against this suite and against `ferroan-region`'s `landmark_drive`, the
+/// constant's other consumer and a read of it the same way, before the literal
+/// went in. The other two stay reads: `ASSET_TYPE_NOTECARD` and
+/// `ASSET_TYPE_LSL_TEXT` are other rows' constants, and this row's walk filters
+/// on the landmark's alone.
+const ASSET_LANDMARK: i32 = 3;
 const ASSET_NOTECARD: i32 = crate::notecard::ASSET_TYPE_NOTECARD;
 const ASSET_LSL: i32 = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
 const INV_NOTECARD: i32 = crate::notecard::INV_TYPE_NOTECARD;
@@ -1060,6 +1081,16 @@ fn the_miss_shouts_the_name_leaves_the_second_and_answers_the_empty_string() {
 /// the landmark's own asset id and the key the call answered (5907-5912).
 #[test]
 fn the_hit_answers_the_query_key_and_queues_the_landmarks_asset() {
+    assert_eq!(
+        crate::inventory_edits::ASSET_TYPE_LANDMARK,
+        ASSET_LANDMARK,
+        "the ported number moved off `AssetType.Landmark`, which the pin's walk matches on at LSLSystemAPI.cs 5892: the fixture would move with the constant and leave the type filter unobserved"
+    );
+    assert_eq!(
+        crate::oar::save_assets::LANDMARK as i32,
+        ASSET_LANDMARK,
+        "the OAR export's own copy of `AssetType.Landmark` moved off the number the row's walk matches on, so the literal's tie is no longer to two ports that agree"
+    );
     let frame = edits_frame(false, false);
     let answer = edits_call(
         &frame,
