@@ -64,7 +64,7 @@
 //!
 //! # One divergence, on purpose
 //!
-//! [`strip_at_suffix`] cuts at the first `@`, where the pin's
+//! `strip_at_suffix` (436) cuts at the first `@`, where the pin's
 //! `Regex.Replace(value, @"@.+$", "")` also declines to cut when the character
 //! after the `@` is a line terminator, and can cut at a *later* `@` when an
 //! earlier one is followed by one. A `varchar(36)` cell holding a newline is

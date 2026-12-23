@@ -116,7 +116,7 @@ where
 
 /// `updateBalance` 1018–1034: overwrite the balance.
 ///
-/// Not an increment. [`crate::migrate::update_balances_table1`] adds the old
+/// Not an increment. `crate::migrate::update_balances_table1` (459) adds the old
 /// balance to the new amount before calling it, and no other caller in the pin
 /// does. The System account has no row, so the pin answers `true` without
 /// writing.

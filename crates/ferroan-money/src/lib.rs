@@ -31,13 +31,13 @@
 //! holds the pin's statement, so a reader can go from a method to the C# line
 //! it came from without going through a trait.
 //!
-//! The statements themselves are free functions over an executor
-//! ([`balances::Exec`]), which is either the pool or a transaction a caller
-//! holds. That is the one place this crate is not a line-for-line port: the pin
+//! The statements themselves are free functions over [`balances`], each taking
+//! `sqlx::Executor<'a, Database = sqlx::MySql>`, which an alias cannot stand in
+//! for. That is the one place this crate is not a line-for-line port: the pin
 //! has one long-lived `MySqlConnection` and every method uses it, so a transfer
 //! that spans a debit and a credit is two statements on one connection with no
 //! transaction between them, and a crash in the middle leaves the sender
-//! debited and the transaction pending. [`MoneyDBService.DoTransfer`] 488–497
+//! debited and the transaction pending. `MoneyDBService.DoTransfer` 488–497
 //! is that hole, and it is recorded under `docs/tranquillity-bugs/`; the
 //! executor parameter is what lets Q38b close it without changing a statement.
 //!
