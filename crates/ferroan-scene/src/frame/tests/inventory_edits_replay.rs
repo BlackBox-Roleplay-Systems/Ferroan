@@ -392,7 +392,7 @@ fn edits_call_from(frame: &TerrainFrame, func: i32, part: Uuid, args: SceneArgs)
 }
 
 /// The same on a drive that carries **no** item id, which is the shape a rezzed
-/// script's drive sends: `crates/ferroan-scripting/src/scene.rs` 280-286 records
+/// script's drive sends: `crates/ferroan-scripting/src/scene.rs` 324-331 records
 /// that `Command::Rez` knows the script by its local id (`u64`) and not by an
 /// item UUID, so the drive has none to carry, while the region-start and
 /// held-session drives carry their own.
@@ -1466,7 +1466,7 @@ fn the_region_start_parks_for_the_pins_second_and_the_answer_carries_what_the_pi
 /// The one place this row's four handlers answer `Failed` where the pin answers
 /// a value, and the only divergence on a path a viewer can reach without a
 /// recording reaching it too: a rezzed script's drive carries no item id
-/// (`crates/ferroan-scripting/src/scene.rs` 280-286, `Command::Rez` knowing the
+/// (`crates/ferroan-scripting/src/scene.rs` 324-331, `Command::Rez` knowing the
 /// script by its local id), and the data request needs that id twice — the
 /// asker the fan-out marks every other copy of the prim *against*, and the
 /// job's counterpart of the pin's `m_itemID` at `LSLSystemAPI.cs` 5946. The pin
