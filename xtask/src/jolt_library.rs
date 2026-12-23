@@ -343,10 +343,10 @@ fn resolve_cache_root(
     }
     if let Some(value) = target {
         let path = PathBuf::from(&value);
-        if path.is_absolute() {
-            if let Some(parent) = path.parent() {
-                return Ok(parent.join("jolt-native"));
-            }
+        if path.is_absolute()
+            && let Some(parent) = path.parent()
+        {
+            return Ok(parent.join("jolt-native"));
         }
     }
     match xdg.or(home) {
