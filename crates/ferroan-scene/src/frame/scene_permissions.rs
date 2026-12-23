@@ -43,14 +43,23 @@
 //! Q475 recorded as a no-op until Phase 5 supplies parcel script rules; and
 //! `CancelPermissionRequests` (3186-3194), whose two call sites —
 //! `ReleaseScriptResources` at 837 under `end != ScriptEnd.StateChange`, which a
-//! reset and an unload reach, and `OwnerChanged` at 3559 — are other rows'
-//! seams. What the pin does on a granter's disconnect this module does carry:
-//! `handleConnectionClosed` (3296-3299) clears the wait. Ferroan's registry has
-//! no seam of its own at any of the five sites that remove a presence — the
-//! `Request::Remove` handler evicts `sit_claims` for the leaving agent under
-//! D203 and reaches no further — so the same end is read on every request,
-//! dropping an entry whose granter has left the region or whose item has gone
-//! under [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`]'s drop action, and the cap
+//! reset and an unload reach, and `OwnerChanged` at 3559. The reset seam is this
+//! row's own — the pin's `OnScriptReset` (691-697) answers to `apply_reset`
+//! (`crates/ferroan-scripting/src/thread.rs`), which already runs the HTTP
+//! release hook there — but its permission end is not carried: the grant and
+//! the controls are frame state under D39, and `apply_reset`'s synchronous
+//! release-hook shape reaches only self-contained state, while the grant is
+//! written by `StoredScene::set_item_grant` (frame write-back under a
+//! non-reentrant runtime mutex) and the control release needs the per-presence
+//! `ControlState` and the viewer feed (docs/found/Q809.md). What the pin does
+//! on a granter's disconnect this module does carry: `handleConnectionClosed`
+//! (3296-3299) clears the wait, and Ferroan's `Request::Remove` handler now
+//! retains the leaving agent's own questions as their presence goes — the item
+//! grant left standing exactly as the pin's handler leaves it — so the end is
+//! read at the departure, and the request-time sweep stays the backstop for a
+//! presence removed through one of the other four sites, dropping an entry
+//! whose granter has left the region or whose item has gone under
+//! [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`]'s drop action, and the cap
 //! is then a backstop and not a wedge. The `WhileOurs` and `WhileHeld` thread guards (3434, 3488
 //! and the two inside `PermsChange`) have no counterpart for the reason Q475's
 //! `scene_take_controls` states: the frame thread owns the scene state alone and
