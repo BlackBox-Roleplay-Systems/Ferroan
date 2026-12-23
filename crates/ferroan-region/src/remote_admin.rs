@@ -4900,10 +4900,10 @@ mod p576a1_rules {
     /// `IsNullOrEmpty` reads it, so a name the cast refuses answers the pin's
     /// cast fault with no `accepted` beside it — the rule `messages.json`
     /// records for the count body's `region_id` and this crate's own tests
-    /// require at the same door. `user-exists.json`'s four refused-parameter
-    /// cases carry the missing and the empty faces and none of the three below,
-    /// so the cast face is required here against 2440 and not against a
-    /// fixture.
+    /// require at the same door. The four cases `user-exists.json` records for
+    /// the body's own two name checks carry the missing and the empty faces and
+    /// none of the three below, so the cast face is required here against 2440
+    /// and not against a fixture.
     #[tokio::test]
     async fn a_name_member_the_cast_refuses_answers_the_cast_fault() {
         for (text, boxed) in [
