@@ -695,11 +695,13 @@ mod tests {
     /// The exponent's grammar is `[eE][+-]?[0-9]+` and no more: one optional
     /// sign, then digits, then nothing. The port's first exponent arm took `'+'`
     /// unconditionally and `'-'` whenever no exponent digit had been seen, so
-    /// every one of the nine refusals below parsed here where `float.Parse(token,
+    /// every one of the ten refusals below parsed here where `float.Parse(token,
     /// CultureInfo.InvariantCulture)` throws — a looser guess than the reference on
     /// malformed input, and the kind this row's own table exists to refuse. The
     /// five acceptances are the grammar's whole accepted set and keep the port
-    /// from over-refusing.
+    /// from over-refusing. The ten are the oracle table's ten rows, `1e-` among
+    /// them: the last two ride one guard, empty exponent digits after a sign, so
+    /// a port that defaulted the empty word to zero would take both.
     #[test]
     fn the_exponent_takes_one_optional_sign_and_no_second() {
         for token in ["1e5", "1E5", "1e+5", "1e-5", "1e+05"] {
@@ -710,6 +712,7 @@ mod tests {
         }
         for token in [
             "1e++5", "1e+-5", "1e-+5", "1e--5", "1e5+", "1e5-", "1e+5+5", "1e-5-5", "1e+",
+            "1e-",
         ] {
             assert_eq!(
                 dotnet_single_parse(token),
