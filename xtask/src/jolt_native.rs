@@ -491,7 +491,7 @@ USE_TZCNT:BOOL=OFF
     }
 
     /// Slice one top-level run of statements between two anchors, the end
-    /// anchor itself excluded. The recipe's option checks are a run of eleven
+    /// anchor itself excluded. The recipe's option checks are a run of six
     /// `if`s with `fi` lines inside them, so the first `fi` is not their end
     /// and the build command that follows them is.
     fn region(text: &str, opening: &str, closing: &str) -> Option<String> {
