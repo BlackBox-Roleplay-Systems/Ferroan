@@ -1,0 +1,310 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q466's target row (P4.G8.3): the four LSL calls that write a group's
+//! waypoint registries, and the region's per-frame walk that reads them.
+//!
+//! This module is Q466's own and not a Q795c move, in the shape Q480a's
+//! `scene_camera_constants.rs` and Q483's `scene_agent_information.rs` set:
+//! `frame.rs` is busy, so the row's methods live here from the start and that
+//! file carries only the `mod` line, the four dispatch arms, the one test
+//! request and its arm, the two `Scene` literals and the `mod tests` line
+//! beside it. The measurement behind the split and the rest of the map are in
+//! [docs/found/Q795.md](../../../../docs/found/Q795.md).
+//!
+//! The registries, the eight-per-script cap and the check's arithmetic are
+//! `crate::targets`, and the stored scene's eight mutators are its own. This
+//! module is the frame's half of the row: the four calls a script makes, and
+//! the walk the region runs. The pin's bodies are `LSLSystemAPI.cs`
+//! 11176-11202 at Pin10 (the four calls, each a `m_host?.ParentGroup` and its
+//! null branch) and `SceneObjectGroup.CheckAtTargets` 6389-6479 (one root's
+//! check), reached from `Scene.CheckAtTargets` (`Scene.cs` 2060-2082) at 1832
+//! every frame of `Scene.Update` — the one driver of that loop with no
+//! `Frame % n` gate, and the frame's tick stands in for its clock as it stands
+//! in for every other (D6).
+//!
+//! [docs/found/Q466.md](../../../../docs/found/Q466.md) carries the survey:
+//! the three registries, the four consequences a recording must tell apart,
+//! the divergences kept on purpose, and the gap in the pin's per-group event
+//! aggregate that no row carries yet.
+
+use super::*;
+
+use ferroan_scripting::{TargetEvent, TargetPost};
+
+impl Scene {
+    // ── The Q466 target bindings and the region's target walk ──────────────
+    //
+    // The pin's four bodies are `LSLSystemAPI.cs` 11176-11182 (`llTarget`),
+    // 11184-11188 (`llTargetRemove`), 11190-11196 (`llRotTarget`) and
+    // 11198-11202 (`llRotTargetRemove`) at Pin10 7dbaf74dd6, and every one of
+    // them opens the same three resolutions: `m_host`, the part's
+    // `ParentGroup`, and the group's registries. The null host answers -1 for
+    // the two registers and nothing for the two removes, before any lock.
+    //
+    // The registration itself is `SceneObjectGroup.RegisterTargetWaypoint`
+    // (6316-6347) and `RegisterRotTargetWaypoint` (6264-6295), the removals
+    // `UnregisterTargetWaypoint` (6349-6367) and `UnRegisterRotTargetWaypoint`
+    // (6297-6314), and the walk is `Scene.CheckAtTargets` (`Scene.cs`
+    // 2060-2082) over `SceneObjectGroup.CheckAtTargets` (6389-6479).
+
+    /// The three resolutions every one of the four handlers runs (Q466): the
+    /// owner's local id, the stored part's facts and the group's root. `None`
+    /// for the gone or hidden part — the pin's `m_host?.ParentGroup` at 11178,
+    /// 11186, 11192 and 11200, whose null branch answers before any lock.
+    fn scene_target_root(&self, call: &SceneCall) -> Option<u32> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        Some(self.objects.describe(local_id)?.root_local_id)
+    }
+
+    /// `llTarget` (Q466): `m_host.ParentGroup.RegisterTargetWaypoint(m_itemID,
+    /// position, range)` (`LSLSystemAPI.cs` 11176-11182), the group's
+    /// region-wide position waypoint and the handle the region's one id
+    /// allocator answered.
+    ///
+    /// The handle is allocated **before** the registration and not inside it,
+    /// which is the pin's own order: `RegisterTargetWaypoint` takes
+    /// `m_scene.AllocateIntId()` at 6318 and tests the eight-per-script cap at
+    /// 6331 behind it, so an evicted registration still spends its handle and
+    /// the next one answers the number after. The tolerance is stored squared
+    /// (6322, `tolerance * tolerance`) where the rotation kind stores its own
+    /// raw (6270), and the two kinds share the script's one handle list and
+    /// its cap; `crate::targets::TargetRegistries::register_pos` holds all
+    /// three rules and `StoredScene::register_pos_target` reaches them.
+    ///
+    /// The pin's `WhileOurs` holder lock has no counterpart here, for the reason
+    /// `scene_open_remote_data_channel` records at `frame.rs` 24132-24134: this
+    /// runs inside the script's own drive, where the script is alive by
+    /// definition and the group is the scene's. The pin takes it on the two
+    /// registers (11180 and 11194, the method at 586-598) and not on the two
+    /// removes (11184-11188 and 11198-11202).
+    pub(super) fn scene_target(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(root) = self.scene_target_root(call) else {
+            return SceneAnswer::Value(SceneValue::Int(-1));
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            // The generated arm bounded the marker's counts before the bridge
+            // ran (`args=vf`), so a call without its vector is the shape that
+            // check cannot produce; the pin's body has no such branch.
+            return SceneAnswer::Failed("llTarget arrived without its position".into());
+        };
+        let Some(tolerance) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llTarget arrived without its range".into());
+        };
+        let handle = self.local_ids.allocate() as i32;
+        self.objects.register_pos_target(
+            root,
+            call.item.unwrap_or_else(Uuid::nil),
+            [*x, *y, *z],
+            *tolerance,
+            handle,
+        );
+        SceneAnswer::Value(SceneValue::Int(handle))
+    }
+
+    /// `llTargetRemove` (Q466): `m_host.ParentGroup.UnregisterTargetWaypoint
+    /// (number)` (`LSLSystemAPI.cs` 11184-11188). A handle the position
+    /// registry does not hold removes nothing and the rotation registry is
+    /// never consulted (6349-6367); the answer is the pin's `void` either way,
+    /// and so is the gone part's.
+    ///
+    /// The group leaves the scene's walk once both registries are empty
+    /// (6364-6365, `Scene.RemoveGroupTarget` 2050-2058), which is the stored
+    /// scene's own test and not this handler's: the pin's trailing `if` reads
+    /// the group, and Ferroan's walk membership is the registry map's own key
+    /// set, so the two agree because nothing else inserts a waypoint.
+    pub(super) fn scene_target_remove(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(handle) = call.args.ints.first().copied() else {
+            return SceneAnswer::Failed("llTargetRemove arrived without its handle".into());
+        };
+        if let Some(root) = self.scene_target_root(call) {
+            self.objects.unregister_pos_target(root, handle);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llRotTarget` (Q466): `m_host.ParentGroup.RegisterRotTargetWaypoint
+    /// (m_itemID, rotation, tolerance)` (`LSLSystemAPI.cs` 11190-11196), the
+    /// mirror of [`Scene::scene_target`] in the group's rotation.
+    ///
+    /// The tolerance is stored **raw in radians** (6270) where the position
+    /// kind's is squared (6322), so the two kinds' negative tolerances do not
+    /// mirror each other: a negative rotation tolerance rejects every target
+    /// and a negative position tolerance rejects nothing, since a squared
+    /// distance is never below it. Phlox stores the rotation the VM holds and
+    /// coerces nothing while YEngine's wrapper normalizes it and maps the
+    /// all-zero rotation to the identity; D124 makes the Phlox body the
+    /// reference, so this row stores the raw four components and the recording
+    /// runs on Phlox.
+    ///
+    /// The pin allocates the handle at 6266 and tests the cap at 6279 behind
+    /// it, and the eviction tries the rotation registry first and the position
+    /// registry behind it — the reverse of `llTarget`'s (6331-6334).
+    pub(super) fn scene_rot_target(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(root) = self.scene_target_root(call) else {
+            return SceneAnswer::Value(SceneValue::Int(-1));
+        };
+        let Some(target) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("llRotTarget arrived without its rotation".into());
+        };
+        let Some(tolerance) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llRotTarget arrived without its tolerance".into());
+        };
+        let handle = self.local_ids.allocate() as i32;
+        self.objects.register_rot_target(
+            root,
+            call.item.unwrap_or_else(Uuid::nil),
+            *target,
+            *tolerance,
+            handle,
+        );
+        SceneAnswer::Value(SceneValue::Int(handle))
+    }
+
+    /// `llRotTargetRemove` (Q466): `m_host.ParentGroup
+    /// .UnRegisterRotTargetWaypoint(number)` (`LSLSystemAPI.cs` 11198-11202),
+    /// the mirror of [`Scene::scene_target_remove`]: the rotation registry is
+    /// consulted and the position registry never is (6297-6314), and the group
+    /// leaves the walk once both are empty (6311-6312).
+    pub(super) fn scene_rot_target_remove(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(handle) = call.args.ints.first().copied() else {
+            return SceneAnswer::Failed("llRotTargetRemove arrived without its handle".into());
+        };
+        if let Some(root) = self.scene_target_root(call) {
+            self.objects.unregister_rot_target(root, handle);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The region's target walk (Q466): `Scene.CheckAtTargets` (`Scene.cs`
+    /// 2060-2082) over a snapshot of the roots that hold a waypoint, the
+    /// counterpart of `Scene.Update`'s call at 1832. One frame, one pass over
+    /// every root, no rate gate — the pin's own driver has none.
+    ///
+    /// A root the scene no longer resolves leaves the pin's walk at 2076-2077.
+    /// Ferroan's registry map loses its entry when the root's runtime state
+    /// goes, at the five `runtime.targets.remove` sites in
+    /// `StoredScene::commit_link`, `commit_solo` and `remove_group` — the same
+    /// retirement the pin's `RemoveScriptTargets` (6369-6387) reaches from a
+    /// derez — so an unresolvable root here is the same answer from the other
+    /// side and posts nothing; the entry is left for that path to take, which is
+    /// the one that knows the root is gone for good.
+    ///
+    /// The two poses are the ones the pin reads once per kind: `m_rootPart
+    /// .GroupPosition` (6396) and `m_rootPart.RotationOffset` (6438), which
+    /// `StoredScene::part_pose` answers as `root_position` and
+    /// `root_rotation` — the root's group position and the root's own
+    /// rotation, resolved through the same layers as every other pose read, so
+    /// a pose the part's own script wrote reads back.
+    ///
+    /// The four listen flags go in `true`. The pin gates each kind's whole
+    /// block on the object's aggregated `m_scriptListens_atTarget` and its
+    /// three siblings (578-581, built at 3076-3129, tested at 6392 and 6434),
+    /// and Ferroan has no aggregate this turn. The gate is the session's own,
+    /// applied where the post is queued
+    /// (`ferroan_scripting::thread`'s `Command::PostTarget` arm), which is
+    /// observationally the same — a post to a script with no handler for it
+    /// drops at its delivery either way — and it costs what the aggregate would
+    /// have saved, the walk running its arithmetic for every root whether or not
+    /// anyone listens. [docs/found/Q466.md](../../../../docs/found/Q466.md)
+    /// records the gap, and that no row carries the aggregate yet.
+    ///
+    /// The hold is the replay's and not the region's: the walk runs from the
+    /// tick every frame, and a test that wants the posts one raise answers
+    /// sets `targets_walk_held` and raises the walk itself through
+    /// `Request::TargetWalk`. The production build carries no field and no
+    /// gate, so the walk is unconditional there.
+    pub(super) fn check_targets(&self) {
+        #[cfg(test)]
+        if self.targets_walk_held {
+            return;
+        }
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No script thread, so no item can hold a post. The frame loop's
+            // own http pump answers the same absence and logs nothing
+            // (`frame/run.rs` 465-513); a target registered before a thread
+            // that then failed to start stays stored and unchecked.
+            return;
+        };
+        for root in self.objects.target_roots() {
+            let Some(pose) = self.objects.part_pose(root) else {
+                continue;
+            };
+            let Some(registries) = self.objects.targets_of(root) else {
+                continue;
+            };
+            let hits = crate::targets::check(
+                &registries,
+                pose.root_position,
+                pose.root_rotation,
+                true,
+                true,
+                true,
+                true,
+            );
+            for hit in hits {
+                let (script, post) = match hit {
+                    crate::targets::TargetHit::At {
+                        script,
+                        handle,
+                        target,
+                        current,
+                    } => (
+                        script,
+                        TargetPost {
+                            event: TargetEvent::AtTarget,
+                            handle,
+                            target,
+                            pos: current,
+                            target_rot: [0.0; 4],
+                            rot: [0.0; 4],
+                        },
+                    ),
+                    crate::targets::TargetHit::NotAt { script } => (
+                        script,
+                        TargetPost {
+                            event: TargetEvent::NotAtTarget,
+                            handle: 0,
+                            target: [0.0; 3],
+                            pos: [0.0; 3],
+                            target_rot: [0.0; 4],
+                            rot: [0.0; 4],
+                        },
+                    ),
+                    crate::targets::TargetHit::AtRot {
+                        script,
+                        handle,
+                        target,
+                        current,
+                    } => (
+                        script,
+                        TargetPost {
+                            event: TargetEvent::AtRotTarget,
+                            handle,
+                            target: [0.0; 3],
+                            pos: [0.0; 3],
+                            target_rot: target,
+                            rot: current,
+                        },
+                    ),
+                    crate::targets::TargetHit::NotAtRot { script } => (
+                        script,
+                        TargetPost {
+                            event: TargetEvent::NotAtRotTarget,
+                            handle: 0,
+                            target: [0.0; 3],
+                            pos: [0.0; 3],
+                            target_rot: [0.0; 4],
+                            rot: [0.0; 4],
+                        },
+                    ),
+                };
+                if let Err(error) = thread.post_target(script, post) {
+                    log::warn!(
+                        "ferroan-scene: a target event did not reach the script thread: {error}"
+                    );
+                }
+            }
+        }
+    }
+}

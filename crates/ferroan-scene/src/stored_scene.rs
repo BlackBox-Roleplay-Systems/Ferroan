@@ -3900,6 +3900,21 @@ impl StoredScene {
     /// object; this keeps that over-reach by dropping the root's entry only
     /// when both registries are empty, and [docs/found/Q466.md](../../../docs/found/Q466.md)
     /// records the divergence and the case that would show it.
+    ///
+    /// Nothing calls it yet, and the reason is the frame's shape rather than an
+    /// oversight this row can close: the pin reaches this from the part that
+    /// owns the item, and Ferroan's script derez runs on the script thread over
+    /// the held id — the `Request::DerezScript` arm at `frame.rs` 9452, which
+    /// hands the item to `thread.derez_async` and touches no stored state — so
+    /// no frame-thread path learns that one script left while its object
+    /// stayed. A root whose script left keeps its entry and its handles. The
+    /// cost is that memory and the walk's arithmetic over it, and not a post to
+    /// a script that is gone: the thread looks the item up in its own started
+    /// set (`ferroan_scripting::thread`'s `Command::PostTarget` arm) and drops a
+    /// post to an item it no longer holds, as the pin's `PostScriptEvent`
+    /// answers false and the pump ignores it. §4 of the found doc records the
+    /// gap.
+    #[allow(dead_code)]
     pub(crate) fn remove_script_targets(&self, root_id: u32, script: Uuid) {
         let mut runtime = self.runtime();
         let Some(registries) = runtime.targets.get_mut(&root_id) else {
@@ -3916,7 +3931,14 @@ impl StoredScene {
     /// registry is emptied for every script on the object. Ferroan has no
     /// per-group aggregated event mask this turn, so this has no production
     /// trigger yet; [docs/found/Q466.md](../../../docs/found/Q466.md) records
-    /// the gap and the row that would wire it.
+    /// the gap.
+    ///
+    /// Until that row lands a registry the pin would have cleared keeps its
+    /// waypoints, and the walk's per-session handler-mask gate
+    /// (`ferroan_scripting::executor::session_handles_target`) is what keeps the
+    /// part a recording observes right: a script that declares no handler for an
+    /// event hears nothing from it either way.
+    #[allow(dead_code)]
     pub(crate) fn clear_target_kind(&self, root_id: u32, rot: bool) {
         let mut runtime = self.runtime();
         let Some(registries) = runtime.targets.get_mut(&root_id) else {

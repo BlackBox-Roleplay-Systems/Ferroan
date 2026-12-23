@@ -149,7 +149,7 @@ use crate::executor::{
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
     memory_pair, run_script, run_script_says, run_snapshot_script, session_handler_active,
-    session_handles_touch,
+    session_handles_target, session_handles_touch,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -5690,14 +5690,24 @@ impl ScriptThread {
     pub fn post_target(&self, item: Uuid, post: TargetPost) -> Result<(), ScheduleError> {
         match post.event {
             TargetEvent::AtTarget => {
-                if !post.target.into_iter().chain(post.pos).all(|c| c.is_finite()) {
+                if !post
+                    .target
+                    .into_iter()
+                    .chain(post.pos)
+                    .all(|c| c.is_finite())
+                {
                     return Err(ScheduleError::Engine(
                         "the post's target positions are not finite".to_owned(),
                     ));
                 }
             }
             TargetEvent::AtRotTarget => {
-                if !post.target_rot.into_iter().chain(post.rot).all(|c| c.is_finite()) {
+                if !post
+                    .target_rot
+                    .into_iter()
+                    .chain(post.rot)
+                    .all(|c| c.is_finite())
+                {
                     return Err(ScheduleError::Engine(
                         "the post's target rotations are not finite".to_owned(),
                     ));
@@ -7929,13 +7939,28 @@ fn script_main(
                 // holds, which waits in its posted queue until the answer
                 // resumes it, as the dataserver post's does
                 // (`PhloxExecutionScheduler.cs` 1846-1868: the pin starts an
-                // event only for a `Waiting` script). The state's own
-                // handler mask drops an event the script has no handler for
-                // at the drive, as the pin's `FindEventHandler` does.
+                // event only for a `Waiting` script).
+                //
+                // The script's own handler mask gates the post here and not at
+                // the drive (Q466). The pin gates one level up, on the object's
+                // aggregated `m_scriptListens_atTarget` and its three siblings
+                // (`SceneObjectGroup.cs` 578-581, built at 3076-3129 and tested
+                // at 6392 and 6434), so a kind no script on the object listens
+                // for is never even computed; Ferroan has no aggregate this
+                // turn, and the session's own bit is the same test at the same
+                // point in the observable behaviour — the state's handler mask
+                // drops an event the script has no handler for at the drive
+                // anyway, as the pin's `FindEventHandler` does. Dropping it
+                // here rather than there is what keeps the queue honest: the
+                // walk runs every frame, so a script with a target and no
+                // handler would otherwise fill its 64-deep posted queue with
+                // events it cannot take and refuse the real ones behind them.
                 if let Some(held) = started.get_mut(&item) {
-                    let queued = held.posted.push(SessionPost::Target(post));
-                    if queued && !held.state.lane_parked {
-                        let _ = region_host.enqueue(held.held_id);
+                    if session_handles_target(&held.session, post.event) {
+                        let queued = held.posted.push(SessionPost::Target(post));
+                        if queued && !held.state.lane_parked {
+                            let _ = region_host.enqueue(held.held_id);
+                        }
                     }
                 }
             }

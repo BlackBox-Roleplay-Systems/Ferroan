@@ -62,7 +62,7 @@
 //! order is unspecified, so a recording that carried more than one missing
 //! script would be recording hash order; this module keeps the pin's set and
 //! reports its members in first-missed order, and
-//! [docs/found/Q466.md](../../docs/found/Q466.md) carries the divergence.
+//! [docs/found/Q466.md](../../../docs/found/Q466.md) carries the divergence.
 
 use crate::stored_scene::{PosTarget, RotTarget};
 use uuid::Uuid;
@@ -116,6 +116,12 @@ pub struct Registered {
 
 impl TargetRegistries {
     /// An empty registry pair, the pin's three fresh dictionaries.
+    ///
+    /// The library build does not reach this: the stored scene builds a root's
+    /// pair through `Default`'s `or_default`, and this crate's tests build one
+    /// directly. The attribute is the shape `prim_flags.rs` 688 and
+    /// `controls.rs` 86-98 set for an item the two builds reach differently.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new() -> Self {
         Self::default()
     }
@@ -157,6 +163,11 @@ impl TargetRegistries {
     /// Every live waypoint's handle in enumeration order, the position registry
     /// first and then the rotation — the two lines the recording's state
     /// carries, and the order the check posts in.
+    ///
+    /// The library build does not reach this, as [`Self::new`] does not: the
+    /// walk posts and the recording reads the pin's own properties back, and
+    /// this crate's tests read the pair through it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn handles(&self) -> (Vec<i32>, Vec<i32>) {
         (
             self.pos().into_iter().map(|target| target.handle).collect(),
@@ -324,6 +335,11 @@ impl TargetRegistries {
     /// `if` (6385), so a script leaving can stop the check for another
     /// script's surviving targets on the same object; the caller's walk
     /// membership shows that, and [`Self::is_empty`] is what re-admits it.
+    ///
+    /// The library build does not reach this: its one caller is
+    /// `StoredScene::remove_script_targets`, which nothing calls yet, and §4 of
+    /// [docs/found/Q466.md](../../../docs/found/Q466.md) records why.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn remove_script(&mut self, script: Uuid) {
         let Some((_, handles)) = self.by_script.iter().find(|(owner, _)| *owner == script) else {
             return;
@@ -347,6 +363,11 @@ impl TargetRegistries {
     /// `_freeList` and `_freeCount` rather than leaving reusable slots behind:
     /// a registration after the clear appends at the front of the emptied
     /// registry, which is the order the next check iterates.
+    ///
+    /// The library build does not reach this, as [`Self::remove_script`] does
+    /// not: its one caller is `StoredScene::clear_target_kind`, and §4 of
+    /// [docs/found/Q466.md](../../../docs/found/Q466.md) records why.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn clear_kind(&mut self, rot: bool) {
         if rot {
             self.rot_slots.clear();
@@ -437,7 +458,7 @@ pub fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// pairwise as the pinned library builds it: `x*x + y*y` against `z*z + w*w`.
 /// A dot product past one in magnitude makes `acos` NaN and the pin clamps
 /// nothing (6443-6448), so an exactly aligned pair can answer
-/// `not_at_rot_target` there; [docs/found/Q466.md](../../docs/found/Q466.md)
+/// `not_at_rot_target` there; [docs/found/Q466.md](../../../docs/found/Q466.md)
 /// carries it.
 pub fn quaternion_dot(a: [f32; 4], b: [f32; 4]) -> f32 {
     (a[0] * b[0] + a[1] * b[1]) + (a[2] * b[2] + a[3] * b[3])
@@ -474,7 +495,7 @@ pub fn rotation_angle(target: [f32; 4], current: [f32; 4]) -> f64 {
 /// The reply is the posts in the pin's order. The two `not_at` kinds come back
 /// in first-missed order rather than the pin's `HashSet<UUID>` order, which is
 /// unspecified; a recording carries at most one missing script per kind for
-/// that reason, and [docs/found/Q466.md](../../docs/found/Q466.md) records it.
+/// that reason, and [docs/found/Q466.md](../../../docs/found/Q466.md) records it.
 pub fn check(
     registries: &TargetRegistries,
     pos: [f32; 3],

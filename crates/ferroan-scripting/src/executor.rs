@@ -1476,6 +1476,32 @@ pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
     session_event_handlers(session) & TOUCH_BIT != 0
 }
 
+/// Whether the session's script declares the handler one of the four target
+/// events raises (Q466): the pin's `m_scriptListens_atTarget` and its three
+/// siblings (`SceneObjectGroup.cs` 578-581 at Pin10), which
+/// `aggregateScriptEvents` (3076-3129) builds from the object's scripts' own
+/// handler masks and `CheckAtTargets` gates each kind's whole block on (6392,
+/// 6434). The four events are indices 20-23 in the engine's registry, so their
+/// bits are `1 << 19` through `1 << 22`, the same `1 << (index - 1)`
+/// [`session_handles_touch`] takes for `Touch`.
+///
+/// Ferroan has no per-group aggregated event mask this turn, so the gate is the
+/// session's own and not the group's. That is observationally the same — a post
+/// to a script with no handler for it drops at its delivery either way, as the
+/// pin's `FindEventHandler` does — and it costs what the aggregate would have
+/// saved, the frame's walk running its arithmetic for every root whether or not
+/// anyone listens. What it buys is the queue: an automatic walk at the frame's
+/// rate would otherwise fill a handler-less script's posted queue with the
+/// events it cannot take and refuse the real ones behind them, which the
+/// group's aggregate never lets happen.
+/// [docs/found/Q466.md](../../../docs/found/Q466.md) §4 records the gap.
+pub(crate) fn session_handles_target(
+    session: &RegionSession,
+    event: crate::events::TargetEvent,
+) -> bool {
+    session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
+}
+
 /// The script text the pin's asset boundary produces.
 ///
 /// `SceneObjectPartInventory.CreateScriptInstance` hands the engine
