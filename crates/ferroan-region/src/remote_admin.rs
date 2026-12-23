@@ -1360,11 +1360,14 @@ impl RemoteAdmin {
     /// body resolves the agent, reads the position and the look the pin
     /// defaults to, and hands the spec over.
     ///
-    /// `fixtures/remote-admin/agents.json` records the fifteen faces, and no
-    /// Ferroan test replays them: the frame-driven tests in `p576_rules` name the
-    /// cases they agree with and assert the pin's own texts, which is a weaker
-    /// claim than reading the fixture, and a replay is Q693a's harness and not
-    /// this row's.
+    /// `fixtures/remote-admin/agents.json` records the fifteen faces and Q693a
+    /// replays them: `the_agents_and_the_teleport_answer_the_recording` in
+    /// `crates/ferroan-region/tests/remote_admin.rs` drives all twenty-nine of
+    /// the file's cases through this body and the list's, over a frame seated
+    /// from the file's own `presences` block, and compares each reply byte for
+    /// byte. The frame-driven tests in `p576_rules` are the weaker claim beside
+    /// that replay: they name the cases they agree with and assert the pin's own
+    /// texts without reading the fixture.
     async fn teleport_agent(
         &self,
         members: &[(String, Value)],
@@ -3829,16 +3832,19 @@ mod p575b_rules {
 ///
 /// The recording is `fixtures/remote-admin/agents.json`, written by
 /// `tools/remote-admin-oracle` from two real pinned scenes and verified against
-/// the pin by `cargo xtask remote-admin verify`. **No test here replays it**:
-/// that is Q693a's harness — a second presence and the teleport, recorded and
-/// replayed — and this row keeps it out. What the tests below carry is what does
-/// not need the pin: the spellings the pin's `ToString()` calls decide, the
-/// throw texts the two bodies raise, the auth the listener answers before either
-/// body runs, and the two bodies' own decisions read off a Ferroan frame. Each
-/// is cited to the line of `RemoteAdminPlugin.cs` at Pin10 `7dbaf74dd6` it
-/// follows, and the ones that carry a request text name the recorded case they
-/// agree with. [docs/found/Q693.md](../../../docs/found/Q693.md) records what
-/// the row leaves open.
+/// the pin by `cargo xtask remote-admin verify`. Q693a replays it, in
+/// `crates/ferroan-region/tests/remote_admin.rs` and not in this module: a
+/// second presence and the teleport, recorded and replayed over a frame seated
+/// from the file's own `presences` block. This row kept the replay out of the
+/// module, and what the tests below carry is what does not need the fixture:
+/// the spellings the pin's `ToString()` calls decide, the throw texts the two
+/// bodies raise, the auth the listener answers before either body runs, and the
+/// two bodies' own decisions read off a Ferroan frame. Each is cited to the line
+/// of `RemoteAdminPlugin.cs` at Pin10 `7dbaf74dd6` it follows, and the ones that
+/// carry a request text name the recorded case they agree with.
+/// [docs/found/Q693.md](../../../docs/found/Q693.md) records what this row
+/// leaves open, and [docs/found/Q693a.md](../../../docs/found/Q693a.md) what
+/// the replay found in the recording.
 #[cfg(test)]
 mod p576_rules {
     use super::p575b_rules::{admin_request, call, listener, look, pose, string_member};
