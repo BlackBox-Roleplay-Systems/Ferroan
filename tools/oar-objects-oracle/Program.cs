@@ -360,6 +360,15 @@ static class Program
                 uuid = part.UUID.ToString(),
                 name = part.Name,
                 linkNum = part.LinkNum,
+                // The serial as the pin's own parse leaves it, which is the
+                // document's `InventorySerial` plus the two steps that parse takes:
+                // the `Items` setter (`SceneObjectPartInventory.cs` 86-98, reached
+                // from `SceneObjectPart.TaskInventory` at 653-663 and
+                // `ProcessTaskInventory` at `SceneObjectSerializer.cs` 654-657) and
+                // `ResetObjectID` (206-227), which the `UUID` element's setter calls
+                // at `SceneObjectPart.cs` 686. A part with no items keeps the
+                // document's value, because both step behind a count-zero return.
+                inventorySerial = part.InventorySerial,
                 groupPosition = D3(part.GroupPosition),
                 rotation = D4(part.RotationOffset),
                 items = part.TaskInventory.Values.Select(item => new
@@ -458,6 +467,18 @@ static class Program
             {
                 name = part.Name,
                 linkNum = part.LinkNum,
+                // The serial the placed part carries, which is the archived view's
+                // value plus the two increments `SceneObjectPart.ResetIDs` takes on
+                // a part that holds items — the uuid assignment's `ResetObjectID`
+                // at `SceneObjectPartInventory.cs` 225, run from the property setter
+                // at `SceneObjectPart.cs` 686, and `ResetInventoryIDs` at 201 — and
+                // plus nothing when it holds none, every increment sitting behind a
+                // count-zero return at 215-219 and 171-175. The viewer reads this
+                // one: `RequestInventoryFile` (1529-1533) answers serial 0 with an
+                // empty task inventory and returns before it looks at the items, so
+                // a placed part that kept the document's 0 would answer a viewer,
+                // and a later save, as a part with no inventory.
+                inventorySerial = part.InventorySerial,
                 groupPosition = D3(part.GroupPosition),
                 offsetPosition = D3(part.OffsetPosition),
                 rotation = D4(part.RotationOffset),

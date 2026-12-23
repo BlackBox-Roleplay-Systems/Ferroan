@@ -28,6 +28,7 @@
           "uuid": "00000000-0000-4000-8000-000000001001",
           "name": "linkset",
           "linkNum": 1,
+          "inventorySerial": 2,
           "groupPosition": [
             80,
             80,
@@ -56,6 +57,7 @@
           "uuid": "00000000-0000-4000-8000-000000001002",
           "name": "linkset-1",
           "linkNum": 2,
+          "inventorySerial": 0,
           "groupPosition": [
             80,
             80,
@@ -73,6 +75,7 @@
           "uuid": "00000000-0000-4000-8000-000000001003",
           "name": "linkset-2",
           "linkNum": 3,
+          "inventorySerial": 2,
           "groupPosition": [
             80,
             80,
@@ -100,6 +103,7 @@
           "uuid": "00000000-0000-4000-8000-000000001004",
           "name": "telehub",
           "linkNum": 0,
+          "inventorySerial": 0,
           "groupPosition": [
             128,
             128,
@@ -121,6 +125,7 @@
           "uuid": "00000000-0000-4000-8000-000000001005",
           "name": "unknown-owner",
           "linkNum": 0,
+          "inventorySerial": 0,
           "groupPosition": [
             32,
             200,
@@ -142,6 +147,7 @@
           "uuid": "00000000-0000-4000-8000-000000001006",
           "name": "north",
           "linkNum": 0,
+          "inventorySerial": 0,
           "groupPosition": [
             200,
             128,
@@ -163,6 +169,7 @@
           "uuid": "00000000-0000-4000-8000-000000001007",
           "name": "west",
           "linkNum": 0,
+          "inventorySerial": 0,
           "groupPosition": [
             24,
             200,
@@ -184,6 +191,7 @@
           "uuid": "00000000-0000-4000-8000-000000001008",
           "name": "centre",
           "linkNum": 0,
+          "inventorySerial": 0,
           "groupPosition": [
             64,
             64,
@@ -276,6 +284,7 @@
               {
                 "name": "linkset",
                 "linkNum": 1,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -322,6 +331,7 @@
               {
                 "name": "linkset-1",
                 "linkNum": 2,
+                "inventorySerial": 0,
                 "groupPosition": [
                   80,
                   80,
@@ -353,6 +363,7 @@
               {
                 "name": "linkset-2",
                 "linkNum": 3,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -397,6 +408,7 @@
               {
                 "name": "telehub",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   128,
                   128,
@@ -433,6 +445,7 @@
               {
                 "name": "unknown-owner",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   32,
                   200,
@@ -469,6 +482,7 @@
               {
                 "name": "north",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   200,
                   128,
@@ -505,6 +519,7 @@
               {
                 "name": "west",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   24,
                   200,
@@ -541,6 +556,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,
@@ -644,6 +660,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   192,
                   64,
@@ -680,6 +697,7 @@
               {
                 "name": "linkset",
                 "linkNum": 1,
+                "inventorySerial": 4,
                 "groupPosition": [
                   176,
                   80,
@@ -726,6 +744,7 @@
               {
                 "name": "linkset-1",
                 "linkNum": 2,
+                "inventorySerial": 0,
                 "groupPosition": [
                   176,
                   80,
@@ -757,6 +776,7 @@
               {
                 "name": "linkset-2",
                 "linkNum": 3,
+                "inventorySerial": 4,
                 "groupPosition": [
                   176,
                   80,
@@ -878,6 +898,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   28,
                   37.490333557128906,
@@ -914,6 +935,7 @@
               {
                 "name": "linkset",
                 "linkNum": 1,
+                "inventorySerial": 4,
                 "groupPosition": [
                   28,
                   60.11775207519531,
@@ -960,6 +982,7 @@
               {
                 "name": "linkset-1",
                 "linkNum": 2,
+                "inventorySerial": 0,
                 "groupPosition": [
                   28,
                   60.11775207519531,
@@ -991,6 +1014,7 @@
               {
                 "name": "linkset-2",
                 "linkNum": 3,
+                "inventorySerial": 4,
                 "groupPosition": [
                   28,
                   60.11775207519531,
@@ -1035,6 +1059,7 @@
               {
                 "name": "north",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   78.91168212890625,
                   178.91168212890625,
@@ -1133,6 +1158,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,
@@ -1223,6 +1249,7 @@
               {
                 "name": "north",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   100,
                   128,
@@ -1317,6 +1344,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,
@@ -1419,6 +1447,7 @@
               {
                 "name": "linkset",
                 "linkNum": 1,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -1465,6 +1494,7 @@
               {
                 "name": "linkset-1",
                 "linkNum": 2,
+                "inventorySerial": 0,
                 "groupPosition": [
                   80,
                   80,
@@ -1496,6 +1526,7 @@
               {
                 "name": "linkset-2",
                 "linkNum": 3,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -1540,6 +1571,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,
@@ -1643,6 +1675,7 @@
               {
                 "name": "linkset",
                 "linkNum": 1,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -1689,6 +1722,7 @@
               {
                 "name": "linkset-1",
                 "linkNum": 2,
+                "inventorySerial": 0,
                 "groupPosition": [
                   80,
                   80,
@@ -1720,6 +1754,7 @@
               {
                 "name": "linkset-2",
                 "linkNum": 3,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -1764,6 +1799,7 @@
               {
                 "name": "linkset",
                 "linkNum": 1,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -1810,6 +1846,7 @@
               {
                 "name": "linkset-1",
                 "linkNum": 2,
+                "inventorySerial": 0,
                 "groupPosition": [
                   80,
                   80,
@@ -1841,6 +1878,7 @@
               {
                 "name": "linkset-2",
                 "linkNum": 3,
+                "inventorySerial": 4,
                 "groupPosition": [
                   80,
                   80,
@@ -1946,6 +1984,7 @@
               {
                 "name": "telehub",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   128,
                   128,
@@ -1982,6 +2021,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,
@@ -2077,6 +2117,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,
@@ -2168,6 +2209,7 @@
               {
                 "name": "unknown-owner",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   32,
                   200,
@@ -2257,6 +2299,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,
@@ -2378,6 +2421,7 @@
               {
                 "name": "centre",
                 "linkNum": 0,
+                "inventorySerial": 0,
                 "groupPosition": [
                   64,
                   64,

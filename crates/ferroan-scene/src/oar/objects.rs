@@ -737,22 +737,46 @@ fn axis_angle_z(radians: f32) -> [f32; 4] {
 /// `ParentID` — which the pin sets to the same value — never point at an id the
 /// reset abandoned.
 ///
+/// A part whose inventory holds items also takes its inventory serial up twice,
+/// because `SceneObjectPart.ResetIDs` assigns the uuid through the property
+/// setter, whose `Inventory?.ResetObjectID()` (`SceneObjectPart.cs` 686)
+/// increments at `SceneObjectPartInventory.cs` 225, and then calls
+/// `ResetInventoryIDs`, which increments again at 201. The serial matters
+/// because 0 is the pin's empty-inventory sentinel: `RequestInventoryFile`
+/// (1529-1533) sends an empty task inventory and returns while it is 0, before
+/// it looks at the items, so a placed part that kept it would answer the viewer,
+/// and the object writer, as a part with no inventory. A part with no items
+/// keeps the serial it arrived with — both increments sit behind a count-zero
+/// return, at 215-219 and 171-175. Each increment wraps as the pin's unchecked
+/// `uint` `++` does, the way the link path's own inventory reset wraps (Q71).
+/// `tools/oar-objects-oracle` records both ends of it: the linkset's two
+/// occupied parts at 4 against the 2 the pin's own parse left them, and its
+/// middle part at 0 either side.
+///
 /// Three things the pin does here are not ported, each with its owner:
 /// `++PseudoCRC` (3248), because the backup stamps a fresh CRC on every part it
 /// writes (`crate::persist::stamp_backup_copy`) and a stored row never carries
-/// the loaded one; `m_inventorySerial++` and `HasInventoryChanged` (203-204),
-/// which are the dirty mark `attachToBackup` leaves and the caller's commit
-/// takes; and the script-index rebuild (191), because Ferroan finds a part's
-/// scripts by their inventory type and keeps no second index.
+/// the loaded one; `HasInventoryChanged = true` (202), the dirty mark
+/// `attachToBackup` leaves and the caller's commit takes; and the script-index
+/// rebuild (191), because Ferroan finds a part's scripts by their inventory type
+/// and keeps no second index.
 pub fn reset_group_ids(group: &mut ObjectGroup) {
     for part in &mut group.parts {
         part.uuid = Uuid::new_v4();
         part.local_id = 0;
+        if part.items.is_empty() {
+            continue;
+        }
         for item in &mut part.items {
             item.item_id = Uuid::new_v4();
             item.parent_id = part.uuid;
             item.parent_part_id = part.uuid;
         }
+        // The two increments `ResetIDs` takes on a part that holds items, in the
+        // order it takes them: the uuid assignment's `ResetObjectID` at 225 and
+        // `ResetInventoryIDs` at 201.
+        let serial = part.inventory_serial.unwrap_or(0);
+        part.inventory_serial = Some(serial.wrapping_add(1).wrapping_add(1));
     }
 }
 

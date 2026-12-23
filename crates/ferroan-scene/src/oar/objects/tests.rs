@@ -3,14 +3,22 @@
 
 //! The tests for [`super::load_oar_objects`].
 //!
-//! The object XML is the pin's own: `fixtures/oar-owners/objects.json` carries
-//! the two `SceneObjectSerializer.ToXml2Format` documents
-//! `OarOwnersOracle` wrote at the revision the file records, and
+//! The object XML is the pin's own, and it comes from two recordings.
+//! `fixtures/oar-owners/objects.json` carries the two
+//! `SceneObjectSerializer.ToXml2Format` documents `OarOwnersOracle` wrote, which
+//! the unit-shaped tests below read back on their own. The replay reads
+//! `fixtures/oar-objects/load.json`, which carries the six documents
+//! `OarObjectsOracle` wrote together with what the pin's `LoadObjects` returned
+//! for thirteen load-option, scene-seed and archive combinations, and compares
+//! every placed field, count and log line against it. Both files record the
+//! revision they were written at, and
 //! `the_fixture_is_the_pins_and_the_references_know_it` checks that revision is
 //! still one [docs/REFERENCES.md](../../../../../docs/REFERENCES.md) names. The
 //! decisions each test asserts are the ones `ArchiveReadRequest.cs` 678-810
-//! makes at that revision, read line by line; the counts are the pin's
-//! `sceneObjectsLoadedCount`, `mergeskip` and `ignoredObjects`.
+//! makes at that revision, read line by line; the counts the replay compares are
+//! the pin's own too — `loaded`, the length of the list `LoadObjects` appended
+//! to, and the `mergeskip` and `ignoredObjects` figures read out of the
+//! `[ARCHIVER]` lines the run wrote.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -245,6 +253,189 @@ async fn the_pins_objects_place_with_new_ids_that_keep_each_objects_links() {
             .iter()
             .any(|object| object.group.parts[0].uuid == *root)
     }));
+}
+
+/// A part this load places whose inventory holds items must not keep the serial
+/// the archive carried, because 0 is the pin's empty-inventory sentinel:
+/// `RequestInventoryFile` (`SceneObjectPartInventory.cs` 1529-1533) sends an
+/// empty task inventory and returns while `m_inventorySerial == 0`, before it
+/// looks at the items. A placed part that keeps it therefore answers the viewer,
+/// and a later save — the object writer reads the same field at `xml.rs` 387-390 —
+/// as a part with no inventory at all.
+///
+/// The linkset is the document that shows both halves of the rule: its root holds
+/// a script and a notecard, its third part a script, and its middle part nothing.
+/// Every number below is the pin's, and the fixture carries both ends of the
+/// relation. `archived` is what `FromXml2Format` left on each part before the
+/// load — the document's own `InventorySerial` plus the parse's two increments,
+/// the `Items` setter (`SceneObjectPartInventory.cs` 86-98, reached from
+/// `SceneObjectPart.TaskInventory` at 653-663) and `ResetObjectID` (206-227),
+/// which the `UUID` element's setter calls at 686. `expected.placed` is what
+/// `LoadObjects` left on each one after, and the reset takes the serial up twice
+/// more on a part that holds items: the uuid assignment inside
+/// `SceneObjectPart.ResetIDs` (3242-3249) runs the same property setter, whose
+/// `ResetObjectID` increments at 225, and `ResetInventoryIDs` increments again at
+/// 201. Every one of those four increments sits behind a count-zero return, at
+/// 215-219 and 171-175, which is why the middle part's archived and placed
+/// serials are the same number the document carried.
+#[tokio::test]
+async fn a_placed_part_steps_its_inventory_serial_and_a_part_with_no_items_keeps_its() {
+    let fixture = load_fixture();
+    let linkset = fixture
+        .objects
+        .get("linkset")
+        .expect("the oracle records the linkset document");
+    let archived = fixture
+        .archived
+        .get("linkset")
+        .expect("the oracle records what the pin read out of the linkset");
+    let plain = fixture
+        .cases
+        .iter()
+        .find(|case| case.input.name == "plain")
+        .expect("the fixture records the plain case");
+    let recorded = plain
+        .expected
+        .placed
+        .iter()
+        .find(|object| object.name == "linkset")
+        .expect("the plain case places the linkset");
+
+    // One member under the plain case's own options, so the placement is the one
+    // the pin recorded and the serial is the only thing this test turns on.
+    let bytes = archive(&[("objects/0.xml".to_string(), linkset.clone().into_bytes())]);
+    let root = region();
+    let mut live = scene_state(Uuid::nil(), &[], 0);
+    let load = load_oar_objects(
+        &mut resolver(),
+        &root,
+        &[root],
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &case_options(&fixture, &plain.input),
+    )
+    .await;
+
+    assert!(load.report.error.is_none(), "{:?}", load.report.error);
+    let group = &placed(&load)[0].group;
+    assert_eq!(group.parts.len(), 3, "the linkset is three parts");
+    assert_eq!(group.parts.len(), archived.parts.len(), "the archived view");
+    assert_eq!(group.parts.len(), recorded.parts.len(), "the recording");
+
+    let mut stepped = 0;
+    let mut kept = 0;
+    for index in 0..group.parts.len() {
+        let part = &group.parts[index];
+        let before = &archived.parts[index];
+        let after = &recorded.parts[index];
+        let at = format!("linkset part {index}");
+        // The order both readers produce from one document, which
+        // `both_readers_agree_on_the_order_of_every_part_and_item` witnesses over
+        // every document; the names say the same thing here for a reader of this
+        // test alone.
+        assert_eq!(part.name, before.name, "{at}: the archived name");
+        assert_eq!(part.name, after.name, "{at}: the name the pin placed");
+        let want = if after.items.is_empty() {
+            before.inventory_serial
+        } else {
+            before.inventory_serial.wrapping_add(1).wrapping_add(1)
+        };
+        assert_eq!(
+            part.inventory_serial,
+            Some(after.inventory_serial),
+            "{at}: the serial the pin's placed part carries"
+        );
+        assert_eq!(
+            part.inventory_serial,
+            Some(want),
+            "{at}: two increments for a part that holds items, none for one that holds none"
+        );
+        // What the viewer is told, which is the harm the step prevents. The object
+        // block sends the placed serial and nothing else.
+        let wire = crate::object_properties::inventory_serial(part);
+        assert_eq!(
+            u32::try_from(wire).ok(),
+            part.inventory_serial,
+            "{at}: the object block sends the placed serial"
+        );
+        if after.items.is_empty() {
+            kept += 1;
+            assert_eq!(
+                wire, 0,
+                "{at}: a part with no items keeps the serial 0 the sentinel is"
+            );
+        } else {
+            stepped += 1;
+            assert_ne!(
+                wire, 0,
+                "{at}: a part that holds items must not answer as an empty inventory"
+            );
+        }
+    }
+    assert_eq!(
+        (stepped, kept),
+        (2, 1),
+        "the linkset's root and third part hold items and its middle part holds none"
+    );
+}
+
+/// The two halves of the increments no recording can show, because every document
+/// the oracle writes carries serial 0 and none of them starts near the maximum:
+/// the wrap, and the part with no items keeping the serial it arrived with. Both
+/// are the pin's — `m_inventorySerial++` is an unchecked `uint` increment at both
+/// of its two sites in a reset, `SceneObjectPartInventory.cs` 225 and 201, and
+/// both sit behind a count-zero return, at 215-219 and 171-175 — and both are on
+/// the function the load calls, so they are tested on it directly. The increments
+/// wrap the way the link path's own inventory reset wraps (Q71).
+#[test]
+fn the_serial_increments_wrap_at_the_maximum_and_an_empty_part_keeps_its_own() {
+    let fixture = load_fixture();
+    let text = fixture
+        .objects
+        .get("linkset")
+        .expect("the oracle records the linkset document");
+    let mut group = crate::from_xml2(text).expect("the pin's own XML reads");
+    let occupied = group
+        .parts
+        .iter()
+        .position(|part| !part.items.is_empty())
+        .expect("the linkset has a part that holds items");
+    let empty = group
+        .parts
+        .iter()
+        .position(|part| part.items.is_empty())
+        .expect("the linkset has a part that holds none");
+    group.parts[occupied].inventory_serial = Some(u32::MAX);
+    group.parts[empty].inventory_serial = Some(7);
+
+    reset_group_ids(&mut group);
+
+    assert_eq!(
+        group.parts[occupied].inventory_serial,
+        Some(1),
+        "two increments from the maximum wrap to 1 instead of panicking or saturating"
+    );
+    assert_eq!(
+        group.parts[empty].inventory_serial,
+        Some(7),
+        "a part with no items keeps the serial it arrived with"
+    );
+    for (index, part) in group.parts.iter().enumerate() {
+        if index == occupied || index == empty {
+            continue;
+        }
+        assert_eq!(
+            part.inventory_serial,
+            Some(
+                fixture.archived["linkset"].parts[index]
+                    .inventory_serial
+                    .wrapping_add(1)
+                    .wrapping_add(1)
+            ),
+            "the part the recording covers still takes the parsed value up twice"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1107,6 +1298,11 @@ struct ArchivedPart {
     uuid: String,
     name: String,
     link_num: i32,
+    /// The serial the pin's own `FromXml2Format` left on the part: the document's
+    /// `InventorySerial` element plus the two steps that parse takes, the `Items`
+    /// setter (`SceneObjectPartInventory.cs` 86-98) and `ResetObjectID` (206-227),
+    /// either of which returns before it steps on a part with no items.
+    inventory_serial: u32,
     group_position: [f32; 3],
     rotation: [f32; 4],
     items: Vec<ArchivedItem>,
@@ -1234,6 +1430,12 @@ struct PlacedObject {
 struct PlacedPart {
     name: String,
     link_num: i32,
+    /// The serial the placed part carries, which is the archived value plus the one
+    /// `ResetInventoryIDs` steps at 201 for a part that holds items and plus
+    /// nothing for one that holds none (171-175). The viewer reads this one:
+    /// `RequestInventoryFile` (1529-1533) answers serial 0 with an empty task
+    /// inventory and returns before it looks at the items.
+    inventory_serial: u32,
     group_position: [f32; 3],
     offset_position: [f32; 3],
     rotation: [f32; 4],
@@ -1499,6 +1701,34 @@ fn compare_placed(case: &str, object: &OarObject, want: &PlacedObject, fixture: 
         assert!(
             recorded.local_id_is_non_zero,
             "{at}: the pin's AttachToScene allocated a local id"
+        );
+        // `SceneObjectPart.ResetIDs` takes the inventory serial up twice on a part
+        // that holds items — the uuid assignment's `ResetObjectID` increments at
+        // `SceneObjectPartInventory.cs` 225 and `ResetInventoryIDs` again at 201 —
+        // and not at all on one that holds none, both increments sitting behind a
+        // count-zero return at 215-219 and 171-175. Both ends of the relation are
+        // the pin's own: `archived` is what `FromXml2Format` left on the part
+        // before the load and `recorded` what `LoadObjects` left on it after, and
+        // the predicate is the pin's `m_items.Count`.
+        let archived_part = &archived.parts[index];
+        let stepped = if recorded.items.is_empty() {
+            archived_part.inventory_serial
+        } else {
+            archived_part
+                .inventory_serial
+                .wrapping_add(1)
+                .wrapping_add(1)
+        };
+        assert_eq!(
+            part.inventory_serial,
+            Some(recorded.inventory_serial),
+            "{at}: inventory serial, against the value the pin's placed part carries"
+        );
+        assert_eq!(
+            part.inventory_serial,
+            Some(stepped),
+            "{at}: the reset takes the serial of a part that holds items up twice \
+             and leaves the serial of one that holds none"
         );
         assert_close(
             &part.group_position,
