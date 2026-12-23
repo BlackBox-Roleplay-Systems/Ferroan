@@ -2434,10 +2434,10 @@ pub enum SceneContactPhase {
 /// (1688–1705) fills all four on every report, from `_joltToRecord` and
 /// `ResolveStruckPart` (1599–1603); this port's ring resolves a body's scene
 /// handle at the drain and carries no body-to-user-data map, so the body path
-/// stores nothing here and `a`/`b` alone name its sides. Filling them on that
-/// path needs the manifold's two sub-shape ids and a struck-part resolution the
-/// body callback does not make today, and the row that wires the dispatch layer
-/// to this ring — P3.15c (Q153c) — is the one that reads them for a prim.
+/// stores nothing here and `a`/`b` alone name its sides. Filling them needs the
+/// manifold's two sub-shape ids and a struck-part resolution the body callback
+/// does not make today; P3.15c (Q153c), which wires the dispatch layer to this
+/// ring, reads them. The zero and side B's drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneContactReport {
     /// The scene handle of `body1`, or 0.
