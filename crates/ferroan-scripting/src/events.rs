@@ -884,6 +884,108 @@ impl DamagePost {
     }
 }
 
+/// One posted target event (Q466, P4.G8.3): the four event types the target
+/// check raises, in the engine's own numbering. The pin's scene check posts
+/// the two `at` kinds once per reached target and the two `not_at` kinds once
+/// per script that missed at least one (`SceneObjectGroup.CheckAtTargets`,
+/// `SceneObjectGroup.cs` 6389-6479 at Pin10 `7dbaf74dd6`: the position arm's
+/// `TriggerAtTargetEvent` at 6420 and `TriggerNotAtTargetEvent` at 6428, the
+/// rotation arm's at 6467 and 6475), each through
+/// `EventManager.Trigger*TargetEvent` (`EventManager.cs` 2360, 2381, 2402 and
+/// 2423) into the engine's subscription (`PhloxEngine.cs` 1560-1586):
+/// `at_target` with the handle, the target position and the group's current
+/// position, `at_rot_target` with the handle, the target rotation and the
+/// group's current rotation, and the two `not_at` kinds with no arguments at
+/// all (`PhloxEngine.cs` 1570 and 1584 post `new object[0]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetEvent {
+    /// `at_target`: one reached position target, posted per target.
+    AtTarget,
+    /// `not_at_target`: a script that missed at least one position target,
+    /// posted once per script per check.
+    NotAtTarget,
+    /// `at_rot_target`: one reached rotation target, posted per target.
+    AtRotTarget,
+    /// `not_at_rot_target`: a script that missed at least one rotation
+    /// target, posted once per script per check.
+    NotAtRotTarget,
+}
+
+impl TargetEvent {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (20 `at_target` through 23 `not_at_rot_target`,
+    /// `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, which is the
+    /// order `builtins.txt` 1632-1635 declares the four in). Constant so the
+    /// handler mask's bit can name the same index, as [`ObjectEvent::index`]
+    /// does for the nine object events. The pin names the same four
+    /// `SupportedEventList.Events` members at 24-25 and 45-46 of
+    /// `SupportedEventList.cs`, in that file's own alphabetical numbering,
+    /// which is not these.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::AtTarget => 20,
+            Self::NotAtTarget => 21,
+            Self::AtRotTarget => 22,
+            Self::NotAtRotTarget => 23,
+        }
+    }
+
+    /// The event's name as the recording's trace and the harness's
+    /// `QueueText` spell it: the `SupportedEventList.Events` member the tap's
+    /// `Done.Type` prints, the same vocabulary [`ObjectEvent::name`] keeps for
+    /// the object events.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AtTarget => "AT_TARGET",
+            Self::NotAtTarget => "NOT_AT_TARGET",
+            Self::AtRotTarget => "AT_ROT_TARGET",
+            Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
+        }
+    }
+
+    /// True for the two kinds that post no arguments at all: the pin raises
+    /// them with an empty `object[]` (`PhloxEngine.cs` 1570 and 1584), and the
+    /// drive hands the handler none (`builtins.txt` 1633 and 1635 declare both
+    /// with empty parameter lists).
+    pub const fn carries_no_args(self) -> bool {
+        matches!(self, Self::NotAtTarget | Self::NotAtRotTarget)
+    }
+}
+
+/// One posted target event and the values it carries (Q466): the event, the
+/// target's handle, the target position and the group position `at_target`
+/// posts, and the target rotation and the group rotation `at_rot_target`
+/// posts. The two `not_at` kinds carry no arguments, and the position pair
+/// and the rotation pair ride zero for the kinds that do not read them —
+/// [`ScriptThread::post_target`] refuses a non-finite value in the pair the
+/// posted kind does carry, the shape [`ScriptThread::post_object`] gives the
+/// ground position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetPost {
+    /// The event the pin's subscription raises.
+    pub event: TargetEvent,
+    /// The target's handle, as `RegisterTargetWaypoint` and
+    /// `RegisterRotTargetWaypoint` answered it (`SceneObjectGroup.cs` 6264 and
+    /// 6316, each taking `m_scene.AllocateIntId()` at 6266 and 6318): the
+    /// first argument the two `at` kinds post, cast to `uint` at 6420 and
+    /// 6467. Zero for the two `not_at` kinds, which post none.
+    pub handle: i32,
+    /// The registered target position (`scriptPosTarget.targetPos`, stored raw
+    /// at 6321).
+    pub target: [f32; 3],
+    /// The group's position at the check (`m_rootPart.GroupPosition`, read
+    /// once at 6396 and posted as `pos` at 6420): the third argument
+    /// `at_target` posts.
+    pub pos: [f32; 3],
+    /// The registered target rotation (`scriptRotTarget.targetRot`, stored raw
+    /// at 6269 with no normalization).
+    pub target_rot: [f32; 4],
+    /// The group's rotation at the check (`m_rootPart.RotationOffset`, read
+    /// once at 6438 and posted as `rot` at 6467): the third argument
+    /// `at_rot_target` posts.
+    pub rot: [f32; 4],
+}
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
@@ -893,8 +995,9 @@ impl DamagePost {
 /// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
 /// event with the request id, status and body (Q372), a `linkset_data`
 /// event with the store's three (Q440), an `object_rez` event with the
-/// rezzed root's key (Q450c) or a damage event with the batch's count and
-/// the adjust handoff (Q474).
+/// rezzed root's key (Q450c), a damage event with the batch's count and
+/// the adjust handoff (Q474) or a target event with the values it posts
+/// (Q466).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -975,17 +1078,23 @@ pub enum SessionPost {
     /// detect array is the empty one the delivery carries until the
     /// `llDetectedDamage` row lands the records.
     Damage(DamagePost),
+    /// A target event, with the values its handler reads (Q466): the region's
+    /// frame posts the check's results to every target's script — one
+    /// `at_target` or `at_rot_target` per reached target and one `not_at` per
+    /// script that missed, as the pin's `CheckAtTargets` posts them
+    /// (`SceneObjectGroup.cs` 6415-6430 and 6462-6477).
+    Target(TargetPost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
-    /// a `link_message`, an `email`, an `object_rez` and a `linkset_data`
-    /// event ordinary ones — the pin keeps past the depth limit only
+    /// a `link_message`, an `email`, an `object_rez`, a `linkset_data` and a
+    /// target event ordinary ones — the pin keeps past the depth limit only
     /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
     /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
-    /// four names carry no `OBJECT_REZ` or `LINKSET_DATA`) — and a
+    /// four names carry no `OBJECT_REZ`, `LINKSET_DATA` or target kind) — and a
     /// `dataserver` copy marked as another script's answer the other-answer
     /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs`
     /// 1787, 1822).
@@ -1002,7 +1111,8 @@ impl SessionPost {
             | Self::HttpResponse(_)
             | Self::LinksetData(_)
             | Self::ObjectRez(_)
-            | Self::Damage(_) => Posted::Ordinary,
+            | Self::Damage(_)
+            | Self::Target(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -1043,6 +1153,8 @@ enum PostPayload {
     ObjectRez([u8; 16]),
     /// A damage event's kind, count and handoff (Q474).
     Damage(DamagePost),
+    /// A target event's values (Q466).
+    Target(TargetPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -1075,6 +1187,8 @@ pub enum PostRef<'a> {
     ObjectRez(&'a [u8; 16]),
     /// A damage event, with its kind, count and handoff (Q474).
     Damage(&'a DamagePost),
+    /// A target event, with its values (Q466).
+    Target(&'a TargetPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -1089,7 +1203,9 @@ pub enum PostRef<'a> {
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
 /// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
 /// id, status and body (Q372), a `LinksetData` kind's the store's three
-/// (Q440) and an `ObjectRez` kind's the rezzed root's key (Q450c).
+/// (Q440), an `ObjectRez` kind's the rezzed root's key (Q450c), a `Damage`
+/// kind's the batch's count and handoff (Q474) and a `Target` kind's the
+/// values the target check posts (Q466).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -1140,6 +1256,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
+            Some(Some(PostPayload::Target(target))) => Some(PostRef::Target(target)),
             None => None,
         }
     }
@@ -1180,6 +1297,7 @@ impl PostedQueue {
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
+            SessionPost::Target(target) => Some(PostPayload::Target(target)),
         };
         self.payloads.push_back(payload);
         true
@@ -1203,6 +1321,7 @@ impl PostedQueue {
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
+            Some(PostPayload::Target(target)) => Some(SessionPost::Target(target)),
         }
     }
 
@@ -1284,8 +1403,11 @@ impl PostedQueue {
     /// the pin's enum member at 60 in `SupportedEventList.cs`'s
     /// `LINKSET_DATA`) and `OBJECT_REZ` for an `object_rez` event
     /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
-    /// at 47, whose value is 24), as the harness's `QueueText` spells the event
-    /// types.
+    /// at 47, whose value is 24) and the event's own name for a target event
+    /// (Q466, the pin's own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24
+    /// and 25 of `SupportedEventList.cs`, `NOT_AT_ROT_TARGET` and
+    /// `NOT_AT_TARGET` at 45 and 46), as the harness's `QueueText` spells the
+    /// event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -1301,6 +1423,7 @@ impl PostedQueue {
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),
+            Some(PostPayload::Target(target)) => target.event.name(),
         })
     }
 }

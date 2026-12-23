@@ -215,7 +215,7 @@ pub use events::{
     POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
     POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES,
     PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam,
-    SessionPost,
+    SessionPost, TargetEvent, TargetPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,

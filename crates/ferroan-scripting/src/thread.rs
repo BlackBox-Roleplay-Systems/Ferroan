@@ -141,7 +141,7 @@ use crate::events::{
     POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
     POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
     POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
-    PostedQueue, RemoteDataPost, SessionPost,
+    PostedQueue, RemoteDataPost, SessionPost, TargetEvent, TargetPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -898,6 +898,20 @@ enum Command {
     PostDataserver {
         item: Uuid,
         post: DataserverPost,
+    },
+    /// Post one target event to the held region-start session `item`
+    /// (Q466's check seam): the frame's target check posts the `at_target`
+    /// or `at_rot_target` of every reached target and one `not_at` of every
+    /// script that missed, to the scripts the targets belong to. Like
+    /// `PostDataserver` this carries no reply and is never blocked on, and
+    /// an item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false when the item is not registered
+    /// (`EventManager.TriggerAtTargetEvent`'s delegate call,
+    /// `EventManager.cs` 2360-2440). The post is owned: its bounds were
+    /// checked and its values copied before the queue admitted this command.
+    PostTarget {
+        item: Uuid,
+        post: TargetPost,
     },
     /// Hand the held region-start session `item` one DEBUG_CHANNEL say the
     /// frame owes it outside a call (Q375's fetch-failure shout: the pin's
@@ -2405,6 +2419,25 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // leaves with the clear and reports `FERROAN_RAN_LINKSET_DATA`
             // (23).
             SessionPost::LinksetData(_) => RanEvent::LinksetData,
+            // The target kind is Q466's and arrived after this match was
+            // written. The pin's frame check posts each of the four through
+            // the same `PostScriptEvent` path every other kind rides
+            // (`SceneObjectGroup.cs` 6415-6430 and 6462-6477 into
+            // `EventManager.cs` 2360-2440 into `PhloxEngine.cs` 1560-1586),
+            // and `Reset` signals each queued `PostedEvent` and clears it
+            // whatever its kind (RuntimeState.cs 410-423), so a post still
+            // queued at a reset leaves with the clear. Unlike the damage kind
+            // above the ran code is not one of two: the four kinds carry four
+            // codes, so the arm reads the post's own event and reports the
+            // code that names it — `FERROAN_RAN_AT_TARGET` (26),
+            // `FERROAN_RAN_NOT_AT_TARGET` (27), `FERROAN_RAN_AT_ROT_TARGET`
+            // (28) and `FERROAN_RAN_NOT_AT_ROT_TARGET` (29).
+            SessionPost::Target(target) => match target.event {
+                TargetEvent::AtTarget => RanEvent::AtTarget,
+                TargetEvent::NotAtTarget => RanEvent::NotAtTarget,
+                TargetEvent::AtRotTarget => RanEvent::AtRotTarget,
+                TargetEvent::NotAtRotTarget => RanEvent::NotAtRotTarget,
+            },
         };
         dropped.push((event, false));
     }
@@ -5629,6 +5662,52 @@ impl ScriptThread {
         self.submit(Command::PostDataserver { item, post })
     }
 
+    /// Post one target event to the held region-start session `item`
+    /// (Q466's check seam): the frame's target check posts the `at_target`
+    /// of every reached position target and the `at_rot_target` of every
+    /// reached rotation target to the target's own script, and one
+    /// `not_at_target` or `not_at_rot_target` to every script that missed
+    /// at least one of its kind — the posts the pin's `CheckAtTargets`
+    /// raises through `EventManager.Trigger*TargetEvent`
+    /// (`SceneObjectGroup.cs` 6389-6479 at Pin10 `7dbaf74dd6`, the four
+    /// triggers at 6420, 6428, 6467 and 6475; `PhloxEngine.cs` 1560-1586).
+    /// The command runs the pin's queue rules for the post and makes the
+    /// session runnable, as [`ScriptThread::post_dataserver`]'s does; an
+    /// item the thread does not hold is dropped on the command loop, as the
+    /// pin's `PostScriptEvent` drops a post to an item it no longer knows.
+    ///
+    /// The finiteness rule is [`ScriptThread::post_object`]'s ground
+    /// position's: every float the posted kind carries must be finite —
+    /// the head crosses the boundary into the engine's vector and rotation
+    /// pushes — and the frame's check produces finite values by construction,
+    /// since a non-finite target or pose answers the pin's own comparisons
+    /// false at `SceneObjectGroup.cs` 6401 and 6448 and posts no `at` event
+    /// at all. The refusal carries no readout, the shape the object post's
+    /// ground position takes. The two `not_at` kinds post no arguments
+    /// (`PhloxEngine.cs` 1570 and 1584) and so carry nothing to check; the
+    /// unused pair of the two `at` kinds is likewise unchecked, because the
+    /// head's shim pushes only the pair the index names.
+    pub fn post_target(&self, item: Uuid, post: TargetPost) -> Result<(), ScheduleError> {
+        match post.event {
+            TargetEvent::AtTarget => {
+                if !post.target.into_iter().chain(post.pos).all(|c| c.is_finite()) {
+                    return Err(ScheduleError::Engine(
+                        "the post's target positions are not finite".to_owned(),
+                    ));
+                }
+            }
+            TargetEvent::AtRotTarget => {
+                if !post.target_rot.into_iter().chain(post.rot).all(|c| c.is_finite()) {
+                    return Err(ScheduleError::Engine(
+                        "the post's target rotations are not finite".to_owned(),
+                    ));
+                }
+            }
+            TargetEvent::NotAtTarget | TargetEvent::NotAtRotTarget => {}
+        }
+        self.submit(Command::PostTarget { item, post })
+    }
+
     /// Hand the held region-start session `item` one DEBUG_CHANNEL say the
     /// frame owes it outside a call (Q375's fetch-failure shout). The pin
     /// runs that shout on the thread pool's own thread — `ShoutError` with
@@ -7831,6 +7910,30 @@ fn script_main(
                 // starts an event only for a `Waiting` script).
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::Dataserver(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostTarget { item, post } => {
+                // The frame's target check posts through the pin's
+                // `PostScriptEvent` path (`EventManager.cs` 2360-2440: each
+                // trigger invokes the engine's subscription, which posts to
+                // the item), and a post to an item the scheduler no longer
+                // holds loses the event with no readout, as the pump's and
+                // the fan-out's do. The event queues ordinary — the pin keeps
+                // past the depth limit only `ON_REZ`, `STATE_ENTRY`,
+                // `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
+                // `PhloxExecutionScheduler.cs` 1995-1997) — and makes the
+                // session runnable for its next drive, except one the lane
+                // holds, which waits in its posted queue until the answer
+                // resumes it, as the dataserver post's does
+                // (`PhloxExecutionScheduler.cs` 1846-1868: the pin starts an
+                // event only for a `Waiting` script). The state's own
+                // handler mask drops an event the script has no handler for
+                // at the drive, as the pin's `FindEventHandler` does.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Target(post));
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }

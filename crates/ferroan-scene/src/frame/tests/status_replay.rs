@@ -1349,6 +1349,22 @@ fn ran_name(event: RanEvent) -> &'static str {
         // carry, so the two vocabularies agree, as every arm above does.
         RanEvent::OnDamage => "ON_DAMAGE",
         RanEvent::FinalDamage => "FINAL_DAMAGE",
+        // Q466's four target events, which this row adds. Unlike the control,
+        // http-response, object-rez and linkset-data variants above — which
+        // main grew between rounds — these four are the merging row's own, and
+        // they leave the match non-exhaustive for the same reason the rest were
+        // added: an arm is here so a variant the engine grows cannot reach a
+        // trace comparison unnamed, and this row's own replay scripts do not
+        // post a target event either. The words are the pin's own —
+        // `SupportedEventList.cs` 24, 25, 45 and 46 at Pin10 7dbaf74dd6 spell
+        // the events `AT_ROT_TARGET`, `AT_TARGET`, `NOT_AT_ROT_TARGET` and
+        // `NOT_AT_TARGET`, which is also what `events.rs`'s `TargetEvent::name`
+        // and `executor.rs`'s `RanEvent` `Display` carry, so the two
+        // vocabularies agree, as every arm above does.
+        RanEvent::AtTarget => "AT_TARGET",
+        RanEvent::NotAtTarget => "NOT_AT_TARGET",
+        RanEvent::AtRotTarget => "AT_ROT_TARGET",
+        RanEvent::NotAtRotTarget => "NOT_AT_ROT_TARGET",
     }
 }
 
