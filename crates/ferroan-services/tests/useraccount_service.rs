@@ -6,20 +6,28 @@
 //! [tools/useraccount-oracle](../../../tools/useraccount-oracle/README.md) runs
 //! the pin's `UserAccountService` over the pinned `XInventoryService` and
 //! `AvatarService` on SQLite and records `fixtures/useraccount/service.json`
-//! for eleven cases. These tests build Ferroan's account service over the same
+//! for twelve cases. These tests build Ferroan's account service over the same
 //! three committed schemas, run the same cases against the same stores in the
 //! same order, and compare every row, every count, every outcome and every log
 //! line the recording carries. Nothing here is a Ferroan round trip: the
 //! expected rows come from C#.
 //!
-//! The oracle runs all eleven cases against one set of stores, because
+//! The oracle runs all twelve cases against one set of stores, because
 //! `model-established` transfers from the items `default-entries-on` created
 //! and `model-no-appearance` from the absence `default-entries-off` left
-//! (Cases.cs 412-421). This replay does the same and builds the account service
-//! once per attempt as the oracle does (495), which is what makes the
+//! (Cases.cs 553-562). This replay does the same and builds the account service
+//! once per attempt as the oracle does (Cases.cs 639), which is what makes the
 //! god-account assertion below a test of the pin's own
 //! `Interlocked.CompareExchange` (`UserAccountService.cs` 87) rather than of a
 //! fixture.
+//!
+//! The twelfth case, `model-dressed`, is the only one that reaches the
+//! attachment leg of `CopyWearablesAndAttachments` and the two link branches of
+//! the wearables leg. No path in the pin puts an attachment or a link wearable
+//! into an appearance, so the oracle seeds four items into `default-entries-on`'s
+//! model and writes her appearance through the pin's own `GetAppearance` and
+//! `SetAppearance`; the seed is recorded on the case and this replay applies it
+//! from the record rather than from a second description of it.
 //!
 //! Two shapes the brief names are not separate cases in the recording and get
 //! tests of their own at the end: two creations of one name at once, which the
@@ -40,9 +48,10 @@ use ferroan_services::account::{
     Account, AccountPlugins, AccountService, AccountStore, NewAccount, PluginFuture, SystemClock,
     UserAvatar, UserInventory,
 };
-use ferroan_services::avatar::AvatarHttp;
+use ferroan_services::avatar::{AppearanceItem, AvatarHttp};
 use ferroan_services::inventory::{
-    FolderBase, FolderView, InventoryHttp, InventoryService, ItemBase, ItemView,
+    FOLDER_TYPE_CLOTHING, FolderBase, FolderView, InventoryHttp, InventoryService, ItemBase,
+    ItemView,
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -111,7 +120,7 @@ const AVATAR_COLUMNS: &[&str] = &["PrincipalID", "Name", "Value"];
 const MAX_DUMP_ROWS: usize = 4096;
 
 /// `AssetType.Link`, the type a Current Outfit link carries. The oracle counts
-/// links by this one column (Cases.cs 1141-1146).
+/// links by this one column (Cases.cs 1400-1405).
 const ASSET_TYPE_LINK: &str = "24";
 
 /// One dumped row, keyed by column. A map rather than the JSON object the
@@ -145,7 +154,7 @@ fn uuid_of(value: &Value, field: &str) -> Uuid {
 // ── the log sink ──────────────────────────────────────────────────────────────
 //
 // The store `inventory_service.rs` uses, widened to every level the oracle
-// keeps: it captures Debug and above (Cases.cs 724-725), and the recording's
+// keeps: it captures Debug and above (Cases.cs 964-965), and the recording's
 // `[XXX]` and "Created user inventory" lines are Debug.
 
 #[derive(Clone)]
@@ -166,7 +175,7 @@ impl LogSink {
 
 impl tracing::Subscriber for LogSink {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        // Debug and above, which is what the oracle keeps (Cases.cs 724-725).
+        // Debug and above, which is what the oracle keeps (Cases.cs 964-965).
         // Written as a match and not as `level() >= &Level::DEBUG`: `tracing`'s
         // `Level` orders *inverted* against severity, because `LevelInner`
         // numbers Trace 0 and Error 4 and `Ord::cmp` swaps its two operands, so
@@ -267,12 +276,12 @@ fn ported(message: &str) -> bool {
 
 // ── the canonicalisation ──────────────────────────────────────────────────────
 //
-// `NormalizeCase` (Cases.cs 894-978), `CanonText` (983-999), `Canon` (1089) and
-// the run-wide maps `Record` builds (437-455). Both sides are canonicalised the
+// `NormalizeCase` (Cases.cs 1136-1220), `CanonText` (1225-1241), `Canon` (1348) and
+// the run-wide maps `Record` builds (578-596). Both sides are canonicalised the
 // same way and then compared, so a row this build writes with a different id, a
 // different parent or a different clock shape lands as a difference rather than
 // passing. The maps are run-wide rather than per case because a case's log
-// lines name ids another case created (431-436).
+// lines name ids another case created (572-577).
 
 #[derive(Default)]
 struct Placeholders {
@@ -289,7 +298,7 @@ impl Placeholders {
         }
     }
 
-    /// One uuid through one map. `Canon` (1089-1103) answers a known uuid as
+    /// One uuid through one map. `Canon` (1348-1362) answers a known uuid as
     /// itself, a generated one as its placeholder, and throws on anything else;
     /// this panics on anything else, which is the same refusal in a test.
     fn canon_in(&self, value: &str, map: &HashMap<String, String>, kind: &str) -> String {
@@ -302,7 +311,7 @@ impl Placeholders {
         }
     }
 
-    /// `CanonText` (983-999): every uuid run in a message, through the known set
+    /// `CanonText` (1225-1241): every uuid run in a message, through the known set
     /// and then the folder map and then the item map. A run none of the three
     /// holds is what the oracle throws on, and a message naming an id no row
     /// carries would differ between two runs of this suite.
@@ -336,7 +345,7 @@ impl Placeholders {
 }
 
 /// The 8-4-4-4-12 lowercase-hex run starting at `index`, or `None`. The scan
-/// `[GeneratedRegex]` (Cases.cs 980) performs: leftmost match wins, and a run
+/// `[GeneratedRegex]` (Cases.cs 1222) performs: leftmost match wins, and a run
 /// that does not fit the shape is skipped a character at a time. Uppercase hex
 /// is not a match, because the pattern is `[0-9a-f]`.
 fn uuid_at(text: &str, index: usize) -> Option<&str> {
@@ -363,7 +372,7 @@ fn uuid_at(text: &str, index: usize) -> Option<&str> {
     Some(&text[index..index + 36])
 }
 
-/// `Clock` (863-868): a wall-clock column is not reproducible, so it records as
+/// `Clock` (1103-1108): a wall-clock column is not reproducible, so it records as
 /// the placeholder beside the two stable facts that tell a wrong value from a
 /// right one — how many digits it has, and whether it is at or after the run's
 /// own start.
@@ -375,7 +384,7 @@ fn clock(text: &str, started: i64) -> Value {
     })
 }
 
-/// `FolderPlaceholderOrder` (1034-1043), compared ordinal.
+/// `FolderPlaceholderOrder` (1276-1285), compared ordinal.
 fn folder_order(a: &DumpRow, b: &DumpRow) -> std::cmp::Ordering {
     cell(a, "folderName")
         .cmp(cell(b, "folderName"))
@@ -383,18 +392,28 @@ fn folder_order(a: &DumpRow, b: &DumpRow) -> std::cmp::Ordering {
         .then_with(|| cell(a, "agentID").cmp(cell(b, "agentID")))
 }
 
-/// `ItemPlaceholderOrder` (1049-1061), compared ordinal. The recording's own
-/// numbering puts the Pants and Shirt Current Outfit links before their items,
-/// because the asset type is the second key and `"24"` sorts before `"5"`.
+/// `ItemPlaceholderOrder`, compared ordinal. The recording's own numbering puts
+/// the Pants and Shirt Current Outfit links before their items, because the
+/// asset type is the second key and `"24"` sorts before `"5"`.
+///
+/// `creatorID` is the fifth key, which `model-dressed` needs: the attachment leg
+/// does not resolve a link, so the copy it makes of an attached link and the
+/// current-outfit link made for it carry the same name, asset type and flags and
+/// the same owner, and differ only in who made the row — the copy inherits the
+/// source item's (`UserAccountService.cs` 1165) and the link is stamped with the
+/// destination's (1208). Adding the level reorders nothing in the eleven cases
+/// before it, because the run that produced them sorted by the four keys and
+/// `number`'s tie assertion did not throw, so no two of them tie on four keys.
 fn item_order(a: &DumpRow, b: &DumpRow) -> std::cmp::Ordering {
     cell(a, "inventoryName")
         .cmp(cell(b, "inventoryName"))
         .then_with(|| cell(a, "assetType").cmp(cell(b, "assetType")))
         .then_with(|| cell(a, "flags").cmp(cell(b, "flags")))
         .then_with(|| cell(a, "avatarID").cmp(cell(b, "avatarID")))
+        .then_with(|| cell(a, "creatorID").cmp(cell(b, "creatorID")))
 }
 
-/// A cell's text. `Text` (1128-1132) answers null for a NULL column; the sort
+/// A cell's text. `Text` (1387-1391) answers null for a NULL column; the sort
 /// keys and the id fields this reads are never null in the recording, so a null
 /// here is a divergence and is reported as one rather than sorted into the
 /// middle of the order as an empty string.
@@ -421,8 +440,8 @@ fn ordered_rows(rows: &Value) -> Vec<DumpRow> {
         .collect()
 }
 
-/// `Placeholders` (1075-1087) over `Generated` (1016-1027) and `NoTies`
-/// (1063-1073): the rows whose id is not a known one, sorted by the order key,
+/// `Placeholders` (1334-1346) over `Generated` (1258-1269) and `NoTies`
+/// (1322-1332): the rows whose id is not a known one, sorted by the order key,
 /// a tie throwing rather than guessing, then numbered `D2` from the sorted list.
 fn number(
     rows: &[DumpRow],
@@ -590,7 +609,7 @@ impl Run {
             .await
             .unwrap();
 
-        // `ThrowingInventory` (Cases.cs 666-681) opens a path nothing can open
+        // `ThrowingInventory` (Cases.cs 906-921) opens a path nothing can open
         // and lets the driver's exception escape. This makes the same failure
         // real rather than asserted: a second `InventoryService` over its own
         // copy of the schema, whose pool is closed before the attempt, so what
@@ -681,7 +700,7 @@ impl Run {
     ) -> AccountService {
         // `Pool` and `AccountStore` are neither `Clone`, so each attempt opens
         // its own connection to the one account file. The oracle builds a new
-        // `UserAccountService` per attempt over one set of stores (Cases.cs 495);
+        // `UserAccountService` per attempt over one set of stores (Cases.cs 639);
         // the connection count is a property of this harness and not of the port,
         // and the god-row assertion below is what the per-attempt construction
         // is for — twelve constructions, one row.
@@ -744,7 +763,7 @@ impl Run {
 }
 
 /// The recording's `stub-false` inventory: `FalseInventory` (Cases.cs
-/// 652-664), which answers what the pin's own store answers for a principal that
+/// 892-904), which answers what the pin's own store answers for a principal that
 /// already has a root folder — `XInventoryService.cs` 146-159 keeps `result`
 /// false unless 159 created it. Every other method delegates to the real
 /// service, because the pin's stub is the real service with that one method
@@ -805,7 +824,7 @@ impl UserInventory for StubbedInventory {
 
 // ── the dumps ─────────────────────────────────────────────────────────────────
 
-/// The oracle's four selects (Cases.cs 761-797) and `Dump` (823-843): every
+/// The oracle's four selects (Cases.cs 1001-1037) and `Dump` (1063-1083): every
 /// column cast to text, the `where` and the `order by` the caller names, and a
 /// bound past which a row is an error rather than a truncation.
 ///
@@ -999,6 +1018,114 @@ async fn the_recording_of_a_new_account_holds_on_mysql_and_postgres() {
     run.close().await;
 }
 
+/// `Dress` (Cases.cs 756-811): the twelfth case's seed, put into the two plugin
+/// stores through the same two services the oracle builds its own from. Nothing
+/// here is hard-coded — every column comes off the case's `seed` node, which the
+/// oracle writes from the record `Dress` reads — so a column the two sides
+/// disagree about shows up as a differing row rather than as a second account of
+/// the same item.
+///
+/// The four items go into the model's clothing folder and the appearance is
+/// written last, because `CreateUser` reads both and in that order: the
+/// wearables leg takes slot 6 out of the appearance at 1091-1099 and resolves the
+/// link it names, and the attachment leg reads the item at point 6 out of the
+/// model's tree at 1156 without resolving it.
+async fn dress(run: &Run, case: &str, seed: &Value) {
+    let model = uuid_of(seed, "model");
+    let permissions = seed["permissions"].as_u64().unwrap() as u32;
+    let items = seed["items"].as_array().unwrap();
+    assert!(!items.is_empty(), "{case}: the recording seeds no items");
+
+    let inventory = run.inventory.service();
+    let clothing = inventory
+        .get_folder_for_type(model, FOLDER_TYPE_CLOTHING)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("{case}: the model has no clothing folder to seed into"));
+
+    // `InventoryItemBase`'s constructor stamps `m_creationDate` from the clock
+    // (391), so the seeded rows carry a real one rather than a zero the recording
+    // would have to canonicalise. None of the four is dumped: every item dump in
+    // the replay filters on the case's own principals, and the model owns them.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i32;
+
+    for item in items {
+        let seeded = ItemBase {
+            id: uuid_of(item, "inventoryID"),
+            owner: model,
+            asset_id: uuid_of(item, "assetID"),
+            asset_type: item["assetType"].as_i64().unwrap() as i32,
+            inv_type: item["invType"].as_i64().unwrap() as i32,
+            name: item["inventoryName"].as_str().unwrap().to_string(),
+            description: item["inventoryDescription"].as_str().unwrap().to_string(),
+            folder: clothing.id,
+            creator_id: model.to_string(),
+            creator_data: String::new(),
+            next_permissions: permissions,
+            current_permissions: permissions,
+            base_permissions: permissions,
+            everyone_permissions: permissions,
+            group_permissions: permissions,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            flags: item["flags"].as_u64().unwrap() as u32,
+            creation_date: stamp,
+            experience_id: Uuid::nil(),
+        };
+        let id = seeded.id;
+        assert!(
+            inventory.add_item(&seeded).await.unwrap(),
+            "{case}: the inventory service refused the seeded item {id}"
+        );
+    }
+
+    let mut appearance = run
+        .avatar
+        .service()
+        .get_appearance(model)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("{case}: the model has no appearance"));
+    let slot = seed["wearable_slot"].as_i64().unwrap() as usize;
+    let layer = AppearanceItem {
+        item: uuid_of(seed, "wearable_item"),
+        asset: uuid_of(seed, "wearable_asset"),
+    };
+    appearance.wearables[slot].replace_all(&[layer]);
+    // The attachment's asset half is nil because that is what the persistence
+    // reader writes: `ToAvatarAppearance` (IAvatarService.cs 398-414) sets the
+    // item at `point | 0x80` with `UUID.Zero`, and `AvatarData` stores only the
+    // item ids under `_ap_`, so an asset here would not survive the write. The
+    // model carries no attachment at the point the seed names — no `_ap_` row of
+    // hers appears in any earlier case — so inserting is what the pin's
+    // `SetAttachment` (AvatarAppearance.cs 634-665) does with an empty point.
+    let point = seed["attach_point"].as_i64().unwrap() as i32;
+    assert_ne!(
+        point, 0,
+        "{case}: the pin's `SetAttachment` refuses point 0"
+    );
+    appearance.attachments.insert(
+        point,
+        vec![AppearanceItem {
+            item: uuid_of(seed, "attach_item"),
+            asset: Uuid::nil(),
+        }],
+    );
+    assert!(
+        run.avatar
+            .service()
+            .set_appearance(model, &appearance)
+            .await
+            .unwrap(),
+        "{case}: the avatar service refused the model's appearance"
+    );
+}
+
 /// Every attempt of every case against the one set of stores, then the
 /// comparison, then the god row.
 ///
@@ -1014,13 +1141,13 @@ async fn replay(run: &Run, backend: Backend, fixture: &Value) {
         .collect();
     assert_eq!(
         known.len(),
-        26,
-        "the recording names twenty-six known uuids"
+        34,
+        "the recording names thirty-four known uuids"
     );
     let cases = fixture["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 11, "the recording carries eleven cases");
+    assert_eq!(cases.len(), 12, "the recording carries twelve cases");
 
-    // The oracle's `started` (415) is taken before the first case, and every
+    // The oracle's `started` (Cases.cs 556) is taken before the first case, and every
     // clock column in the file is compared against it.
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1031,8 +1158,8 @@ async fn replay(run: &Run, backend: Backend, fixture: &Value) {
     let mut differences: Vec<Difference> = Vec::new();
 
     // Pass one: run every attempt in the recording's order against the one set
-    // of stores, then take that case's dumps, exactly as `RunCase` (488-571)
-    // and `Record` (412-486) do.
+    // of stores, then take that case's dumps, exactly as `RunCase` (629-722)
+    // and `Record` (553-627) do.
     let mut attempts: Vec<Attempt> = Vec::new();
     let mut mine: Vec<Mine> = Vec::new();
     let mut all_folders: Vec<DumpRow> = Vec::new();
@@ -1079,6 +1206,13 @@ async fn replay(run: &Run, backend: Backend, fixture: &Value) {
             "none" => None,
             other => panic!("{name}: unknown avatar plugin {other}"),
         };
+
+        // `RunCase` seeds before its attempt loop (Cases.cs 631-632), so the
+        // twelfth case's model already carries a link wearable and an attached
+        // link by the time `CreateUser` reads her appearance.
+        if let Some(seed) = case.get("seed") {
+            dress(run, name, seed).await;
+        }
 
         for attempt in case["attempts"].as_array().unwrap() {
             let sink = LogSink::new();
@@ -1263,13 +1397,13 @@ async fn replay(run: &Run, backend: Backend, fixture: &Value) {
             &mut differences,
         );
     }
-    assert_eq!(cursor, 12, "the recording carries twelve attempts");
+    assert_eq!(cursor, 13, "the recording carries thirteen attempts");
 
     // The god row: once for the whole run, not once per construction. The
-    // oracle counts it before the first case and after the last (417, 423) and
-    // records both, because the pin's `Interlocked.CompareExchange` at 87 makes
-    // exactly one instance the root. Twelve constructions of the service left
-    // this one row.
+    // oracle counts it before the first case and after the last (Cases.cs 558
+    // and 564) and records both, because the pin's `Interlocked.CompareExchange`
+    // at 87 makes exactly one instance the root. Thirteen constructions of the
+    // service left this one row.
     let god = fixture["services_god"]["principal"].as_str().unwrap();
     assert_eq!(
         fixture["services_god"]["rows_before_the_first_case"]
@@ -1303,7 +1437,7 @@ async fn replay(run: &Run, backend: Backend, fixture: &Value) {
     // The recorded god row is one object, not an array, so it is compared
     // directly rather than through `compare_rows` — and it is compared *as
     // recorded*, because the recording is already canonical: its `Created` is
-    // the `CanonClock` object (Cases.cs 863-868), not the text `Clock()` wrote,
+    // the `CanonClock` object (Cases.cs 1103-1108), not the text `Clock()` wrote,
     // and the text is gone. Re-clocking it would mean asking `cell` for a
     // string that is not there. My own row goes through `canon_account_row`, so
     // the two sides meet at the canonical form and what is compared is the
@@ -1622,8 +1756,8 @@ fn canon_accounts(rows: &Value, started: i64) -> Vec<DumpRow> {
         .collect()
 }
 
-/// `NormalizeCase` (894-978) over the folder rows: the three id columns through
-/// the folder map, then `SortedCopy` by the canonical `folderID` (1109-1122).
+/// `NormalizeCase` (1136-1220) over the folder rows: the three id columns through
+/// the folder map, then `SortedCopy` by the canonical `folderID` (1368-1381).
 fn canon_folders(rows: &Value, placeholders: &Placeholders) -> Vec<DumpRow> {
     let mut canon: Vec<DumpRow> = ordered_rows(rows)
         .into_iter()
@@ -1671,7 +1805,7 @@ fn canon_items(rows: &Value, placeholders: &Placeholders, started: i64) -> Vec<D
     canon
 }
 
-/// `CanonAvatarValue` (1001-1014): the wearable rows' `Value` is `<item>:<asset>`,
+/// `CanonAvatarValue` (1243-1256): the wearable rows' `Value` is `<item>:<asset>`,
 /// with the item half through the item map. The principal must be known. The
 /// rows keep their dump order, because `NormalizeCase` re-sorts only folders and
 /// items.

@@ -16,10 +16,10 @@
 //!
 //! The account row stays on SQLite on both legs. `AccountStore::new` answers
 //! `StoreError::NotSqlite` for a MySQL or PostgreSQL pool, so no engine moves
-//! that table; what moves is the twenty-two folders, the twelve items, the six
-//! links and the appearance rows, which `InventoryData` and `AvatarStore` serve on
-//! all three. `docs/found/Q813.md` records that no engine leg existed when the
-//! recording was made.
+//! that table; what moves is the twenty-two folders, the twelve items and the six
+//! links a fresh principal gets and the appearance rows, which `InventoryData`
+//! and `AvatarStore` serve on all three. `docs/found/Q813.md` records that no
+//! engine leg existed when the recording was made.
 //!
 //! The container is this command's own, named with the family and the port base,
 //! and not the shared `ferroan-q20-mysql` or `ferroan-q20-postgres`: the replay
