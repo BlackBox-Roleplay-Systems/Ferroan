@@ -706,16 +706,20 @@ fn the_request_past_the_open_question_cap_is_refused_and_sends_no_question() {
     );
 }
 
-/// A granter whose serve has ended ends their open question, which is the pin's
-/// own leg: the request subscribes `handleConnectionClosed` (3396) and that
-/// handler (3296-3299) clears the wait under `m_permRequestLock`. Ferroan's
-/// registry has no seam of its own at any of the sites that remove a presence,
-/// so it reads the same end on the next request and drops the stale entries
-/// first — without which the 64 above would refuse the region's next live
-/// request for the region's life, a wedge the pin cannot reach because its two
-/// words die with the script instance.
+/// A granter who leaves ends their open questions with the presence, which is
+/// the departure seam the review's FIX 2 added: `Request::Remove` retains
+/// `perms_questions` keyed to the departing agent, because the pin's
+/// `handleConnectionClosed` (3296-3299 at Pin10, subscribed at 3396) ends the
+/// wait when the granter's viewer disconnects and leaves the item grant
+/// standing. This is the case at the cap: the 64 questions die with the
+/// departure, so the region's next live request is admitted rather than
+/// refused — without the retain the registry would still hold 64 and the cap
+/// would refuse for the region's life, a wedge the pin cannot reach because
+/// its two words die with the script instance. The request-time sweep is the
+/// backstop for a presence removed through a site that does not retain, and
+/// the gone-item case below witnesses that leg.
 #[test]
-fn a_departed_granters_questions_are_swept_before_the_cap_bites() {
+fn a_departed_granters_questions_end_with_their_presence_before_the_cap_bites() {
     let groups: Vec<ObjectGroup> = (0..u128::try_from(PERM_CAP + 1).expect("the cap fits"))
         .map(|index| ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -757,12 +761,68 @@ fn a_departed_granters_questions_are_swept_before_the_cap_bites() {
     assert_eq!(
         questions_of(&second).len(),
         1,
-        "the departed granter's questions were swept, so the live request is asked and not refused"
+        "the departure retained the questions, so the live request is asked and not refused"
     );
     assert_eq!(
         cap_grant(&frame, 0),
         (granter_uuid(), PERM_TAKE),
-        "the sweep drops the entry and writes no grant, as the pin's clear does"
+        "the retain wrote no grant, as the pin's clear does"
+    );
+}
+
+/// The sweep backstop on the leg the departure retain does not reach: a
+/// question whose stored item is gone is stale in the pin's own sense — a gone
+/// row reads as the zero grant (3486 and 3499 read the item's two words) — and
+/// the request-time sweep drops it before the cap bites. The item is removed
+/// through `remove_inventory_item`, the production `osRemoveLinkInventory`
+/// edit, while its granter stays logged in, so the entry's part no longer
+/// holds its item and the sweep's gone-item leg is the one that fires. Without
+/// the drop the registry still holds 64 and the region's next live request is
+/// refused for its life.
+#[test]
+fn the_sweep_drops_a_question_whose_item_is_gone_before_the_cap_bites() {
+    let groups: Vec<ObjectGroup> = (0..u128::try_from(PERM_CAP + 1).expect("the cap fits"))
+        .map(|index| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![cap_part(index)],
+        })
+        .collect();
+    let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).expect("the frame starts");
+    let feed = rooted(&frame, granter_uuid());
+    for index in 0..u128::try_from(PERM_CAP).expect("the cap fits") {
+        perm_answer(&frame, cap_call(index, granter_uuid(), PERM_TAKE));
+    }
+    assert_eq!(
+        questions_of(&feed).len(),
+        PERM_CAP,
+        "the cap is reached, every question to the one granter"
+    );
+    // Remove the stored item of entry 0 while its granter stays logged in: the
+    // entry's part no longer holds its item, so the gone-item leg is stale.
+    let local = frame
+        .local_id_of_uuid(cap_part_uuid(0))
+        .expect("the stored part resolved");
+    assert!(
+        frame.objects.remove_inventory_item(local, cap_item_uuid(0)),
+        "the item was on the part for the removal to take"
+    );
+    // A second viewer asks on an item no request has touched. The sweep drops
+    // the gone item's entry before the cap, so the region admits it.
+    let second = rooted(&frame, other_uuid());
+    let answer = perm_answer(
+        &frame,
+        cap_call(
+            u128::try_from(PERM_CAP).expect("the cap fits"),
+            other_uuid(),
+            PERM_TAKE,
+        ),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        questions_of(&second).len(),
+        1,
+        "the gone item's question was swept, so the live request is asked and not refused"
     );
 }
 
@@ -805,6 +865,75 @@ fn a_granter_who_departs_and_returns_cannot_answer_the_question_they_left() {
         perm_grant(&frame),
         (granter_uuid(), PERM_TRIGGER),
         "the departure cleared the question, so the returned granter's answer writes no grant and the seed grant stands"
+    );
+}
+
+/// `end_permissions`' release leg, which the permission flow reaches and no
+/// case above gives a registration to: a granted take registers the item's
+/// controls on the granter's presence, and a "no" answer — a mask that lacks
+/// the take bit — ends the permission before writing (3315-3316), so the
+/// holder scan finds the granter, the pin's two `SendTakeControls` packets
+/// leave and the registration goes (6657-6674). `controls_state.rs`'s release
+/// case drives `scene_release_controls`' own copy of the same pin logic and
+/// not this one, so without this witness a wrong implementation that skipped
+/// the unregistration here would stay green.
+#[test]
+fn a_no_answer_releases_the_controls_registered_on_the_granted_item() {
+    let frame = perm_frame(granter_uuid(), PERM_TAKE | PERM_TRIGGER);
+    let feed = rooted(&frame, granter_uuid());
+    // The granter asks for the take bit and the question opens.
+    let opened = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    assert_eq!(opened, SceneAnswer::Value(SceneValue::Void));
+    // A granted take registers the item's controls on the granter's presence.
+    let take = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![crate::controls::CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(matches!(take, SceneAnswer::Value(SceneValue::Void)));
+    let registered = frame
+        .control_state(granter_uuid())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the state was read")
+        .expect("the agent is logged in");
+    assert!(
+        !registered.registrations.is_empty(),
+        "the take registered the item before the answer"
+    );
+    // Drain the take's three packets so the release's two are the only ones read.
+    feed.take_avatar_packets(usize::MAX);
+    // A "no" answer — a mask without the take bit — ends the permission.
+    answer(&frame, granter_uuid(), PERM_TRIGGER);
+    let released = frame
+        .control_state(granter_uuid())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the state was read")
+        .expect("the agent is logged in");
+    assert!(
+        released.registrations.is_empty(),
+        "the no answer released the registered controls"
+    );
+    let packets = feed
+        .take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter(|packet| matches!(packet, AvatarPacket::ScriptControlChange(_)))
+        .count();
+    assert_eq!(
+        packets, 2,
+        "the release sent the pin's two deregistration packets (6661-6662)"
     );
 }
 
