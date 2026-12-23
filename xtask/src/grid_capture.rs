@@ -1349,25 +1349,19 @@ fn near_vec(got: [f32; 3], expected: [f32; 3]) -> bool {
 
 /// Presence `logoutregion` at Ferroan region start and stop.
 ///
-/// `rust_regions` says the region posted both calls to a Rust listener instead
-/// of C# Robust's private port, so the capture holds neither and the
-/// comparison reports what it did not witness rather than passing. The two
-/// calls are still made and still succeed — `ferroan-services`' presence
-/// handler answers `logoutregion` (`crates/ferroan-services/src/presence/http.rs`
-/// 122) and the region's own form is pinned offline by
-/// `presence_logoutregion_matches_csharp_and_ignores_failure` — but no capture
-/// of this run holds them, and a reader must not take the line for the
-/// comparison having run. Restoring it needs a capturing proxy bound in front
-/// of the Rust presence listener for the region's whole lifetime, which
-/// `live_proxy::Proxies` can start and the row's `live compare login` work can
-/// place; `docs/found/Q36g2.md` records the loss.
+/// `presence_capture` is the capture this run's home region posted its
+/// presence to: `Some` for a `--region ferroan --rust login` run, whose
+/// `PresenceServerURI` is the capturing proxy `grid.rs::run_linux` binds in
+/// front of the Rust presence listener for the region's whole lifetime
+/// (Q36g2), and `None` for every other Ferroan run, which posts to C# Robust's
+/// private port and is read there. Both paths require the two calls and
+/// compare each form with the pin's own recording, so no configuration
+/// answers `not compared`: a run that witnesses neither refuses, and the
+/// line it answers names which capture it read.
 pub(super) fn compare_logout_region(
     directory: &Path,
-    rust_regions: bool,
+    presence_capture: Option<&Path>,
 ) -> Result<String, String> {
-    if rust_regions {
-        return Ok("presence logoutregion: not compared; the region's start and stop calls went to the Rust listener, which no proxy of this run sits in front of, so no capture here witnesses them".to_string());
-    }
     let fixture: Value = serde_json::from_slice(&bounded(
         &crate::repo_root().join("fixtures/pin3/login-robustness.json"),
         MAX_BODY,
@@ -1380,7 +1374,14 @@ pub(super) fn compare_logout_region(
         .as_str()
         .ok_or("logoutregion fixture has no request")?
         .replace(fixture_region, crate::live::REGION_UUID);
-    let records = records(&directory.join("proxy-robust-private.cap"))?;
+    let (capture, witness) = match presence_capture {
+        Some(path) => (
+            path.to_path_buf(),
+            ", through the capture in front of the Rust presence listener",
+        ),
+        None => (directory.join("proxy-robust-private.cap"), ""),
+    };
+    let records = records(&capture)?;
     let mut found = 0usize;
     for record in &records {
         if record.kind != Kind::HttpRequest {
@@ -1411,7 +1412,9 @@ pub(super) fn compare_logout_region(
             "expected two Presence logoutregion calls for the Ferroan region, found {found}"
         ));
     }
-    Ok("presence logoutregion: start and stop match the C# form".into())
+    Ok(format!(
+        "presence logoutregion: start and stop match the C# form{witness}"
+    ))
 }
 
 fn service_exchanges_selected(directory: &Path, root_arrival: bool) -> Result<Value, String> {
@@ -2018,6 +2021,7 @@ fn non_nil_uuid(text: &str, placeholder: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_capture::write_capture;
     use std::io::Write;
 
     fn normalizer() -> Normalizer {
@@ -2449,11 +2453,12 @@ mod tests {
             .join(format!("rust-regions-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
 
-        // Both substitutions answer over a directory holding no capture and
-        // no fixture of their own, which is the claim each makes: the region's
-        // exchanges went to a listener this run does not proxy, so there is
-        // nothing here to read and nothing to compare. A branch that started
-        // depending on the capture or the fixture reddens on the missing file.
+        // The root-arrival substitution answers over a directory holding no
+        // capture and no fixture of its own, which is the claim it makes: the
+        // region's exchanges went to a listener this run does not proxy, so
+        // there is nothing here to read and nothing to compare. A branch that
+        // started depending on the capture or the fixture reddens on the
+        // missing file.
         let arrival = compare_root_arrival(&directory, true).unwrap();
         assert!(
             arrival.starts_with(
@@ -2461,22 +2466,17 @@ mod tests {
             ),
             "{arrival}"
         );
-        let logout = compare_logout_region(&directory, true).unwrap();
-        assert!(
-            logout.starts_with("presence logoutregion: not compared"),
-            "{logout}"
-        );
 
         // The same directory refuses on the capture path, so the flag
         // substitutes for a comparison that would run and not for the
-        // comparison itself. A zero-byte private capture gets both past the
+        // comparison itself. A zero-byte private capture gets it past the
         // open and into the capture reader, which refuses it by its own
-        // minimum: that error is the proof each `false` path really reads the
+        // minimum: that error is the proof the `false` path really reads the
         // file, and a branch that stopped reading could not produce it.
         fs::write(directory.join("proxy-robust-private.cap"), []).unwrap();
         for result in [
             compare_root_arrival(&directory, false),
-            compare_logout_region(&directory, false),
+            compare_logout_region(&directory, None),
         ] {
             let error = result.unwrap_err();
             assert!(error.contains("capture file is too short"), "{error}");
@@ -2485,9 +2485,181 @@ mod tests {
         // And with the capture absent both still refuse rather than answer.
         fs::remove_file(directory.join("proxy-robust-private.cap")).unwrap();
         assert!(compare_root_arrival(&directory, false).is_err());
-        assert!(compare_logout_region(&directory, false).is_err());
+        assert!(compare_logout_region(&directory, None).is_err());
+
+        // `logoutregion` carries no substitution left (Q36g2): the run that
+        // cannot witness it is refused on the capture it was given, whether
+        // that capture is unreadable or missing.
+        let presence = directory.join("proxy-presence.cap");
+        fs::write(&presence, []).unwrap();
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains("capture file is too short"), "{error}");
+        fs::remove_file(&presence).unwrap();
+        assert!(compare_logout_region(&directory, Some(&presence)).is_err());
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Q36g2: the `logoutregion` comparison reads the capture it is given and
+    /// compares the pin's own form. Written over records the comparison's own
+    /// fixture supplies, so every case below is a capture a wrong
+    /// implementation would answer differently: the two calls pass and name
+    /// their witness, one or three refuse with their own count, a form the
+    /// fixture does not carry refuses, a `SessionID` the pin's form does not
+    /// carry refuses, another region's call is not this region's, and the
+    /// private capture is read on neither path by mistake — a good capture
+    /// named here passes over a zero-byte private one, and the converse
+    /// refuses.
+    #[test]
+    fn the_logout_region_comparison_reads_the_capture_it_is_given() {
+        let directory = crate::repo_root()
+            .join(".scratch")
+            .join(format!("logout-region-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let private = directory.join("proxy-robust-private.cap");
+        let presence = directory.join("proxy-presence.cap");
+        let request = pin_logoutregion_request();
+
+        // The two calls the region makes at start and stop.
+        let two = write_capture(&[http_request(&request, 1), http_request(&request, 2)]).unwrap();
+        fs::write(&presence, &two).unwrap();
+        let line = compare_logout_region(&directory, Some(&presence)).unwrap();
+        assert!(line.contains("start and stop match the C# form"), "{line}");
+        assert!(
+            line.contains("in front of the Rust presence listener"),
+            "{line}"
+        );
+
+        // One call is a start without a stop, and three is a region that made
+        // the call twice over; neither passes.
+        fs::write(
+            &presence,
+            write_capture(&[http_request(&request, 1)]).unwrap(),
+        )
+        .unwrap();
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains("found 1"), "{error}");
+        fs::write(
+            &presence,
+            write_capture(&[
+                http_request(&request, 1),
+                http_request(&request, 2),
+                http_request(&request, 3),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains("found 3"), "{error}");
+
+        // The bytes are the comparison and not the count alone: a version the
+        // pin's form does not carry, and a `SessionID` it does not carry,
+        // each refuse with their own message.
+        let version = request_method_swapped(&request, "VERSIONMIN=1", "VERSIONMIN=2");
+        fs::write(
+            &presence,
+            write_capture(&[http_request(&version, 1), http_request(&version, 2)]).unwrap(),
+        )
+        .unwrap();
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(
+            error.contains("logoutregion form differs from the C# fixture"),
+            "{error}"
+        );
+        let session = request_method_swapped(&request, "RegionID=", "SessionID=x&RegionID=");
+        fs::write(
+            &presence,
+            write_capture(&[http_request(&session, 1), http_request(&session, 2)]).unwrap(),
+        )
+        .unwrap();
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains("includes SessionID"), "{error}");
+
+        // Another region's calls are not this region's: filtered out, so the
+        // count refuses rather than the form.
+        let elsewhere = request_method_swapped(
+            &request,
+            crate::live::REGION_UUID,
+            "00000000-0000-4000-8000-000000000009",
+        );
+        fs::write(
+            &presence,
+            write_capture(&[http_request(&elsewhere, 1), http_request(&elsewhere, 2)]).unwrap(),
+        )
+        .unwrap();
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains("found 0"), "{error}");
+
+        // The named capture is the one read, and not the private one: a good
+        // capture here over a zero-byte private capture passes, which a
+        // branch reading the private capture could not do, and the converse
+        // refuses.
+        fs::write(&private, []).unwrap();
+        fs::write(&presence, &two).unwrap();
+        assert!(compare_logout_region(&directory, Some(&presence)).is_ok());
+        fs::write(&private, &two).unwrap();
+        fs::write(
+            &presence,
+            write_capture(&[http_request(&request, 1)]).unwrap(),
+        )
+        .unwrap();
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains("found 1"), "{error}");
+
+        // The `None` path is the private capture, unchanged: the same two
+        // records there pass, and the line names no witness.
+        fs::remove_file(&presence).unwrap();
+        fs::write(&private, &two).unwrap();
+        let line = compare_logout_region(&directory, None).unwrap();
+        assert!(
+            line == "presence logoutregion: start and stop match the C# form",
+            "{line}"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// One captured presence request carrying `form` as its body, over the
+    /// path and content type the pin's recording names.
+    fn http_request(form: &[u8], time_ms: u64) -> Record {
+        let mut bytes = Vec::from(b"POST /presence HTTP/1.1\r\n".to_vec());
+        bytes.extend_from_slice(b"Content-Type: application/x-www-form-urlencoded\r\n");
+        bytes.extend_from_slice(format!("Content-Length: {}\r\n\r\n", form.len()).as_bytes());
+        bytes.extend_from_slice(form);
+        Record {
+            kind: Kind::HttpRequest,
+            time_ms,
+            bytes,
+        }
+    }
+
+    /// The pin's own `logoutregion` form over this run's region, read from the
+    /// fixture the comparison reads rather than transcribed, so the records
+    /// below carry the bytes the C# capture carried.
+    fn pin_logoutregion_request() -> Vec<u8> {
+        let bytes = bounded(
+            &crate::repo_root().join("fixtures/pin3/login-robustness.json"),
+            MAX_BODY,
+        )
+        .unwrap();
+        let fixture: Value = serde_json::from_slice(&bytes).unwrap();
+        let region = fixture["logout_region"]["region"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let form = fixture["logout_region"]["calls"][0]["request"]
+            .as_str()
+            .unwrap()
+            .replace(&region, crate::live::REGION_UUID);
+        form.into_bytes()
+    }
+
+    /// The same request with one substring replaced, which is how the cases
+    /// above differ from the pin's form.
+    fn request_method_swapped(request: &[u8], from: &str, to: &str) -> Vec<u8> {
+        let text = String::from_utf8(request.to_vec()).unwrap();
+        assert!(text.contains(from), "{from} is not in the pin's form");
+        text.replace(from, to).into_bytes()
     }
 
     #[test]
