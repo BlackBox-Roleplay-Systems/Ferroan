@@ -1457,6 +1457,29 @@ impl Drop for GridGuard {
     }
 }
 
+/// The two region stores the run creates, dropped on every exit path — a `?`
+/// return, an error out of `record` and a panic alike. The schema server
+/// outlives the run and the run does not own it, so the drop sits behind a
+/// guard: `grid_compare.rs` carries the same cleanup as a plain loop after
+/// its outcome closure, which every returning path reaches and a panic does
+/// not. The names carry the process id, so a store this run left behind
+/// cannot collide with the next one.
+#[cfg(target_os = "linux")]
+struct Databases {
+    names: Vec<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Databases {
+    fn drop(&mut self) {
+        for name in &self.names {
+            if let Err(error) = crate::form_compare::drop_database(Engine::Mysql, name) {
+                eprintln!("live: hg-pair cleanup {name}: {error}");
+            }
+        }
+    }
+}
+
 /// The run form's body: both grids up, the recording, the comparison or
 /// the write, and the report. The databases are dropped by the caller on
 /// every path; the processes stop here, region before Robust per grid, as
@@ -1762,8 +1785,9 @@ fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, 
 /// `cargo xtask live hg-pair [--write]` (Q37a1b). The run form owns the
 /// two hypergrid grids and nothing else: it claims the grid state, builds
 /// the two MySQL region stores on the schema server, allocates the pair's
-/// six slots plus the stall and dead ports, records, and drops the
-/// databases on every path — the shape `grid_compare.rs` carries.
+/// six slots plus the stall and dead ports, records, and drops the two
+/// stores on every path — a `?` return, an error and a panic alike, through
+/// the `Databases` guard where `grid_compare.rs` carries a plain loop.
 #[cfg(target_os = "linux")]
 pub(crate) fn run(write: bool) -> Result<String, String> {
     if let Some(pid) = live::standalone_is_up()? {
@@ -1808,16 +1832,18 @@ pub(crate) fn run(write: bool) -> Result<String, String> {
     };
     crate::form_compare::create_database(Engine::Mysql, &db_a)?;
     // From the moment the first database exists, every path below must
-    // reach the drops at the end of this function.
+    // reach the drops. A `?` return and an error out of `record` reach them
+    // by returning through the closure; a panic reaches them through the
+    // guard, which is why the cleanup is not the plain loop `grid_compare.rs`
+    // carries.
+    let databases = Databases {
+        names: vec![db_a.clone(), db_b.clone()],
+    };
     let outcome = (|| {
         crate::form_compare::create_database(Engine::Mysql, &db_b)?;
         record(write, &ports, &db_a, &db_b)
     })();
-    for database in [&db_a, &db_b] {
-        if let Err(error) = crate::form_compare::drop_database(Engine::Mysql, database) {
-            eprintln!("live: hg-pair cleanup {database}: {error}");
-        }
-    }
+    drop(databases);
     outcome
 }
 
