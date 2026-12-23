@@ -146,7 +146,7 @@ pub struct NameRequestStats {
 /// Both answer `None` for the pin's null account: a missing service, an account
 /// the service does not hold, and a lookup that failed are one answer to a
 /// script, as they are at the pin, where the connector's catch logs and hands
-/// its caller null (`UserAccountServicesConnector.cs` 320-323).
+/// its caller null (`UserAccountServicesConnector.cs` 382-398).
 pub trait AccountNames: Send + Sync {
     /// `GetUserAccount(scopeID, agent)` for the two requests' account leg:
     /// the account's first and last name, which the body joins with one space

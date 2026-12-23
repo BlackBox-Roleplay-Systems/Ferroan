@@ -112,7 +112,7 @@ mod tests {
     struct SeededReach {
         /// `None` is a region whose user-account service holds nothing at all,
         /// which the pin answers the same way it answers a failed call: null
-        /// (`UserAccountServicesConnector.cs` 320-323).
+        /// (`UserAccountServicesConnector.cs` 382-398).
         account: Option<SeededAccount>,
     }
 
@@ -191,7 +191,10 @@ mod tests {
 
         let answer = lookup(
             &reach,
-            &seeded_job(AccountQuery::ByName("Nora".to_owned(), "Present".to_owned())),
+            &seeded_job(AccountQuery::ByName(
+                "Nora".to_owned(),
+                "Present".to_owned(),
+            )),
         )
         .await;
 
@@ -204,7 +207,7 @@ mod tests {
 
     /// A name the reach does not hold answers the pin's null account, carried as
     /// `Key(None)` and not dropped: the connector's catch logs and hands its
-    /// caller null (`UserAccountServicesConnector.cs` 320-323), so the requests
+    /// caller null (`UserAccountServicesConnector.cs` 382-398), so the requests
     /// turn it into the owed silence at 4924-4925 and the zero key, and what this
     /// worker owes the frame is the `None` rather than a job it keeps.
     ///
@@ -217,7 +220,10 @@ mod tests {
 
         let answer = lookup(
             &reach,
-            &seeded_job(AccountQuery::ByName("Ghost".to_owned(), "Absent".to_owned())),
+            &seeded_job(AccountQuery::ByName(
+                "Ghost".to_owned(),
+                "Absent".to_owned(),
+            )),
         )
         .await;
 

@@ -115,7 +115,7 @@ const NR_SLEEP_MS: u32 = 100;
 /// `7dbaf74dd6`. The answer comes from the table the test gives it, and a pair
 /// the table does not carry answers `None` — the null account, which is the
 /// pin's own answer for a missing service, an account the service does not hold
-/// and a lookup that failed (`UserAccountServicesConnector.cs` 320-323).
+/// and a lookup that failed (`UserAccountServicesConnector.cs` 382-398).
 ///
 /// The table is why the answers below are the recording's and not a literal
 /// written beside the assertion: [`nr_run_worker`] takes the job the frame
@@ -638,7 +638,7 @@ fn a_one_part_name_answers_resident_as_its_last_and_the_account_answers_it() {
 ///
 /// The second case is the table's absence and not an entry: a pair the reach
 /// does not carry answers `None`, which is the same answer the pin's connector
-/// gives for a lookup that failed (`UserAccountServicesConnector.cs` 320-323).
+/// gives for a lookup that failed (`UserAccountServicesConnector.cs` 382-398).
 #[test]
 fn the_fallback_answers_the_seeded_accounts_principal_id() {
     let reach = Arc::new(RecordingReach::new().with_name("Ade", "Account", Some(NR_ACCOUNT)));
