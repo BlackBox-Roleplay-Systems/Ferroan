@@ -621,8 +621,7 @@ mod tests {
     #[test]
     fn the_wire_word_carries_the_drop_bit_from_the_field_alone() {
         assert_eq!(
-            ALLOW_INVENTORY_DROP,
-            0x0001_0000,
+            ALLOW_INVENTORY_DROP, 0x0001_0000,
             "the pin's PrimFlags.AllowInventoryDrop, reflected from OpenMetaverse.Types.dll 1.2.9"
         );
         let mut part = crate::xml::blank_part();

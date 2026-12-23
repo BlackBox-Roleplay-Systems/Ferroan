@@ -1307,10 +1307,7 @@ mod tests {
                 );
                 let again = read_form(form, &written, None)
                     .unwrap_or_else(|| panic!("{label}: the written form parses"));
-                assert!(
-                    again.parts[0].allowed_drop,
-                    "{label}: the round trip"
-                );
+                assert!(again.parts[0].allowed_drop, "{label}: the round trip");
                 assert_eq!(
                     again.parts[0].flags, want,
                     "{label}: the round trip keeps the word"

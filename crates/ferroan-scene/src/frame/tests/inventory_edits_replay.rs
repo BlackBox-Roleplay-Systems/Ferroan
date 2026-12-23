@@ -1844,7 +1844,9 @@ fn the_drop_offers_the_whole_group_on_both_branches() {
         let before = on
             .iter()
             .find(|(other, _, _)| other == id)
-            .unwrap_or_else(|| panic!("part {id} was offered on the first call and not the second"));
+            .unwrap_or_else(|| {
+                panic!("part {id} was offered on the first call and not the second")
+            });
         assert_eq!(
             *crc,
             before.1.wrapping_add(1),
