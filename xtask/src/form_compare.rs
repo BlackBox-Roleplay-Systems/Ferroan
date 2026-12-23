@@ -882,7 +882,8 @@ pub(crate) fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, Stri
     post_request(port, path, "POST", Some(body), &[])
 }
 
-/// One HTTP exchange over a fresh connection, read to `http.query-bytes`.
+/// One HTTP exchange over a fresh connection, read to the body it declares and
+/// bounded by `http.query-bytes`.
 ///
 /// `body` is `None` for a request without a body, and `extra_headers` carries
 /// any further request headers. The method, path and header text are checked
@@ -977,6 +978,18 @@ pub(crate) fn post_body(
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 8192];
     let cap = ferroan_http::MAX_QUERY_BYTES;
+    // Stop at the body the reply declares, and not at end of stream. Reading on
+    // to end of stream times the server's teardown and not its answer: the pin's
+    // GridServer sends a complete `Connection: close` reply in single-digit
+    // milliseconds and then holds the socket 2.001 s before closing it, on every
+    // one of the 281 calls of a 10,000-item inventory fetch, where Ferroan closes
+    // at once (Q28g3, `docs/found/Q28g3.md`). A reply that declares no
+    // `Content-Length` is read to end of stream exactly as before, and
+    // [`parse_response`] still rejects a chunked one, so the bytes this returns
+    // are the bytes it always returned.
+    let mut scanned = 0usize;
+    let mut declared = None;
+    let mut wanted = None;
     loop {
         let read = stream
             .read(&mut chunk)
@@ -988,8 +1001,61 @@ pub(crate) fn post_body(
             return Err(format!("response exceeds http.query-bytes ({cap} bytes)"));
         }
         bytes.extend_from_slice(&chunk[..read]);
+        if declared.is_none() {
+            match header_end(&bytes, scanned) {
+                Some(at) => {
+                    declared = Some(at);
+                    wanted = content_length_of(&bytes[..at - HEADER_END.len()]);
+                }
+                None => scanned = bytes.len().saturating_sub(HEADER_END.len() - 1),
+            }
+        }
+        if let (Some(at), Some(length)) = (declared, wanted) {
+            let end = at + length;
+            if bytes.len() >= end {
+                bytes.truncate(end);
+                break;
+            }
+        }
     }
     parse_response(&bytes)
+}
+
+/// The four bytes that end a reply's header block.
+#[cfg(any(target_os = "linux", test))]
+const HEADER_END: &[u8] = b"\r\n\r\n";
+
+/// Where the header block of `bytes` ends: the index just past the blank line,
+/// or `None` while the block has not all arrived. `from` is how far an earlier
+/// call already searched, so a block split over reads is not rescanned from the
+/// start; the caller passes back three bytes short of the end, which is the
+/// longest prefix of a match a partial read can hold.
+#[cfg(any(target_os = "linux", test))]
+fn header_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let start = from.min(bytes.len());
+    bytes[start..]
+        .windows(HEADER_END.len())
+        .position(|window| window == HEADER_END)
+        .map(|at| start + at + HEADER_END.len())
+}
+
+/// The `Content-Length` a header block declares, or `None` when it declares
+/// none. [`parse_response`] reads the same header again; this one only decides
+/// where to stop reading.
+#[cfg(any(target_os = "linux", test))]
+fn content_length_of(head: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(head).ok()?;
+    let mut found = None;
+    for line in text.split("\r\n") {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            found = value.trim().parse::<usize>().ok();
+            break;
+        }
+    }
+    found
 }
 
 #[cfg(target_os = "linux")]
@@ -2379,9 +2445,9 @@ fn groups_storage(database: &Path, section: &str, module: Option<&str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::{
-        GROUP_FORM_LABELS, agentprefs_forms, clip, fold_griduser_xml, griduser_forms, groups_forms,
-        presence_database_names, presence_null_forms, selected_write_forms, time_token,
-        valid_db_name,
+        GROUP_FORM_LABELS, agentprefs_forms, clip, content_length_of, fold_griduser_xml,
+        griduser_forms, groups_forms, header_end, presence_database_names, presence_null_forms,
+        selected_write_forms, time_token, valid_db_name,
     };
 
     #[test]
@@ -2579,5 +2645,81 @@ mod tests {
         assert!(second.iter().all(|name| valid_db_name(name)));
         assert!(first.iter().all(|name| name.contains("_4242_")));
         assert!(!first.iter().any(|name| name == "q26fp_mysql_c"));
+    }
+    #[test]
+    fn the_header_block_is_found_where_it_ends() {
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n";
+        let mut bytes = head.as_bytes().to_vec();
+        bytes.extend_from_slice(b"hello");
+        assert_eq!(header_end(&bytes, 0), Some(head.len()));
+        // One byte short of the blank line: not found yet.
+        assert_eq!(header_end(&bytes[..bytes.len() - 6], 0), None);
+        // A block split across two reads. The first read stops inside the blank
+        // line and finds nothing; the caller resumes three bytes back, which is
+        // the longest prefix a match can straddle the seam by.
+        let seam = bytes.len() - 8;
+        assert_eq!(header_end(&bytes[..seam], 0), None);
+        assert_eq!(header_end(&bytes, seam - 3), Some(head.len()));
+        // Nothing at all past the hint.
+        assert_eq!(header_end(&bytes[..seam], seam), None);
+    }
+
+    #[test]
+    fn the_declared_body_length_is_read_from_the_header_block() {
+        assert_eq!(
+            content_length_of(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"),
+            Some(5)
+        );
+        assert_eq!(
+            content_length_of(b"HTTP/1.1 200 OK\r\ncontent-length: 42\r\n"),
+            Some(42)
+        );
+        assert_eq!(content_length_of(b"HTTP/1.1 204 No Content\r\n"), None);
+        // A value that is not a number is not a length: the reply is read to end
+        // of stream and `parse_response` is the one that reports it.
+        assert_eq!(
+            content_length_of(b"HTTP/1.1 200 OK\r\nContent-Length: five\r\n"),
+            None
+        );
+        // A line with no colon is skipped and not fatal.
+        assert_eq!(
+            content_length_of(b"garbage\r\nContent-Length: 7\r\n"),
+            Some(7)
+        );
+    }
+
+    /// The read loop stops at the body a reply declares and not at end of
+    /// stream. The pin's GridServer answers a `Connection: close` request in
+    /// single-digit milliseconds and then holds the socket 2.001 s before
+    /// closing it, on every call of a 10,000-item inventory fetch (Q28g3), so a
+    /// client that waits for end of stream times the pin's socket close and not
+    /// its fetch. A server that never closes at all must not cost the read
+    /// timeout either.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_complete_reply_is_read_without_waiting_for_end_of_stream() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the client connects");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            let mut reply = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n".to_vec();
+            reply.extend_from_slice(b"Content-Length: 11\r\n\r\nhello world");
+            stream.write_all(&reply).expect("the reply is written");
+            // Then hold the socket until the client closes it, so end of stream
+            // never arrives on its own.
+            let mut sink = [0u8; 64];
+            while stream.read(&mut sink).unwrap_or(0) > 0 {}
+        });
+        let reply = super::post_body(port, "/xinventory", "POST", Some("a=1"), "text/plain", &[])
+            .expect("a complete reply is read");
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.content_type, "text/plain");
+        assert_eq!(reply.body, "hello world");
+        server.join().expect("the server thread ends");
     }
 }
