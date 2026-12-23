@@ -95,11 +95,16 @@ jobs:
     runs-on: ubuntu-latest
     # Q591d split the old `scenarios_region` job into this job and two
     # others, balanced on the per-command times measured for
-    # docs/found/Q591d.md. These 11 archive commands are 1728 s of the
-    # 5499 s the 53 measured locally, a 0.314 share, so the oracle step
+    # docs/found/Q591d.md. Those 11 measured archive commands are 1728 s of
+    # the 5499 s the 53 measured locally, a 0.314 share, so the oracle step
     # is estimated at 0.314 of the old job's worst measured step (5587 s)
     # plus the 155 s setup maximum, a 31.8 min wall; the 1.5 headroom the
-    # sizing has always carried makes 50. `iar-save verify` runs before
+    # sizing has always carried makes 50, and it is unchanged by the
+    # twelfth. `oar-objects verify` (Q219a) joined the step after that
+    # measurement and is not in the 1728 s: 11 s locally with a warm build
+    # directory, and 64 s for the generate that wrote its fixture end to end
+    # with the build. It references the same `OpenSim.Region.CoreModules` as
+    # the step's other archive oracles. `iar-save verify` runs before
     # `iar-save crosscheck`, the pair that shares one build directory.
     timeout-minutes: 50
     steps:
