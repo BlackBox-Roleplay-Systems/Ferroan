@@ -22,8 +22,14 @@ offsets are both zero and otherwise takes the part's rotation and offset
 (`PGSQLSimulationData.cs` 1901-1912, bound by `persist.rs` and read back by
 `objects.rs`), so a write survives a save and a restart with no packet of its
 own. The setters clamp nothing and test no finiteness, so neither does this
-row: a NaN or an infinity lands in the part and in its columns as the pin's
-would. The null host is not one answer over the four — the three host forms
+row: a NaN or an infinity lands in the part as the pin's would, and the
+recording's `non-finite` section carries one of each of the three — the root's
+eye the NaN, the root's at the positive infinity and, through the link form,
+the child's eye the negative infinity — with the replay comparing all three.
+What the region-store columns make of a non-finite value is past this row's
+setters and is not settled here: `persist.rs` 723-728 binds the six floats as
+plain parameters and no test in this row writes a non-finite value through
+them. The null host is not one answer over the four — the three host forms
 dereference `m_host` with no check, so a gone part answers
 `SceneAnswer::Failed` as the pin's body throws, while `llSetLinkCamera` reaches
 `GetLinkParts`, whose first statement is `m_host?.ParentGroup` with a null

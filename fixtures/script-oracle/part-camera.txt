@@ -89,7 +89,7 @@ grandchild-after at 22 23 24
 grandchild-after mouselook false
 section non-finite
 engine InWorldz.Phlox
-script d43358cfd7390a2848a0a8246ac078dc32b1cfaa7c968079f692908fc2e965a1
+script 14af24fcdaf37f74928ae5c8f4bc6e1662cb13cf8ba23f0bd63fb3eaad60a573
 root-before eye 0 0 0
 root-before at 0 0 0
 root-before mouselook false
@@ -97,13 +97,13 @@ child-before eye 0 0 0
 child-before at 0 0 0
 child-before mouselook false
 said 0 6579655f6e616e
-said 0 6579655f6e656761746976655f696e66696e697479
 said 0 61745f706f7369746976655f696e66696e697479
-root-after eye -Infinity 1 2
+said 0 6368696c645f6579655f6e656761746976655f696e66696e697479
+root-after eye NaN 1 2
 root-after at 1 Infinity 2
 root-after mouselook false
-child-after eye 0 0 0
-child-after at 0 0 0
+child-after eye -Infinity 1 2
+child-after at 3 4 5
 child-after mouselook false
 section changed
 engine InWorldz.Phlox

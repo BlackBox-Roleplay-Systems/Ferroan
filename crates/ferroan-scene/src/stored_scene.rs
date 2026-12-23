@@ -6658,8 +6658,13 @@ impl StoredScene {
             // all three arms carry `(0, false, false)` — the shape the Q469
             // plain-property writes above carry. The value is stored as the LSL
             // vector arrived, with no clamp and no finiteness test, because the
-            // setters run neither; a NaN or an infinity therefore lands in the
-            // part and in its columns as the pin's would.
+            // setters run neither, so a NaN or an infinity lands in the part as
+            // the pin's would: the recording's `non-finite` section carries one
+            // NaN and both infinities, in the root's eye, the root's at and the
+            // child's eye, and the replay compares all three. The
+            // region-store columns are past these setters and `persist.rs`
+            // 723-728 binds the six floats as plain parameters, so what a
+            // backend makes of a non-finite value there is not settled here.
             ScriptFieldEdit::CameraEye { eye } => {
                 part.camera_eye = *eye;
                 (0, false, false)

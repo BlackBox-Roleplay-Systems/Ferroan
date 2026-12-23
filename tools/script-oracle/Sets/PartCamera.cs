@@ -25,7 +25,11 @@
 //   child, which is the host whose own number LINK_ALL_OTHERS must skip:
 //   LINK_THIS on the host, LINK_ALL_OTHERS on the other two, LINK_ROOT on the
 //   root and a positive link number on the second child.
-// - non-finite: the two offsets written with a NaN and with both infinities.
+// - non-finite: the two offsets written with a NaN and with both infinities,
+//   one of the three in a field an after-line carries: the root's eye the NaN,
+//   the root's at the positive infinity and the child's eye the negative
+//   infinity, the last through the link form because the two direct setters
+//   write only the host and so leave the root two fields for three values.
 //   The pin's setters assign the vector and test nothing (SceneObjectPart.cs
 //   5504-5512), so the bits are the recording's and not a clamp's.
 // - changed: a lone prim whose script carries a `changed()` handler, says its
@@ -147,14 +151,31 @@ internal static partial class Program
         ("link_second_child", "llSetLinkCamera(3, <19.0,20.0,21.0>, <22.0,23.0,24.0>);"),
     };
 
-    // The non-finite section's three cases: the eye written with a NaN and then
-    // with a negative infinity, and the at with a positive infinity. The last
-    // eye write is the one the after-line carries.
+    // The child's link number in the two-prim group the non-finite section
+    // builds. `GetLinkParts`' default arm (LSLSystemAPI.cs 7072-7077) takes a
+    // number while it is greater than 1 and at most `PrimCount`, which is 2
+    // there, and the section's own `Require` fails the run if the group's order
+    // differs, so the number the script writes and the number the after-line
+    // reads are one prim.
+    private const int PartCameraChildLink = 2;
+
+    // The non-finite section's three cases, each one leaving its value where an
+    // after-line carries it. The first two write the host's own fields; the
+    // third goes through `llSetLinkCamera` to reach the child, whose eye
+    // otherwise stays at zero and carries no non-finite value at all. A section
+    // that put all three in the root would leave the NaN overwritten by the
+    // negative infinity before the read, and the recording would then witness no
+    // NaN anywhere while this row's claims said one lands in the part.
+    // `llSetLinkCamera` assigns both fields of every part `GetLinkParts`
+    // selects (3684-3688) and tests neither, so the child takes the negative
+    // infinity in its eye and the finite <3,4,5> in its at.
     private static readonly (string Name, string Write)[] PartCameraNonFiniteCases =
     {
         ("eye_nan", "llSetCameraEyeOffset(<" + PartCameraNan + ",1.0,2.0>);"),
-        ("eye_negative_infinity", "llSetCameraEyeOffset(<" + PartCameraNegInf + ",1.0,2.0>);"),
         ("at_positive_infinity", "llSetCameraAtOffset(<1.0," + PartCameraPosInf + ",2.0>);"),
+        ("child_eye_negative_infinity",
+            "llSetLinkCamera(" + PartCameraChildLink + ", <" + PartCameraNegInf
+            + ",1.0,2.0>, <3.0,4.0,5.0>);"),
     };
 
     // The changed section's six cases: the four writes, the control and the
@@ -332,10 +353,13 @@ internal static partial class Program
             WritePartCameraValues(sb, "grandchild-after", ReadPartCamera(second));
         }
 
-        // ── non-finite: the root of a two-prim linkset ──
+        // ── non-finite: the root and its one child of a two-prim linkset ──
         {
             using var h = PartCameraHarness(yengine);
             var (root, child) = AddPair(h);
+            Require(child.LinkNum == PartCameraChildLink,
+                $"the child's link number is {child.LinkNum}, not {PartCameraChildLink}");
+            Require(root.PrimCount == 2, $"the group holds {root.PrimCount} parts, not 2");
             string script = PartCameraNonFiniteScript;
             var rootBefore = ReadPartCamera(root.RootPart);
             var childBefore = ReadPartCamera(child);

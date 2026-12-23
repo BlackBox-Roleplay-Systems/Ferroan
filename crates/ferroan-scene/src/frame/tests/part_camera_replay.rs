@@ -13,7 +13,10 @@
 //!
 //! The six sections are the host forms on the root and on a child, the two
 //! link-constant sections (the root host and the first child as host, over a
-//! three-prim group), the non-finite offsets, and the `changed` section whose
+//! three-prim group), the non-finite offsets — a NaN, a positive infinity and a
+//! negative infinity, one in each of three fields the after-lines carry, the
+//! third reached through the link form because the two direct setters write
+//! only the part the script rezzed into — and the `changed` section whose
 //! script carries a `changed()` handler and an `llSetScale` control.
 //!
 //! No said line of the first five sections carries a value, because no LSL
@@ -755,8 +758,14 @@ fn the_selectors_child_host_section_matches_the_phlox_recording() {
     );
 }
 
-/// The two offsets written with a NaN and with both infinities: the pin's
-/// setters assign the vector and test nothing, so the bits are the recording's.
+/// The three non-finite values, each one in the field an after-line carries:
+/// the root's eye the NaN, the root's at the positive infinity and the child's
+/// eye the negative infinity, the last through the link form. The pin's setters
+/// assign the vector and test nothing, so the bits are the recording's and not
+/// a clamp's — a Ferroan that replaced a NaN component with zero, or bounded an
+/// infinity, would answer a different line here. Every NaN counts as equal to
+/// every NaN (`same_float`), because the recording's text cannot tell one NaN
+/// from another.
 #[test]
 fn the_non_finite_section_matches_the_phlox_recording() {
     let recording = part_camera_recording();
@@ -767,29 +776,55 @@ fn the_non_finite_section_matches_the_phlox_recording() {
     let root = Uuid::from_u128(NONFINITE_ROOT_UUID);
     let child = Uuid::from_u128(NONFINITE_CHILD_UUID);
     run_section(section, &[root, child], 0, NONFINITE_ROOT_ITEM);
-    let eye = section
+    let root_eye = section
         .line("root-after", Field::Eye)
         .expect("the non-finite section records the root's eye after the run");
-    let at = section
+    let root_at = section
         .line("root-after", Field::At)
         .expect("the non-finite section records the root's at after the run");
+    let child_eye = section
+        .line("child-after", Field::Eye)
+        .expect("the non-finite section records the child's eye after the run");
+    let child_at = section
+        .line("child-after", Field::At)
+        .expect("the non-finite section records the child's at after the run");
+
+    // `llSqrt(-1.0)` reached the root's eye X and nothing wrote that field
+    // again, so the NaN is in the recording and not only in the script.
     assert!(
-        eye.vector[0].is_infinite() && eye.vector[0].is_sign_negative(),
-        "the root's eye X is {}, the recording's is a negative infinity",
-        part_camera_float_text(eye.vector[0])
+        root_eye.vector[0].is_nan(),
+        "the root's eye X is {}, the recording's is a NaN",
+        part_camera_float_text(root_eye.vector[0])
     );
     assert!(
-        at.vector[1].is_infinite() && !at.vector[1].is_sign_negative(),
+        same_float(root_at.vector[1], f32::INFINITY),
         "the root's at Y is {}, the recording's is a positive infinity",
-        part_camera_float_text(at.vector[1])
+        part_camera_float_text(root_at.vector[1])
     );
-    // The NaN the first case wrote is overwritten by the second, and the
-    // recording says which one survived: a Ferroan that dropped a non-finite
-    // component to zero would answer 1 here.
     assert!(
-        same_float(eye.vector[1], 1.0) && same_float(eye.vector[2], 2.0),
-        "the root's eye Y and Z are {}, the recording's are 1 and 2",
-        vector_text(eye.vector)
+        same_vector(child_eye.vector, [f32::NEG_INFINITY, 1.0, 2.0]),
+        "the child's eye is {}, the recording's is a negative infinity with 1 and 2 beside it",
+        vector_text(child_eye.vector)
+    );
+
+    // The finite components beside each non-finite one, so a setter that wrote
+    // a whole vector from one case could not pass on the non-finite half alone,
+    // and the link form's second field: the child's at is finite because
+    // `llSetLinkCamera` assigns both of them (LSLSystemAPI.cs 3684-3688).
+    assert!(
+        same_vector(root_eye.vector, [f32::NAN, 1.0, 2.0]),
+        "the root's eye is {}, the recording's is a NaN with 1 and 2 beside it",
+        vector_text(root_eye.vector)
+    );
+    assert!(
+        same_vector(root_at.vector, [1.0, f32::INFINITY, 2.0]),
+        "the root's at is {}, the recording's is 1, a positive infinity and 2",
+        vector_text(root_at.vector)
+    );
+    assert!(
+        same_vector(child_at.vector, [3.0, 4.0, 5.0]),
+        "the child's at is {}, the link form's second vector wrote <3, 4, 5>",
+        vector_text(child_at.vector)
     );
 }
 
