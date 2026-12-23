@@ -730,6 +730,7 @@ impl AccountService {
     /// `CreateCurrentOutfitLink` (1201-1223): the link whose `AssetID` names the
     /// item, carrying the item's own flags and name, and `PermissionMask.Copy`
     /// on all five permission cells.
+    #[allow(clippy::too_many_arguments)]
     async fn create_current_outfit_link(
         &self,
         inventory: &dyn UserInventory,

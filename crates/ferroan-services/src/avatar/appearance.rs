@@ -112,7 +112,7 @@ impl WearableLayers {
     pub fn replace_all(&mut self, items: &[AppearanceItem]) {
         self.0.clear();
         for item in items {
-            self.add(item.clone());
+            self.add(*item);
         }
     }
 }
