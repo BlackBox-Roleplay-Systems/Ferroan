@@ -542,7 +542,22 @@ jobs:
     # 47.23 min, which carries 48.71 and 1.5 of that is 73.07, still under 75.
     # The larger decides, so the job takes 80. This row's record is
     # docs/found/Q37a1b.md, and no step's own duration is re-measured here.
-    timeout-minutes: 80
+    # `Record the NGC 1.2 cross-leg baselines` (Q37a1c) adds a 29th step, and it
+    # is the only one of the two hypergrid steps that owns a build: on a cache
+    # miss it clones Tranquillity release/v1.2 into a tree of its own, publishes
+    # Region and Grid out of it and then runs the pair, which this worktree
+    # measured at 3m43s with a warm NuGet package cache and 1m14s once the tree
+    # was stamped. The larger is carried, because the smaller is the cache hit
+    # and the miss is what every pin move costs. The local estimate carries
+    # 50.36 + 3.72 = 54.08 min, of which the 50.36 is Q37a1b's merged step set
+    # and the 3.72 is this step's own measurement, and 1.5 of that is 81.12,
+    # rounded up to 85; the CI anchor's 70.85 implies 47.23 min, which carries
+    # 50.95 and 1.5 of that is 76.43, still under 85. The larger decides, so the
+    # job takes 85. The 3m43s understates a miss on a runner whose package cache
+    # is cold too, and that is what the 1.5 headroom is for; no figure here is a
+    # bound. This row's record is docs/found/Q37a1c.md, and no earlier step's own
+    # duration is re-measured here.
+    timeout-minutes: 85
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -554,6 +569,12 @@ jobs:
         uses: ./.github/actions/live-setup
         with:
           tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
+          # The cross leg's own tree (Q37a1c). The key hashes the two files the
+          # tree is built from: REFERENCES.md, which carries the revision, and
+          # live.rs, whose build recipe the stamp cannot see. The capture patch
+          # is not in it because D-Q37a1c does not apply that patch to this
+          # tree. No other job passes a key, so no other job restores it.
+          ngc12-key: ngc12-${{ hashFiles('docs/REFERENCES.md', 'xtask/src/live.rs') }}
           rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
           rust-restore: rust-live-${{ runner.os }}-
       - name: Trip POST-body, datagram and fetch-folder limits
@@ -616,6 +637,16 @@ jobs:
         run: cargo xtask live compare agentprefs
       - name: Record the hypergrid pair baselines
         run: cargo xtask live hg-pair
+      # The second version of the hypergrid baselines (Q37a1c): the same two
+      # grids with grid b built from Tranquillity release/v1.2 at the revision
+      # REFERENCES.md pins, compared against the pair's committed baseline the
+      # step above records. The expected result is no difference at all, so
+      # any difference fails this step and is a finding rather than a
+      # regeneration. It runs here, after the pair and before the databases go,
+      # because it needs the same MySQL container and the same restored
+      # references; its own tree is cached under `ngc12-key` above.
+      - name: Record the NGC 1.2 cross-leg baselines
+        run: cargo xtask live hg-cross
       - name: Record the C# hop grid-user row
         run: cargo xtask live run hop grid
       - name: Check a region change with the Rust grid-user service
