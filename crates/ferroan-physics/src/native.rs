@@ -28393,6 +28393,177 @@ mod tests {
         });
     }
 
+    /// The Persist gate's writer is the setter, not the descriptor (Q814,
+    /// P3.14c2). Q149 carried `WantsContactEvents` on `CharacterEntry` with
+    /// `#[cfg_attr(not(test), allow(dead_code))]` and no reader, because its
+    /// only reader was the unlanded report. This row lands the gate and moves
+    /// the flag to the slot, so `SetCharacterWantsContactEvents` (3810-3818) —
+    /// which the frame calls when a script registers or drops a collision
+    /// handler — is now the writer of a live gate, and the descriptor's flag is
+    /// only its initial value. A setter that wrote somewhere the callback does
+    /// not read would leave every test in this file green and the gate shut for
+    /// the rest of that avatar's life, so this drives the setter and reads the
+    /// ring. The scene-level method is what `Physics::
+    /// set_scene_character_wants_contact_events` (thread.rs 1383) posts; the
+    /// post itself is one `with_scene` delegation and is covered by the scene
+    /// methods around it.
+    #[test]
+    fn a_late_subscription_opens_the_persist_gate() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            // Unsubscribed, as the descriptor said: the recording's `standing`
+            // case forwards the floor's Begin and nothing else.
+            let shut = character_reports(scene, 6);
+            assert!(
+                shut
+                    .iter()
+                    .all(|report| report.phase != SceneContactPhase::Persist),
+                "an unsubscribed avatar's Persist was forwarded"
+            );
+            scene
+                .set_character_wants_contact_events(handle, true)
+                .expect("subscribe");
+            let open = character_reports(scene, 6);
+            assert!(
+                open.iter()
+                    .any(|report| report.phase == SceneContactPhase::Persist),
+                "a subscribed avatar reported no Persist in {} reports",
+                open.len()
+            );
+            scene
+                .set_character_wants_contact_events(handle, false)
+                .expect("unsubscribe");
+            let shut_again = character_reports(scene, 6);
+            assert!(
+                shut_again
+                    .iter()
+                    .all(|report| report.phase != SceneContactPhase::Persist),
+                "a Persist was forwarded after the setter closed the gate"
+            );
+            Ok(())
+        });
+    }
+
+    /// A removed avatar leaves the collision registry and the survivor is
+    /// unaffected (Q814, P3.14c2). `RemoveCharacter` takes the controller out
+    /// of `_charVsChar` before it destroys it (3770-3771), and the registry is
+    /// the one place that holds a borrow of a controller the scene does not
+    /// own. `a_removed_avatar_reports_nothing_afterwards` stands a single
+    /// avatar, which the registry never collides, so it proves nothing about
+    /// that borrow; these two stand 0.28 m apart, close enough that their
+    /// 0.225 m capsules overlap and the registry collides them, so the pair
+    /// reports before the removal. After it the survivor — subscribed, so it
+    /// reports every step — still reports its floor, and no report names the
+    /// one that went.
+    ///
+    /// What this kills and how, measured rather than assumed: deleting
+    /// `JPH_CharacterVsCharacterCollisionSimple_RemoveCharacter` from
+    /// `remove_character` and re-running makes the test binary die of
+    /// `SIGSEGV: invalid memory reference` before any assertion runs, because
+    /// the next step collides the survivor against the freed controller. So the
+    /// deletion is caught, but by the crash and not by an assertion — a run that
+    /// happened to reuse the freed memory cleanly would pass these three and
+    /// leave the dangling borrow in place. The assertions are the behaviour the
+    /// pin orders; the crash is what makes the deletion red.
+    #[test]
+    fn a_removed_avatar_leaves_the_registry_and_the_survivor_reports() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let first = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("first");
+            scene
+                .add_character(&contact_avatar([64.28, 64.0, 26.05], 11, true))
+                .expect("second");
+            let paired = |report: &SceneContactReport| report.a == 0 && report.b == 0;
+            let before = character_reports(scene, 6);
+            assert!(
+                before
+                    .iter()
+                    .any(|report| paired(report) && report.user_a == 7 && report.user_b == 11),
+                "the two avatars never reported each other in {} reports",
+                before.len()
+            );
+            scene.remove_character(first).expect("remove");
+            let after = character_reports(scene, 12);
+            assert!(
+                !after.iter().any(paired),
+                "a report named the removed avatar after its removal: {after:?}"
+            );
+            assert!(
+                !after.iter().any(|report| report.user_b == 7 || report.child_user_b == 7),
+                "a report named the removed avatar on side B after its removal"
+            );
+            assert!(
+                after
+                    .iter()
+                    .any(|report| report.phase == SceneContactPhase::Persist),
+                "the survivor stopped reporting in {} reports",
+                after.len()
+            );
+            Ok(())
+        });
+    }
+
+    /// Side B's user data names the body the avatar touched, resolved at the
+    /// drain (Q814, P3.14c2). Every other case in this file touches the shared
+    /// platform or the heightmap, neither of which carries a user data, so side
+    /// B answers 0 on all of them and a `struck_part` that returned `(0, 0)`
+    /// unconditionally would pass them all. This one stands the avatar against
+    /// a static box whose user data is 33, and requires the report to name it on
+    /// both of side B's words: a single-shape body has no struck child, so
+    /// `ResolveStruckPart` (1599-1603) falls back to the body's own id, which is
+    /// the branch a compound child would not take. The child branch itself needs
+    /// a welded compound and is `ContactLaw::child_user_data`'s, already
+    /// exercised by the ray-hit readouts; `docs/found/Q814.md` records that it
+    /// is not proven end to end here.
+    #[test]
+    fn an_avatar_touching_a_body_reports_that_body_s_user_data() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // A 1 m static box whose west face reaches into the avatar's
+            // capsule: `add_analytic_static` takes the whole size and halves it,
+            // and puts the body on `LAYER_STATIC`, so the character's own sweep
+            // meets it and `NoteCharacterBodyContact` notes the pair.
+            scene.add_analytic_static(
+                AnalyticKind::Box,
+                [1.0, 1.0, 1.0],
+                [64.5, 64.0, 25.5],
+                33,
+            )?;
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let struck: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b != 0 && report.user_b != 0)
+                .collect();
+            assert!(
+                !struck.is_empty(),
+                "the avatar reported no body with a user data in {} reports",
+                reports.len()
+            );
+            for report in struck {
+                assert_eq!(
+                    report.user_b, 33,
+                    "side B is not named by the body's own user data"
+                );
+                assert_eq!(
+                    report.child_user_b, 33,
+                    "a single-shape body has no struck child, so side B's struck part is its own id"
+                );
+            }
+            Ok(())
+        });
+    }
+
     /// The report ring counts what the cap drops, as the backend ring does:
     /// the held reports stop at `MaxContactConstraints * 2` and every report
     /// past the cap increments the drop count instead.

@@ -1361,7 +1361,9 @@ impl RegionScene {
         // Ownership: the capsule, the wrapper and the controller are created
         // here; on every failure path below the objects already created are
         // destroyed before the error returns, and the one that survives goes
-        // into the entry, whose destroys are `remove_character` and `Drop`.
+        // into the entry, whose destroys are `remove_character` and `Drop`. A
+        // controller already added to `self.char_vs_char` leaves that registry
+        // before it is destroyed, on every path that destroys one.
         // The marker body is created through the body interface and removed
         // the same way. `cook_standing_capsule` hands its pair over on the one
         // path that returns it and destroys both on every other.
@@ -1475,6 +1477,18 @@ impl RegionScene {
                 // — reporting it here would name a bound the attempted count
                 // had not reached. The controller and the two shapes leave
                 // together, controller first as `remove_character` orders them.
+                //
+                // The registry goes first of all, as `RemoveCharacter` orders
+                // it (3770-3771): the controller was added to `_charVsChar`
+                // above, and the registry holds a borrow of it that it reads
+                // when it collides the pair. Destroying the controller with
+                // the borrow left in place would leave the next step colliding
+                // against freed memory, and this is the one path in the
+                // function that destroys a controller already registered.
+                JPH_CharacterVsCharacterCollisionSimple_RemoveCharacter(
+                    self.char_vs_char,
+                    character,
+                );
                 JPH_CharacterBase_Destroy(base(character));
                 JPH_Shape_Destroy(wrapper);
                 JPH_Shape_Destroy(inner);
