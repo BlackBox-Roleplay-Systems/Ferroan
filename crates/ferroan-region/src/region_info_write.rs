@@ -4734,4 +4734,156 @@ mod tests {
         assert_eq!(packet.region_info.parent_estate_id, parent_estate_id);
         drop(dir);
     }
+
+    /// A copy of the C#-written settings store, and the connection string that
+    /// opens it. [`scratch_store`] copies `fixtures/db/sqlite/RegionStore.db`,
+    /// whose `regionsettings` table is empty, so a save against that file is the
+    /// pin's "no row for this region" skip and says nothing about a column; this
+    /// one copies `fixtures/regionstore/settings.db`, the file
+    /// `cargo xtask regionstore settings` writes, whose single row is the one
+    /// `settings.json` records.
+    fn csharp_settings_db(name: &str) -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-region-info-write-{name}"));
+        let path = dir.path().join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        (dir, format!("Data Source={};Version=3", path.display()))
+    }
+
+    /// An OAR load's telehub save moves the column the pin names and every other
+    /// column of the row the store already holds (Q219b). The pin's fix-up
+    /// inside `LoadObjects` is the assignment and the `Save()` that follows it —
+    /// `scene.RegionInfo.RegionSettings.TelehubObject = sceneObject.UUID;` and
+    /// `scene.RegionInfo.RegionSettings.Save();` (`ArchiveReadRequest.cs`
+    /// 774-775 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) — and that
+    /// `Save()` persists the whole in-memory `RegionSettings`, so this leg's
+    /// read-modify-write owes a C# reader that same row back with the one cell
+    /// the pin assigns changed and nothing else — except the three inert sun
+    /// properties, whose pin getters are constants, which the pin's own
+    /// `Save()` writes over whatever a legacy row kept (the substitution is
+    /// accounted for at the assertion below and is Q803's, measured there).
+    ///
+    /// The row is `fixtures/regionstore/settings.db` copied per test and every
+    /// expected value below is the pin's own read of it:
+    /// `fixtures/regionstore/settings.json`, which `cargo xtask regionstore
+    /// settings` wrote from the pin's `SQLiteSimulationData` loader, opened
+    /// through `include_str!` and not transcribed. The telehub the load assigns
+    /// is a uuid the row carries nowhere, so an arm that wrote another column,
+    /// or one that left the row alone, reddens here rather than passing on a
+    /// value the row already held.
+    ///
+    /// This calls the arm and not the worker because the variant's only
+    /// production caller is an OAR load's `SaveSettings` event
+    /// (`ferroan-scene`'s `frame/oar_objects.rs` 448), whose rig lives in that
+    /// crate, and the settings queue's transport is Q803's, proved end to end
+    /// over this same fixture in `tests/environment_door.rs`. What no test
+    /// anywhere else reaches is this arm's own column choice.
+    #[tokio::test]
+    async fn an_oar_telehub_save_stores_that_column_and_leaves_the_rest() {
+        let (_dir, connection) = csharp_settings_db("q219b-telehub");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let dump: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/regionstore/settings.json"))
+                .expect("the pin's own read of the store parses");
+        let region = stored_region().hyphenated().to_string();
+        assert_eq!(
+            dump["region"].as_str(),
+            Some(region.as_str()),
+            "the dump is the pin's read of the region under test"
+        );
+
+        let telehub =
+            Uuid::parse_str("9a9a9a9a-0000-4000-8000-000000000219").expect("the literal parses");
+        let recorded = Uuid::parse_str(dump["telehub_object"].as_str().expect("a uuid"))
+            .expect("the recorded telehub parses");
+        assert_ne!(telehub, recorded, "the load's telehub is not the row's own");
+
+        // The row before, against the pin's read of it. The equality at the end
+        // is then about the pin's row and not about Ferroan's reading of one,
+        // and the eight fields are the ones the recording names in the shape
+        // this crate reads them.
+        let before = reopen_row(&connection, stored_region()).await;
+        assert_eq!(before.telehub_object, recorded);
+        assert_eq!(
+            before.use_estate_sun,
+            dump["use_estate_sun"].as_bool().expect("a bool")
+        );
+        assert_eq!(
+            before.block_terraform,
+            dump["block_terraform"].as_bool().expect("a bool")
+        );
+        assert_eq!(
+            before.maturity,
+            dump["maturity"].as_i64().expect("an integer") as i32
+        );
+        assert_eq!(
+            before.agent_limit,
+            dump["agent_limit"].as_i64().expect("an integer") as i32
+        );
+        assert_eq!(
+            before.object_bonus,
+            dump["object_bonus"].as_f64().expect("a number")
+        );
+        assert_eq!(
+            before.water_height,
+            dump["water_height"].as_f64().expect("a number")
+        );
+        assert_eq!(
+            before.covenant,
+            Uuid::parse_str(dump["covenant"].as_str().expect("a uuid"))
+                .expect("the recorded covenant parses")
+        );
+        assert_eq!(
+            before.covenant_datetime,
+            dump["covenant_datetime"].as_i64().expect("an integer") as i32
+        );
+
+        assert!(
+            write_settings_save_job(
+                Some(&store),
+                stored_region(),
+                ferroan_scene::SettingsSave::Telehub(telehub),
+            )
+            .await
+            .is_ok(),
+            "the save stored the row"
+        );
+
+        let after = reopen_row(&connection, stored_region()).await;
+        assert_eq!(after.telehub_object, telehub, "the column the pin assigns");
+
+        // The row the pin's `Save()` writes back is not the row it read, in
+        // three fields. `SunVector`, `FixedSun` and `SunPosition` are inert
+        // properties there — each getter is a constant and each setter is an
+        // empty body (`RegionSettings.cs` 377-381, 397-401 and 403-407) — so a
+        // `Save()` that persists the whole in-memory `RegionSettings` stores
+        // the pin's own values for those three whatever the legacy columns
+        // held. `prepared` in `ferroan-scene`'s `settings.rs` 488-490 makes
+        // the same substitution on every settings store. This fixture's row
+        // carries the legacy sun cells (`sun_vector_column` and
+        // `sun_position_column` in the dump are non-zero, and
+        // `fixed_sun_column` is true), so the save moves them; Q803's
+        // `the_save_writes_the_pins_sun_constants_and_leaves_the_rest_of_the_row`
+        // measures that substitution for the sun arm. `fixed_sun` shows no
+        // difference here only because the loader already reports the
+        // property's constant rather than the column, so it is set below
+        // rather than left to the fixture. Everything else in the row is the
+        // row it went in as.
+        let mut rest = before;
+        rest.telehub_object = telehub;
+        rest.sun_vector = [0.0; 3];
+        rest.fixed_sun = false;
+        rest.sun_position = 0.0;
+        assert_eq!(
+            after, rest,
+            "the telehub cell, the pin's three inert constants and nothing else moved"
+        );
+    }
 }
