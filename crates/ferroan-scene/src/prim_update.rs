@@ -84,8 +84,13 @@ const CREATE_SELECTED: u32 = 2;
 /// `aggregateScriptEvents` folds the root's `AllowedDrop` field into
 /// `m_localFlags` (`SceneObjectPart.cs` 5478-5483 at Pin10) and
 /// `GetEffectiveObjectFlags` ORs into the wire word at send time (2644-2651).
-/// The stored word never carries it — the `Flags` setter strips it (1605-1615)
-/// — so the field is the source and the bit is derived here (Q448).
+/// The value is measured, not assumed: `OpenMetaverse.PrimFlags` in
+/// `utopiaskye.openmetaverse.types` 1.2.9's `OpenMetaverse.Types.dll` answers
+/// `AllowInventoryDrop = 65536` on reflection (23 December 2026), and the same
+/// dump answers `Touch = 0x80` and `Money = 0x200` — the other two bits
+/// `xml_read.rs`'s `FLAG_STRIP` strips beside this one. The stored word never
+/// carries it — the `Flags` setter strips it (1605-1615) — so the field is the
+/// source and the bit is derived here (Q448).
 const ALLOW_INVENTORY_DROP: u32 = 0x0001_0000;
 
 /// Restore once per part. Recipients share the IDs, payload and cache revision.
@@ -609,9 +614,17 @@ mod tests {
     /// leaves — `xml_read.rs`'s `FLAG_STRIP` and `objects.rs`'s row reads strip
     /// the bit while the `AllowedDrop` element and column survive — and the
     /// case is Q448's review fix: before it, a part in that state went out
-    /// without the bit.
+    /// without the bit. The case opens by tying the constant to the literal it
+    /// masks with, so a moved value reddens here instead of moving the
+    /// derivation and the assertion together — the vacuity this row closed for
+    /// `ASSET_TYPE_LANDMARK`'s fixture, in the shape of the row's own precedent.
     #[test]
     fn the_wire_word_carries_the_drop_bit_from_the_field_alone() {
+        assert_eq!(
+            ALLOW_INVENTORY_DROP,
+            0x0001_0000,
+            "the pin's PrimFlags.AllowInventoryDrop, reflected from OpenMetaverse.Types.dll 1.2.9"
+        );
         let mut part = crate::xml::blank_part();
         part.local_id = 4;
         part.uuid = Uuid::from_u128(4);
@@ -623,12 +636,12 @@ mod tests {
         part.allowed_drop = true;
         let update = StoredPrimUpdate::from_store(&part, &linkset, 4, 4, false, false).unwrap();
         assert_ne!(
-            update.block.update_flags & ALLOW_INVENTORY_DROP,
+            update.block.update_flags & 0x0001_0000,
             0,
             "the field set must put the bit on the wire with the stored word clear"
         );
         assert_eq!(
-            part.flags & ALLOW_INVENTORY_DROP,
+            part.flags & 0x0001_0000,
             0,
             "the derivation must not write the bit back into the stored word"
         );
@@ -636,7 +649,7 @@ mod tests {
         part.allowed_drop = false;
         let update = StoredPrimUpdate::from_store(&part, &linkset, 4, 4, false, false).unwrap();
         assert_eq!(
-            update.block.update_flags & ALLOW_INVENTORY_DROP,
+            update.block.update_flags & 0x0001_0000,
             0,
             "the field clear must leave the bit off the wire"
         );
