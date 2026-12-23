@@ -477,8 +477,18 @@ async fn recover_lost_logout(
     let deadline = tokio::time::Instant::now() + RECOVERY_WINDOW;
     let issues = context.ledger.sessions_with_times_for(principal);
     report_dropped_candidates(issues.len());
+    // The window the walk probes, newest first. The failure's readout prints
+    // these sessions and no others, so the evidence it carries is bounded by
+    // the same count as the POSTs it describes (`grid.recovery-candidates`)
+    // and a ledger the invocation could grow does not grow the error text.
+    let probed: Vec<ferroan_bot::session_ledger::SessionIssue> = issues
+        .iter()
+        .rev()
+        .take(RECOVERY_CANDIDATES)
+        .copied()
+        .collect();
     let mut reported: Vec<ReportedRow> = Vec::new();
-    for issue in issues.iter().rev().take(RECOVERY_CANDIDATES) {
+    for issue in probed.iter() {
         let session_id = issue.session_id;
         let Some(region_id) = reported_region(deadline, presence_uri, user, session_id).await?
         else {
@@ -509,7 +519,7 @@ async fn recover_lost_logout(
         }
         return Err(format!(
             "the Presence row is still there after the service's LogoutAgent answered Success{}",
-            leftover_readout(user, &reported, &issues)
+            leftover_readout(user, &reported, &probed, issues.len())
         ));
     }
     if reported.is_empty() {
@@ -517,7 +527,7 @@ async fn recover_lost_logout(
     }
     Err(format!(
         "the Presence service refused the harness's LogoutAgent for the leftover row{}",
-        leftover_readout(user, &reported, &issues)
+        leftover_readout(user, &reported, &probed, issues.len())
     ))
 }
 
@@ -566,8 +576,16 @@ fn report_dropped_candidates(total: usize) {
 
 /// The evidence a settle failure carries when no row this run logged the user
 /// in with could be cleared (Q812): every row the service reported for that
-/// user during this recovery, then every session this run logged the user in
-/// with and the instant of each, oldest first as the ledger keeps them.
+/// user during this recovery, then every session the recovery probed — the
+/// newest [`RECOVERY_CANDIDATES`] of them, oldest first — with the instant of
+/// each login and the count of all of them the ledger holds.
+///
+/// Both lists come from the window the walk used, so the text is bounded by
+/// the same count as the POSTs it describes and by the fixed width of a uuid
+/// and an RFC 3339 instant; the ledger's own length reaches the error only as
+/// the total the probed count is read against. The region id is the one field
+/// taken from a reply, and `post_once` bounds the whole body at 1 MiB before
+/// it parses, which is the bound Q808's readout relied on too.
 ///
 /// These session ids are complete, unlike the eight-character prefix
 /// [`cleared_line`] prints. That line is printed on a run that passed and
@@ -582,7 +600,8 @@ fn report_dropped_candidates(total: usize) {
 fn leftover_readout(
     user: &str,
     reported: &[ReportedRow],
-    issues: &[ferroan_bot::session_ledger::SessionIssue],
+    probed: &[ferroan_bot::session_ledger::SessionIssue],
+    total: usize,
 ) -> String {
     let rows: Vec<String> = reported
         .iter()
@@ -593,8 +612,11 @@ fn leftover_readout(
             )
         })
         .collect();
-    let logins: Vec<String> = issues
+    // `probed` is newest first, the order the walk used; the evidence reads
+    // oldest first, as the ledger keeps them.
+    let logins: Vec<String> = probed
         .iter()
+        .rev()
         .map(|issue| {
             format!(
                 "session {} at {}",
@@ -605,11 +627,12 @@ fn leftover_readout(
         })
         .collect();
     format!(
-        "; the Presence service reported {} row(s) for the leftover ({}); this run logged {} in {} time(s) ({})",
+        "; the Presence service reported {} row(s) for the leftover ({}); this run logged {} in {} time(s); the recovery probed the {} newest of them, listed oldest first ({})",
         reported.len(),
         rows.join("; "),
         user,
-        issues.len(),
+        total,
+        probed.len(),
         logins.join("; ")
     )
 }
@@ -2368,6 +2391,12 @@ mod tests {
         );
         assert!(error.contains("reported 2 row(s)"), "{error}");
         assert!(error.contains("in 2 time(s)"), "{error}");
+        // Inside the bound the two counts are the same number, and the clause
+        // that says so is part of the text rather than implied by it.
+        assert!(
+            error.contains("probed the 2 newest of them, listed oldest first"),
+            "{error}"
+        );
         assert_eq!(context.ledger.recovered_count(), 0);
         stub.abort();
         let _ = stub.await;
@@ -2450,6 +2479,69 @@ mod tests {
             metrics.contains("limit=\"grid.recovery-candidates\",action=\"drop\""),
             "{metrics}"
         );
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// Q812: the bound reaches the failure's own text. A ledger longer than
+    /// `RECOVERY_CANDIDATES` in which every probed session answers a row and
+    /// every `LogoutAgent` is refused ends in the readout above, and that text
+    /// names the newest bound of the sessions and no others — the count
+    /// `docs/limits/grid.recovery-candidates.md` documents — carrying the
+    /// ledger's whole length as a figure and not as a list.
+    #[tokio::test]
+    async fn the_failure_readout_names_the_bound_of_sessions_not_the_ledger() {
+        let total = RECOVERY_CANDIDATES + 6;
+        let sessions: Vec<uuid::Uuid> = (0..total)
+            .map(|index| {
+                uuid::Uuid::from_u128(0x812_0000_0000_0000_0000_0000_0000_0200 + index as u128)
+            })
+            .collect();
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            row: true,
+            // Every session answers the probe and every clear is refused, so
+            // the walk runs its whole window and ends in the failure.
+            row_sessions: sessions.iter().map(|value| value.to_string()).collect(),
+            row_user: crate::live::ESTATE_OWNER.to_string(),
+            clears: true,
+            refuse: true,
+            refuse_sessions: Vec::new(),
+            seen: Vec::new(),
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        let base = std::time::UNIX_EPOCH;
+        for (index, value) in sessions.iter().enumerate() {
+            context
+                .ledger
+                .record_at(owner(), *value, base + Duration::from_secs(index as u64));
+        }
+        let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap_err();
+        // The two counts the readout carries: what the service reported for the
+        // sessions it probed, and what the ledger holds altogether.
+        assert!(error.contains("reported 64 row(s)"), "{error}");
+        assert!(error.contains(&format!("in {total} time(s)")), "{error}");
+        assert!(
+            error.contains("probed the 64 newest of them, listed oldest first"),
+            "{error}"
+        );
+        // The newest bound of the sessions is named and the older ones past it
+        // are not. A uuid reaches the text only if the walk probed it, in
+        // either its reported-row line or its login line.
+        for (index, value) in sessions.iter().enumerate() {
+            let named = error.contains(&value.to_string());
+            assert_eq!(
+                named,
+                index >= total - RECOVERY_CANDIDATES,
+                "session {value} at ledger index {index} of {total} named={named}"
+            );
+        }
         stub.abort();
         let _ = stub.await;
     }
