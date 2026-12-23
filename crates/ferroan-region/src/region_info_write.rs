@@ -561,13 +561,16 @@ async fn run_job(
             // `done` channel and the warning joins it for the readout. The pin
             // prints nothing here either — `Save()` is an event invoke — so
             // the line is Ferroan's, as `run_job`'s own comment states.
-            let ferroan_scene::SettingsSaveJob {
-                use_estate_sun,
-                done,
-            } = job;
-            let outcome = write_settings_save_job(store, region, use_estate_sun).await;
+            //
+            // Two of the paths answer nothing (Q219b): an OAR load's telehub
+            // save is admitted from the frame's tick with `done` `None`, as the
+            // pin's `Save()` at `ArchiveReadRequest.cs` 775 is, so its outcome
+            // reaches the operator through the warning and the
+            // `region.settings-saves` readout alone.
+            let ferroan_scene::SettingsSaveJob { what, done } = job;
+            let outcome = write_settings_save_job(store, region, what).await;
             if let Err(error) = &outcome {
-                tracing::warn!("ferroan-region: the script-driven settings save failed: {error}");
+                tracing::warn!("ferroan-region: the settings save failed: {error}");
             }
             if let Some(done) = done {
                 let _ = done.send(outcome);
@@ -576,25 +579,39 @@ async fn run_job(
     }
 }
 
-/// One script-driven `RegionSettings.Save()` end to end (Q803): the row the
-/// store holds, the `UseEstateSun` the caller supplied assigned onto it, and
-/// the write. The same read-modify-write and the same two refusals as the five
-/// viewer-driven paths — no store configured is the pin's `OnSave?.Invoke`
-/// with no subscriber, and a store with no row for this region has nothing to
-/// modify — so a skipped save answers `Ok` and is logged by
-/// [`save_settings_row`] rather than refused.
+/// One admitted `RegionSettings.Save()` end to end: the row the store holds,
+/// the column the caller named assigned onto it, and the write. The same
+/// read-modify-write and the same two refusals as the five viewer-driven paths
+/// — no store configured is the pin's `OnSave?.Invoke` with no subscriber, and
+/// a store with no row for this region has nothing to modify — so a skipped
+/// save answers `Ok` and is logged by [`save_settings_row`] rather than
+/// refused.
+///
+/// Two columns ride this leg: the script-driven `UseEstateSun` (Q803) and an
+/// OAR load's `TelehubObject` (Q219b, `ArchiveReadRequest.cs` 774-775). The
+/// enum is what keeps them on one worker and one read-modify-write of one row.
 ///
 /// No fan-out and no trigger that reaches a subscriber, for the reason
 /// [`RegionWriteJob::SettingsSave`] gives.
 async fn write_settings_save_job(
     store: Option<&ObjectStore>,
     region: Uuid,
-    use_estate_sun: bool,
+    what: ferroan_scene::SettingsSave,
 ) -> Result<(), String> {
-    save_settings_row(store, region, "sun settings", move |row| {
-        row.use_estate_sun = use_estate_sun;
-    })
-    .await
+    match what {
+        ferroan_scene::SettingsSave::Sun(use_estate_sun) => {
+            save_settings_row(store, region, "sun settings", move |row| {
+                row.use_estate_sun = use_estate_sun;
+            })
+            .await
+        }
+        ferroan_scene::SettingsSave::Telehub(telehub) => {
+            save_settings_row(store, region, "telehub", move |row| {
+                row.telehub_object = telehub;
+            })
+            .await
+        }
+    }
 }
 
 /// One estate console setter end to end (Q727): the model write on the frame

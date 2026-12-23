@@ -573,6 +573,14 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // every open viewer gets.
     scene.send_wind();
     scene.note_occupancy();
+    // Q219b: one frame's share of an OAR object load the region admitted. The
+    // pin has no counterpart here — `DearchiveRegion` runs its clear and its
+    // `LoadObjects` inside one call on the console thread — so the position is
+    // Ferroan's: after the tick's viewer-facing legs, which read the scene as it
+    // was at the start of the frame, and before the backup, so a load that
+    // finished inside this tick has its dirty marks collected by the next one
+    // rather than waiting a frame longer than it has to.
+    scene.oar_objects_tick();
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }

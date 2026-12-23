@@ -4892,6 +4892,22 @@ impl StoredScene {
         ids
     }
 
+    /// Every root the runtime layer holds, sorted: a part whose `parent_id` is
+    /// none, and not the members of its linkset. `SceneGraph.Entities` answers
+    /// one entity per group, so a walk over this is a walk over the scene's
+    /// objects and not over its prims (Q219b).
+    pub(crate) fn runtime_roots(&self) -> Vec<u32> {
+        let mut ids: Vec<_> = self
+            .runtime()
+            .parts
+            .iter()
+            .filter(|(_, prim)| prim.part.parent_id == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// `IsViewerCachable` for the group that contains `local_id`.
     /// P2.5b1 is the production reader. Rez, selection and edits stamp the clock.
     pub(crate) fn viewer_cachable(&self, local_id: u32, now: i64) -> bool {
