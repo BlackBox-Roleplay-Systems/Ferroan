@@ -3982,8 +3982,19 @@ mod p576_rules {
     /// spelling and throws the null-reference text on a `<nil/>` member — the
     /// text `agents.json`'s two destination cases record and `auth.json` records
     /// for a `<nil/>` first parameter.
+    ///
+    /// Four of the deserializer's ten boxed arms, and the name says four. The six
+    /// it leaves: `Double` and `DateTime`, the culture-shaped pair whose
+    /// spellings `Value::display_text`'s own doc sources to
+    /// `fixtures/login/reply-doubles.xml`; `Base64`, `Array` and `Struct`, which
+    /// print the fixed CLR texts `System.Byte[]`, `System.Collections.ArrayList`
+    /// and `System.Collections.Hashtable`, so asserting them here would only
+    /// repeat `clr_type`'s answer; and `Endpoint`, which is never a member
+    /// because `HandleXmlRpcRequests` appends it beside the parameters (1220) and
+    /// not inside them. Pinning the six owes a case per arm in `agents.json`, and
+    /// this row's recording carries none.
     #[test]
-    fn to_string_renders_every_boxed_value() {
+    fn to_string_renders_the_four_boxed_arms_it_covers() {
         assert_eq!(
             dotnet_to_string(&Value::String("x".into())).expect("a text"),
             "x"
