@@ -659,19 +659,30 @@ impl Scene {
 
 impl TerrainFrame {
     /// The region's reader worker takes these once (Q219b): the jobs the frame
-    /// admitted and the queue the walk pushes into. A second take answers `None`,
-    /// as every other inbox's does. No production caller takes it yet — Q384's
-    /// console command does — so no startup warning covers an untaken one.
+    /// admitted and the queue the walk pushes into, with that queue's writer so
+    /// the reader taking it is the only writer the drain can see end. A second
+    /// take answers `None`, as every other inbox's does. No production caller
+    /// takes it yet — Q384's console command does — so no startup warning covers
+    /// an untaken one.
     pub fn oar_object_inbox(&self) -> Option<OarObjectInbox> {
         let jobs = self
             .oar_jobs_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()?;
-        Some(OarObjectInbox {
-            jobs,
-            events: self.oar_events_tx.clone(),
-        })
+        // Taken and not cloned, and the reason is the drain's `Disconnected` arm:
+        // while the handle held a sender of its own the queue had one alive for
+        // the region's whole life, so a reader that ended without its tail left
+        // `busy` set and every later admission answered `Running` under
+        // `oar.objects-concurrent`, against the `oar.objects-stopped` the reader
+        // had already written. Both ends are options set together at open and
+        // taken only here, so either is `None` exactly when the other is.
+        let events = self
+            .oar_events_tx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()?;
+        Some(OarObjectInbox { jobs, events })
     }
 
     /// Hand one archive to the region's reader (Q219b). The frame thread decides

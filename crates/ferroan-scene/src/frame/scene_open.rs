@@ -526,7 +526,7 @@ impl TerrainFrame {
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
             oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
-            oar_events_tx: oar_wires.events_tx,
+            oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
             oar_state: oar_wires.state,
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),

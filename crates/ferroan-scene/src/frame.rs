@@ -4363,9 +4363,16 @@ pub struct TerrainFrame {
     /// receiver, to hand the reader once through [`Self::oar_object_inbox`], as
     /// Q803's settings save and Q450d's script rez do.
     oar_jobs_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::oar::OarObjectsJob>>>,
-    /// The event queue's writer, cloned into the handle so the reader it hands
-    /// out pushes into the queue the frame drains (Q219b).
-    oar_events_tx: tokio::sync::mpsc::Sender<crate::oar::OarObjectMessage>,
+    /// The event queue's writer, taken by [`Self::oar_object_inbox`] so the
+    /// reader that takes the inbox is the queue's only writer and the frame's
+    /// drain can answer `Disconnected` when that reader ends without its tail
+    /// (Q219b). An option taken once, as `oar_jobs_rx` above is: a sender the
+    /// handle kept for its own life would stay alive for the region's whole
+    /// life, so `Disconnected` could never fire, and a reader that died would
+    /// leave `busy` set with every later admission answering `Running` under
+    /// `oar.objects-concurrent` against the `oar.objects-stopped` the reader had
+    /// already written.
+    oar_events_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::oar::OarObjectMessage>>>,
     /// What the last admitted OAR object load left, shared with [`Scene`] so a
     /// read of it needs neither the frame thread nor a request (Q219b).
     oar_state: Arc<Mutex<oar_objects::OarObjectState>>,

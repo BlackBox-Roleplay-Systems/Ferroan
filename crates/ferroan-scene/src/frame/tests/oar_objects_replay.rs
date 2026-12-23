@@ -1574,3 +1574,55 @@ fn a_merge_replace_deletes_the_object_it_replaces() {
         }
     }
 }
+
+/// A reader that ends without its tail leaves the region admittable again, and
+/// the next admission names the region's real condition. The drain's
+/// `Disconnected` arm can only fire if the reader is the queue's only writer,
+/// which is why `TerrainFrame::oar_object_inbox` takes the handle's sender
+/// instead of cloning it: while the handle held one, the queue had a writer
+/// alive for the region's whole life, so a reader that died left `busy` set and
+/// every later load was refused under `oar.objects-concurrent` — the opposite of
+/// the `oar.objects-stopped` the reader had already written for the same event.
+/// `docs/limits/oar.objects-stopped.md` claims that recovery, and nothing could
+/// make the claim true while the sender stayed behind.
+///
+/// The second admission is not a successful one and cannot be: the inbox is
+/// taken once, so no second reader arrives and the job queue answers `Closed`.
+/// What the recovery buys is the accurate refusal, and that is what this test
+/// requires. The frame clears `busy` on its own tick and no other witness reads
+/// that tick, so the admission is retried inside `wait_until` — whose timeout
+/// message belongs to a different test — and every retry that still meets `busy`
+/// reports `oar.objects-concurrent`, which is why this test asserts the answer
+/// and not that counter's delta.
+#[test]
+fn a_reader_that_ends_without_its_tail_leaves_the_region_admittable() {
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let case = fixture_case(&fixture, "plain");
+
+    let frame = link_test_frame(link_parcels(OWNER), vec![]);
+    let inbox = frame
+        .oar_object_inbox()
+        .expect("the region holds the OAR job queue");
+    // Admitted while both of the reader's ends are still held, so the job queue
+    // takes the job and `busy` is set: the state a reader that dies afterwards
+    // has to leave behind, and the one this recovery exists to clear.
+    assert_eq!(admit(&frame, &fixture, &case), Ok(()));
+    drop(inbox);
+
+    wait_until(&frame, |f| {
+        matches!(
+            admit_job(f, case_job(&fixture, &case)),
+            Err(OarObjectsRefusal::ReaderGone)
+        )
+    });
+    assert_eq!(
+        admit_job(&frame, case_job(&fixture, &case)),
+        Err(OarObjectsRefusal::ReaderGone),
+        "and it stays the answer: the inbox is taken once, so no reader comes back"
+    );
+    assert!(
+        frame.objects.runtime_roots().is_empty(),
+        "nothing was placed, because the reader died before it walked"
+    );
+}
