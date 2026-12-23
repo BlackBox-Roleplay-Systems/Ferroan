@@ -265,14 +265,25 @@ fn parse_recording(value: &serde_json::Value) -> Result<Recording, String> {
     })
 }
 
-/// Lowercase hex to bytes, refusing an odd length or a non-hex digit. The
-/// fixture's replies are recorded that way, and a reply is outside input. The
-/// digits are read out of the bytes and not out of the `str`: a recorded reply
-/// that is not ASCII need not have a character boundary at an even offset, and
-/// slicing the string at one there would panic instead of taking the two error
-/// paths below. A two-byte chunk that is not a character is an invalid UTF-8
-/// error and one that is but is not hex is an invalid-digit error, so every
-/// input that is not lowercase hex ends in an `Err`.
+/// Lowercase hex to bytes, refusing an odd length or a digit that is not
+/// lowercase hex. The fixture's replies are recorded that way, and a reply is
+/// outside input. The digits are read out of the bytes and not out of the `str`:
+/// a recorded reply that is not ASCII need not have a character boundary at an
+/// even offset, and slicing the string at one there would panic instead of
+/// taking the two error paths below. A two-byte chunk that is not a character is
+/// an invalid UTF-8 error and one that is but carries a digit outside `0-9a-f`
+/// is an invalid-digit error, so every input that is not lowercase hex ends in
+/// an `Err`.
+///
+/// The digit test is on each byte and not on `u8::from_str_radix`, which takes a
+/// pair it is not given: measured on this host, `from_str_radix("A1", 16)`
+/// answers `Ok(161)` and `from_str_radix("+f", 16)` answers `Ok(15)`, because
+/// the parse admits an uppercase digit and a leading `+`. A reply spelling a
+/// digit either way would therefore decode to bytes instead of being refused,
+/// and `"+f"` would decode to `0x0f` -- a pair that is not hex read as one. All
+/// 194 replies the fixture records are lowercase and carry no `+`, so refusing
+/// those two spellings costs nothing on the input it has and the refusal is
+/// witnessed in the module's tests rather than assumed.
 #[cfg(any(target_os = "linux", test))]
 fn unhex(text: &str) -> Result<Vec<u8>, String> {
     if !text.len().is_multiple_of(2) {
@@ -282,10 +293,23 @@ fn unhex(text: &str) -> Result<Vec<u8>, String> {
     for pair in text.as_bytes().chunks(2) {
         let digits = std::str::from_utf8(pair)
             .map_err(|error| format!("a recorded reply is not hex: {error}"))?;
-        out.push(
-            u8::from_str_radix(digits, 16)
-                .map_err(|error| format!("a recorded reply is not hex: {error}"))?,
-        );
+        let mut value = 0u8;
+        for byte in digits.bytes() {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                _ => {
+                    return Err(format!(
+                        "a recorded reply is not hex: invalid digit in {digits:?}"
+                    ));
+                }
+            };
+            // Two digits per pair -- the length test above admits no other chunk
+            // -- and each at most 15, so this stays under 256 and the overflow
+            // checked build cannot trip on it.
+            value = value * 16 + digit;
+        }
+        out.push(value);
     }
     Ok(out)
 }
@@ -692,8 +716,9 @@ fn seeded_ids() -> Result<Vec<String>, String> {
 }
 
 /// Every id the fold and the dump treat as known: the recording's own
-/// `known_uuids`, the ids this row's seed writes, and the three principals the
-/// seed and the added forms write their rows under.
+/// `known_uuids`, the ids of the rows this row's seed writes, the six
+/// default-appearance asset ids it writes into a column, and the three
+/// principals the seed and the added forms write their rows under.
 ///
 /// The principals are not in [`seeded_ids`], which returns the ids of the rows
 /// the seed writes and not the owners it writes them under, and they are not in
@@ -701,14 +726,31 @@ fn seeded_ids() -> Result<Vec<String>, String> {
 /// Left out of this list, every `agentID`, `creatorID` and `avatarID` cell
 /// holding one would render `generated` in the dump and the fold would number
 /// it in a reply body, so a side that stored another principal in either place
-/// would still compare equal. Split out of `compare_linux` so the list is
-/// testable without a server.
+/// would still compare equal.
+///
+/// The six asset ids are the same omission in a fourth place, and the second
+/// self-review of this module caught it where it caught the principals:
+/// `extra_seed` writes each of the six into the `assetID` column of the
+/// wearable row it belongs to, so a side that stored another asset id there --
+/// a different `AvatarWearable.DEFAULT_*_ASSET`, or a zero -- would compare
+/// equal on all twelve of those rows, and the fold would number the id in
+/// every reply listing a default appearance item. None of the six is in the
+/// recording's `known_uuids`; the fixture names none of them anywhere in its
+/// 288 steps, which is why the measurement in `docs/found/Q28g2.md` of the
+/// recording's own UUIDs does not cover them. Split out of `compare_linux` so
+/// the list is testable without a server.
 #[cfg(any(target_os = "linux", test))]
 fn known_ids(recording: &Recording) -> Result<Vec<String>, String> {
     let mut known = recording.known.clone();
     for id in seeded_ids()? {
         if !known.contains(&id) {
             known.push(id);
+        }
+    }
+    for &(_, asset, _, _) in DEFAULT_ITEMS {
+        let asset = asset.to_string();
+        if !known.contains(&asset) {
+            known.push(asset);
         }
     }
     for agent in [AGENT_A, AGENT_B, AGENT_C] {
@@ -1745,19 +1787,59 @@ mod tests {
         }
     }
 
-    /// The known list carries the three principals on top of the recording's own
-    /// ids and the ids the seed writes, and carries no id a server could draw. A
-    /// principal missing from it would render `generated` in the dump and be
-    /// numbered by the fold, so a side storing another principal in either place
-    /// would still compare equal.
+    /// The known list carries the three principals and the six default-appearance
+    /// asset ids on top of the recording's own ids and the ids of the rows the
+    /// seed writes, and carries no id a server could draw. A principal or an
+    /// asset id missing from it would render `generated` in the dump and be
+    /// numbered by the fold, so a side storing another one in either place would
+    /// still compare equal.
     #[test]
-    fn the_known_list_carries_the_principals_the_seed_writes_no_row_for() {
+    fn the_known_list_carries_every_id_this_seed_writes_and_no_id_a_server_drew() {
         let known = read(known_ids(&Recording::default()));
         for agent in [AGENT_A, AGENT_B, AGENT_C] {
             assert!(known.contains(&agent.to_string()), "{agent}");
         }
         assert!(known.contains(&root_id(AGENT_A)));
         assert!(known.contains(&skeleton_id(AGENT_B, 0)));
+        // The six asset ids `extra_seed` writes into the wearable rows'
+        // `assetID` column. They are not among the row ids, so the loop in
+        // `known_ids` that adds them is the only thing carrying them, and a
+        // side storing another asset id in one of those twelve cells has to
+        // redden rather than compare equal.
+        let seeded_rows = read(seeded_ids());
+        let seeded: Vec<&str> = seeded_rows.iter().map(String::as_str).collect();
+        for &(name, asset, _, _) in DEFAULT_ITEMS {
+            assert!(
+                known.contains(&asset.to_string()),
+                "{name}'s asset {asset} is not known"
+            );
+            assert!(
+                !seeded.contains(&asset),
+                "{name}'s asset {asset} is a row id"
+            );
+            assert!(
+                !drawn(asset, &known),
+                "{name}'s asset {asset} renders generated"
+            );
+            assert_eq!(asset.len(), UUID_LEN, "{name}'s asset {asset}");
+            // Lowercase, group by group and not over the whole string: the four
+            // separators are not hex digits. `drawn` compares a cell against the
+            // list after `to_ascii_lowercase` while the list holds the id as
+            // written, so an uppercase letter anywhere in one of the six would
+            // make the two comparisons disagree and the cell render `generated`
+            // however the store held it.
+            let groups: Vec<&str> = asset.split('-').collect();
+            assert_eq!(groups.len(), 5, "{name}'s asset {asset}");
+            for (position, width) in [8usize, 4, 4, 4, 12].iter().enumerate() {
+                assert_eq!(groups[position].len(), *width, "{name}'s asset {asset}");
+                assert!(
+                    groups[position]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+                    "{name}'s asset {asset}"
+                );
+            }
+        }
         // A uuid neither the recording nor this row wrote is still not in it, so
         // `drawn` goes on reading one as a server's draw and the fold goes on
         // numbering one.
@@ -2225,14 +2307,26 @@ mod tests {
         }
     }
 
-    /// A recorded reply is lowercase hex, and an odd length or a non-hex digit
-    /// is an error rather than a truncation.
+    /// A recorded reply is lowercase hex, and an odd length, a non-hex digit, an
+    /// uppercase digit or a leading `+` is an error rather than a truncation or
+    /// a wrong byte. `u8::from_str_radix` takes the last two -- it answers
+    /// `Ok(161)` for `"A1"` and `Ok(15)` for `"+f"`, both measured -- so the
+    /// refusal is on the pair's own bytes and not on the parse, and the four
+    /// refusals below are the only witness that it is.
     #[test]
     fn unhex_refuses_an_odd_length_and_a_non_hex_digit() {
         assert_eq!(unhex("3c3f786d6c").ok(), Some(b"<?xml".to_vec()));
         assert_eq!(unhex("").ok(), Some(Vec::new()));
         assert!(unhex("3c3").is_err());
         assert!(unhex("zz").is_err());
+        assert!(unhex("A1").is_err());
+        assert!(unhex("3C3F").is_err());
+        assert!(unhex("+f").is_err());
+        assert!(unhex("+F").is_err());
+        // The same two pairs in the spelling the fixture records decode, so what
+        // those four refuse is the spelling and not the value.
+        assert_eq!(unhex("a1").ok(), Some(vec![0xa1]));
+        assert_eq!(unhex("3c3f").ok(), Some(b"<?".to_vec()));
     }
 
     /// A cell that is whole and is a UUID no seed wrote is an id a server drew,
