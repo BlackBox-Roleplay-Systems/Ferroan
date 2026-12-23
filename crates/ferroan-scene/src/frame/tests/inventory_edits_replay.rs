@@ -593,12 +593,17 @@ fn the_gone_part_answers_the_pins_null_host() {
 
 // ── llAllowInventoryDrop ────────────────────────────────────────────────────
 
-/// The flag goes on the linkset's root and not on the calling part (5695), and
-/// the aggregation's bit rides with it (5698, `SceneObjectPart.cs`
-/// 5478-5481). This prim is its own root, so the two are the same part here;
-/// the case below is the one that tells them apart.
+/// The field goes on the linkset's root and not on the calling part (5695),
+/// and the stored flags word never carries the bit: the pin's `Flags` setter
+/// strips `Touch`, `Money` and `AllowInventoryDrop` from every stored word
+/// (`SceneObjectPart.cs` 1605-1615), the bit lives in `m_localFlags` and the
+/// wire word ORs it in at send time through `GetEffectiveObjectFlags`
+/// (2644-2651), and Ferroan derives it from the field at block build
+/// (`from_store`). This prim is its own root, so the two addressings are the
+/// same part here; the case below is the one that tells them apart, and the
+/// offer case is the one that reads the wire word the derivation feeds.
 #[test]
-fn the_drop_flag_goes_on_with_the_flags_bit_and_off_again() {
+fn the_drop_field_moves_and_the_stored_word_never_carries_the_bit() {
     let frame = edits_frame(false, false);
     let before = edits_stored(&frame);
     assert!(!before.allowed_drop, "a blank part does not allow the drop");
@@ -615,10 +620,10 @@ fn the_drop_flag_goes_on_with_the_flags_bit_and_off_again() {
         after.allowed_drop,
         "llAllowInventoryDrop(1) must set the field"
     );
-    assert_ne!(
+    assert_eq!(
         after.flags & FLAG_ALLOW_DROP,
         0,
-        "PrimFlags.AllowInventoryDrop must ride the flags word the update carries"
+        "the stored word must not carry the bit: the pin's Flags setter strips it (SceneObjectPart.cs 1612) and the wire word derives it from the field at build time"
     );
 
     let answer = edits_call(&frame, SCENE_ALLOW_INVENTORY_DROP, int_args(&[0]));
@@ -631,7 +636,7 @@ fn the_drop_flag_goes_on_with_the_flags_bit_and_off_again() {
     assert_eq!(
         after.flags & FLAG_ALLOW_DROP,
         0,
-        "the bit must come back off with the field"
+        "the word stays clear on the way back down"
     );
 }
 
@@ -650,16 +655,20 @@ fn any_nonzero_integer_allows_the_drop() {
     }
 }
 
-/// The rule the one-prim frames cannot witness: the flag goes on the linkset's
+/// The rule the one-prim frames cannot witness: the field goes on the linkset's
 /// **root** and not on the part the call came from. The pin resolves the group
 /// (`m_host?.ParentGroup`, 5694) and then writes `RootPart.AllowedDrop` (5695),
 /// and `root_local` reads the group's first part (`stored_scene.rs` 4085-4100).
 /// Most frames here hold one prim, where the calling part *is* the root and a
 /// setter that wrote the part it was called on would pass; this one and the two
 /// below it hold a root and a child, address the call at the child, and require
-/// the root's field and flags bit to move while the child's do not.
+/// the root's field to move while the child's does not. Neither stored word
+/// carries the bit on either side: the pin's `Flags` setter strips it
+/// (`SceneObjectPart.cs` 1605-1615) and the wire word derives it from the root's
+/// field at block build (`from_store`, Q448's review fix) — the offer case below
+/// reads the bit the derivation puts on the wire.
 #[test]
-fn the_drop_flag_goes_on_the_root_and_not_on_the_calling_child() {
+fn the_drop_field_goes_on_the_root_and_not_on_the_calling_child() {
     let root = part_uuid();
     let child = Uuid::from_u128(EDITS_CHILD);
     let frame = edits_group_frame(vec![edits_part(), edits_child_part()], false, false);
@@ -684,10 +693,10 @@ fn the_drop_flag_goes_on_the_root_and_not_on_the_calling_child() {
         root_after.allowed_drop,
         "llAllowInventoryDrop called from a child must set the root's field"
     );
-    assert_ne!(
+    assert_eq!(
         root_after.flags & FLAG_ALLOW_DROP,
         0,
-        "the root's PrimFlags.AllowInventoryDrop bit must ride with it"
+        "the root's stored word must not carry the bit: the pin's Flags setter strips it and the wire word derives it from the field"
     );
     assert!(
         !child_after.allowed_drop,
@@ -1670,6 +1679,37 @@ fn edits_drain_fulls(feed: &ViewerFeed) -> Vec<u32> {
     ids
 }
 
+/// The same drain as [`edits_drain_fulls`], and the three things one offered
+/// full update carries for the revision and the wire-bit case: the part's local
+/// id, the offered block's wire CRC — `crc()`, the revised `PseudoCRC` the
+/// sender reads — and the flags word the viewer's own permissions shape, which
+/// is `block_for`, the word the packet carries.
+fn edits_drain_offers(feed: &ViewerFeed, agent: Uuid) -> Vec<(u32, u32, u32)> {
+    let mut out: Vec<(u32, u32, u32)> = Vec::new();
+    while let Some(update) = feed.take_update() {
+        match update {
+            ViewerUpdate::Full { part, update, .. } => {
+                if let Ok(stored) = update.as_ref() {
+                    out.push((
+                        part.local_id,
+                        stored.crc(),
+                        stored.block_for(agent).update_flags,
+                    ));
+                } else {
+                    panic!("the offered update did not build");
+                }
+            }
+            ViewerUpdate::Probe { .. } => panic!("a write left the viewer holding a probe"),
+            ViewerUpdate::Kill { .. } => panic!("a write left the viewer holding a kill"),
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse { .. } => {
+                panic!("a write left the viewer holding a terse block")
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// One viewer attached to the frame and its feed, the two `frame.rs`'s own
 /// rez-and-full-update case runs, and whatever the attach and the login queued
 /// drained. `offer_edit` walks the frame's viewer order and skips every agent
@@ -1724,17 +1764,34 @@ fn the_removal_offers_the_calling_part_and_not_the_root() {
     );
 }
 
-/// `llAllowInventoryDrop`'s update, and why it names the group and not the root
-/// alone: the body calls `RootPart.aggregateScriptEvents()` (5698), which on the
+/// `llAllowInventoryDrop`'s update, and the two things the offer must carry
+/// with the names it makes: the moved revision and the wire bit.
+///
+/// The body calls `RootPart.aggregateScriptEvents()` (5698), which on the
 /// root takes the `ParentGroup.RootPart == this` branch (`SceneObjectPart.cs`
 /// 5491-5493) into the group's own aggregation, and that ends at
 /// `ScheduleGroupForFullUpdate()` (`SceneObjectGroup.cs` 3128, 4047-4063) — the
 /// root's full update **and every child's**. `(add != 0)` picks the bit and the
-/// aggregation runs whatever it picked, so both branches schedule.
+/// aggregation runs whatever it picked, so both branches schedule. The call is
+/// addressed at the child, so a handler that offered the part it was called on
+/// would name the child alone and fail here as the removal case fails on a
+/// handler that offers the root.
 ///
-/// The call is addressed at the child, so a handler that offered the part it was
-/// called on would name the child alone and fail here as the removal case fails
-/// on a handler that offers the root.
+/// The schedule does not only name the parts. `ScheduleGroupForFullUpdate` runs
+/// `ScheduleFullUpdate` on the root and on every child, and `ScheduleFullUpdate`
+/// increments `PseudoCRC` before the send (`SceneObjectPart.cs` 3399-3414), so
+/// each call must step every offered block's wire CRC by one: a packet
+/// repeating the revision the viewer already holds is the stale packet, and the
+/// review's first FIX is exactly that the old case checked the names and not
+/// the revision. The wire word must carry `PrimFlags.AllowInventoryDrop` for
+/// the root while the field is set and drop it when the field goes — the bit is
+/// derived from the field at block build (`from_store`), the port of the pin's
+/// send-time `GetEffectiveObjectFlags` OR (`SceneObjectPart.cs` 2644-2651,
+/// `Scene.Permissions.cs` 204), and the stored word never carries it — while
+/// the child's word never carries it: the group's aggregation copies the root's
+/// effective flags onto the children and the `Flags` setter strips the bit back
+/// off (`SceneObjectGroup.cs` 3078-3086), and Ferroan writes the field on the
+/// root alone.
 #[test]
 fn the_drop_offers_the_whole_group_on_both_branches() {
     let child = Uuid::from_u128(EDITS_CHILD);
@@ -1746,14 +1803,57 @@ fn the_drop_offers_the_whole_group_on_both_branches() {
     let mut both = vec![root, child_local];
     both.sort_unstable();
     let feed = edits_viewer(&frame);
+    let agent = Uuid::from_u128(EDITS_VIEWER);
 
-    for add in [1, 0] {
-        let answer = edits_call_from(&frame, SCENE_ALLOW_INVENTORY_DROP, child, int_args(&[add]));
-        assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let answer = edits_call_from(&frame, SCENE_ALLOW_INVENTORY_DROP, child, int_args(&[1]));
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let on = edits_drain_offers(&feed, agent);
+    let ids: Vec<u32> = on.iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(
+        ids, both,
+        "llAllowInventoryDrop(1) must carry ScheduleGroupForFullUpdate: the root and every child"
+    );
+    let root_on = on
+        .iter()
+        .find(|(id, _, _)| *id == root)
+        .expect("the root is offered");
+    assert_ne!(
+        root_on.2 & FLAG_ALLOW_DROP,
+        0,
+        "the root's wire word must carry the bit while the field is set: the derivation in from_store reads the field, and the stored word never carries it"
+    );
+    let child_on = on
+        .iter()
+        .find(|(id, _, _)| *id == child_local)
+        .expect("the child is offered");
+    assert_eq!(
+        child_on.2 & FLAG_ALLOW_DROP,
+        0,
+        "the child's wire word never carries the bit: the setter strips it back off the group's copy (SceneObjectGroup.cs 3078-3086)"
+    );
+
+    let answer = edits_call_from(&frame, SCENE_ALLOW_INVENTORY_DROP, child, int_args(&[0]));
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let off = edits_drain_offers(&feed, agent);
+    let ids: Vec<u32> = off.iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(
+        ids, both,
+        "llAllowInventoryDrop(0) must carry ScheduleGroupForFullUpdate too: the aggregation runs whatever (add != 0) picked"
+    );
+    for (id, crc, flags) in &off {
+        let before = on
+            .iter()
+            .find(|(other, _, _)| other == id)
+            .unwrap_or_else(|| panic!("part {id} was offered on the first call and not the second"));
         assert_eq!(
-            edits_drain_fulls(&feed),
-            both,
-            "llAllowInventoryDrop({add}) must carry ScheduleGroupForFullUpdate: the root and every child, whatever (add != 0) picked"
+            *crc,
+            before.1.wrapping_add(1),
+            "part {id}'s offered CRC must step once per ScheduleGroupForFullUpdate (SceneObjectPart.cs 3404), not repeat the revision the viewer already holds"
+        );
+        assert_eq!(
+            flags & FLAG_ALLOW_DROP,
+            0,
+            "the root's wire bit must come off with the field, and the child's never carried it"
         );
     }
 }

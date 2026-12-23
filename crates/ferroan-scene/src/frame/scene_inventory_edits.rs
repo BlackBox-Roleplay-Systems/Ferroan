@@ -119,18 +119,25 @@ impl Scene {
     /// or a null parent group answers; the flag goes on the linkset's
     /// **root**, not the calling part, and any nonzero integer — a negative one
     /// included — allows the drop while zero refuses it (`(add != 0)`, 5695).
-    /// [`StoredScene::set_allowed_drop`] runs the aggregation's two halves:
-    /// the stored `AllowedDrop` field and the `PrimFlags.AllowInventoryDrop`
-    /// bit the object update carries, because the pin writes both and
-    /// persists both. The body's own comment (5696-5697) records that the
+    /// [`StoredScene::set_allowed_drop`] writes the stored `AllowedDrop` field
+    /// — the column and the archive element that persist — and steps the
+    /// group's wire CRC once per part; the `PrimFlags.AllowInventoryDrop` bit
+    /// the object update carries is derived from the field at block build
+    /// (`prim_update.rs`'s `from_store`), the port of the pin's send-time
+    /// `GetEffectiveObjectFlags` OR of `m_localFlags`
+    /// (`SceneObjectPart.cs` 2644-2651, `Scene.Permissions.cs` 204), because
+    /// the pin's `Flags` setter keeps the bit out of the stored word
+    /// (1605-1615). The body's own comment (5696-5697) records that the
     /// aggregation is what sends the update, so the offer follows it — and
     /// because the aggregation is called **on the root** (5698), it takes the
     /// `ParentGroup.RootPart == this` branch (`SceneObjectPart.cs` 5491-5493)
     /// into the group's own aggregation, which ends at
     /// `ScheduleGroupForFullUpdate()` (`SceneObjectGroup.cs` 3128, 4047-4063):
     /// the root's full update **and every child's**, so the offer names the
-    /// group's parts and not the root alone. `(add != 0)` picks the bit and the
-    /// aggregation runs whatever it picked, so both branches schedule.
+    /// group's parts and not the root alone, and each offered block carries
+    /// the `++PseudoCRC` that schedule ran (`SceneObjectPart.cs` 3404) rather
+    /// than the revision the viewer already holds. `(add != 0)` picks the bit
+    /// and the aggregation runs whatever it picked, so both branches schedule.
     pub(super) fn scene_allow_inventory_drop(&self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {

@@ -138,11 +138,6 @@ const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 /// (`SceneObjectPart.cs` 2158-2169), so the write rides the block the
 /// replacement's own schedule revises.
 const SCRIPTED: u32 = 0x40;
-/// `PrimFlags.AllowInventoryDrop` (65536): the bit
-/// `SceneObjectPart.aggregateScriptEvents` puts into the part's local flags
-/// from its `AllowedDrop` field (`SceneObjectPart.cs` 5478-5481 at Pin10),
-/// which `llAllowInventoryDrop` sets (Q448).
-const ALLOW_INVENTORY_DROP: u32 = 0x0001_0000;
 /// The largest `mask` argument `llSetInventoryPermMask` writes (Q448):
 /// `MASK_NEXT` (`SlConst.cs` 153 at Pin10), the pin's `default: return`
 /// (`LSLSystemAPI.cs` 5550-5551) leaving every index past it writing nothing.
@@ -6443,24 +6438,53 @@ impl StoredScene {
     /// `llAllowInventoryDrop`'s write (Q448): the pin's
     /// `m_host.ParentGroup.RootPart.AllowedDrop = (add != 0)`
     /// (`LSLSystemAPI.cs` 5695 at Pin10) on the linkset's **root**, not the
-    /// calling part, followed by `RootPart.aggregateScriptEvents()` (5698),
-    /// `SceneObjectPart.cs` 5451-5500, which OR's the part's `AllowedDrop`
-    /// field into its local flags as `PrimFlags.AllowInventoryDrop` (65536,
-    /// `PrimFlags` in the pin's OpenMetaverse dependency) and is what sends
-    /// the update. Both halves land here: the stored `AllowedDrop` column and
-    /// the flags word the object update carries, because the pin writes both
-    /// and persists both (`MySQLSimulationData.cs` 171, 1187 and 1692-1695
-    /// bind the column and read it back separately from `flags`).
+    /// calling part, followed by `RootPart.aggregateScriptEvents()` (5698).
+    /// The aggregation (`SceneObjectPart.cs` 5451-5500) folds the part's
+    /// `AllowedDrop` field into `m_localFlags` as `PrimFlags.AllowInventoryDrop`
+    /// (5478-5483, the bit 65536 in the pin's OpenMetaverse dependency) and,
+    /// called on the root, takes the `ParentGroup.RootPart == this` branch
+    /// (5491-5493) into the group's own aggregation
+    /// (`SceneObjectGroup.cs` 3076-3129), which ends at
+    /// `ScheduleGroupForFullUpdate()` (3128, 4047-4063): with a viewer
+    /// connected that runs `ScheduleFullUpdate` on the root and on every child,
+    /// and `ScheduleFullUpdate` increments `PseudoCRC` before the send
+    /// (`SceneObjectPart.cs` 3399-3414).
+    ///
+    /// Both halves land here, each where the pin keeps it. The stored
+    /// `AllowedDrop` field is written — it is the column and the archive
+    /// element that persist (`MySQLSimulationData.cs` 171, 1187 and
+    /// 1692-1695 bind it separately from `flags`) — and the group's wire CRC
+    /// takes one step per part, the group schedule's per-part
+    /// `++PseudoCRC`. The stored flags word takes **no** bit: the pin's `Flags`
+    /// setter strips `Touch`, `Money` and `AllowInventoryDrop` from every
+    /// stored word (`SceneObjectPart.cs` 1605-1615), the bit lives only in
+    /// `m_localFlags`, and the wire word ORs it in at send time through
+    /// `GetEffectiveObjectFlags` (2644-2651) into `GenerateClientFlags`
+    /// (`Scene.Permissions.cs` 204) and every `ObjectUpdate` and
+    /// `ObjectUpdateCompressed` (`LLClientView.cs` 7571-7589, 8133-8151).
+    /// Ferroan has no `m_localFlags`; `prim_update.rs`'s `from_store` derives
+    /// the bit from the field at block build, which is what puts it on the
+    /// wire for a part an archive or database load restored with the field
+    /// set and the word clear — the state both loaders leave, the pin's
+    /// `Flags` setter and Ferroan's own strips keeping the bit out of the
+    /// word (`objects.rs` 990, 1891, 2672; `xml_read.rs` `FLAG_STRIP`).
+    ///
+    /// The pin's group schedule returns before any step while no client is
+    /// connected (`SceneObjectGroup.cs` 4051-4052); `StoredScene` keeps no
+    /// client state and the frame's offer reaches nobody without a viewer, so
+    /// the step is unconditional here and its residue — a runtime block CRC
+    /// with no offer behind it — is neither sent nor persisted: the persisted
+    /// seed `part.pseudo_crc` takes no mutator's steps, as it takes none from
+    /// any of them.
     ///
     /// The shape is [`Self::set_object_perm_mask`]'s — hidden check, the
     /// group's views, `with_edits` clones, the addressed part mutated, revised
     /// blocks, the runtime write, the stamp — with the root as the addressed
-    /// part, since the pin's body addresses `RootPart` and not `m_host`. The
-    /// CRC takes no steps: `aggregateScriptEvents` calls `ScheduleFullUpdate`
-    /// only on the non-root branch (5497-5500) and the root's path recurses
-    /// into the group, and the frame's own offer carries the update. `None` is
-    /// the gone, hidden or partless local id, which the pin's null guards
-    /// (5694) answer.
+    /// part, since the pin's body addresses `RootPart` and not `m_host`, and
+    /// with every part of the group revised where that shape revises only the
+    /// changed ones, because the group schedule steps every part's CRC and not
+    /// only the addressed part's. `None` is the gone, hidden or partless local
+    /// id, which the pin's null guards (5694) answer.
     pub(crate) fn set_allowed_drop(&self, local_id: u32, allow: bool) -> Option<()> {
         if local_id == 0 || self.hidden(local_id) {
             return None;
@@ -6475,26 +6499,23 @@ impl StoredScene {
             .iter()
             .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
-        let before = parts.clone();
         // The pin's aggregation runs on the root, so the root is the part that
-        // carries the field and the flag bit.
+        // carries the field. The stored word takes no bit: the pin's `Flags`
+        // setter strips it (`SceneObjectPart.cs` 1612) and the wire word
+        // derives it from the field at build time (`from_store`, Q448).
         let root_part = parts.first_mut()?;
         root_part.allowed_drop = allow;
-        root_part.flags = if allow {
-            root_part.flags | ALLOW_INVENTORY_DROP
-        } else {
-            root_part.flags & !ALLOW_INVENTORY_DROP
-        };
         let root_local = ids[0];
         let (root_only, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_only, children);
         let is_attachment = self.is_attachment(root_local);
-        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
-            if part == previous {
-                continue;
-            }
+        // `ScheduleGroupForFullUpdate` runs `ScheduleFullUpdate` on the root
+        // and on every child (`SceneObjectGroup.cs` 4047-4063), and each steps
+        // that part's `PseudoCRC` once (`SceneObjectPart.cs` 3404), so every
+        // part is revised with one step even where its content does not move.
+        for (view, part) in views.iter().zip(parts.iter()) {
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root_local, 0, is_attachment),
+                Ok(block) => block.revise_steps(part, &linkset, root_local, 1, is_attachment),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);

@@ -80,6 +80,14 @@ const TREE: u8 = 255;
 /// `PrimFlags.CreateSelected`. Sent once, and only to the owner.
 const CREATE_SELECTED: u32 = 2;
 
+/// `PrimFlags.AllowInventoryDrop` (65536): the bit the pin's
+/// `aggregateScriptEvents` folds the root's `AllowedDrop` field into
+/// `m_localFlags` (`SceneObjectPart.cs` 5478-5483 at Pin10) and
+/// `GetEffectiveObjectFlags` ORs into the wire word at send time (2644-2651).
+/// The stored word never carries it — the `Flags` setter strips it (1605-1615)
+/// — so the field is the source and the bit is derived here (Q448).
+const ALLOW_INVENTORY_DROP: u32 = 0x0001_0000;
+
 /// Restore once per part. Recipients share the IDs, payload and cache revision.
 pub struct StoredPrimUpdate {
     block: ObjectData,
@@ -174,6 +182,27 @@ impl StoredPrimUpdate {
         }
         if part.items.is_empty() {
             flags |= 0x800; // InventoryEmpty
+        }
+        // The pin's `GetEffectiveObjectFlags` ORs `m_localFlags` in beside the
+        // stored word at send time (`SceneObjectPart.cs` 2644-2651), and
+        // `GenerateClientFlags` carries that word into every
+        // `ObjectUpdate` (`Scene.Permissions.cs` 204,
+        // `LLClientView.cs` 7571-7589) and `ObjectUpdateCompressed`
+        // (8133-8151). `m_localFlags` takes the `AllowInventoryDrop` bit from
+        // the `AllowedDrop` field at `aggregateScriptEvents` (5478-5483); the
+        // stored word never carries the bit — the `Flags` setter strips it
+        // (1605-1615) — and `AllowedDrop` is the column and the archive
+        // element that persist (`MySQLSimulationData.cs` 1692-1695,
+        // `SceneObjectSerializer.cs` 1648). Ferroan has no `m_localFlags`, so
+        // the field is the source and the bit is derived here: a part an
+        // archive or database load restored with the field set and the word
+        // clear goes out with the bit too (Q448's review fix). The pin's other
+        // two `m_localFlags` bits, `Touch` and `Money`, come from aggregated
+        // script events Ferroan does not track yet, and
+        // [D-Q469](../../../docs/decisions/D-Q469-the-effective-flags-word-omits-m-local-flags.md)
+        // records their omission.
+        if part.allowed_drop {
+            flags |= ALLOW_INVENTORY_DROP;
         }
         let mut block = ObjectData {
             id: local_id,
@@ -568,6 +597,49 @@ mod tests {
         part.shape.scale = [1.5, 0.5, 2.0];
         let scaled = rotated.revise(&part, &linkset, 4, false).unwrap();
         assert_eq!(scaled.block.crc, crc.wrapping_add(2));
+    }
+
+    /// The wire word derives `PrimFlags.AllowInventoryDrop` from the stored
+    /// field, and the derivation never writes the bit back into the word: the
+    /// pin's `GetEffectiveObjectFlags` ORs `m_localFlags` in at send time
+    /// (`SceneObjectPart.cs` 2644-2651), `m_localFlags` takes the bit from
+    /// `AllowedDrop` at `aggregateScriptEvents` (5478-5483), and the `Flags`
+    /// setter strips the bit from every stored word (1605-1615). The
+    /// field-set/word-clear part below is the state an archive or database load
+    /// leaves — `xml_read.rs`'s `FLAG_STRIP` and `objects.rs`'s row reads strip
+    /// the bit while the `AllowedDrop` element and column survive — and the
+    /// case is Q448's review fix: before it, a part in that state went out
+    /// without the bit.
+    #[test]
+    fn the_wire_word_carries_the_drop_bit_from_the_field_alone() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 4;
+        part.uuid = Uuid::from_u128(4);
+        part.owner_id = Uuid::from_u128(1);
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5, 0.5, 0.5];
+        let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
+
+        part.allowed_drop = true;
+        let update = StoredPrimUpdate::from_store(&part, &linkset, 4, 4, false, false).unwrap();
+        assert_ne!(
+            update.block.update_flags & ALLOW_INVENTORY_DROP,
+            0,
+            "the field set must put the bit on the wire with the stored word clear"
+        );
+        assert_eq!(
+            part.flags & ALLOW_INVENTORY_DROP,
+            0,
+            "the derivation must not write the bit back into the stored word"
+        );
+
+        part.allowed_drop = false;
+        let update = StoredPrimUpdate::from_store(&part, &linkset, 4, 4, false, false).unwrap();
+        assert_eq!(
+            update.block.update_flags & ALLOW_INVENTORY_DROP,
+            0,
+            "the field clear must leave the bit off the wire"
+        );
     }
 
     #[test]
