@@ -425,7 +425,25 @@ pub(crate) struct GridServiceDatabases<'a> {
     /// A copy of the UserProfiles fixture the regions' `ProfileServiceURL`
     /// points at (Q34f). `[UserProfilesService]` alone selects the service.
     pub(crate) profiles: Option<&'a Path>,
+    /// A copy of the XInventoryStore fixture the login's reply reads its
+    /// inventory sections from (Q36g2), and the store `--rust inventory`
+    /// (Q28g) serves. The seventh section the mount requires.
     pub(crate) inventory: Option<&'a Path>,
+    /// Presence on the Null provider in this process (Q36g2's decision one).
+    /// A flag, not a database: SQLite has no `IPresenceData`, and the sessions
+    /// the mounted login's `LoginAgent`/`LogoutAgent` write are the ones the
+    /// C# regions' `PresenceServerURI` and the settle probes read.
+    pub(crate) presence: bool,
+    /// The pin's `inventory/Libraries.xml` and the `[LoginService]` section
+    /// that selects the native service (Q36g1's mount, wired by Q36g2).
+    /// `None` leaves login off and writes neither `[LibraryService]` nor
+    /// `[LoginService]`. The friends service stays unconfigured: the mount
+    /// refuses a `FriendsService` key the grid carries no section for, and
+    /// the key's absence is the pin's own null path at `LLLoginService.cs`
+    /// 658, which skips the fetch and leaves the reply's friends section
+    /// empty — the same answer a compare's C# side gives when its own key is
+    /// blank.
+    pub(crate) login: Option<&'a Path>,
 }
 
 /// One `ferroan-robust` for the grid `--rust` services named here.
@@ -572,6 +590,8 @@ fn services_ini(
         groups: groups_database,
         profiles: profiles_database,
         inventory: inventory_database,
+        presence: presence_service,
+        login: login_library,
     } = databases;
     // The three `[UserAccountService]` keys the C# Robust ini sets and this one
     // did not (`xtask/src/grid.rs` 638-646, measured in `docs/found/Q813.md`
@@ -592,9 +612,11 @@ fn services_ini(
         && groups_database.is_none()
         && profiles_database.is_none()
         && inventory_database.is_none()
+        && !presence_service
+        && login_library.is_none()
     {
         return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar, inventory, groups or profiles database, or the grid service"
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar, groups, profiles or inventory database, presence, the grid service or the login service"
                 .to_string(),
         );
     }
@@ -760,30 +782,74 @@ fn services_ini(
              UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n"
         ));
     }
+    // The three sections Q36g2's login adds, appended after the ones above
+    // and before `[Monitoring]`. Each takes the same separator the sections
+    // above take: `[Network]`'s own block already ends on a blank line, so a
+    // section that is first in the file needs none and one that follows
+    // another takes exactly one. The sections above spell that out with a
+    // per-section `if` over every field before it; these three read the
+    // accumulated text instead, which is the same rule and stays correct as
+    // the list grows.
+    let lead = |text: &str| if text.ends_with("\n\n") { "" } else { "\n" };
     if let Some(database) = inventory_database {
-        if asset_database.is_some()
-            || account_database.is_some()
-            || auth_database.is_some()
-            || griduser_database.is_some()
-            || agentprefs_database.is_some()
-            || avatar_database.is_some()
-            || grid_service
-            || groups_database.is_some()
-            || profiles_database.is_some()
-        {
-            ini.push('\n');
-        }
-        // `[InventoryService]` carries the in-process service the C# Robust
-        // ini drops when `--rust inventory` points the regions and login at
-        // the connector (Q28g); `AllowDelete` is the value the local section
-        // in `xtask/src/grid.rs` writes, read at the pin.
+        // `[InventoryService]` selects the service in an ini with no
+        // connector list, the way `[Groups]` does, and the login's reply
+        // reads its inventory sections from this store (Q36g2). `--rust
+        // inventory` (Q28g) points the regions and the login at the same
+        // store. `AllowDelete` is the value the C# Robust ini in
+        // `xtask/src/grid.rs` writes for the service, and a missing key
+        // reads as true at the pin (`XInventoryService.cs` 45, read at 77).
         let db = database.display();
+        ini.push_str(lead(&ini));
         ini.push_str(&format!(
             "[InventoryService]\n    \
              LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
              StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
              ConnectionString = \"Data Source={db};Version=3;\"\n    \
              AllowDelete = true\n"
+        ));
+    }
+    if presence_service {
+        // Q36g2's decision one. SQLite has no `IPresenceData`, so the Null
+        // provider keeps the sessions in this process — the one the mounted
+        // login's `LoginAgent`/`LogoutAgent` write and the C# regions'
+        // `PresenceServerURI` and the settle probes read. A second instance
+        // anywhere else would print pass lines over divergent state.
+        let separator = lead(&ini);
+        ini.push_str(separator);
+        ini.push_str(
+            "[PresenceService]\n    \
+             LocalServiceModule = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
+             ;; SQLite has no IPresenceData. Null keeps sessions in this process.\n    \
+             StorageProvider = \"OpenSim.Data.Null.dll\"\n",
+        );
+    }
+    if let Some(library) = login_library {
+        // Q36g1's mount, wired by Q36g2. The two required keys are the
+        // pin's own (`LLLoginService.cs` 236–238, checked last); the library
+        // key and its section are what the reply's library sections read,
+        // and the mount refuses the startup naming the path when the tree
+        // will not open rather than serve the LLSD login's `Internal Error`
+        // on every account (TB350). The module is the pin's and the only one
+        // this build serves. `AllowRemoteSetLoginLevel` stays off, the
+        // harness ini's own value, so `set_login_level` answers the gate's
+        // `{"success": "false"}`.
+        let db = library.display();
+        let separator = lead(&ini);
+        ini.push_str(separator);
+        ini.push_str(&format!(
+            "[LibraryService]\n    \
+             LibraryName = \"OpenSim Library\"\n    \
+             DefaultLibrary = \"{db}\"\n\n\
+             [LoginService]\n    \
+             LocalServiceModule = \"{module}\"\n    \
+             UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n    \
+             AuthenticationService = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\"\n    \
+             LibraryService = \"OpenSim.Services.InventoryService.dll:LibraryService\"\n    \
+             WelcomeMessage = \"Welcome, Avatar!\"\n    \
+             AllowRemoteSetLoginLevel = \"false\"\n    \
+             AllowLoginFallbackToAnyRegion = false\n",
+            module = ferroan_services::login::PIN_MODULE,
         ));
     }
     if let Some(metrics) = metrics_port {
@@ -1217,6 +1283,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
@@ -1251,6 +1319,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             Some(8081),
@@ -1263,7 +1333,9 @@ mod tests {
         );
 
         // The grid flag alone satisfies the guard that needs at least one
-        // service; with nothing named the message still ends on it.
+        // service; with nothing named the message still ends on the login,
+        // the last of the nine the guard counts (Q36g2 added inventory,
+        // presence and the login to it).
         let error = services_ini(
             GridServiceDatabases {
                 asset: None,
@@ -1276,12 +1348,119 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
         )
         .expect_err("no service named");
-        assert!(error.contains("or the grid service"));
+        assert!(error.ends_with("or the login service"));
+        assert!(error.contains("the grid service"));
+    }
+
+    /// Q36g2: the login's three sections. The seven the mount requires are
+    /// the six databases and flags above plus `[InventoryService]`; the
+    /// library tree and the `[LoginService]` section carry the pin's module
+    /// and its two required keys, and a login alone satisfies the guard.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_login_ini_names_the_seven_sections_the_library_and_the_pin_module() {
+        let login = services_ini(
+            GridServiceDatabases {
+                asset: Some(Path::new("asset.db")),
+                account: Some(Path::new("accounts.db")),
+                auth: Some(Path::new("auth.db")),
+                grid: true,
+                griduser: Some(Path::new("griduser.db")),
+                agentprefs: None,
+                avatar: Some(Path::new("avatar.db")),
+                groups: None,
+                profiles: None,
+                inventory: Some(Path::new("inventory.db")),
+                presence: true,
+                login: Some(Path::new("Libraries.xml")),
+            },
+            8080,
+            None,
+        )
+        .unwrap();
+        // The seven sections the mount's `required` list names, each present.
+        for section in [
+            "UserAccountService",
+            "AuthenticationService",
+            "GridUserService",
+            "GridService",
+            "PresenceService",
+            "AvatarService",
+            "InventoryService",
+        ] {
+            assert!(
+                login.contains(&format!("\n[{section}]\n")),
+                "the login ini carries no [{section}] section: {login}"
+            );
+        }
+        assert!(login.contains("\n[LibraryService]\n"));
+        assert!(login.contains("DefaultLibrary = \"Libraries.xml\""));
+        assert!(login.contains("\n[LoginService]\n"));
+        // The module the pin's grid ini names, asserted as the literal the
+        // pin's own refusal text carries, and the constant the mount compares
+        // against pinned to that literal: asserting only the constant would
+        // pass on a wrong constant, because `services_ini` writes that same
+        // constant into the section this assertion reads.
+        assert!(login.contains(
+            "LocalServiceModule = \"OpenSim.Services.LLLoginService.dll:LLLoginService\""
+        ));
+        assert_eq!(
+            ferroan_services::login::PIN_MODULE,
+            "OpenSim.Services.LLLoginService.dll:LLLoginService"
+        );
+        // The two required keys, and the gate the harness ini has always
+        // carried off.
+        assert!(login.contains(
+            "UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\""
+        ));
+        assert!(login.contains(
+            "AuthenticationService = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\""
+        ));
+        assert!(login.contains("AllowRemoteSetLoginLevel = \"false\""));
+        // No friends key: the mount refuses one the grid carries no section
+        // for, and its absence is the pin's null path at `LLLoginService.cs`
+        // 658.
+        assert!(
+            !login.contains("FriendsService ="),
+            "the login ini names a friends service the grid carries no section for: {login}"
+        );
+        // Presence is the Null provider, not a database: SQLite has no
+        // IPresenceData, and the sessions stay in this process.
+        assert!(login.contains("OpenSim.Services.PresenceService.dll:PresenceService"));
+        assert!(!login.contains("ConnectionString = \"Data Source=Presence"));
+
+        // The library alone satisfies the guard that needs at least one
+        // service, and writes both sections and nothing else.
+        let alone = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: Some(Path::new("Libraries.xml")),
+            },
+            8080,
+            None,
+        )
+        .unwrap();
+        assert!(alone.starts_with(
+            "[Network]\n    port = 8080\n    bind_ip_address = \"127.0.0.1\"\n\n[LibraryService]\n"
+        ));
+        assert!(alone.ends_with("AllowLoginFallbackToAnyRegion = false\n"));
     }
 
     /// Q34f: the profiles database alone writes the `[UserProfilesService]`
@@ -1303,6 +1482,8 @@ mod tests {
                 groups: None,
                 profiles: Some(Path::new("profiles.db")),
                 inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
@@ -1333,6 +1514,8 @@ mod tests {
                 groups: None,
                 profiles: Some(Path::new("profiles.db")),
                 inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
@@ -1360,6 +1543,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: Some(inventory),
+                presence: false,
+                login: None,
             },
             4321,
             None,
@@ -1391,6 +1576,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: Some(inventory),
+                presence: false,
+                login: None,
             },
             4321,
             Some(9411),
@@ -1426,6 +1613,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: None,
+                presence: false,
+                login: None,
             },
             4321,
             None,
