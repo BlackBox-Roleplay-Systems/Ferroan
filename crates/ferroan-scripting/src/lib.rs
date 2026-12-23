@@ -322,8 +322,9 @@ pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };
 pub use wallclock::{
-    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
-    unix_seconds, wallclock_seconds,
+    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, time_of_day_hours,
+    time_of_day_seconds, timestamp_text, unix_seconds, unix_time_since_epoch_secs,
+    wallclock_seconds,
 };
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
 pub use xstate::{
