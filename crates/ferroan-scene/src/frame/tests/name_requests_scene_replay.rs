@@ -677,6 +677,64 @@ fn the_fallback_answers_the_seeded_accounts_principal_id() {
     nr_assert_answered_key(answer, NR_ZERO, "Nobody Here");
 }
 
+/// A parked call whose waiter is gone does not cost the region its fallback.
+///
+/// A first-pass review read `pending_name_reply` as never reclaimed, so that one
+/// parked call whose session died would leave every later `llName2Key` answering
+/// the zero key for the rest of the region's life. The slot is taken at
+/// `scene_name_requests.rs` 545, before its `send`, so a send that fails because
+/// the waiter is gone still clears it; and the job was already on the account
+/// queue at 423 when the call parked, so the answer that lands has nothing to do
+/// with the receiver's liveness. This test is that measurement: it drops the
+/// receiver before the worker runs, and the next `llName2Key` through the same
+/// door is answered the seeded principal id rather than `NR_ZERO`.
+///
+/// What is **not** reclaimed is a parked call whose answer never lands at all,
+/// which leaves the slot set and later calls answering the zero key with the
+/// warning at 402. That needs the region's own worker to abandon a job it had
+/// already taken off the queue, which is shutdown
+/// (`crates/ferroan-region/src/account_drive.rs` 26-31) and no route a script
+/// reaches; `docs/found/Q484b.md` discloses it and this row does not change it,
+/// because closing it would be a behaviour change the row does not ask for.
+#[test]
+fn a_parked_call_whose_waiter_is_gone_still_leaves_the_fallback_working() {
+    let reach = Arc::new(RecordingReach::new().with_name("Ade", "Account", Some(NR_ACCOUNT)));
+    let frame = nr_scene(&reach);
+    let mut inbox = frame.account_inbox().expect("the frame holds the inbox");
+
+    let rx = nr_call_parked(&frame, SCENE_NAME2KEY, vec![b"Ade Account".to_vec()]);
+    // The session is killed while the call is parked: nobody reads the reply and
+    // the frame's parked `send` at 553 fails on it.
+    drop(rx);
+
+    let job = nr_run_worker(&frame, &reach, &mut inbox, "the call whose waiter is gone");
+    assert_eq!(
+        job.query,
+        AccountQuery::ByName("Ade".to_owned(), "Account".to_owned()),
+        "5189-5190 was not asked for the split's two words"
+    );
+
+    // The slot is free again. The same name through the same door is asked of
+    // the reach a second time and answered the recording's account id; a slot
+    // that stayed set would answer `NR_ZERO` here and warn at 402 instead.
+    let rx = nr_call_parked(&frame, SCENE_NAME2KEY, vec![b"Ade Account".to_vec()]);
+    let job = nr_run_worker(&frame, &reach, &mut inbox, "the second call's lookup");
+    assert_eq!(
+        job.query,
+        AccountQuery::ByName("Ade".to_owned(), "Account".to_owned()),
+        "the second llName2Key did not reach the account queue: the parked slot \
+         was never reclaimed"
+    );
+    let answer = rx
+        .recv_timeout(NR_WAIT)
+        .expect("the parked reply was not answered");
+    nr_assert_answered_key(
+        answer,
+        &Uuid::from_u128(NR_ACCOUNT).to_string(),
+        "Ade Account, asked after the first call's waiter went away",
+    );
+}
+
 /// TB408: a name whose characters are all separators splits to nothing at
 /// 5173-5174, the pin raises `IndexOutOfRangeException` on `parts[0]` and the
 /// script stops there. This row refuses the call instead, and the refusal is
