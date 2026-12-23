@@ -4774,6 +4774,18 @@ mod step_oracle {
         )
     }
 
+    /// The wind cases' shows: how often the body was asked for the wind, the sample
+    /// the law kept after its last collision step, and the speed the run ended at.
+    ///
+    /// The middle word is [`VehicleController::wind_sample`], the sample
+    /// `simulate_wind` accepted, and it is what makes the
+    /// refusal of a sample that is not finite observable on this channel: the push a
+    /// refused sample gives is zero either way (Q170's mutation record), so without
+    /// this word a law that kept the `+infinity` sample would record the same case.
+    /// With it, an accepted `+Inf` records `7F800000` where the refusal records
+    /// `00000000`, and the finite sample of the other wind cases records `40A00000`.
+    /// The pin answers the same word from its own `WindSample`
+    /// (`VehicleController.cs` 2993, "For tests").
     fn wind_result(rig: &Rig) -> CaseResult {
         logging_result(
             &rig.body,
@@ -4782,6 +4794,7 @@ mod step_oracle {
                     "wind_reads".to_string(),
                     rig.body.wind_reads.get().to_string(),
                 ),
+                ("wind_sample".to_string(), fx3(rig.car.wind_sample)),
                 ("final_linear_x".to_string(), fx(rig.body.linear[0])),
             ],
         )
@@ -4826,6 +4839,11 @@ mod step_oracle {
     /// pushes, but `try_get_wind` is still called in every collision step. The sample
     /// is +infinity: `is_finite` refuses it, and unlike NaN its canonical bits are the
     /// same in Rust and in the pin's .NET (0x7F800000), so the access log matches.
+    ///
+    /// The refusal is witnessed by [`wind_result`]'s `wind_sample` word, zero on both
+    /// sides of the compare, where a law that kept the sample would record
+    /// `7F800000 00000000 00000000`. The push is zero either way — the row's finding —
+    /// so the push alone cannot tell the two laws apart.
     fn wind_nonfinite(n: i32) -> CaseResult {
         let mut rig = wind_rig();
         rig.body.wind_at = Some(Rc::new(|_| [f32::INFINITY, 0.0, 0.0]));
@@ -4895,13 +4913,15 @@ mod step_oracle {
     }
 
     /// The shows the saved-flag cases carry: the engine flag word the pinned cores
-    /// leave, then the wind the restored word lets act.
+    /// leave, then the wind the restored word lets act — how often it was read and
+    /// the sample the law kept, as [`wind_result`] records them.
     fn restored_flags_result(rig: &Rig) -> CaseResult {
         let mut shows = vec![("flags".to_string(), format!("{:08X}", rig.car.flags()))];
         shows.push((
             "wind_reads".to_string(),
             rig.body.wind_reads.get().to_string(),
         ));
+        shows.push(("wind_sample".to_string(), fx3(rig.car.wind_sample)));
         shows.push(("final_linear_x".to_string(), fx(rig.body.linear[0])));
         logging_result(&rig.body, shows)
     }

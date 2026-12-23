@@ -257,7 +257,7 @@ static class VehicleStepOracle
                 "wind rig inworldz car; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
         }
 
         // ---- 5. A steady wind pushes the vehicle from the first step ----
@@ -273,7 +273,7 @@ static class VehicleStepOracle
                 "wind rig inworldz car; 45x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
         }
 
         // ---- 5a. Q170 (P3.23d): the wind law on two identical body states, and a
@@ -294,14 +294,19 @@ static class VehicleStepOracle
                 "wind rig inworldz car without the wind flag; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
         }
         // The flagged rig with a sample that is not finite: the second gate of
         // SimulateWind (VehicleController.cs 3021) refuses it, so the wind sample is
         // zero and nothing pushes, but TryGetWind is still called in every collision
         // step (wind_reads counts them). The sample is +infinity: float.IsFinite
         // refuses it, and unlike NaN its canonical bits are the same in .NET and in
-        // Rust (7F800000), so the access log matches on both sides.
+        // Rust (7F800000), so the access log matches on both sides. WindShows records
+        // the sample the controller kept, which is what makes the refusal observable:
+        // the pin answers Vector3.Zero on both of these cases, and a law that kept the
+        // +Inf sample would answer (Infinity, 0, 0), 7F800000 in the first word. The
+        // push is zero on either law — the row's finding — so the push alone cannot
+        // tell them apart and this word is the witness.
         foreach (int n in new[] { 1, 3 })
         {
             var rig = WindRig();
@@ -315,7 +320,7 @@ static class VehicleStepOracle
                 "wind rig inworldz car; wind sample +Inf; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
         }
 
         // ---- 6. A torque is handed to the body as the change of angular velocity ----
@@ -381,7 +386,7 @@ static class VehicleStepOracle
                 "wind rig inworldz car; LINEAR_MOTOR_DIRECTION=(6,0,0); 16x Step(Update) (BeginUpdate+StepOnce(Update) per frame, no split)",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
         }
 
         // ---- 8. A saved vehicle's flag words: a whole replacement, or a merge over
@@ -406,6 +411,7 @@ static class VehicleStepOracle
                 {
                     "flags " + FlagsOf(rig.Car).ToString("X8", CultureInfo.InvariantCulture),
                     "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+                    "wind_sample " + Fx3(InternalVec(rig.Car, "WindSample")),
                     "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
                 });
         }
@@ -430,6 +436,7 @@ static class VehicleStepOracle
                 {
                     "flags " + FlagsOf(rig.Car).ToString("X8", CultureInfo.InvariantCulture),
                     "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+                    "wind_sample " + Fx3(InternalVec(rig.Car, "WindSample")),
                     "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
                 });
         }
@@ -2416,6 +2423,22 @@ static class VehicleStepOracle
         rig.Body.WindAt = _ => new Vector3(5f, 0f, 0f);
         return rig;
     }
+
+    // The shows every wind case carries: how often the body was asked for the wind,
+    // the sample the controller kept after its last collision step, and the speed the
+    // run ended at. The middle word is the pin's own VehicleController.WindSample
+    // (2993, "For tests"), read by reflection as InternalVec reads the controller's
+    // other internal Vector3. It is what makes SimulateWind's second gate observable
+    // on this channel: the push a refused sample gives is zero either way, so a case
+    // that records only the push cannot tell a law that refused a +Inf sample from one
+    // that kept it, while this word records 00000000 where the refusal stands and
+    // 7F800000 where it does not.
+    static string[] WindShows(Rig rig) => new[]
+    {
+        "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+        "wind_sample " + Fx3(InternalVec(rig.Car, "WindSample")),
+        "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
+    };
 
     // The controller's current engine flag word. _props is private and this assembly
     // is not on the pin's InternalsVisibleTo list, so it goes through reflection, as
