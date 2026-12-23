@@ -445,8 +445,14 @@ const ASSET_TYPE_LINK: i32 = 24;
 /// as the four above were.
 #[cfg(any(target_os = "linux", test))]
 const INV_TYPE_WEARABLE: i32 = 18;
-/// The creation date every seeded row carries. The recording's own items use
-/// 1700000000, and a fixed value keeps a read's answer off the run's clock.
+/// The creation date every seeded row carries. The recording's own posted forms
+/// carry it, not its seed: 31 of its 194 forms post `CreationDate=1700000000`,
+/// 17 `ADDITEM` and 14 `UPDATEITEM`, while the other 163 carry no `CreationDate`
+/// field at all and its 33 seed item inserts carry 33 distinct dates, only one of
+/// them this one. The items those 31 forms wrote are the 607 of the recording's
+/// 1108 expected item-table entries and the 15 of its 32 final item rows that
+/// carry the date, so a fixed value keeps a read's answer off the run's clock and
+/// stays the date the recording itself shows.
 #[cfg(any(target_os = "linux", test))]
 const SEEDED_CREATION: i64 = 1700000000;
 #[cfg(any(target_os = "linux", test))]
@@ -1937,13 +1943,27 @@ mod tests {
         assert!(rows.iter().any(|row| row.contains("'Cycle Parent'")));
         assert!(rows.iter().any(|row| row.contains("'Cycle Child'")));
         // The seeded creation date keeps a read off the run's clock, and the two
-        // permission masks are the pin's own.
+        // permission masks are the pin's own. All three figures are written below
+        // as the literals they are and not read back out of `SEEDED_CREATION`,
+        // `PERMS_ALL` and `PERMS_COPY`, for the reason the two counts above give:
+        // an expectation taken from a constant of the module under test moves
+        // with it, so a retyped mask or date leaves this test green. The decimal
+        // spellings are what `item_sql` renders an `i64` as. `PermissionMask.Copy`
+        // is `1 << 15`, 32768 (`Util.cs` 80), and the six Current Outfit links
+        // carry it in all five permission fields (`UserAccountService.cs`
+        // 1215-1219); `PermissionMask.All` is `0x8e000`, 581632 (`Util.cs` 86),
+        // and the six wearables carry it in all five (`UserAccountService.cs`
+        // 871-875). The date is the one the recording's own posted forms carry,
+        // counted and cited at `SEEDED_CREATION` rather than repeated here.
+        const CREATION_DATE: &str = "1700000000";
+        const PERMISSIONS_ALL: &str = "581632";
+        const PERMISSIONS_COPY: &str = "32768";
         for row in rows
             .iter()
             .filter(|row| row.starts_with("insert into inventoryitems"))
         {
-            assert!(row.contains(&SEEDED_CREATION.to_string()), "{row}");
-            assert!(row.contains(&PERMS_ALL.to_string()) || row.contains(&PERMS_COPY.to_string()));
+            assert!(row.contains(CREATION_DATE), "{row}");
+            assert!(row.contains(PERMISSIONS_ALL) || row.contains(PERMISSIONS_COPY));
         }
     }
 
