@@ -1866,11 +1866,26 @@ mod tests {
             let map = seeded_land(&connection, region).await;
             map.default_parcel().cloned().expect("the seeded row")
         };
-        parcel.access = vec![crate::parcels::LandAccess {
-            agent,
-            flags: 1,
-            expires: 0,
-        }];
+        // Three entries, the first repeated exactly, so the dedup at 1114-1118
+        // leaves two rows: the delete has a pair of them to take, and the count
+        // before it proves the dedup ran rather than assuming it.
+        parcel.access = vec![
+            crate::parcels::LandAccess {
+                agent,
+                flags: 1,
+                expires: 0,
+            },
+            crate::parcels::LandAccess {
+                agent,
+                flags: 2,
+                expires: 0,
+            },
+            crate::parcels::LandAccess {
+                agent,
+                flags: 1,
+                expires: 0,
+            },
+        ];
         let parcel_id = parcel.id;
         store_land_object(
             &pool,
@@ -1883,9 +1898,22 @@ mod tests {
         .await
         .unwrap();
 
+        let sqlite = pool.sqlite().unwrap();
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE",
+        )
+        .bind(uuid_text(parcel_id))
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded, 2,
+            "three entries in, two rows: the exact duplicate is dropped once, \
+             as the pin's HashSet drops it"
+        );
+
         remove_land_object(&pool, parcel_id).await.unwrap();
 
-        let sqlite = pool.sqlite().unwrap();
         let rows: (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM land WHERE UUID = ?1 COLLATE NOCASE), \
              (SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE)",

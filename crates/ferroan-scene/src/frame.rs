@@ -59506,6 +59506,62 @@ mod tests {
         assert_eq!(after[inside / 1024].1[inside % 1024], 3);
     }
 
+    /// Q224: the divide's `AddLandObject(newLand)` (LandManagementModule.cs
+    /// 1316) fires `TriggerLandObjectAdded` (825), which `Scene.cs` 952 wires to
+    /// `StoreLandObject`, so the cut parcel takes a store write on the
+    /// persistence channel and the parent takes none. The parent's
+    /// `UpdateLandObject` at 1313 belongs to the *edit* chain, which this path
+    /// does not go through, and [docs/found/Q224.md](../../../docs/found/Q224.md)
+    /// records the shrunken row that leaves as a gap. The last assertion pins
+    /// that gap rather than blessing it: closing it reddens here, and the
+    /// message sends the reader to the file that has to change with it.
+    #[tokio::test]
+    async fn a_parcel_divide_queues_the_cuts_store_and_nothing_beside() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the refusal test below does.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        let (parent_id, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            (parent.id, (created.id, created.area))
+        };
+        assert_ne!(parent_id, created.0, "UUID.Random (1275)");
+
+        let queued = take_queued(&mut scene).expect("the divide queues a store");
+        assert!(
+            queued.removals.is_empty(),
+            "a divide removes no parcel, so the removals are empty"
+        );
+        let land = queued.land.expect("the cut is an add event and is stored");
+        assert_eq!(land.parcel.id, created.0, "the store names the cut");
+        assert_eq!(land.parcel.area, created.1, "the area the map now holds");
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "one divide queues one store, and it is the cut's: the parent's \
+             shrunken row is the gap docs/found/Q224.md records, and no other \
+             parcel is stored beside it"
+        );
+    }
+
     /// Q649: a selection the pin refuses stores nothing and sends nothing, and
     /// sends no alert. The whole parcel (1264-1269), a selection across a
     /// border (1245-1262) and a selection with no whole cell (1288-1289) are
