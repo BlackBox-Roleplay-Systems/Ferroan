@@ -301,8 +301,8 @@ pub struct ObjectLoad {
     /// scene already held.
     pub mergeskip: usize,
     /// `ignoredObjects` (792) over every scene: the kept members the placement
-    /// transform skipped, an id the scene graph already held, and a member that
-    /// read to no parts.
+    /// transform skipped (576-586, 591-603) and a root id zero or already held
+    /// (629); a member that read to no group is the abort at 514, not a skip.
     pub ignored: usize,
     /// The live telehub id when no loaded object matched it (804-808): the
     /// caller logs the warning, zeroes the telehub and clears the spawn points,
