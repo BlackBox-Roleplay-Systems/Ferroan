@@ -38,7 +38,7 @@
 //! sends nothing but `SendClearFollowCamProperties(m_host.ParentUUID)`
 //! (3678, `LLClientView.cs` 13123-13128), one `ClearFollowCamProperties`
 //! (160). Both packets are declared in
-//! `crates/ferroan-protocol/message_template.msg` 3630-3652, and both already
+//! `crates/ferroan-protocol/message_template.msg` 3630-3651, and both already
 //! have protocol fixtures in `fixtures/oracle/packet/`: bytes
 //! `cargo xtask oracle generate` wrote from libopenmetaverse at the revision
 //! `fixtures/oracle/manifest.json` names, which `docs/REFERENCES.md` 13 calls

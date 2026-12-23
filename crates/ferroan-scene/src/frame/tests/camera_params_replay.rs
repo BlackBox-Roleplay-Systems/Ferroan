@@ -988,8 +988,8 @@ fn the_parameter_cap_sends_at_255_and_refuses_at_256() {
 //
 // Every section above rez's a solo prim, so `describe`'s `root_local_id` is the
 // calling part's own local id and the packet names that part's UUID whether the
-// handler resolves the root or not. The tree-shape self-review at `35b21328a4`
-// named the hole: a port naming the calling part would pass every test the
+// handler resolves the root or not. The tree-shape self-review named
+// the hole: a port naming the calling part would pass every test the
 // recording and the cap give this row, and the behaviour it would break is the
 // pin's `m_host.ParentUUID` (`LSLSystemAPI.cs` 3666 and 3678) on a script
 // running on a child prim of a linkset. No recording can carry it —
