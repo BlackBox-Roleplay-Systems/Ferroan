@@ -287,7 +287,7 @@ fn the_real_worker_seats_the_viewer_on_the_part_it_holds() {
         "the viewer's camera is stored"
     );
     let physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
-    // The hand-off the region's own start runs (`run.rs` 423, the frame
+    // The hand-off the region's own start runs (`run.rs` 437, the frame
     // loop's `hand_to_physics`): the seat's body is placed before the sit
     // asks for it.
     sync_prim_bodies(&physics, &mut scene, true);
@@ -635,7 +635,7 @@ fn a_mixed_batch_keeps_the_held_part_and_drops_only_the_refused_claim() {
         .expect("the child is admitted");
     assert_ne!(child, root, "the refused part is the child, not the root");
     let physics = Physics::for_frame(1.0 / 11.0).expect("the physics worker starts");
-    // The hand-off the region's own start runs (`run.rs` 423, the frame
+    // The hand-off the region's own start runs (`run.rs` 437, the frame
     // loop's `hand_to_physics`): the sync places the finite root, refuses
     // the NaN child and answers one-short, which is what brings the
     // reconcile. No heartbeat runs, so the root keeps its own body and the
@@ -1419,7 +1419,7 @@ fn the_recorded_alert_bytes_are_the_pins_own() {
 
     // 3579–3583: the manual sit a scripted-sit-only part refuses, the same words
     // with no leading space on the non-modal agent-alert packet (3232–3243),
-    // which is `NO_SUITABLE_SURFACE` at frame.rs 1545. The bytes are the text the
+    // which is `NO_SUITABLE_SURFACE` at frame.rs 1691. The bytes are the text the
     // sit code handed the sender; the "/" that sender prepends before the same
     // builder is `fixtures/alert-bytes`'s rule and not this row's.
     let agent = recorded("request-scripted-sit-only");

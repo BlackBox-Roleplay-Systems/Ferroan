@@ -33405,7 +33405,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
     // once and wrote it to `posLastMove` *ahead of* the trigger that may force
     // the avatar, so an enforcement's own move never becomes the anchor. The
-    // ban pass runs before this one (`run.rs` 641, then 644) and the loop above
+    // ban pass runs before this one (`run.rs` 655, then 658) and the loop above
     // wrote the post-force pose in, which would close the next frame's 0.5 m
     // test on an avatar standing still where the pin's opens and re-enters
     // `EnforceBans` — the forced set would stay taken, the next entry's alert
