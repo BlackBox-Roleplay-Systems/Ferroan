@@ -631,7 +631,15 @@ impl AccountService {
                 if wearable.item.is_nil() {
                     continue;
                 }
-                let Some(item) = self.resolve_link(inventory, source, wearable.item).await? else {
+                // The attachment leg reads `GetItem` once and resolves no link,
+                // where the wearables leg above does at 1093-1099: 1156 reads it
+                // once, 1158 tests only for null and 1172-1173 copy what it
+                // answers, so an attachment that is a link is copied as the link
+                // and the copy keeps the link's own asset id and inv type. 1187
+                // then attaches that asset id and 1191 links the copy's own inv
+                // type, which is why both come off `copied_item` below and not
+                // off the appearance entry the way the wearables leg's does.
+                let Some(item) = inventory.get_item(source, wearable.item).await? else {
                     tracing::warn!(
                         "[USER ACCOUNT SERVICE]: Error transferring {} to folder {}",
                         wearable.item,
@@ -639,10 +647,6 @@ impl AccountService {
                     );
                     continue;
                 };
-                // The attachment leg does not resolve a link: 1156 reads
-                // `GetItem` once, 1158 tests only for null and 1172-1173 copy
-                // what it answers, so the copy keeps the link's own asset id and
-                // inv type.
                 let copied_item = self.copy_item(&item, destination, clothing.id);
                 inventory.add_item(&copied_item).await?;
                 tracing::debug!(
@@ -674,7 +678,8 @@ impl AccountService {
     /// `GetItem` followed by the link resolution at 1093-1099: a link whose
     /// asset is zero answers null, and any other link is read again by its
     /// `AssetID`. The second read's answer is not re-resolved, as the pin's is
-    /// not either.
+    /// not either. The wearables leg is its only caller; the attachment leg
+    /// reads `GetItem` once and resolves nothing, which is 1156 against 1091.
     async fn resolve_link(
         &self,
         inventory: &dyn UserInventory,
