@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
-    BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, remove_group,
-    save_groups, store_default_parcel_if_absent,
+    BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, StoredLand,
+    remove_group, save_groups, store_default_parcel_if_absent, store_land_object,
 };
 use uuid::Uuid;
 
@@ -61,11 +61,18 @@ pub fn spawn_backup_writer(
 }
 
 /// Whether a region with this object store queues and writes prim backups.
-/// SQLite has always written; MySQL writes since Q75 (P2.9b); PostgreSQL is
-/// Q75b, split out of that row, and still refuses. The startup gate in
-/// `main.rs` reads the same predicate.
+/// All three do: SQLite has always written, MySQL since Q75 and PostgreSQL
+/// since Q75b, the two halves of P2.9b. The startup gate in `main.rs` reads the
+/// same predicate.
+///
+/// The match has no wildcard arm on purpose. A `matches!` over the same three
+/// variants compiles when a fourth is added, answers `false` for it, and so
+/// drops that store's batches while the test below stays green; an exhaustive
+/// match refuses to compile until the new kind states its policy here.
 pub fn writes_object_backup(kind: ObjectStoreKind) -> bool {
-    matches!(kind, ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql)
+    match kind {
+        ObjectStoreKind::Sqlite | ObjectStoreKind::Mysql | ObjectStoreKind::Postgres => true,
+    }
 }
 
 /// The pool driver for an object store, as `StorageProvider` names it.
@@ -89,6 +96,15 @@ async fn run_backup_writer(
         );
         while let Some(queued) = rx.recv().await {
             let finish = queued.finish;
+            if let Some(land) = queued.land {
+                // Q648: a default-parcel edit's store write. This store is not
+                // written (P2.9b is MySQL and PostgreSQL); the edit stays in
+                // memory, as a backup-off region's does.
+                tracing::warn!(
+                    "ferroan-region: default parcel {} was not stored: this store is not written",
+                    land.parcel.id
+                );
+            }
             if let Some(done) = queued.done {
                 let _ = done.send(Err("object backup does not write this store".to_owned()));
             }
@@ -102,7 +118,24 @@ async fn run_backup_writer(
         tracing::error!("ferroan-region: default parcel was not stored: {error}");
     }
     while let Some(queued) = rx.recv().await {
-        let result = write_batch(&store, region, &queued.batch).await;
+        // Q648: a land write runs before the batch in the same message; an
+        // edit queues it alone, and at shutdown the region's batch message
+        // carries whatever the frame's flush could not send (the `Backup(true)`
+        // answer's land write), ahead of the finish message this loop exits on.
+        // The batch runs even when the land write failed: the pin's
+        // `StoreLandObject` and the object backup are separate calls and one
+        // failing never stops the other. The ack keeps the first error; a
+        // batch failure that follows a land failure joins it.
+        let land_result = match queued.land {
+            Some(land) => write_land(&store, region, &land).await,
+            None => Ok(()),
+        };
+        let batch_result = write_batch(&store, region, &queued.batch).await;
+        let result = match (land_result, batch_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
+            (Err(first), Err(second)) => Err(format!("{first}; {second}")),
+        };
         let finish = queued.finish;
         if let Some(done) = queued.done {
             let _ = done.send(result);
@@ -113,6 +146,17 @@ async fn run_backup_writer(
             return;
         }
     }
+}
+
+/// Q648: one default-parcel edit's `StoreLandObject`. The frame queues the
+/// write and runs no SQL (D6, Q74); this is its statement.
+async fn write_land(store: &ObjectStore, region: Uuid, land: &StoredLand) -> Result<(), String> {
+    let pool = open_pool(store).await?;
+    let result = store_land_object(&pool, region, land)
+        .await
+        .map_err(|error| error.to_string());
+    pool.close().await;
+    result
 }
 
 async fn write_default_parcel(
@@ -163,15 +207,17 @@ mod tests {
 
     const REGION: &str = "11111111-1111-1111-1111-111111111111";
 
-    /// SQLite has always written its backup, MySQL writes since Q75, and
-    /// PostgreSQL — Q75b, split out of P2.9b — still refuses. The
-    /// startup gate in `main.rs` reads this same predicate, so a flip here
-    /// reddens this test rather than silently dropping batches.
+    /// All three stores write their backup: SQLite always, MySQL since Q75 and
+    /// PostgreSQL since Q75b, the two halves of P2.9b. The startup gate in
+    /// `main.rs` reads this same predicate, so a flip here reddens this test
+    /// rather than silently dropping batches. A *fourth* kind cannot reach this
+    /// test unnoticed: `writes_object_backup`'s match has no wildcard arm, so
+    /// adding a variant fails the build until its policy is stated.
     #[test]
-    fn sqlite_and_mysql_write_their_backup_and_postgres_refuses() {
+    fn every_object_store_kind_writes_its_backup() {
         assert!(writes_object_backup(ObjectStoreKind::Sqlite));
         assert!(writes_object_backup(ObjectStoreKind::Mysql));
-        assert!(!writes_object_backup(ObjectStoreKind::Postgres));
+        assert!(writes_object_backup(ObjectStoreKind::Postgres));
     }
 
     /// The writer opens the driver `StorageProvider` named, not one guessed

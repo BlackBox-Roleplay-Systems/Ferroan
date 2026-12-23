@@ -32,10 +32,11 @@
 //! PostgreSQL version 1. A friends database must already be a FriendsStore:
 //! SQLite version 2, MySQL version 4, or PostgreSQL version 3. A mute-list
 //! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
-//! or PostgreSQL version 2. An inventory database must already be a
-//! XInventoryStore: SQLite version 3, the only backend the inventory service
-//! reads have. An offline IM database must already be an IM_Store: SQLite
-//! version 1, MySQL version 5, or PostgreSQL version 3. This program does not
+//! or PostgreSQL version 2. An inventory database must already be an inventory
+//! store: XInventoryStore SQLite version 3, InventoryStore MySQL version 8, or
+//! InventoryStore PostgreSQL version 11. An offline IM database must already be
+//! an IM_Store: SQLite version 1, MySQL version 5, or PostgreSQL version 3.
+//! This program does not
 //! create or migrate those files. User aliases need a table the pin does not
 //! ship for SQLite; the process refuses to start that section until the table
 //! exists. Authorization does not open a database. The estate, Experience,
@@ -87,11 +88,13 @@ use std::process::ExitCode;
 use axum::Router;
 use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
+use ferroan_services::library::Library;
+use ferroan_services::login::{LLLoginService, PIN_MODULE, ServiceStores};
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
     EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
-    LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp, authorization_router,
-    listen_address, network_port, open_authorization,
+    LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
+    authorization_router, listen_address, network_port, open_authorization,
 };
 
 use ferroan_robust::status;
@@ -197,14 +200,181 @@ fn run() -> Result<(), String> {
                     .to_string(),
             );
         }
+        // The native login service (P1.13g1, Q36g1) reads its services
+        // through the same configured instances the router blocks below
+        // serve — `PresenceHttp`'s seat: in-process login and the HTTP
+        // handler use the same configured service — so the login branch
+        // opens them once and stashes them for the blocks to take, and the
+        // blocks open their own when login is not selected.
+        let mut shared_account = None;
+        let mut shared_auth = None;
+        let mut shared_grid_user = None;
+        let mut shared_grid = None;
+        let mut shared_presence = None;
+        let mut shared_avatar = None;
+        let mut shared_inventory = None;
+        let mut shared_friends = None;
+        let mut login_router = None;
         if login {
-            // The native login service is the next part of the row
-            // (P1.13b, Q36b): open() validates every read the pin's
-            // connector makes, and this build refuses the module because it
-            // has no login service to serve yet. Q36b replaces the refusal
-            // with the open-and-merge the estate lane uses.
+            // The connector's reads first (P1.13a, Q36a), then the pin's own
+            // constructor reads in the pin's order (`startup::open`, whose
+            // welcome download sits where 174-193 puts it), then the build's
+            // rules for a section this build serves: the module it serves,
+            // the seven sections the seam requires, the two optional keys
+            // and the root path's neighbours. A configuration Ferroan cannot
+            // serve refuses the startup here, naming what is missing, rather
+            // than serving half a login.
             let setup = LoginSetup::open(config).map_err(|error| error.to_string())?;
-            return Err(setup.refusal());
+            if setup.module != PIN_MODULE {
+                return Err(setup.refusal());
+            }
+            if profiles || status::grid_info_enabled(config) {
+                // The same refusal the profiles/grid-info pair below carries
+                // (Q34f), named for the login root: axum refuses two `/`
+                // routes that overlap on a method, and the pin answers the
+                // root by content type (`BaseHttpServer.cs` 659-680).
+                let other = if profiles {
+                    "UserProfilesService"
+                } else {
+                    "GridInfoService"
+                };
+                return Err(format!(
+                    "LoginService and {other} both serve the root path; the pin answers it by content type (BaseHttpServer.cs 659-680) and this build's per-service routers cannot merge the two. Drop one of the two sections."
+                ));
+            }
+            let client = std::sync::Arc::new(reqwest::Client::new());
+            let startup =
+                ferroan_services::login::startup::open(config, &client)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            let required = [
+                ("UserAccountService", "account"),
+                ("AuthenticationService", "auth"),
+                ("GridUserService", "grid user"),
+                ("GridService", "grid"),
+                ("PresenceService", "presence"),
+                ("AvatarService", "avatar"),
+                ("InventoryService", "inventory"),
+            ];
+            let missing: Vec<&str> = required
+                .iter()
+                .filter(|(section, _)| !config.section_names().any(|name| name == *section))
+                .map(|(section, _)| *section)
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "the login section requires the {} service sections; missing: {}",
+                    required
+                        .iter()
+                        .map(|(_, name)| *name)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    missing.join(", ")
+                ));
+            }
+            if !startup.friends_service.trim().is_empty() && !friends {
+                return Err(
+                    "the login section names a friends service and the grid carries no [FriendsService] section"
+                        .to_string(),
+                );
+            }
+            // The library the reply's sections read: `[LibraryService]`'s
+            // two keys with the pin's own defaults
+            // (`LibraryService.cs` 87-94), opened the way the region's caps
+            // fetch opens it. A key the section names and a library that
+            // will not open refuses the startup: the pin's null library
+            // answers the LLSD login with `Internal Error` on every account
+            // (TB350), and this build does not serve half a login.
+            let library = if startup.library_service.trim().is_empty() {
+                None
+            } else {
+                let name = config
+                    .get("LibraryService", "LibraryName")
+                    .unwrap_or("OpenSim Library")
+                    .to_owned();
+                let location = config
+                    .get("LibraryService", "DefaultLibrary")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from("inventory/Libraries.xml"));
+                let library = Library::open(&location, &name).map_err(|error| {
+                    format!(
+                        "the login section names a library service and the library at {} cannot be opened: {error}",
+                        location.display()
+                    )
+                })?;
+                Some(library)
+            };
+            let account = AccountHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let auth = AuthHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let grid_user = GridUserHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let grid = GridHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let presence = PresenceHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let avatar = AvatarHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let inventory = InventoryHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let friends_service = if startup.friends_service.trim().is_empty() {
+                None
+            } else {
+                Some(
+                    FriendsHttp::open(config)
+                        .await
+                        .map_err(|error| error.to_string())?,
+                )
+            };
+            let stores = std::sync::Arc::new(ServiceStores::new(
+                account.clone(),
+                auth.clone(),
+                grid_user.clone(),
+                grid.clone(),
+                presence.clone(),
+                avatar.clone(),
+                inventory.clone(),
+                friends_service.clone(),
+            ));
+            // One client backs both senders: it implements
+            // `god_kill::GodKillSender` and `launch::LaunchSender` alike, and
+            // the clone shares the connection pool.
+            let login_service = LLLoginService::new(
+                startup,
+                stores,
+                client.clone(),
+                client,
+                library,
+            );
+            // The pin's constructor registers the three console commands
+            // (`LLLoginService.cs` 289–293 calls `RegisterCommands`,
+            // 1174–1190) with no suppression gate; the mount registers
+            // them on this process's remote console the way the grid block
+            // below registers its six, and the wiring lives in
+            // `console_wiring` so `tests/console_login_registration.rs`
+            // drives it.
+            let login_service = std::sync::Arc::new(login_service);
+            ferroan_robust::console_wiring::register_login_console_commands(
+                &log_guard,
+                login_service.clone(),
+            );
+            login_router = Some(LoginHttp::new(login_service, setup.proxy).into_router());
+            shared_account = Some(account);
+            shared_auth = Some(auth);
+            shared_grid_user = Some(grid_user);
+            shared_grid = Some(grid);
+            shared_presence = Some(presence);
+            shared_avatar = Some(avatar);
+            shared_inventory = Some(inventory);
+            shared_friends = friends_service;
         }
         if profiles && status::grid_info_enabled(config) {
             // The pin's one server answers `/` by content type
@@ -225,6 +395,10 @@ fn run() -> Result<(), String> {
         let mut pools = status::Pools::default();
         let mut opened_assets = None;
         let mut opened_avatars = None;
+        if let Some(login) = login_router {
+            router = router.merge(login);
+            tracing::info!("ferroan-robust: login service on {listen}:{port}");
+        }
         if assets {
             let http = AssetHttp::open(config)
                 .await
@@ -235,9 +409,12 @@ fn run() -> Result<(), String> {
             tracing::info!("ferroan-robust: asset service on {listen}:{port}");
         }
         if accounts {
-            let http = AccountHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
+            let http = match shared_account.take() {
+                Some(http) => http,
+                None => AccountHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             pools = pools.account(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: user account service on {listen}:{port}");
@@ -251,9 +428,12 @@ fn run() -> Result<(), String> {
             tracing::info!("ferroan-robust: user alias service on {listen}:{port}");
         }
         if auth {
-            let http = AuthHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
+            let http = match shared_auth.take() {
+                Some(http) => http,
+                None => AuthHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             pools = pools.auth(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: authentication service on {listen}:{port}");
@@ -264,7 +444,12 @@ fn run() -> Result<(), String> {
             tracing::info!("ferroan-robust: authorization service on {listen}:{port}");
         }
         if avatars {
-            let http = AvatarHttp::open(config).await.map_err(|error| error.to_string())?;
+            let http = match shared_avatar.take() {
+                Some(http) => http,
+                None => AvatarHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             pools = pools.avatar(http.clone());
             opened_avatars = Some(http.clone());
             router = router.merge(http.into_router());
@@ -300,23 +485,34 @@ fn run() -> Result<(), String> {
             tracing::info!("ferroan-robust: baked-texture cache on {listen}:{port}");
         }
         if presence {
-            let http = PresenceHttp::open(config).await.map_err(|error| error.to_string())?;
+            let http = match shared_presence.take() {
+                Some(http) => http,
+                None => PresenceHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             pools = pools.presence(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: presence service on {listen}:{port}");
         }
         if griduser {
-            let http = GridUserHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
+            let http = match shared_grid_user.take() {
+                Some(http) => http,
+                None => GridUserHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             pools = pools.griduser(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid user service on {listen}:{port}");
         }
         if grid {
-            let http = GridHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
+            let http = match shared_grid.take() {
+                Some(http) => http,
+                None => GridHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             // The six console commands the pin's `GridService` constructor
             // registers when console commands are not suppressed
             // (`GridService.cs` 92–135), on this process's remote console.
@@ -356,16 +552,23 @@ fn run() -> Result<(), String> {
             tracing::info!("ferroan-robust: user profiles service on {listen}:{port}");
         }
         if friends {
-            let http =
-                FriendsHttp::open(config).await.map_err(|error| error.to_string())?;
+            let http = match shared_friends.take() {
+                Some(http) => http,
+                None => FriendsHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             pools = pools.friends(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: friends service on {listen}:{port}");
         }
         if inventory {
-            let http = InventoryHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
+            let http = match shared_inventory.take() {
+                Some(http) => http,
+                None => InventoryHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             pools = pools.inventory(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: inventory service on {listen}:{port}");

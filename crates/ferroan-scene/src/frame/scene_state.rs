@@ -33,6 +33,13 @@ pub(super) struct Scene {
     pub(super) parcels: Option<Arc<crate::parcels::ParcelMap>>,
     pub(super) parcel_out: Option<ParcelSender>,
     pub(super) parcel_region: crate::parcels::ParcelRegion,
+    /// The `[LandManagement]` ban-line keys the enforcement reads (Q653):
+    /// `LandManagementModule`'s `m_showBansLines` (93), `m_allowedForcefulBans`
+    /// (92) and `m_BanLineSafeHeight` (111), at their field initialisers. The
+    /// ini read (143-148) and the `BanLineSafeHeight` setter's snap (111-120)
+    /// are Q704's (P5.12d); nothing on this row changes them yet, and the
+    /// enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
+    pub(super) ban_lines: scene_ban_enforcement::BanLines,
     /// The sink a given copy's bulk-update element is queued through
     /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
     /// points it at the recipient's own event queue, as it does
@@ -174,6 +181,15 @@ pub(super) struct Scene {
     /// `sendRegionHandshakeToAll` (205-208) always has the estate module
     /// beside it, so a region that fans out without one has a wiring bug.
     pub(super) handshake_builder: Option<crate::terrain_handshake::HandshakeBuilder>,
+    /// The region's Xfer download machine (`XferModule.cs` 39, Q735): the
+    /// files producers registered for viewer download and the transfers their
+    /// requests started. One instance per region, as `INonSharedRegionModule`
+    /// makes it, on the frame thread: the viewer's `RequestXfer`,
+    /// `ConfirmXferPacket` and `AbortXfer` arrive as inbound posts, and the
+    /// frame tick drives the resend and expiry sweep where the pin subscribes
+    /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
+    /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
+    pub(super) xfer: crate::xfer::XferModule,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for
@@ -555,6 +571,10 @@ pub(super) struct Scene {
     pub(super) _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
     /// Set by the shutdown backup so a later tick does not queue an older batch.
     pub(super) backup_stopped: bool,
+    /// The default parcel's pending store write (Q648): the latest queued edit
+    /// while the writer's channel is full, and whether its drop on a closed
+    /// channel was already reported. The frame never runs the SQL (D39, Q74).
+    pub(super) land_queue: crate::persist::LandQueue,
     /// `TerrainModule._modifyLock` (`TerrainModule.cs` 69 at Pin10, the same
     /// at the Pin8 this row cites). The pin's terrain check and tick handlers
     /// gate on `Monitor.TryEnter` (898, 951), as does the only other holder,

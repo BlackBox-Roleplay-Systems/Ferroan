@@ -727,6 +727,7 @@ mod tests {
                     expires: absolute(seed.expires_offset),
                 })
                 .collect(),
+            stored_bitmap: None,
         }
     }
 

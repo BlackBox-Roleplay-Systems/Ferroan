@@ -160,6 +160,13 @@ pub struct Harness {
     /// through it once the scene has settled. The C# side is triggered by
     /// the capture patch's probe module instead and leaves this `None`.
     pub home_console: Option<RegionConsole>,
+    /// Every session this run's logins issued, per principal (Q808).
+    /// [`enter_prepared`] records each login reply's session; the grid
+    /// harness's post-run settle reads the ledger to tell a presence row
+    /// this run left behind from one an earlier run or another user left,
+    /// and to recover at most one lost C# region logout per user per run.
+    /// A run shares one ledger across every bot run it makes.
+    pub login_sessions: std::sync::Arc<crate::session_ledger::SessionLedger>,
 }
 
 /// The home region's remote console: its HTTP base, the console user and the
@@ -2343,6 +2350,12 @@ async fn enter_prepared(
     )
     .await
     .map_err(|error| error.to_string())?;
+    // Q808: the session is issued by the reply above, and the region may
+    // already hold its presence row even when a later step of this entry
+    // fails, so the ledger records it here rather than at a successful end.
+    harness
+        .login_sessions
+        .record(account.principal_id, response.session_id);
     if response.seed_capability.is_empty() {
         return Err("the login reply has no seed capability".to_string());
     }
@@ -3078,5 +3091,135 @@ mod tests {
         let names = selection("all").unwrap();
         assert!(names.contains(&"chat"));
         assert!(names.contains(&"inventory"));
+    }
+
+    /// Q808: a login reply's session reaches the harness ledger through the
+    /// real `enter_prepared`. The stub serves the pinned success reply with
+    /// its seed capability pointed at loopback port 1 — nothing can listen
+    /// there, so the seed request is refused at once and the entry stops in
+    /// `run_until_ready`, directly after the record, without waiting on the
+    /// 30-second handshake: a reply refused before recording proves nothing,
+    /// and a fully successful entry would need a live UDP region. The second
+    /// phase serves the pinned refused reply and asserts the ledger stays
+    /// empty — a refused reply must not be recorded.
+    #[tokio::test]
+    async fn enter_prepared_records_the_reply_session_before_the_handshake() {
+        async fn serve(body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = crate::body::read_http_request(&mut sock).await;
+                let mut reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                reply.extend_from_slice(&body);
+                use tokio::io::AsyncWriteExt as _;
+                sock.write_all(&reply).await.unwrap();
+                sock.shutdown().await.unwrap();
+            });
+            (base, server)
+        }
+        let principal = Uuid::from_u128(0x808_0000_0000_0000_0000_0000_0000_00d1);
+        let account = || Account {
+            first_name: "Fixture".into(),
+            last_name: "Resident".into(),
+            password: "fixture-password".into(),
+            principal_id: principal,
+        };
+        let ledger = std::sync::Arc::new(crate::session_ledger::SessionLedger::new());
+        let dir = ferroan_testkit::TempDir::new("ferroan-q808-record");
+        let fixture = |name: &str| {
+            std::fs::read(format!(
+                "{}/../../fixtures/login/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let success = String::from_utf8(fixture("reply-success.xml")).unwrap();
+        // Point the seed capability at loopback port 1: the entry stops in
+        // run_until_ready directly after the record.
+        let seed = success
+            .find("seed_capability")
+            .expect("the fixture carries one");
+        let open = seed + success[seed..].find("<string>").expect("a value") + "<string>".len();
+        let close = open + success[open..].find("</string>").expect("its end");
+        let refused_seed = "http://127.0.0.1:1/CAPS/00000000000040008000000000000006/";
+        let success = format!("{}{refused_seed}{}", &success[..open], &success[close..]);
+        let refused = fixture("reply-refused.xml");
+
+        let (base, server) = serve(success.into_bytes()).await;
+        let harness = Harness {
+            login_uri: base,
+            region_id: Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01),
+            owner: account(),
+            chat: Account {
+                first_name: "Chat".into(),
+                last_name: "Bot".into(),
+                password: "fixture-password".into(),
+                principal_id: Uuid::from_u128(0x808_0000_0000_0000_0000_0000_0000_00d2),
+            },
+            texture: Vec::new(),
+            library_texture: Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0010),
+            http_trace: crate::trace::HttpTrace::new(),
+            region_log: dir.path().join("region.log"),
+            require_logout_reply: false,
+            neighbour: None,
+            service_probe: String::new(),
+            before_login: std::sync::Arc::new(|_principal| {
+                Box::pin(async { Ok::<(), String>(()) })
+            }),
+            after_login: None,
+            metrics: None,
+            stored_visual_params: None,
+            home_ferroan: false,
+            home_console: None,
+            login_sessions: std::sync::Arc::clone(&ledger),
+        };
+        let error = enter_prepared(
+            &crate::login::http_client().unwrap(),
+            &harness,
+            &account(),
+            "last",
+            ArrivalThrottle::Default,
+            |_| {},
+        )
+        .await
+        .err()
+        .expect("the refused seed must stop the entry");
+        assert!(!error.is_empty(), "{error}");
+        let issued = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0002);
+        assert_eq!(
+            ledger.sessions_for(principal),
+            vec![issued],
+            "the reply's session must reach the ledger"
+        );
+        server.abort();
+
+        let (base, server) = serve(refused).await;
+        let harness = Harness {
+            login_uri: base,
+            ..harness
+        };
+        let error = enter_prepared(
+            &crate::login::http_client().unwrap(),
+            &harness,
+            &account(),
+            "last",
+            ArrivalThrottle::Default,
+            |_| {},
+        )
+        .await
+        .err()
+        .expect("a refused reply must stop the entry");
+        assert!(!error.is_empty(), "{error}");
+        assert_eq!(
+            ledger.sessions_for(principal),
+            vec![issued],
+            "a refused reply must not be recorded"
+        );
+        server.abort();
     }
 }
