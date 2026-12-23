@@ -28474,6 +28474,81 @@ mod tests {
         });
     }
 
+    /// The touched body's own flag is the gate's second half, and until this
+    /// case nothing reached it (Q814, P3.14c2).
+    ///
+    /// `PushCharacterBodyContact` forwards a `Persist` only if the avatar **or**
+    /// the touched body wants events — Pin9 `41f18f983b`, `JoltPhysicsBackend.cs`
+    /// 3199-3201, `bool wants = ch.WantsContactEvents || (other?.WantsContactEvents
+    /// ?? false);` — and `a_late_subscription_opens_the_persist_gate` proves the
+    /// first disjunct alone. Every other contact case in this file touches the
+    /// heightmap or the shared platform, whose records are carried at `false`
+    /// (`carry_wants` 10291-10295, called for the terrain at 3097), so deleting
+    /// `|| other_wants` from the port left the whole suite green with the second
+    /// disjunct unproven.
+    ///
+    /// This stands an unsubscribed avatar **on** a static slab whose record is
+    /// created watching — `add_scenario_box`'s last argument, the descriptor
+    /// flag `AddBody` reads (`JoltPhysicsBackend.cs` 2157, Pin9) — and requires
+    /// the ring to carry a `Persist` naming that slab on side B. The slab is the
+    /// only body in the scene whose record wants: the terrain's is carried at
+    /// `false` and a metre out of reach, and an absent body answers false as the
+    /// pin's `other?.` does (3199), so a `Persist` on side A can only have come
+    /// through the second disjunct. Deleting `|| other_wants` empties the ring of
+    /// every `Persist` and turns this red on a count that never moved.
+    ///
+    /// Standing is not a choice of convenience but the only geometry that can
+    /// reach the gate. A box *beside* the capsule was measured first, at the
+    /// position `an_avatar_touching_a_body_reports_that_body_s_user_data` gives
+    /// its analytic box and built watching, so the flag is not the reason it
+    /// fails: the pair reports one `Begin` and one `End`, both in the first
+    /// step, and no `Persist` in any of the twelve, because a contact the
+    /// avatar is not supported by gives the gate nothing to forward. The slab's
+    /// top face is 1 m above the 25 m field and the avatar's feet are on it,
+    /// which is the standing case the pin's own comment at 3130–3131 describes.
+    #[test]
+    fn a_watched_body_opens_the_persist_gate() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let index = scene.add_scenario_box(
+                [2.0, 2.0, 0.5],
+                [64.0, 64.0, 25.5],
+                [0.0, 0.0, 0.0, 1.0],
+                false,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                true,
+            )?;
+            let watched = scene.handle_of(scene.more_body_id(index).ok_or(NativeError::Body)?);
+            assert_ne!(watched, 0, "the watched body has no scene handle");
+            // The capsule's feet are `stand_half` (0.825 + 0.225) below its
+            // centre, as in `a_standing_avatar_reports_its_floor`, so this
+            // rests on the slab's top face at 26 m and not on the field.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 27.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let persist: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.phase == SceneContactPhase::Persist)
+                .collect();
+            assert!(
+                !persist.is_empty(),
+                "an unsubscribed avatar reported no Persist from a watched body in {} reports",
+                reports.len()
+            );
+            for report in persist {
+                assert_eq!(
+                    report.b, watched,
+                    "the Persist side B names is not the watched body"
+                );
+            }
+            Ok(())
+        });
+    }
+
     /// A removed avatar leaves the collision registry and the survivor is
     /// unaffected (Q814, P3.14c2). `RemoveCharacter` takes the controller out
     /// of `_charVsChar` before it destroys it (3770-3771), and the registry is
