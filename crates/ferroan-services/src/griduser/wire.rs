@@ -436,37 +436,100 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 mod general_date_tests {
     use super::{en_us_general, parse_general_date, unix_general};
 
-    /// Both spellings D37 names read back to the seconds they were written
-    /// from, over the two values the crate's own tests already pin and the two
-    /// ends of the range the `i32` answer allows.
+    /// The pinned runtime's own five date texts, recorded by
+    /// `tools/remote-admin-oracle` at Pin10 into
+    /// `fixtures/remote-admin/user-exists.json`. The source is the capture and
+    /// not a text written beside these assertions: a writer and a parser that
+    /// agreed with each other and disagreed with the pin would pass a round
+    /// trip between them, and the capture is the only place the two spellings
+    /// and the read-back are witnessed from the pinned runtime.
+    fn recorded_spellings() -> serde_json::Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/remote-admin/user-exists.json");
+        let text = std::fs::read_to_string(&path).expect("the user-exists fixture");
+        serde_json::from_str(&text).expect("json")
+    }
+
+    /// D37's two spellings at both ends, against the capture. The writer: this
+    /// crate's invariant spelling is the text the pin's invariant culture wrote,
+    /// and its en-US helper is the pin's en-US text apart from the meridiem's
+    /// space, which the pin writes as U+202F on this runtime and this crate's
+    /// test-only helper writes as U+0020. The parser: all three of those texts
+    /// read back to the instant the pin names, which is the read-back the
+    /// pinned runtime's own `DateTime.TryParse` gives and the fixture records
+    /// beside each one.
     #[test]
-    fn both_spellings_read_back_to_the_instant() {
-        for seconds in [0, 1_700_000_000, i32::MAX] {
+    fn the_pinned_runtime_s_five_probes_read_back_to_the_instant_they_name() {
+        let recorded = recorded_spellings();
+        assert_eq!(
+            recorded["login"]["epoch_unix"], 0,
+            "the epoch the pin writes"
+        );
+        let spellings = recorded["login"]["spellings"]
+            .as_array()
+            .expect("the spellings");
+        // A short or empty section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(spellings.len(), 5, "the fixture probes five instants");
+        for probe in spellings {
+            let seconds = i32::try_from(probe["unix"].as_i64().expect("an instant"))
+                .expect("an instant an i32 of unix seconds holds");
+            let en_us = probe["en_us"].as_str().expect("the en-US text");
+            let invariant = probe["invariant"].as_str().expect("the invariant text");
+            assert!(
+                probe["en_us_reads_back"]
+                    .as_bool()
+                    .expect("the en-US read-back")
+                    && probe["invariant_reads_back"]
+                        .as_bool()
+                        .expect("the invariant read-back"),
+                "the pin reads both of {seconds}'s spellings back"
+            );
+            // The writer, against the text the pinned runtime wrote for it.
             assert_eq!(
-                parse_general_date(&unix_general(seconds)),
-                Some(seconds),
-                "the invariant general spelling of {seconds}"
+                unix_general(seconds),
+                invariant,
+                "the invariant spelling of {seconds}"
+            );
+            let plain = en_us.replace('\u{202f}', " ");
+            assert_ne!(
+                plain, en_us,
+                "the pin's en-US text carries U+202F: {seconds}"
             );
             assert_eq!(
-                parse_general_date(&en_us_general(seconds)),
+                en_us_general(seconds),
+                plain,
+                "the en-US spelling of {seconds} apart from that one space"
+            );
+            // The parser, against all three, the plain-space face of the
+            // en-US spelling included: D37's "a region parses either spelling"
+            // covers both halves of that one difference.
+            assert_eq!(
+                parse_general_date(en_us),
                 Some(seconds),
-                "the en-US general spelling of {seconds}"
+                "the en-US text of {seconds}"
+            );
+            assert_eq!(
+                parse_general_date(&plain),
+                Some(seconds),
+                "the plain-space text of {seconds}"
+            );
+            assert_eq!(
+                parse_general_date(invariant),
+                Some(seconds),
+                "the invariant text of {seconds}"
             );
         }
     }
 
-    /// The runtime puts U+202F before the meridiem, and the pinned connector's
-    /// `DateTime.TryParse` reads it; so does this rule.
-    #[test]
-    fn the_narrow_space_meridiem_reads_as_the_plain_one() {
-        let plain = en_us_general(1_700_000_000);
-        let at = plain.rfind(' ').expect("a meridiem separator");
-        let narrow = format!("{}\u{202f}{}", &plain[..at], &plain[at + 1..]);
-        assert_ne!(narrow, plain, "the two spellings differ");
-        assert_eq!(parse_general_date(&narrow), Some(1_700_000_000));
-    }
-
-    /// A leap day, and the two hours the meridiem shares.
+    /// A leap day, and the two hours the meridiem shares. The capture's five
+    /// instants carry no leap day and no pre-epoch second, so these two come
+    /// from the calendar rule and not from the fixture: the first asserts what
+    /// this crate's writer prints for 2024-02-29 and then reads that same text
+    /// back, and the four below are [D37](../../../../docs/decisions/D37-grid-user-login-and.md)'s
+    /// epoch spelling and its two shared hours, the first of them written there
+    /// as `1/1/1970 12:00:00 AM` with the runtime's narrow no-break space, which
+    /// the test above already requires the parser to read from the capture.
     #[test]
     fn the_calendar_and_the_shared_hours_read() {
         let leap = unix_general(1_709_164_800);
@@ -485,6 +548,12 @@ mod general_date_tests {
     /// year, a month or a day the calendar refuses, an hour or a minute out of
     /// range, a meridiem the rule does not know, a zero hour with one, a date
     /// with no time, and a second second past the `i32` range.
+    ///
+    /// The eighteen texts below are this rule's own edges and not a capture.
+    /// The pinned `DateTime.TryParse` reads more than D37's two spellings —
+    /// a two-digit year among them — so the list is where Ferroan's rule is
+    /// narrower than the runtime's by design, and no reference claim rests on
+    /// it. The acceptance half is the capture-driven test above.
     #[test]
     fn a_cell_the_rule_does_not_name_reads_as_nothing() {
         for text in [
