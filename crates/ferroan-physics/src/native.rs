@@ -28546,10 +28546,10 @@ mod tests {
     /// a static box whose user data is 33, and requires the report to name it on
     /// both of side B's words: a single-shape body has no struck child, so
     /// `ResolveStruckPart` (1599-1603) falls back to the body's own id, which is
-    /// the branch a compound child would not take. The child branch itself needs
-    /// a welded compound and is `ContactLaw::child_user_data`'s, already
-    /// exercised by the ray-hit readouts; `docs/found/Q814.md` records that it
-    /// is not proven end to end here.
+    /// the branch a compound child would not take. The child branch is
+    /// `an_avatar_on_a_welded_linkset_reports_the_struck_child`'s, the test
+    /// beside this one: an avatar standing on a welded compound's child, where
+    /// the two words of side B differ and the point is the child's top face.
     #[test]
     fn an_avatar_touching_a_body_reports_that_body_s_user_data() {
         let _hold = hold_jolt();
@@ -28586,6 +28586,88 @@ mod tests {
                 assert_eq!(
                     report.child_user_b, 33,
                     "a single-shape body has no struck child, so side B's struck part is its own id"
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// A standing avatar on a welded linkset reports the struck **child**, which
+    /// is the brief's first case's third part and the one branch
+    /// `an_avatar_touching_a_body_reports_that_body_s_user_data` cannot reach.
+    ///
+    /// Every expectation is the pin's own, read at Pin9 `41f18f983b`:
+    /// `PushCharacterBodyContact` takes the touched body's sub-shape as
+    /// `otherSubShape` (3195) and puts `ResolveStruckPart(other, otherSubShape)`
+    /// on `ChildUserDataB` (3209), and `ResolveStruckPart` (1599–1603) answers
+    /// the compound child's id when `ResolveChildUserData` (2273–2284) is not
+    /// zero and the body's own `UserData` otherwise. The port's counterpart is
+    /// `ContactLaw::child_user_data`, which reads the `CompoundParts` entry the
+    /// weld registers, and `struck_part`, which calls it at the drain.
+    ///
+    /// The two words of side B differ only when the child branch fires: a
+    /// prim's body carries its own local id as its user data (`native.rs` 4771),
+    /// so `user_b` names the compound's root and `child_user_b` names the
+    /// sub-shape the avatar's feet are on. A `struck_part` that dropped the
+    /// child word, or a weld that registered no `parts` entry, answers the root
+    /// on both and this goes red.
+    ///
+    /// Both parts carry dynamics, which is not a choice but the pin's own
+    /// condition: `link_prim` refuses a pair unless both held parts carry a
+    /// weld, and a weld is built only from `PrimDynamics` (`native.rs` 4782–4786
+    /// and 7351–7361). What the avatar stands on is never loose at a foot
+    /// contact, so the boxes hold still under it
+    /// (`JoltPhysicsBackend.cs` 3231–3233).
+    #[test]
+    fn an_avatar_on_a_welded_linkset_reports_the_struck_child() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // Two 1 m boxes at the same column, the child's bottom on the
+            // root's top: the compound spans 25.0 to 27.0 and its top face at
+            // 27.0 is the child's sub-shape.
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        force_test_box(9601, 9601, [64.0, 64.0, 25.5], true),
+                        force_test_box(9602, 9601, [64.0, 64.0, 26.5], true),
+                    ],
+                ),
+                2
+            );
+            assert!(scene.link_prim(9602, 9601), "the link was refused");
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&9602),
+                "the weld did not absorb the child's entry"
+            );
+            // The weld beat, so the root's body is the compound and the law
+            // holds its parts before the avatar arrives.
+            let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+            scene.update(heartbeat, 6).expect("the weld beat");
+            // The capsule's feet are `stand_half` (0.825 + 0.225) below its
+            // centre, so this rests on the child's top face at 27.0.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 28.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let struck: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b != 0)
+                .collect();
+            assert!(
+                !struck.is_empty(),
+                "the avatar reported no body in {} reports: {reports:?}",
+                reports.len()
+            );
+            // Rendered before the loop, which moves the vector.
+            let got = format!("{struck:?}");
+            for report in &struck {
+                assert_eq!(
+                    (report.user_b, report.child_user_b),
+                    (9601, 9602),
+                    "side B must name the root's body and the struck child: {got}"
                 );
             }
             Ok(())
