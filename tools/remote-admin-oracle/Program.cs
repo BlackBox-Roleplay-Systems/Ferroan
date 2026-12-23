@@ -4398,26 +4398,33 @@ static class Program
     static readonly UUID AgentAbsent = UUID.Parse("00000693-0000-4000-8000-0000000000ff");
 
     /// <summary>
-    /// The parcel this recording fixes, in place of the one the pin randomises.
-    /// The root parcel's <c>LandData.GlobalID</c> is <c>UUID.Random()</c>
-    /// (`LandManagementModule.cs` 1275) and a presence reads its parcel off the
-    /// land object it overlaps (`ScenePresence.cs` 2431), so
-    /// <c>current_parcel_id</c> — one of the sixteen members 2179 adds — would
-    /// differ between two runs of this program and <c>agents.json</c> could
-    /// never verify. The row does not test the parcel: what it tests is that the
-    /// member carries the presence's current parcel as a uuid text. See
-    /// <c>Seat</c> for what the recording changes and what it leaves alone.
+    /// The parcel this recording fixes for its roots, in place of the one the
+    /// pin randomises. The root parcel's <c>LandData.GlobalID</c> is
+    /// <c>UUID.Random()</c> (`LandManagementModule.cs` 1275) and a presence
+    /// reads its parcel off the land object it overlaps
+    /// (`ScenePresence.cs` 2431), so <c>current_parcel_id</c> — one of the
+    /// sixteen members 2179 adds — would differ between two runs of this
+    /// program and <c>agents.json</c> could never verify. Fixing it was the
+    /// parent row's business and not a test of it: Q693 recorded that the row
+    /// shows the member carries the presence's current parcel as a uuid text,
+    /// and Q693a's replay compares that member byte for byte against a Ferroan
+    /// frame whose parcel map holds this same constant, so the constant is now
+    /// load bearing on both sides and the replay fails if the two drift. A child
+    /// reports the nil uuid instead, for the reason <c>SeatChild</c> carries, so
+    /// the constant is a root's alone and the block carries it per presence.
+    /// See <c>SeatRoot</c> for the two legs and what they leave alone.
     /// </summary>
     static readonly UUID ParcelFixed = UUID.Parse("00000693-0000-4000-8000-000000000b00");
 
     /// <summary>
     /// One pinned region with its presences seated, the way
-    /// `tools/pin3-oracle` builds one: `SceneHelpers.SetupScene` for the scene
-    /// and `SceneHelpers.AddScenePresence` for a root, which runs the login
-    /// sequence and `CompleteMovement`, so the presence is a root by the time
-    /// the method body reads it. The child is seated with `AddNewAgent` alone,
-    /// which leaves `IsChildAgent` at the constructor's true
-    /// (`ScenePresence.cs` 1185) and never promotes it.
+    /// `tools/pin3-oracle` builds one: `SceneHelpers.SetupScene` for the scene,
+    /// `SceneHelpers.AddScenePresence` for a root, which runs the login sequence
+    /// and `CompleteMovement`, so the presence is a root by the time the method
+    /// body reads it, and `SceneHelpers.AddChildScenePresence` for a child,
+    /// which runs stages 1-2 alone and never promotes it. The two doors are
+    /// `SeatRoot` and `SeatChild`; the child's own carries why it is not the
+    /// root login with the flag put back.
     /// </summary>
     static AgentHost FixtureRegion(string name, UUID id, string first, string last, bool child)
     {
@@ -4439,29 +4446,22 @@ static class Program
         // property, so it is set here and nowhere else.
         typeof(Scene).GetProperty(nameof(Scene.EntityTransferModule))!.SetValue(scene, transfers);
         var held = new AgentHost { Scene = scene, First = first, Last = last };
-        held.Agent = Seat(scene, id == AgentRegion ? AgentOne : AgentTwo, first, last, root: true);
+        held.Agent = SeatRoot(scene, id == AgentRegion ? AgentOne : AgentTwo, first, last);
         if (child)
-            held.Child = Seat(scene, AgentChild, "Second", "Child", root: false);
+            held.Child = SeatChild(scene, AgentChild, "Second", "Child");
         return held;
     }
 
-    static UUID Seat(Scene scene, UUID agent, string first, string last, bool root)
+    /// <summary>
+    /// Seats one root presence through the four-stage login, whose stage 3
+    /// promotes it, and then fixes the parcel it landed on.
+    /// </summary>
+    static UUID SeatRoot(Scene scene, UUID agent, string first, string last)
     {
         var circuit = SceneHelpers.GenerateAgentData(agent);
         circuit.firstname = first;
         circuit.lastname = last;
         var presence = SceneHelpers.AddScenePresence(scene, circuit);
-        if (!root)
-        {
-            // `AddScenePresence`'s stage 3 promotes the presence, which is
-            // `MakeRootAgent` clearing the constructor's `IsChildAgent = true`
-            // (ScenePresence.cs 1185 and 1484). The filter at 2172-2173 and the
-            // root lookups at SceneManager.cs 469-480 and 505-517 read that one
-            // flag, so the recording puts it back rather than running the
-            // demotion's event, heartbeat and packet legs;
-            // docs/found/Q693.md records the choice and what it leaves out.
-            presence.IsChildAgent = true;
-        }
         // The parcel, fixed rather than randomised. The land object the presence
         // overlaps takes the constant through the property the pin's own
         // assignment uses (`LandManagementModule.cs` 1275 assigns
@@ -4475,8 +4475,8 @@ static class Program
         // `docs/found/Q693.md` names this as the one value the recording fixes
         // and why.
         // Both legs below throw rather than fall through, because
-        // `FixtureRegionNode` records `["parcel"] = ParcelFixed.ToString()`
-        // unconditionally: a leg that misses would put in the fixture a parcel
+        // `AgentPresenceNodes` records the root's `parcel` as this constant and
+        // nothing else: a leg that misses would put in the fixture a parcel
         // the seated presence never reported and no land object holds, and
         // `verify` could not catch it, regenerating the same bytes from the same
         // code. A throw makes the assumption a witness instead — `generate` and
@@ -4501,6 +4501,52 @@ static class Program
         return agent;
     }
 
+    /// <summary>
+    /// Seats one child presence through the pin's own child door,
+    /// `SceneHelpers.AddChildScenePresence` (591-598), which sets `acd.child`
+    /// and runs stages 1-2 alone — `NewUserConnection` and `AddNewAgent`, never
+    /// stage 3's `CompleteMovement`. The presence is therefore flagged a child
+    /// by the seat itself and not by a reflection putting a flag back, and it
+    /// holds the parcel a child really holds.
+    ///
+    /// **Why not the root login with the flag put back.** This recording seated
+    /// its child that way until Q693a, and the state it recorded was not one the
+    /// pin's child code produces. `AddScenePresence` runs `CompleteMovement`,
+    /// which stamps `m_currentParcelUUID` from the land object the presence
+    /// overlaps (2431); `MakeChildAgent` then zeroes that field (1800), and a
+    /// child never runs `CompleteMovement` again, so the parcel a real child
+    /// holds is the field initial's nil uuid (197). Putting the flag back after
+    /// a root login recorded a child that keeps a parcel, and the reflective
+    /// write of `m_currentParcelUUID` had to put the constant there as well for
+    /// the two legs to agree.
+    ///
+    /// That matters beyond fidelity, because it is the one member of the
+    /// sixteen a Ferroan child cannot answer. Ferroan's child door
+    /// (`TerrainFrame::seat_view_child`) inserts a fresh avatar with no parcel
+    /// stamp, and its demotion (`Request::MakeChild`) sets `avatar.parcel =
+    /// None` on the pin's own authority — `MakeChildAgent`'s "we dont have land
+    /// information for child" at 1796, the four zeroing assignments at
+    /// 1797-1800 — so a byte-exact replay of the
+    /// child's row needs the child to report nil, which is what the pin's child
+    /// door records and what the root login did not.
+    ///
+    /// `MessageRegion` in this same file has seated its children this way since
+    /// Q691, and its comment names the reason: "the counter and the filters read
+    /// the seat's own flag". `FixtureRegion`'s own summary already claimed it
+    /// here — "seated with `AddNewAgent` alone, which leaves `IsChildAgent` at
+    /// the constructor's true … and never promotes it" — and the code did not
+    /// do it; this makes the three agree. docs/found/Q693a.md carries the
+    /// measurement and the bytes the change moves.
+    /// </summary>
+    static UUID SeatChild(Scene scene, UUID agent, string first, string last)
+    {
+        var circuit = SceneHelpers.GenerateAgentData(agent);
+        circuit.firstname = first;
+        circuit.lastname = last;
+        SceneHelpers.AddChildScenePresence(scene, circuit);
+        return agent;
+    }
+
     static JsonNode FixtureRegionNode(AgentHost region) => new JsonObject
     {
         ["name"] = region.Scene.Name,
@@ -4510,9 +4556,19 @@ static class Program
         ["root_agent"] = region.Agent.ToString(),
         ["root_name"] = $"{region.First} {region.Last}",
         ["child_agent"] = region.Child.ToString(),
-        // The parcel every presence in this region reports as
-        // `current_parcel_id`. Fixed, for the reason `ParcelFixed` carries.
-        ["parcel"] = ParcelFixed.ToString(),
+        // The seated presences and everything the agent list echoes off them.
+        // `messages.json`'s block of the same name carries `agent`, `name` and
+        // `is_child_agent` and no more, because Q691's five bodies never echo a
+        // pose; this one has to carry the rest. The nine float members 2176-2198
+        // adds, the three flags and the type are readable nowhere else but the
+        // replies and the transfer lines a replay is compared against, so
+        // seating a mirror off those would make every one of them
+        // self-confirming. `parcel` moved here from the region for the same
+        // reason and no other: with the child seated through the pin's own
+        // child door the two presences no longer report one parcel, so a region
+        // level constant would have been a claim about the child that the
+        // child's own row contradicts. See `SeatChild` and `AgentPresenceNodes`.
+        ["presences"] = new JsonArray(AgentPresenceNodes(region).ToArray()),
         // What the scene actually holds for the two services the teleport's
         // destination leg reads, and for the client the presence controls. The
         // reply cannot show these: `Scene.RequestTeleportLocation` answers a
@@ -4528,6 +4584,91 @@ static class Program
         ["controlling_client"] = region.Scene.GetScenePresence(region.Agent)?.ControllingClient
                 ?.GetType().FullName ?? "<null>",
     };
+
+    /// <summary>
+    /// One recorded presence per seated agent, the root first, each read off the
+    /// `ScenePresence` the scene holds and not off anything the oracle set: the
+    /// block is the measurement a replay seats from, so a value the seat did not
+    /// produce cannot enter it. Every member here is a field of that presence:
+    /// the sixteen the body reads at 2176-2198, and `IsChildAgent`, the filter's
+    /// own flag at 2172 — save the two name parts, which no body reads: `Name` is
+    /// their format (1200-1202), and a replay seats the parts and lets Ferroan
+    /// make the text, so the parts are what the block has to carry.
+    ///
+    /// This runs while the scene still holds its seated state: `AgentCases`
+    /// builds `regions` before it drives a single case, so the block records the
+    /// positions the teleports move *from* and the replay seats those.
+    /// </summary>
+    static IEnumerable<JsonNode> AgentPresenceNodes(AgentHost region)
+    {
+        foreach (var agent in new[] { region.Agent, region.Child })
+        {
+            if (agent == UUID.Zero)
+            {
+                // `AgentHost.Child` starts at the nil uuid and a region with no
+                // child never assigns it, so this is that region and not a seat
+                // that failed.
+                continue;
+            }
+            var presence = region.Scene.GetScenePresence(agent)
+                ?? throw new InvalidOperationException(
+                    $"the scene {region.Scene.Name} holds no presence for {agent}, so the "
+                    + "presences block would record an agent the region does not seat");
+            yield return new JsonObject
+            {
+                // The three `messages.json` carries, under its own names and in
+                // its own order, so the two blocks of the same name read alike.
+                ["agent"] = presence.UUID.ToString(),
+                ["name"] = presence.Name,
+                // The two parts `Name` formats, beside it. `ScenePresence.cs`
+                // 1200-1202 reads them off the controlling client and formats
+                // the third, so the two are the fields the presence holds and
+                // the third is derived from them. A replay seats a presence
+                // through its viewer's look and Ferroan re-formats the two into
+                // the row's name, so the parts are what a seat reads; taking
+                // them back out of `Name` would compare the format against
+                // itself and prove nothing about either part.
+                ["first_name"] = presence.Firstname,
+                ["last_name"] = presence.Lastname,
+                ["is_child_agent"] = presence.IsChildAgent,
+                // The eight that carry the other fourteen members of the
+                // sixteen: the three vectors are three each, and `agent` and
+                // `name` above carry the id and the name themselves.
+                // `presence_type` is the row's `type` and `parcel` its
+                // `current_parcel_id`.
+                ["presence_type"] = presence.PresenceType.ToString(),
+                ["parcel"] = presence.currentParcelUUID.ToString(),
+                ["position"] = Vector3Node(presence.AbsolutePosition),
+                ["look_at"] = Vector3Node(presence.Lookat),
+                ["velocity"] = Vector3Node(presence.Velocity),
+                ["flying"] = presence.Flying,
+                ["sit_on_ground"] = presence.SitGround,
+                ["sit_on_object"] = presence.IsSatOnObject,
+            };
+        }
+    }
+
+    /// <summary>
+    /// One `Vector3` as the three JSON numbers of the pin's own floats.
+    /// </summary>
+    static JsonNode Vector3Node(Vector3 vector) =>
+        new JsonArray(Num(vector.X), Num(vector.Y), Num(vector.Z));
+
+    /// <summary>
+    /// One float as a JSON number, written as the shortest round-trip text of
+    /// the `double` the `Single` is exactly equal to.
+    ///
+    /// The widening is what keeps the text exact in both directions. `25.960001f`
+    /// is `25.96000099182129` as a `double`, and that text reads back as the
+    /// same `Single` and no other; the `Single`'s own shortest spelling
+    /// `25.960001` is a different `double` and would have to be rounded twice to
+    /// reach a `Single`, which is the rounding this recording does not need and
+    /// cannot afford, since the reply's `pos_z` is compared byte for byte.
+    /// `fixtures/arrival/manifest.json` carries a recorded arrival position the
+    /// same way, at `25.96000099182129`.
+    /// </summary>
+    static JsonNode Num(float value) =>
+        JsonNode.Parse(((double)value).ToString("R", CultureInfo.InvariantCulture))!;
 
     static JsonNode AgentCaseNode(AgentCall test)
     {
