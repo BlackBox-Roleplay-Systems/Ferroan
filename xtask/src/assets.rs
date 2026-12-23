@@ -545,10 +545,18 @@ pub(crate) fn start_grid_services(
 /// (`crates/ferroan-services/src/account/open.rs` 127-132) instead of loading
 /// the plugin the pin loads at `UserAccountService.cs` 76-82.
 ///
-/// `CreateDefaultAvatarEntries` is written only with `InventoryService`: the pin
-/// reads the key at 84 but reaches it only inside the `m_InventoryService !=
-/// null` test at 827, so with no inventory handle a `true` there changes nothing
-/// and would claim a behaviour the process does not have.
+/// `CreateDefaultAvatarEntries` needs both handles or neither. The pin reads
+/// the key at 84 but reaches it only inside the `m_InventoryService != null`
+/// test at 827, so a `true` with no inventory handle changes nothing and would
+/// claim a behaviour the process does not have; and with an inventory handle
+/// and no avatar handle `CreateDefaultAppearanceEntries` reaches
+/// `EstablishAppearance`, which calls `m_AvatarService.GetAppearance` at 1010 —
+/// a null field there is the `NullReferenceException` `docs/found/Q813.md`
+/// records, and this build answers it `StoreError::NoAvatarPlugin`. So a run with
+/// `--rust accounts,inventory` and no `avatars` gets the twenty-two folders and
+/// no appearance rows, which is all it can serve, while
+/// `--rust login` and `--rust accounts,inventory,avatars` get all three keys
+/// and the twelve items and six links the recording carries.
 #[cfg(target_os = "linux")]
 fn account_plugin_keys(inventory: bool, avatar: bool) -> String {
     let mut keys = String::new();
@@ -560,7 +568,7 @@ fn account_plugin_keys(inventory: bool, avatar: bool) -> String {
     if avatar {
         keys.push_str("\n    AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"");
     }
-    if inventory {
+    if inventory && avatar {
         keys.push_str("\n    CreateDefaultAvatarEntries = true");
     }
     keys
@@ -598,8 +606,9 @@ fn services_ini(
     // question 3). Each plugin key is written only when this process serves the
     // service it names, because `AccountHttp::open_with` refuses a key with no
     // handle behind it rather than opening a second pool on the store; the flag
-    // is written when the inventory key is, which is the only case `CreateUser`
-    // reads it in (841 sits inside the `m_InventoryService != null` test at 827).
+    // is written when both are, which is the only case `CreateUser` can carry it
+    // out (841 sits inside the `m_InventoryService != null` test at 827, and
+    // `EstablishAppearance` needs the avatar handle at 1010).
     let inventory_plugin = inventory_database.is_some();
     let avatar_plugin = avatar_database.is_some();
     if !grid_service
@@ -1630,7 +1639,9 @@ mod tests {
     /// Q813b: `--rust accounts,inventory,avatars` writes the three plugin keys
     /// the C# Robust ini sets at `xtask/src/grid.rs` 643-646, each gated on the
     /// section that serves the service it names, so a partial config never hands
-    /// `AccountHttp::open_with` a key with no handle behind it.
+    /// `AccountHttp::open_with` a key with no handle behind it. The five cases
+    /// are all three, inventory without avatar, avatar without inventory, the
+    /// account alone, and the two services with no account section.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_account_ini_names_the_plugins_the_process_serves() {
@@ -1650,6 +1661,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: Some(inventory),
+                presence: false,
+                login: None,
             },
             4321,
             None,
@@ -1665,8 +1678,10 @@ mod tests {
             "{full}"
         );
 
-        // Inventory without avatar: the flag still lands, because 841 reads it
-        // only inside the 827 inventory test, and the avatar key does not.
+        // Inventory without avatar: the flag does not land. 841 reads it inside
+        // the 827 inventory test and `EstablishAppearance` then needs the avatar
+        // handle at 1010, which this run has none of, so a `true` here would
+        // buy a `NoAvatarPlugin` refusal on every creation.
         let no_avatar = services_ini(
             GridServiceDatabases {
                 asset: None,
@@ -1679,6 +1694,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: Some(inventory),
+                presence: false,
+                login: None,
             },
             4321,
             None,
@@ -1687,12 +1704,48 @@ mod tests {
         assert!(
             no_avatar.contains(
                 "AllowCreateUser = true\n    \
-                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
-                 CreateDefaultAvatarEntries = true\n"
+                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n"
             ),
             "{no_avatar}"
         );
         assert!(!no_avatar.contains("AvatarService = "), "{no_avatar}");
+        assert!(
+            !no_avatar.contains("CreateDefaultAvatarEntries"),
+            "{no_avatar}"
+        );
+
+        // Avatar without inventory: the flag does not land either, because 841
+        // is inside the 827 inventory test and so never reads it.
+        let no_inventory = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(avatar),
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(
+            no_inventory.contains(
+                "AllowCreateUser = true\n    \
+                 AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n"
+            ),
+            "{no_inventory}"
+        );
+        assert!(
+            !no_inventory.contains("CreateDefaultAvatarEntries"),
+            "{no_inventory}"
+        );
 
         // Account alone writes no key at all, and the section still ends on the
         // flag line the harness has always carried.
@@ -1708,6 +1761,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: None,
+                presence: false,
+                login: None,
             },
             4321,
             None,
@@ -1737,6 +1792,8 @@ mod tests {
                 groups: None,
                 profiles: None,
                 inventory: Some(inventory),
+                presence: false,
+                login: None,
             },
             4321,
             None,
