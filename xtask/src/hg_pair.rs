@@ -2882,6 +2882,41 @@ mod tests {
         assert_eq!(keys, ["pin", "suite", "trees", "ports", "grids"]);
     }
 
+    /// The two committed fixtures are one document and one field apart, and
+    /// this is the only thing that witnesses it.
+    ///
+    /// `hg-cross` compares its fresh recording against `baselines.json` and
+    /// never reads `ngc12-baselines.json` back, so that file is a record rather
+    /// than a gate and nothing in a run would notice it going stale: a pin move
+    /// re-records the pair fixture through `hg-pair --write` and leaves this one
+    /// behind, and the two would then disagree about a pin while still naming
+    /// the same suite. So the pair fixture is re-derived here from the cross
+    /// one — the same document without `trees`, `trees[0]` the pin and
+    /// `trees[1]` the revision [REFERENCES.md](../../docs/REFERENCES.md)
+    /// carries for the cross leg. The test above witnesses the shape from
+    /// values this file builds; this one witnesses the bytes that are committed,
+    /// which is the half a run cannot. Red means the cross fixture owes a
+    /// re-record with `cargo xtask live hg-cross --write`.
+    #[test]
+    fn the_committed_cross_fixture_is_the_committed_pair_fixture_plus_trees() {
+        let baseline = read_fixture(FIXTURE_FILE, "hg-pair").expect("the pair fixture reads");
+        let cross = read_fixture(FIXTURE_FILE_NGC12, "hg-cross").expect("the cross fixture reads");
+        assert_eq!(
+            without_trees(&cross).unwrap(),
+            baseline,
+            "the cross fixture owes a re-record: cargo xtask live hg-cross --write"
+        );
+        assert!(
+            baseline.get("trees").is_none(),
+            "the pair fixture carries no trees field, so the two documents differ in it alone"
+        );
+        assert_eq!(
+            cross["trees"],
+            json!([PIN, ngc12_revision().as_str()]),
+            "the cross fixture names the tree each grid ran from, the pin first"
+        );
+    }
+
     /// The cross comparison's expected result is no difference, so the test
     /// that proves it is a recording that differs in nothing.
     #[test]
