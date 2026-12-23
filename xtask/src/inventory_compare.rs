@@ -1399,12 +1399,26 @@ const READ_METHODS: &[&str] = &[
     "GETASSETPERMISSIONS",
 ];
 
+/// The method a recorded body names, or `None` when it names none.
+///
+/// Every `&`-separated pair is scanned and not only the first, because the pin
+/// parses the whole body before it reads the key: `ParseQueryString` at
+/// `ServerUtils.cs` 293-352 walks every term, and for a name it has not seen
+/// keeps that term's value (`if (!result.ContainsKey(name))` at 342), so the
+/// first occurrence wins and no later pair displaces it. The handler reads
+/// `request["METHOD"]` out of that dictionary at `XInventoryInConnector.cs`
+/// 114-119 and refuses a body only when the key is absent, so a body whose
+/// `METHOD` is not first is a read as far as the pin is concerned, and a pair
+/// order rule here would drop it from the cross-read without reddening anything.
+///
+/// Two differences from that parse stay and cannot reach the filter: the pin
+/// URL-decodes every key, and it gives a term with no `=` an empty value rather
+/// than none. Neither can name one of the eleven.
 #[cfg(any(target_os = "linux", test))]
 fn method_of(body: &str) -> Option<&str> {
     body.split('&')
-        .next()
-        .and_then(|pair| pair.split_once('='))
-        .filter(|(key, _)| *key == "METHOD")
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == "METHOD")
         .map(|(_, value)| value)
 }
 
@@ -1971,6 +1985,18 @@ mod tests {
         assert_eq!(method_of("METHOD=nonsense"), Some("nonsense"));
         assert_eq!(method_of("PRINCIPAL=x"), None);
         assert_eq!(method_of(""), None);
+        // The key is found wherever the body puts it, and the first occurrence
+        // wins on a duplicate, as the guard at `ServerUtils.cs` 342 does: a
+        // recorded body the pin reads is not one this filter drops.
+        assert_eq!(method_of("PRINCIPAL=x&METHOD=GETFOLDER"), Some("GETFOLDER"));
+        assert_eq!(
+            method_of("METHOD=GETFOLDER&METHOD=nonsense"),
+            Some("GETFOLDER")
+        );
+        assert_eq!(
+            method_of("PRINCIPAL=x&=y&METHOD=GETFOLDER"),
+            Some("GETFOLDER")
+        );
         for write in [
             "CREATEUSERINVENTORY",
             "ADDFOLDER",
