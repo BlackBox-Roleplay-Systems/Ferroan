@@ -399,6 +399,9 @@ struct ServiceUris<'a> {
     presence: Option<&'a str>,
     /// Remote avatar service. Absent keeps the in-process connector.
     avatar: Option<&'a str>,
+    /// Remote inventory service. Absent keeps the in-process connector and its
+    /// `XInventoryInConnector` HTTP handler.
+    inventory: Option<&'a str>,
 }
 
 impl<'a> ServiceUris<'a> {
@@ -413,6 +416,7 @@ impl<'a> ServiceUris<'a> {
             agentprefs: None,
             presence: None,
             avatar: None,
+            inventory: None,
         }
     }
 }
@@ -569,14 +573,45 @@ fn robust_ini(
             grid_module,
         )
     };
+    // XInventoryServicesConnector reads InventoryServerURI from
+    // [InventoryService] (XInventoryServicesConnector.cs 95-129, the read at
+    // 104). Login and the account service both load it with the IConfigSource,
+    // so one section serves both (LLLoginService.cs 240 and 245,
+    // UserAccountService.cs 76-79). The ServiceList handler is dropped so C#
+    // does not also listen on /xinventory.
+    // AllowDelete belongs to XInventoryService, which this configuration does
+    // not construct, so the remote section carries the URI alone.
+    let inventory_class = "OpenSim.Services.Connectors.dll:XInventoryServicesConnector";
+    let local_inventory = "OpenSim.Services.InventoryService.dll:XInventoryService";
+    let (inventory_connector, inventory_section, inventory_module) = if let Some(uri) =
+        services.inventory
+    {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!("[InventoryService]\n    InventoryServerURI = \"{uri}\"\n\n"),
+            inventory_class,
+        )
+    } else {
+        (
+            format!(
+                "    InventoryInConnector = \"{private_port}/OpenSim.Server.Handlers.dll:XInventoryInConnector\"\n"
+            ),
+            "[InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             AllowDelete = true\n\n"
+                .to_string(),
+            local_inventory,
+        )
+    };
     // LoginService.UserAccountService and the ServiceList connector are the
     // harness Robust loads of UserAccountService. The connector reads
     // UserAccountServerURI from [UserAccountService]. The account service's
     // GridUserService stays in process: it is a different class in the same
     // DLL. Login's GridUserService moves only when a grid-user URI is set.
-    // A remote account section still names AvatarService when that service is
-    // Rust: the connector ignores keys it does not read, and login reads the
-    // same class.
+    // A remote account section still names AvatarService and InventoryService
+    // when those services are Rust: the connector ignores keys it does not
+    // read, and login reads the same class.
     let (account_connector, account_section, login_account, allow_set_password) = if let Some(uri) =
         services.account
     {
@@ -586,10 +621,15 @@ fn robust_ini(
         } else {
             String::new()
         };
+        let remote_inventory = if services.inventory.is_some() {
+            format!("    InventoryService = \"{inventory_module}\"\n")
+        } else {
+            String::new()
+        };
         (
             String::new(),
             format!(
-                "[UserAccountService]\n    UserAccountServerURI = \"{uri}\"\n{remote_avatar}\n"
+                "[UserAccountService]\n    UserAccountServerURI = \"{uri}\"\n{remote_avatar}{remote_inventory}\n"
             ),
             "OpenSim.Services.Connectors.dll:UserAccountServicesConnector",
             "\n    AllowSetPassword = true",
@@ -605,7 +645,7 @@ fn robust_ini(
                  AuthenticationService = \"{account_auth}\"\n    \
                  PresenceService = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
                  GridService = \"{login_grid}\"\n    \
-                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+                 InventoryService = \"{inventory_module}\"\n    \
                  AvatarService = \"{avatar_module}\"\n    \
                  GridUserService = \"OpenSim.Services.UserAccountService.dll:GridUserService\"\n    \
                  CreateDefaultAvatarEntries = true\n\n"
@@ -729,8 +769,7 @@ fn robust_ini(
     bind_ip_address = "{bind}"
 
 [ServiceList]
-{asset_connector}    InventoryInConnector = "{private_port}/OpenSim.Server.Handlers.dll:XInventoryInConnector"
-{grid_connector}    GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
+{asset_connector}{inventory_connector}{grid_connector}    GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
 {auth_connector}{avatar_connector}    LLLoginServiceInConnector = "{public_port}/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector"
 {presence_connector}{account_connector}{griduser_connector}{prefs_connector}    FriendsServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:FriendsServiceConnector"
     MapAddServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:MapAddServiceConnector"
@@ -741,11 +780,7 @@ fn robust_ini(
     StorageProvider = "OpenSim.Data.SQLite.dll"
     ConnectionString = "{accounts}"
 
-{asset_section}[InventoryService]
-    LocalServiceModule = "OpenSim.Services.InventoryService.dll:XInventoryService"
-    AllowDelete = true
-
-{grid_section}{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}{avatar_section}[FriendsService]
+{asset_section}{inventory_section}{grid_section}{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}{avatar_section}[FriendsService]
     LocalServiceModule = "OpenSim.Services.FriendsService.dll:FriendsService"
 
 [MuteListService]
@@ -760,7 +795,7 @@ fn robust_ini(
     UserAccountService = "{login_account}"
     GridUserService = "{login_griduser}"
     AuthenticationService = "{login_auth}"
-    InventoryService = "OpenSim.Services.InventoryService.dll:XInventoryService"
+    InventoryService = "{inventory_module}"
     AvatarService = "{avatar_module}"
     PresenceService = "{login_presence}"
     GridService = "{login_grid}"
@@ -1017,6 +1052,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let rust_accounts = spec.rust_accounts();
     let rust_auth = spec.rust_auth();
     let rust_avatar = spec.rust_avatar();
+    let rust_inventory = spec.rust_inventory();
     let rust_griduser = spec.rust_griduser();
     let rust_agentprefs = spec.rust_agentprefs();
     let rust_presence = spec.rust_presence();
@@ -1080,7 +1116,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         || rust_avatar
         || rust_grid
         || rust_groups
-        || rust_profiles;
+        || rust_profiles
+        || rust_inventory;
     let port_count = 6
         + usize::from(rust_services)
         + usize::from(needs_region_metrics)
@@ -1198,6 +1235,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         agentprefs_uri,
         profiles_uri,
         avatar_uri,
+        inventory_uri,
     ) = if let Some(port) = rust_port {
         let uri = format!("http://127.0.0.1:{port}");
         let asset_database = if rust_assets {
@@ -1273,6 +1311,13 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         } else {
             None
         };
+        let inventory_database = if rust_inventory {
+            let database = root.join("inventory.db");
+            copy_sqlite_fixture("XInventoryStore.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
         let (log_name, ini_name) = if rust_accounts
             || rust_auth
             || rust_griduser
@@ -1281,6 +1326,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             || rust_grid
             || rust_groups
             || rust_profiles
+            || rust_inventory
         {
             ("rust-services.log", "rust-services.ini")
         } else {
@@ -1301,6 +1347,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 avatar: avatar_database.as_deref(),
                 groups: groups_database.as_deref(),
                 profiles: profiles_database.as_deref(),
+                inventory: inventory_database.as_deref(),
             },
             port,
             robust_metrics,
@@ -1335,6 +1382,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         if rust_profiles {
             println!("live: rust profiles on {uri}");
         }
+        if rust_inventory {
+            println!("live: rust inventory on {uri}");
+        }
         (
             rust_assets.then(|| uri.clone()),
             rust_accounts.then(|| uri.clone()),
@@ -1343,10 +1393,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             rust_griduser.then(|| uri.clone()),
             rust_agentprefs.then(|| uri.clone()),
             rust_profiles.then(|| uri.clone()),
-            rust_avatar.then_some(uri),
+            rust_avatar.then(|| uri.clone()),
+            rust_inventory.then_some(uri),
         )
     } else {
-        (None, None, None, None, None, None, None, None)
+        (None, None, None, None, None, None, None, None, None)
     };
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
@@ -1388,10 +1439,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             agentprefs: agentprefs_uri.as_deref(),
             presence: None,
             avatar: avatar_uri.as_deref(),
+            inventory: inventory_uri.as_deref(),
         },
         docker,
     )?);
-    if rust_accounts || rust_griduser || rust_agentprefs || rust_avatar || rust_grid {
+    if rust_accounts
+        || rust_griduser
+        || rust_agentprefs
+        || rust_avatar
+        || rust_grid
+        || rust_inventory
+    {
         let log = require_started(&grid.robust, "Robust")?.log.clone();
         let text = fs::read_to_string(&log)
             .map_err(|error| format!("could not read {}: {error}", log.display()))?;
@@ -1425,11 +1483,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     .to_string(),
             );
         }
+        if rust_inventory && in_process_connector(&text, "XInventoryInConnector") {
+            return Err(
+                "C# Robust loaded XInventoryInConnector in process; --rust inventory requires the remote connector"
+                    .to_string(),
+            );
+        }
     }
     provision_account(
         require_started_mut(&mut grid.robust, "Robust")?,
         account_uri.as_deref(),
         auth_uri.as_deref(),
+        inventory_uri.as_deref(),
         robust_private,
         AccountSeed {
             first: "Test",
@@ -1444,6 +1509,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         require_started_mut(&mut grid.robust, "Robust")?,
         account_uri.as_deref(),
         auth_uri.as_deref(),
+        inventory_uri.as_deref(),
         robust_private,
         AccountSeed {
             first: "Chat",
@@ -1494,6 +1560,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         profiles_uri: profiles_uri.clone(),
         presence_uri: None,
         avatar_uri: avatar_uri.clone(),
+        inventory_uri: inventory_uri.clone(),
         metrics_port: region_metrics,
         parcel_seed: ParcelSeed::scenario(scenario),
         store: region_store(row.home_store),
@@ -1569,6 +1636,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             profiles_uri: profiles_uri.clone(),
             presence_uri: None,
             avatar_uri: avatar_uri.clone(),
+            inventory_uri: inventory_uri.clone(),
             metrics_port: None,
             store: region_store(row.neighbour_store),
             patch_materials: false,
@@ -2872,12 +2940,13 @@ fn provision_account(
     proc: &mut Proc,
     account_uri: Option<&str>,
     auth_uri: Option<&str>,
+    inventory_uri: Option<&str>,
     private_port: u16,
     user: AccountSeed<'_>,
     passwords: &[String],
 ) -> Result<(), String> {
     if let Some(uri) = account_uri {
-        provision_remote_account(uri, auth_uri, private_port, user)?;
+        provision_remote_account(uri, auth_uri, inventory_uri, private_port, user)?;
         if live::log_contains(&proc.log, user.password)? {
             return Err("the Robust log contains a password".to_string());
         }
@@ -2938,15 +3007,39 @@ fn create_account(
     Ok(())
 }
 
+/// The address a provisioning post goes to: the Rust service the `--rust` flag
+/// names, or Robust's private port when it names none.
+///
+/// Both the password post and the `CREATEUSERINVENTORY` post use it, because
+/// each flag that moves its service to `ferroan-robust` drops the connector
+/// that would otherwise answer on Robust's private port: `--rust auth` drops
+/// the route to `PasswordAuthenticationService` and `--rust inventory` drops
+/// `XInventoryInConnector`. The Rust service binds the loopback address the
+/// harness publishes, never `ROBUST_BIND`.
+#[cfg(target_os = "linux")]
+fn rust_service_address(uri: Option<&str>, private_port: u16) -> Result<SocketAddr, String> {
+    match uri {
+        Some(uri) => Ok(SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            rust_service_port(uri)?,
+        ))),
+        None => Ok(SocketAddr::from((ROBUST_BIND, private_port))),
+    }
+}
+
 /// The in-process `create user` command is registered by `UserAccountService`.
 /// With the remote connector, the account row is `POST /accounts`, the
 /// password is `POST /auth/plain`, and the inventory skeleton is
 /// `POST /xinventory`. The password stays on C# Robust unless `--rust auth`
-/// points it at the Rust service. None of these requests is written to a log.
+/// points it at the Rust service, and the skeleton stays there unless
+/// `--rust inventory` does: that flag drops Robust's `XInventoryInConnector`,
+/// so its private port no longer answers `/xinventory`. None of these requests
+/// is written to a log.
 #[cfg(target_os = "linux")]
 fn provision_remote_account(
     account_uri: &str,
     auth_uri: Option<&str>,
+    inventory_uri: Option<&str>,
     private_port: u16,
     user: AccountSeed<'_>,
 ) -> Result<(), String> {
@@ -2971,10 +3064,7 @@ fn provision_remote_account(
     if !created.contains(uuid) {
         return Err(format!("could not create account {first} {last}"));
     }
-    let auth_address = match auth_uri {
-        Some(uri) => SocketAddr::from((Ipv4Addr::LOCALHOST, rust_service_port(uri)?)),
-        None => SocketAddr::from((ROBUST_BIND, private_port)),
-    };
+    let auth_address = rust_service_address(auth_uri, private_port)?;
     let auth = post_form(
         auth_address,
         "/auth/plain",
@@ -2986,8 +3076,9 @@ fn provision_remote_account(
     if !auth.contains("Success") {
         return Err(format!("could not store the password for {first} {last}"));
     }
+    let inventory_address = rust_service_address(inventory_uri, private_port)?;
     let inventory = post_form(
-        SocketAddr::from((ROBUST_BIND, private_port)),
+        inventory_address,
         "/xinventory",
         &format!("METHOD=CREATEUSERINVENTORY&PRINCIPAL={uuid}"),
     )?;
@@ -3696,6 +3787,9 @@ struct RegionStart {
     profiles_uri: Option<String>,
     presence_uri: Option<String>,
     avatar_uri: Option<String>,
+    /// `[InventoryService] InventoryServerURI` for the region. Absent keeps the
+    /// published example's value, Robust's private port.
+    inventory_uri: Option<String>,
     metrics_port: Option<u16>,
     basic_physics: bool,
     store: RegionStore,
@@ -4362,6 +4456,12 @@ fn first_file(paths: &[PathBuf]) -> Result<PathBuf, String> {
 /// the Ferroan region reads the same key
 /// (`crates/ferroan-region/src/config.rs` 607), so both region kinds
 /// register with and read from the one service the rewrite names.
+///
+/// The inventory entry (Q28g): `InventoryServerURI` is read by both region
+/// kinds: the C# one through `RemoteXInventoryServiceConnector`, which builds
+/// an `XInventoryServicesConnector` over the region's own config
+/// (`RemoteXInventoryServiceConnector.cs` 103-106), and the Ferroan one at
+/// `crates/ferroan-region/src/config.rs` 581.
 #[cfg(target_os = "linux")]
 fn region_service_rewrites(spec: &RegionStart) -> Vec<(&'static str, String)> {
     let mut rewrites = Vec::new();
@@ -4388,6 +4488,9 @@ fn region_service_rewrites(spec: &RegionStart) -> Vec<(&'static str, String)> {
     }
     if let Some(uri) = &spec.avatar_uri {
         rewrites.push(("AvatarServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.inventory_uri {
+        rewrites.push(("InventoryServerURI", uri.clone()));
     }
     rewrites
 }
@@ -5431,6 +5534,403 @@ mod tests {
         assert!(!both.contains("avatar.db"));
     }
 
+    /// Q28g: `--rust inventory` points login and the account service at
+    /// `XInventoryServicesConnector` and drops the in-process connector, the
+    /// way `--rust avatar` does for the avatar service.
+    #[test]
+    fn a_rust_inventory_uri_points_login_and_accounts_at_the_connector() {
+        const CONNECTOR: &str = "OpenSim.Services.Connectors.dll:XInventoryServicesConnector";
+        const LOCAL: &str = "OpenSim.Services.InventoryService.dll:XInventoryService";
+        let ini = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris {
+                inventory: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(ini.contains("InventoryServerURI = \"http://127.0.0.1:9\""));
+        assert_eq!(ini.matches(CONNECTOR).count(), 2, "{ini}");
+        assert!(!ini.contains("InventoryInConnector"));
+        assert!(!ini.contains(LOCAL), "{ini}");
+        // AllowDelete belongs to XInventoryService, which this ini no longer
+        // constructs, so the remote section carries the URI alone.
+        assert!(!ini.contains("AllowDelete"), "{ini}");
+        // The check the run makes is on the server connector's own line, which
+        // the client class name does not contain.
+        assert!(in_process_connector(
+            "[SERVER]: XInventoryInConnector loaded successfully",
+            "XInventoryInConnector"
+        ));
+        assert!(!in_process_connector(
+            "[SERVER]: XInventoryServicesConnector loaded successfully",
+            "XInventoryInConnector"
+        ));
+
+        // The local ini keeps all three: the HTTP handler, the service section
+        // and the two services that load the class in process.
+        let local = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris::local(),
+        )
+        .unwrap();
+        assert!(local.contains("InventoryInConnector"));
+        assert!(!local.contains("InventoryServerURI"));
+        assert_eq!(local.matches(LOCAL).count(), 3, "{local}");
+        assert!(local.contains("AllowDelete = true"));
+
+        // A remote account section names InventoryService too, the way it
+        // names AvatarService when that service is Rust.
+        let both = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris {
+                account: Some("http://127.0.0.1:9"),
+                inventory: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(both.contains("UserAccountServerURI = \"http://127.0.0.1:9\""));
+        assert_eq!(both.matches(CONNECTOR).count(), 2, "{both}");
+        assert!(!both.contains("UserAccountServiceConnector"));
+        assert!(!both.contains("InventoryInConnector"));
+
+        // A URI with a space cannot reach the ini: the connector reads it
+        // verbatim and would request a broken URL.
+        assert!(
+            robust_ini(
+                ROBUST_BIND,
+                8002,
+                8003,
+                "ferroan-robust.db",
+                "Libraries.xml",
+                "AssetSets.xml",
+                ServiceUris {
+                    inventory: Some("http://bad uri"),
+                    ..ServiceUris::local()
+                },
+            )
+            .is_err()
+        );
+    }
+
+    /// A `RegionStart` with no service URI, for the rewrite list's own test.
+    #[cfg(target_os = "linux")]
+    fn sample_start() -> RegionStart {
+        RegionStart {
+            ferroan: false,
+            login_only: false,
+            name: HOME_NAME,
+            uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
+            x: HOME_X,
+            y: HOME_Y,
+            http_bind: HOME_BIND,
+            advertised: ADVERTISED,
+            udp_bind: ADVERTISED,
+            http_port: 9000,
+            public_proxy: 8002,
+            private_proxy: 8003,
+            capture: None,
+            asset_uri: None,
+            account_uri: None,
+            auth_uri: None,
+            grid_uri: None,
+            griduser_uri: None,
+            agentprefs_uri: None,
+            profiles_uri: None,
+            presence_uri: None,
+            avatar_uri: None,
+            inventory_uri: None,
+            metrics_port: None,
+            basic_physics: false,
+            store: RegionStore::Standard,
+            parcel_seed: None,
+            groups_uri: None,
+            patch_materials: false,
+            viewer_cache: false,
+            objects_culling: false,
+            probe_parts: false,
+            sit_store: false,
+            teleport_probe: None,
+            remote_console: false,
+        }
+    }
+
+    /// Q28g: dropping Robust's `XInventoryInConnector` leaves the region's
+    /// `InventoryServerURI` pointing at a port that no longer answers, so a
+    /// Rust inventory URI has to reach the region's own `GridCommon.ini` the
+    /// way the other seven service URIs already do.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rust_inventory_uri_reaches_the_region_rewrite_list() {
+        let mut spec = sample_start();
+        assert!(region_service_rewrites(&spec).is_empty());
+
+        spec.inventory_uri = Some("http://127.0.0.1:9".to_string());
+        let rewrites = region_service_rewrites(&spec);
+        let refs: Vec<(&str, &str)> = rewrites
+            .iter()
+            .map(|(key, uri)| (*key, uri.as_str()))
+            .collect();
+        assert_eq!(refs, vec![("InventoryServerURI", "http://127.0.0.1:9")]);
+
+        // The published example carries the key once, so the rewrite lands;
+        // a second occurrence is refused rather than silently half-applied.
+        let common = "[InventoryService]\n    InventoryServerURI = \"${Const|PrivURL}:${Const|PrivatePort}\"\n";
+        let pointed =
+            rewrite_named_server_uri(common, "InventoryServerURI", "http://127.0.0.1:9").unwrap();
+        assert!(
+            pointed.contains("InventoryServerURI = \"http://127.0.0.1:9\""),
+            "{pointed}"
+        );
+        assert!(!pointed.contains("${Const|PrivURL}"), "{pointed}");
+        assert!(
+            rewrite_named_server_uri(
+                "[InventoryService]\n",
+                "InventoryServerURI",
+                "http://127.0.0.1:9"
+            )
+            .is_err()
+        );
+        let twice = "InventoryServerURI = \"a\"\nInventoryServerURI = \"b\"\n";
+        assert!(
+            rewrite_named_server_uri(twice, "InventoryServerURI", "http://127.0.0.1:9").is_err()
+        );
+
+        // Every wired service keeps its own key in the list's own order, and
+        // an unwired one adds nothing.
+        spec.asset_uri = Some("http://127.0.0.1:10".to_string());
+        spec.avatar_uri = Some("http://127.0.0.1:11".to_string());
+        spec.griduser_uri = Some("http://127.0.0.1:12".to_string());
+        let rewrites = region_service_rewrites(&spec);
+        let refs: Vec<(&str, &str)> = rewrites
+            .iter()
+            .map(|(key, uri)| (*key, uri.as_str()))
+            .collect();
+        assert_eq!(
+            refs,
+            vec![
+                ("AssetServerURI", "http://127.0.0.1:10"),
+                ("GridUserServerURI", "http://127.0.0.1:12"),
+                ("AvatarServerURI", "http://127.0.0.1:11"),
+                ("InventoryServerURI", "http://127.0.0.1:9"),
+            ]
+        );
+    }
+
+    /// Q28g: `--rust inventory` drops Robust's `XInventoryInConnector`, so the
+    /// `CREATEUSERINVENTORY` the harness posts while provisioning an account
+    /// has to go to the Rust service instead. This test pins the address
+    /// helper alone — `--rust inventory` alone leaves `account_uri` unset, so
+    /// no live run with that flag reaches `provision_remote_account` at all.
+    /// The call site's redirect is witnessed by the drive test below, which
+    /// reddens on a revert this test cannot see.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_provisioning_post_goes_to_the_rust_service_or_to_robust() {
+        // The Rust service binds the loopback address, never Robust's.
+        let rust = rust_service_address(Some("http://127.0.0.1:46139"), 36725).unwrap();
+        assert_eq!(rust.ip(), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).ip());
+        assert_eq!(rust.port(), 46139);
+
+        // With no URI the post stays where it has always gone.
+        let robust = rust_service_address(None, 36725).unwrap();
+        assert_eq!(robust.ip(), SocketAddr::from((ROBUST_BIND, 0)).ip());
+        assert_eq!(robust.port(), 36725);
+
+        // The two answers differ, so a redirect that quietly kept Robust's
+        // address cannot pass for both.
+        assert_ne!(rust, robust);
+
+        // A URI the connector could not request is refused rather than parsed
+        // into some other address.
+        assert!(rust_service_address(Some("http://bad uri"), 36725).is_err());
+        assert!(rust_service_address(Some("not a url"), 36725).is_err());
+        assert!(rust_service_address(Some("http://127.0.0.1:99999"), 36725).is_err());
+        assert!(rust_service_address(Some("http://192.0.2.1:80"), 36725).is_err());
+    }
+
+    /// A loopback stub that answers every post with one body and records what
+    /// landed on it — the request path and the body. The body answers all
+    /// three of `provision_remote_account`'s content checks at once: it
+    /// carries the seed's uuid and the words `Success` and `True`, and never
+    /// the password.
+    #[cfg(target_os = "linux")]
+    struct ProvisionStub {
+        port: u16,
+        taken: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ProvisionStub {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ProvisionStub {
+        /// Binds `address` on an OS-assigned port and serves until dropped.
+        fn bind(address: &str, uuid: &str) -> ProvisionStub {
+            use std::io::{Read, Write};
+            use std::net::{Shutdown, TcpListener};
+            use std::sync::atomic::Ordering;
+
+            let listener = TcpListener::bind(address).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let body = format!("True Success {uuid}");
+            let taken = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let records = std::sync::Arc::clone(&taken);
+            let flag = std::sync::Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let mut bytes = [0_u8; 4096];
+                            let read = stream.read(&mut bytes).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&bytes[..read]).into_owned();
+                            let (head, request_body) =
+                                text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+                            let path = head
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("")
+                                .to_string();
+                            records
+                                .lock()
+                                .unwrap()
+                                .push((path, request_body.to_string()));
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.shutdown(Shutdown::Both);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            ProvisionStub {
+                port,
+                taken,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        /// The posts recorded so far, as `(path, body)` pairs.
+        fn posts(&self) -> Vec<(String, String)> {
+            self.taken.lock().unwrap().clone()
+        }
+    }
+
+    /// Q28g: the redirect's witness at the call site. The test above pins
+    /// `rust_service_address` alone; this drives `provision_remote_account`
+    /// over loopback stubs and asserts where the `CREATEUSERINVENTORY` post
+    /// actually lands — the Rust service's address when the inventory URI is
+    /// set, Robust's private port when it is not. A call site that kept
+    /// Robust's hardcoded address reddens here, where the suite alone did not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_inventory_provisioning_post_lands_on_the_rust_service_or_on_robusts_private_port() {
+        let uuid = "3f1a9c2e-7b4d-4e8a-9c1f-2d6b5a8e0f34";
+        let seed = AccountSeed {
+            first: "Probe",
+            last: "One",
+            password: "a-password-no-body-carries",
+            email: "probe.one@invalid.test",
+            uuid,
+        };
+
+        // The inventory URI set: the account and auth posts share one stub,
+        // the inventory post has its own, and Robust's private port carries a
+        // third stub that the redirect must leave alone.
+        let shared = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let inventory = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let robust = ProvisionStub::bind("127.0.0.4:0", uuid);
+        provision_remote_account(
+            &format!("http://127.0.0.1:{}", shared.port),
+            Some(&format!("http://127.0.0.1:{}", shared.port)),
+            Some(&format!("http://127.0.0.1:{}", inventory.port)),
+            robust.port,
+            seed,
+        )
+        .unwrap();
+        let inventory_posts = inventory.posts();
+        assert_eq!(
+            inventory_posts.len(),
+            1,
+            "the Rust inventory service took exactly the one provisioning post; it took {:?}",
+            inventory_posts
+        );
+        assert_eq!(inventory_posts[0].0, "/xinventory");
+        assert!(inventory_posts[0].1.contains("METHOD=CREATEUSERINVENTORY"));
+        assert!(inventory_posts[0].1.contains(uuid));
+        assert!(
+            robust.posts().is_empty(),
+            "the redirect left Robust's private port alone, but it took {:?}",
+            robust.posts()
+        );
+
+        // The inventory URI unset: the same post stays on Robust's private
+        // port, where `XInventoryInConnector` has always answered it.
+        let shared_unset = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let robust_unset = ProvisionStub::bind("127.0.0.4:0", uuid);
+        provision_remote_account(
+            &format!("http://127.0.0.1:{}", shared_unset.port),
+            None,
+            None,
+            robust_unset.port,
+            seed,
+        )
+        .unwrap();
+        let robust_posts = robust_unset.posts();
+        let landed = robust_posts
+            .iter()
+            .find(|(path, _)| path == "/xinventory")
+            .unwrap_or_else(|| {
+                panic!("the unset URI left the post on Robust, which took {robust_posts:?}")
+            });
+        assert!(landed.1.contains("METHOD=CREATEUSERINVENTORY"));
+        assert!(landed.1.contains(uuid));
+        assert!(
+            shared_unset
+                .posts()
+                .iter()
+                .all(|(path, _)| path != "/xinventory"),
+            "the unset URI did not reach the Rust service"
+        );
+    }
+
     #[test]
     fn a_rust_grid_uri_points_login_and_accounts_at_the_connector() {
         // Q29f: the remote section carries `GridServerURI` alone, the
@@ -5566,6 +6066,7 @@ mod tests {
             profiles_uri: None,
             presence_uri: None,
             avatar_uri: None,
+            inventory_uri: None,
             metrics_port: None,
             basic_physics: false,
             store: RegionStore::Standard,

@@ -156,6 +156,16 @@ impl RunSpec {
             .iter()
             .any(|service| service == "profiles")
     }
+
+    /// True when this grid run serves inventory from `ferroan-robust`.
+    ///
+    /// The caller lives in the Linux harness. Tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_inventory(&self) -> bool {
+        self.rust_services
+            .iter()
+            .any(|service| service == "inventory")
+    }
 }
 
 pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> {
@@ -167,12 +177,13 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "presence"
             && service != "agentprefs"
             && service != "avatar"
+            && service != "inventory"
             && service != "grid"
             && service != "groups"
             && service != "profiles"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, grid, groups and profiles"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, inventory, grid, groups and profiles"
             ));
         }
     }
@@ -970,12 +981,23 @@ mod tests {
         assert!(!profiles.rust_groups());
         let groups_profiles = run(&["run", "login", "grid", "--rust", "groups,profiles"]);
         assert!(groups_profiles.rust_groups() && groups_profiles.rust_profiles());
+        // Q28g: inventory joins the list, and its own run does not turn on
+        // another service's database.
+        let inventory = run(&["run", "login", "grid", "--rust", "inventory"]);
+        assert!(inventory.rust_inventory());
+        assert!(!inventory.rust_avatar());
+        assert!(!inventory.rust_accounts());
+        assert!(!inventory.rust_auth());
+        let paired = run(&["run", "login", "grid", "--rust", "avatar,inventory"]);
+        assert!(paired.rust_avatar() && paired.rust_inventory());
         assert!(require_known_services(&griduser.rust_services).is_ok());
         assert!(require_known_services(&avatar.rust_services).is_ok());
         assert!(require_known_services(&groups.rust_services).is_ok());
         assert!(require_known_services(&avatar_groups.rust_services).is_ok());
         assert!(require_known_services(&profiles.rust_services).is_ok());
         assert!(require_known_services(&groups_profiles.rust_services).is_ok());
+        assert!(require_known_services(&inventory.rust_services).is_ok());
+        assert!(require_known_services(&paired.rust_services).is_ok());
     }
 
     #[test]
@@ -1521,9 +1543,12 @@ mod tests {
             parse(&["run", "assets", "grid", "--backend", "xasset", "--db", "mysql"]),
             Err(ParseFail::Message(text)) if text.contains("live assets")
         ));
-        let error = require_known_services(&["assets".into(), "inventory".into()]).unwrap_err();
-        assert!(error.contains("inventory"));
+        let error = require_known_services(&["assets".into(), "nope".into()]).unwrap_err();
+        assert!(error.contains("nope"));
         assert!(error.contains("assets"));
+        // Q28g: `--rust inventory` is served, so it is no longer refused.
+        assert!(require_known_services(&["inventory".into()]).is_ok());
+        assert!(require_known_services(&["assets".into(), "inventory".into()]).is_ok());
     }
 
     /// Every scenario's grid / `--region ferroan` / `--physics basicphysics` /
