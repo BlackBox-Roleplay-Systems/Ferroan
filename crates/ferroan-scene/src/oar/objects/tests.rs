@@ -837,6 +837,43 @@ struct CaseExpected {
     entity_count: usize,
     seed_survivors: Vec<String>,
     placed: Vec<PlacedObject>,
+    /// The same members driven through the pin's own `DearchiveRegion`, the
+    /// caller the console uses. `None` on the eleven cases that place every
+    /// member: the abort is what this row has to witness, and the rest of
+    /// `DearchiveRegion` is Q384's driver.
+    dearchive: Option<DearchiveExpected>,
+}
+
+/// What the pin wrote and did when `DearchiveRegion` caught the throw, recorded
+/// by the oracle's own run over an archive it wrote with the pin's
+/// `TarArchiveWriter`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DearchiveExpected {
+    control_file: String,
+    entries: Vec<String>,
+    /// Every `[ARCHIVER]` line the run wrote, in order.
+    logs: Vec<String>,
+    /// The catch's own line, verbatim, `ArchiveReadRequest.cs` 572. The wrapper
+    /// prefix is part of this recorded text and not composed here, so the
+    /// assertion below compares Ferroan against the pin and not against a
+    /// literal copied out of production.
+    catch_log: Option<String>,
+    /// What the catch appended to `m_errorMessage` (573).
+    error_message: String,
+    oar_file_loaded: Vec<OarFileLoadedFired>,
+    calls: Vec<String>,
+    /// What the scene holds afterwards: the member placed before the throw.
+    entities_after: usize,
+    /// The tail's `Loaded` line, which an abort must not write.
+    tail_ran: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OarFileLoadedFired {
+    scenes: usize,
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -1318,11 +1355,99 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
                     reported.starts_with(message),
                     "case {name}: Ferroan reported {reported:?}, the pin's message is {message:?}"
                 );
-                let text = format!("[ARCHIVER]: Error loading parcels or objects :{message}");
+                // The abort text, against the pin's own. The oracle drove the same
+                // members through `DearchiveRegion`, the caller the console uses,
+                // and recorded the line its catch wrote verbatim, so neither half
+                // of this string is composed here: the wrapper prefix comes from
+                // the pin's source at 572 as executed, and the message from the
+                // throw it caught. Composing the two out of a literal copied from
+                // `objects.rs` would have compared production against itself.
+                let dearchive = expected.dearchive.as_ref().unwrap_or_else(|| {
+                    panic!(
+                        "case {name}: the pin threw {kind} and the fixture recorded no \
+                         DearchiveRegion run"
+                    )
+                });
+                let catch_log = dearchive.catch_log.as_deref().unwrap_or_else(|| {
+                    panic!(
+                        "case {name}: the pin's DearchiveRegion run wrote no catch line; its \
+                         logs are {:?}",
+                        dearchive.logs
+                    )
+                });
+                assert!(
+                    catch_log.ends_with(message),
+                    "case {name}: the pin's catch line does not end with the message the same \
+                     run threw: {catch_log:?} vs {message:?}"
+                );
                 assert_eq!(
                     load.report.error.as_deref(),
-                    Some(text.as_str()),
-                    "case {name}: the abort text"
+                    Some(catch_log),
+                    "case {name}: the abort text is not the line the pin's catch wrote"
+                );
+                // The catch's other three decisions, each from that run. The load
+                // ends where the throw was: no tail, one `TriggerOarFileLoaded`
+                // answer carrying no scene, and the message it appended to
+                // `m_errorMessage` is the one the throw carried.
+                assert!(
+                    !dearchive.tail_ran,
+                    "case {name}: the pin wrote the tail's Loaded line after the abort"
+                );
+                assert!(
+                    !dearchive.logs.iter().any(|line| line.starts_with("[ARCHIVER]: Loaded ")),
+                    "case {name}: the run's own logs carry the tail's line"
+                );
+                assert_eq!(
+                    dearchive.oar_file_loaded.len(),
+                    1,
+                    "case {name}: the catch fires TriggerOarFileLoaded once"
+                );
+                assert_eq!(
+                    dearchive.oar_file_loaded[0].scenes, 0,
+                    "case {name}: the catch answers with an empty scene list"
+                );
+                assert_eq!(
+                    dearchive.oar_file_loaded[0].message, message,
+                    "case {name}: the event's message"
+                );
+                assert_eq!(
+                    dearchive.error_message, message,
+                    "case {name}: what the catch appended to m_errorMessage"
+                );
+                // The object placed before the throw stays placed, which is the
+                // same count the direct run recorded: the two runs place the same
+                // members and stop at the same one.
+                assert_eq!(
+                    dearchive.entities_after, expected.loaded,
+                    "case {name}: the DearchiveRegion run placed a different number of objects"
+                );
+                assert_eq!(
+                    load.loaded, dearchive.entities_after,
+                    "case {name}: Ferroan placed what the pin's DearchiveRegion run left"
+                );
+                // The archive the pin consumed, checked on its own terms: the
+                // control file carries no `row` element, which is what leaves
+                // `MultiRegionFormat` false and sends `GetRegionFromPath` down the
+                // single-region branch, and every member is filed under `objects/`,
+                // the prefix the 475-479 branch tests. Either one wrong and the run
+                // would have proved nothing about the catch.
+                assert!(
+                    !dearchive.control_file.contains("<row>"),
+                    "case {name}: a multi-region control file would take the scene from the \
+                     member's path, not from the simulator's list"
+                );
+                assert_eq!(
+                    dearchive.entries.len(),
+                    case.input.members.len(),
+                    "case {name}: the archive did not carry one member per case"
+                );
+                assert!(
+                    dearchive
+                        .entries
+                        .iter()
+                        .all(|entry| entry.starts_with("objects/")),
+                    "case {name}: the archive put a member outside the objects/ branch: {:?}",
+                    dearchive.entries
                 );
             }
         }
@@ -1355,6 +1480,16 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
             run.calls, owner_calls,
             "case {name}: the service calls ModifySceneObject made"
         );
+        // The pin's own two runs agree on the owner rewrite: driving the same
+        // members through `DearchiveRegion` made the same lookups, in the same
+        // order, for the same member placed before the throw. That is what makes
+        // the abort a stop *after* a real placement rather than instead of one.
+        if let Some(dearchive) = expected.dearchive.as_ref() {
+            assert_eq!(
+                dearchive.calls, owner_calls,
+                "case {name}: the pin's DearchiveRegion run made different service calls"
+            );
+        }
         let deletes = load
             .events
             .iter()

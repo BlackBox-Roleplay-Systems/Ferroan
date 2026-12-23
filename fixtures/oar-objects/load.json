@@ -571,7 +571,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -794,7 +795,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -1063,7 +1065,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -1160,7 +1163,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -1249,7 +1253,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -1342,7 +1347,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -1564,7 +1570,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -1872,7 +1879,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -2004,7 +2012,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -2098,7 +2107,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -2188,7 +2198,8 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": null
       }
     },
     {
@@ -2276,7 +2287,40 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": {
+          "controlFile": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00220\u0022\u003E\n  \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n  \u003Cid\u003E00000000-0000-0000-0000-000000000000\u003C/id\u003E\n\u003C/archive\u003E\n",
+          "entries": [
+            "objects/00-centre.xml",
+            "objects/01-unreadable-member.xml",
+            "objects/02-linkset.xml"
+          ],
+          "logs": [
+            "[ARCHIVER]: Loading OAR with version 1.0",
+            "[ARCHIVER]:   Restored 0 assets",
+            "[ARCHIVER]:     Skipped 0 asset uploads",
+            "[ARCHIVER]: Loading region Fixture-unreadable-in-the-middle",
+            "[ARCHIVER]: Clearing all existing scene objects",
+            "[ARCHIVER]: No parcels to load, or skiping load",
+            "[ARCHIVER]: Loading 3 scene objects.  Please wait.",
+            "[ARCHIVER]: Error loading parcels or objects :Object reference not set to an instance of an object."
+          ],
+          "catchLog": "[ARCHIVER]: Error loading parcels or objects :Object reference not set to an instance of an object.",
+          "errorMessage": "Object reference not set to an instance of an object.",
+          "oarFileLoaded": [
+            {
+              "scenes": 0,
+              "message": "Object reference not set to an instance of an object."
+            }
+          ],
+          "calls": [
+            "GetUserAccount 00000000-0000-4000-8000-0000000000a1",
+            "AddCreatorUser 00000000-0000-4000-8000-0000000000a1 ",
+            "GetGroupRecord 00000000-0000-4000-8000-0000000000f1"
+          ],
+          "entitiesAfter": 1,
+          "tailRan": false
+        }
       }
     },
     {
@@ -2364,7 +2408,39 @@
               }
             ]
           }
-        ]
+        ],
+        "dearchive": {
+          "controlFile": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00220\u0022\u003E\n  \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n  \u003Cid\u003E00000000-0000-0000-0000-000000000000\u003C/id\u003E\n\u003C/archive\u003E\n",
+          "entries": [
+            "objects/00-centre.xml",
+            "objects/01-unreadable-member.xml",
+            "objects/02-linkset.xml"
+          ],
+          "logs": [
+            "[ARCHIVER]: Loading OAR with version 1.0",
+            "[ARCHIVER]:   Restored 0 assets",
+            "[ARCHIVER]:     Skipped 0 asset uploads",
+            "[ARCHIVER]: Loading region Fixture-unreadable-under-merge",
+            "[ARCHIVER]: No parcels to load, or skiping load",
+            "[ARCHIVER]: Loading 3 scene objects.  Please wait.",
+            "[ARCHIVER]: Error loading parcels or objects :Object reference not set to an instance of an object."
+          ],
+          "catchLog": "[ARCHIVER]: Error loading parcels or objects :Object reference not set to an instance of an object.",
+          "errorMessage": "Object reference not set to an instance of an object.",
+          "oarFileLoaded": [
+            {
+              "scenes": 0,
+              "message": "Object reference not set to an instance of an object."
+            }
+          ],
+          "calls": [
+            "GetUserAccount 00000000-0000-4000-8000-0000000000a1",
+            "AddCreatorUser 00000000-0000-4000-8000-0000000000a1 ",
+            "GetGroupRecord 00000000-0000-4000-8000-0000000000f1"
+          ],
+          "entitiesAfter": 1,
+          "tailRan": false
+        }
       }
     }
   ]

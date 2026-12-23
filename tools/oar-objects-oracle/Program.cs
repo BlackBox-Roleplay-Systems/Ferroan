@@ -27,6 +27,9 @@ using Microsoft.Extensions.Logging;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+// TarArchiveWriter and ArchiveConstants, the pin's own tar writer and the member
+// path constants, which is what the DearchiveRegion observation feeds the request.
+using OpenSim.Framework.Serialization;
 using OpenSim.Region.CoreModules.World.Archiver;
 using OpenSim.Region.CoreModules.World.Serialiser;
 using OpenSim.Region.Framework.Interfaces;
@@ -262,50 +265,14 @@ static class Program
     }
 
     /// <summary>
-    /// What <c>FromXml2Format</c> read out of one document before any load touched
-    /// it: the parts in document order with their link numbers, and each part's
-    /// task inventory in order. Ferroan's own reader has to agree with this, or the
-    /// positional id fold the stored-row compare runs on has nothing to stand on.
+    /// A bare region with the modules a load reads off it, and a list the service
+    /// proxies record into. Both observations use it: the direct <c>LoadObjects</c>
+    /// run and the <c>DearchiveRegion</c> run below reach the same code through two
+    /// different callers, and a scene that answered differently for one of them
+    /// would make the two records incomparable.
     /// </summary>
-    static object ArchivedView(string xml)
+    static FixtureScene NewScene(RegionInfo info, List<string> calls)
     {
-        var group = SceneObjectSerializer.FromXml2Format(xml)
-            ?? throw new InvalidOperationException("the object XML did not load");
-        return new
-        {
-            parts = group.Parts.Select(part => new
-            {
-                uuid = part.UUID.ToString(),
-                name = part.Name,
-                linkNum = part.LinkNum,
-                groupPosition = D3(part.GroupPosition),
-                rotation = D4(part.RotationOffset),
-                items = part.TaskInventory.Values.Select(item => new
-                {
-                    itemId = item.ItemID.ToString(),
-                    name = item.Name,
-                    invType = item.InvType,
-                }).ToArray(),
-            }).ToArray(),
-        };
-    }
-
-    static double[] D3(Vector3 v) => [(double)v.X, (double)v.Y, (double)v.Z];
-    static double[] D4(Quaternion q) => [(double)q.X, (double)q.Y, (double)q.Z, (double)q.W];
-
-    static object Observe(Case c, Dictionary<string, string> xml, string emptyArchive)
-    {
-        Capture.Lines.Clear();
-        var calls = new List<string>();
-
-        var info = new RegionInfo
-        {
-            RegionName = "Fixture",
-            ScopeID = Scope,
-            RegionSizeX = RegionSize,
-            RegionSizeY = RegionSize,
-        };
-        info.EstateSettings.EstateOwner = EstateOwner;
         var scene = new FixtureScene(info);
 
         // LoadObjects reads every document through IRegionSerialiserModule rather
@@ -353,6 +320,69 @@ static class Program
             return null;
         }));
 
+        return scene;
+    }
+
+    /// <summary>
+    /// The region <see cref="RegionInfo"/> starts every case with. The
+    /// <c>DearchiveRegion</c> observation passes its own name so that two scenes
+    /// never share the <c>(RegionID, RegionName)</c> key
+    /// <c>SceneManager</c> holds them under: <c>RegionInfo</c> defaults
+    /// <c>RegionID</c> to <c>UUID.Zero</c>, so the name is what tells them apart.
+    /// </summary>
+    static RegionInfo NewRegionInfo(string regionName)
+    {
+        var info = new RegionInfo
+        {
+            RegionName = regionName,
+            ScopeID = Scope,
+            RegionSizeX = RegionSize,
+            RegionSizeY = RegionSize,
+        };
+        info.EstateSettings.EstateOwner = EstateOwner;
+        return info;
+    }
+
+    /// <summary>
+    /// What <c>FromXml2Format</c> read out of one document before any load touched
+    /// it: the parts in document order with their link numbers, and each part's
+    /// task inventory in order. Ferroan's own reader has to agree with this, or the
+    /// positional id fold the stored-row compare runs on has nothing to stand on.
+    /// </summary>
+    static object ArchivedView(string xml)
+    {
+        var group = SceneObjectSerializer.FromXml2Format(xml)
+            ?? throw new InvalidOperationException("the object XML did not load");
+        return new
+        {
+            parts = group.Parts.Select(part => new
+            {
+                uuid = part.UUID.ToString(),
+                name = part.Name,
+                linkNum = part.LinkNum,
+                groupPosition = D3(part.GroupPosition),
+                rotation = D4(part.RotationOffset),
+                items = part.TaskInventory.Values.Select(item => new
+                {
+                    itemId = item.ItemID.ToString(),
+                    name = item.Name,
+                    invType = item.InvType,
+                }).ToArray(),
+            }).ToArray(),
+        };
+    }
+
+    static double[] D3(Vector3 v) => [(double)v.X, (double)v.Y, (double)v.Z];
+    static double[] D4(Quaternion q) => [(double)q.X, (double)q.Y, (double)q.Z, (double)q.W];
+
+    static object Observe(Case c, Dictionary<string, string> xml, string emptyArchive)
+    {
+        Capture.Lines.Clear();
+        var calls = new List<string>();
+
+        var info = NewRegionInfo("Fixture");
+        var scene = NewScene(info, calls);
+
         // The live state the load reads: a telehub, spawn points, and group entities
         // whose roots a merge collision test can find.
         // The telehub is named by the object it stands for, so the seed is that
@@ -388,15 +418,7 @@ static class Program
         foreach (string name in c.Members)
             members.Add(name == Unreadable ? UnreadableXml : xml[name]);
 
-        var options = new Dictionary<string, object>();
-        if (c.Merge) options["merge"] = null;
-        if (c.MergeReplace) options["mReplaceObjects"] = null;
-        if (c.LookupAliases) options["lookup-aliases"] = null;
-        if (c.NoDefaultUser) options["no-defaultuser"] = null;
-        if (c.Displacement != Vector3.Zero) options["displacement"] = c.Displacement;
-        if (c.Rotation != 0f) options["rotation"] = c.Rotation;
-        if (c.BoundingOrigin.HasValue) options["bounding-origin"] = c.BoundingOrigin.Value;
-        if (c.BoundingSize.HasValue) options["bounding-size"] = c.BoundingSize.Value;
+        var options = Options(c);
 
         // The console path: ArchiverModule.DearchiveRegion(string, Guid, options).
         var request = new ArchiveReadRequest(scene, emptyArchive, Guid.Empty, options);
@@ -513,8 +535,209 @@ static class Program
                 entityCount = scene.Entities.Count,
                 seedSurvivors = survivors.Select(id => id.ToString()).ToArray(),
                 placed = records,
+                // The same abort driven through the caller the console uses, so the
+                // fixture carries the text DearchiveRegion's catch writes and not
+                // only the exception message under it. Null on the eleven cases that
+                // place every member: the abort is what this row has to witness, and
+                // the rest of DearchiveRegion — the clear, the settings, the terrain
+                // and the assets — is Q384's driver, not this row's.
+                dearchive = abortType is null ? null : DearchiveObserve(c, xml),
             },
         };
+    }
+
+    /// <summary>
+    /// The abort driven through <c>ArchiveReadRequest.DearchiveRegion</c>, the
+    /// method the console's own <c>ArchiverModule.DearchiveRegion</c> overloads
+    /// call, so the fixture records the text its catch writes rather than the
+    /// pin's exception message alone.
+    ///
+    /// The archive is written with the pin's own <c>TarArchiveWriter</c> and handed
+    /// to the <c>ArchiveReadRequest(Scene, Stream, Guid, options)</c> constructor
+    /// that <c>ArchiverModule.DearchiveRegion(Stream, Guid, options)</c> uses.
+    /// <c>DearchiveRegion(false)</c> then runs: the argument is false because the
+    /// script start is a <c>WorkManager</c> thread this tool must not leave
+    /// running, and it sits after the catch, so nothing the abort decides is
+    /// skipped by it.
+    ///
+    /// The control file is the single-region form, so <c>GetRegionFromPath</c>
+    /// (DearchiveScenesGroup.cs 195-226, single-region branch 200-205) takes its
+    /// scene from <c>m_newId2region</c>
+    /// rather than from the member's path. <c>SetSimulatorScenes</c> fills that map
+    /// from <c>SceneManager.Instance</c>, so the scene is registered for the run and
+    /// taken out of that list again afterwards by region id alone —
+    /// <c>SceneManager.CloseScene</c> would also run <c>Scene.Close</c>, and this
+    /// tool has no use for a scene teardown.
+    /// </summary>
+    static object DearchiveObserve(Case c, Dictionary<string, string> xml)
+    {
+        var calls = new List<string>();
+        // Its own name, so the run's own "Loading region" line says which case it
+        // belongs to and the two dearchive scenes cannot collide in the list
+        // SceneManager holds: RegionInfo leaves RegionID at UUID.Zero, so the name
+        // is the only key that tells them apart.
+        var info = NewRegionInfo("Fixture-" + c.Name);
+        var scene = NewScene(info, calls);
+
+        // What the catch fires. It answers TriggerOarFileLoaded with an empty list
+        // and the message it accumulated, and then returns, so the list length and
+        // the message are the two things a port has to reproduce.
+        var fired = new List<(int Scenes, string Message)>();
+        scene.EventManager.OnOarFileLoaded += (_, loadedScenes, message) =>
+            fired.Add((loadedScenes.Count, message));
+
+        var entries = new List<string>();
+        byte[] archive;
+        var buffer = new KeepOpenStream();
+        {
+            var writer = new TarArchiveWriter(buffer);
+            writer.WriteFile(ArchiveConstants.CONTROL_FILE_PATH, ControlFile());
+            foreach (string name in c.Members)
+            {
+                // The reader tests only the `objects/` prefix (475-479), so the
+                // name after it is this tool's and not the pin's: the pin's own
+                // writer names a member from the object's name, uuid and position,
+                // and the unreadable member has no object to name itself from.
+                string path = $"objects/{entries.Count:00}-{name}.xml";
+                entries.Add(path);
+                writer.WriteFile(path, name == Unreadable ? UnreadableXml : xml[name]);
+            }
+            // Close writes the two zero blocks that end the archive and then closes
+            // the stream, which is why the stream outlives it.
+            writer.Close();
+            archive = buffer.ToArray();
+        }
+
+        Capture.Lines.Clear();
+        var request = new ArchiveReadRequest(scene, new MemoryStream(archive), Guid.Empty, Options(c));
+        try
+        {
+            // The scene has to be in the simulator's list before the control file
+            // is read, because FindAndLoadControlFile builds that list from it.
+            SceneManager.Instance.Add(scene);
+            request.DearchiveRegion(false);
+        }
+        finally
+        {
+            Unregister(scene);
+        }
+
+        string[] logs = Capture.Archiver();
+        return new
+        {
+            // The archive as written, so a reader can see what produced the lines.
+            controlFile = ControlFile(),
+            entries = entries.ToArray(),
+            // Every [ARCHIVER] line the run wrote, in order.
+            logs,
+            // The catch's own line, verbatim, or null when the run wrote none. This
+            // is the text the abort assertion compares against.
+            catchLog = logs.FirstOrDefault(line => line.StartsWith(CatchPrefix, StringComparison.Ordinal)),
+            // What the catch appended to m_errorMessage, which is a protected field
+            // with no accessor, and what it fired.
+            errorMessage = ErrorMessage(request),
+            oarFileLoaded = fired.Select(eventFired => new
+            {
+                scenes = eventFired.Scenes,
+                message = eventFired.Message,
+            }).ToArray(),
+            // The owner rewrite's own lookups, which the member placed before the
+            // throw made. Recorded so the abort is seen to happen after a real
+            // placement and not instead of one.
+            calls = calls.ToArray(),
+            // What the scene holds afterwards: the member placed before the throw,
+            // which the abort leaves in place.
+            entitiesAfter = scene.Entities.Count,
+            // The tail's own line, which an abort must not write. Recorded rather
+            // than inferred from `logs` so a port cannot pass by dropping the
+            // check: false is the expectation.
+            tailRan = logs.Any(line => line.StartsWith("[ARCHIVER]: Loaded ", StringComparison.Ordinal)),
+        };
+    }
+
+    /// <summary>
+    /// The prefix <c>DearchiveRegion</c>'s catch writes before the exception's own
+    /// message (ArchiveReadRequest.cs 572). It is a constant here only so the
+    /// captured line can be found among the run's other lines; the fixture records
+    /// the whole line, and the assertion compares against that.
+    /// </summary>
+    const string CatchPrefix = "[ARCHIVER]: Error loading parcels or objects :";
+
+    /// <summary>
+    /// The single-region control file. <c>LoadControlFile</c> (1298-1386) reads the
+    /// two version attributes, and with no <c>row</c> element leaves
+    /// <c>MultiRegionFormat</c> false, which is what makes
+    /// <c>GetRegionFromPath</c> hand every member to the one scene.
+    /// </summary>
+    static string ControlFile() =>
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+        "<archive major_version=\"1\" minor_version=\"0\">\n" +
+        "  <datetime>1700000000</datetime>\n" +
+        "  <id>00000000-0000-0000-0000-000000000000</id>\n" +
+        "</archive>\n";
+
+    /// <summary>
+    /// The console options one case turns on, in the spelling
+    /// <c>ArchiveReadRequest</c>'s constructors read. Both observations build their
+    /// request from this one function, so the direct <c>LoadObjects</c> run and the
+    /// <c>DearchiveRegion</c> run cannot drift apart on an option.
+    /// </summary>
+    static Dictionary<string, object> Options(Case c)
+    {
+        var options = new Dictionary<string, object>();
+        if (c.Merge) options["merge"] = null;
+        if (c.MergeReplace) options["mReplaceObjects"] = null;
+        if (c.LookupAliases) options["lookup-aliases"] = null;
+        if (c.NoDefaultUser) options["no-defaultuser"] = null;
+        if (c.Displacement != Vector3.Zero) options["displacement"] = c.Displacement;
+        if (c.Rotation != 0f) options["rotation"] = c.Rotation;
+        if (c.BoundingOrigin.HasValue) options["bounding-origin"] = c.BoundingOrigin.Value;
+        if (c.BoundingSize.HasValue) options["bounding-size"] = c.BoundingSize.Value;
+        return options;
+    }
+
+    /// <summary>
+    /// <c>m_errorMessage</c> after the run. The catch appends the exception's
+    /// message to it (573), so it is the text the load reports onward, and it is
+    /// protected with no accessor.
+    /// </summary>
+    static string ErrorMessage(ArchiveReadRequest request)
+    {
+        var field = typeof(ArchiveReadRequest).GetField("m_errorMessage",
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("ArchiveReadRequest.m_errorMessage not found");
+        return (string)field.GetValue(request) ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Takes one scene out of <c>SceneManager</c>'s list without closing it. The
+    /// field is private and the store is an internal type, so both are reached
+    /// through the runtime type; <c>Remove(UUID)</c> is the overload
+    /// <c>SceneManager.CloseScene</c> calls before its own teardown.
+    /// </summary>
+    static void Unregister(Scene scene)
+    {
+        var field = typeof(SceneManager).GetField("m_localScenes",
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("SceneManager.m_localScenes not found");
+        object store = field.GetValue(SceneManager.Instance)
+            ?? throw new InvalidOperationException("SceneManager holds no scene store");
+        var remove = store.GetType().GetMethod("Remove", [typeof(UUID)])
+            ?? throw new InvalidOperationException("the scene store has no Remove(UUID)");
+        remove.Invoke(store, [scene.RegionInfo.RegionID]);
+    }
+
+    /// <summary>
+    /// A memory stream the tar writer cannot close out from under the reader.
+    /// <c>TarArchiveWriter.Close</c> writes the archive's two zero blocks and then
+    /// closes the stream it was given, and the bytes are only complete after that,
+    /// so the close is swallowed and the stream stays readable.
+    /// </summary>
+    sealed class KeepOpenStream : MemoryStream
+    {
+        protected override void Dispose(bool disposing)
+        {
+        }
     }
 
     /// <summary>
