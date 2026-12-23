@@ -54,7 +54,7 @@
 //! `docs/found/Q810.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path};
 
 /// One oracle project whose members several files share.
 pub(crate) struct Project {
@@ -877,6 +877,46 @@ fn push_member(
     }
 }
 
+/// A path as this module writes it: relative to the repository root, with
+/// forward slashes.
+///
+/// `Path::display` writes the host's own separator, and on Windows the two
+/// separators are both valid, so a path reached by walking directories carries
+/// `\` where a `&str` of forward slashes joined to the same root keeps its own.
+/// The census walks `Project::directories`, whose spelling is the table's, and
+/// the coverage test walks `SETS`, so the two routes to one set file came out
+/// spelled differently, the census's key and the test's comparison disagreed,
+/// and the test failed on Windows alone while every host that writes `/` agreed.
+/// A component carries no separator, so joining components with `/` is one
+/// string on every host, and every key and every message that names a file here
+/// goes through it.
+fn relative_path(root: &Path, path: &Path) -> String {
+    let Some(stripped) = path.strip_prefix(root).ok() else {
+        // Nothing this module builds is outside the repository, so no key comes
+        // from this arm; the path's own spelling is the only one available.
+        return path.to_string_lossy().into_owned();
+    };
+    let mut text = String::new();
+    for component in stripped.components() {
+        match component {
+            Component::Normal(part) => join_component(&mut text, &part.to_string_lossy()),
+            Component::CurDir => join_component(&mut text, "."),
+            Component::ParentDir => join_component(&mut text, ".."),
+            // A path relative to the repository root yields neither of these.
+            Component::Prefix(_) | Component::RootDir => {}
+        }
+    }
+    text
+}
+
+/// One component, joined to the ones before it with a forward slash.
+fn join_component(text: &mut String, piece: &str) {
+    if !text.is_empty() {
+        text.push('/');
+    }
+    text.push_str(piece);
+}
+
 /// The `.cs` files under `root`'s `directories`, sorted, each read and scanned.
 pub(crate) fn census(root: &Path, project: &Project) -> Result<Census, String> {
     let mut paths = Vec::new();
@@ -890,11 +930,7 @@ pub(crate) fn census(root: &Path, project: &Project) -> Result<Census, String> {
     for path in paths {
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        let relative = path
-            .strip_prefix(root)
-            .unwrap_or(path.as_path())
-            .display()
-            .to_string();
+        let relative = relative_path(root, &path);
         let scanned = scan(&relative, &text, project.partial_type)
             .map_err(|error| format!("{}: {error}", project.name))?;
         if scanned.declares {
@@ -1072,12 +1108,15 @@ mod tests {
         // Every set file declares the partial type, so every one of them must
         // be in the census: a file the scan stopped reading is a file whose
         // members no longer count, and a clash could hide inside it.
+        //
+        // The two routes to one file — the census walking `Project::directories`
+        // and this test walking `SETS` — must render one key, which is what
+        // `relative_path` gives them, and `no_census_key_carries_the_hosts_separator`
+        // at the end of this module pins the spelling of both. Before it, the
+        // walked path's own spelling was the key and the two routes disagreed on
+        // Windows alone.
         for path in &set_files {
-            let relative = path
-                .strip_prefix(&root)
-                .unwrap_or(path)
-                .display()
-                .to_string();
+            let relative = relative_path(&root, path);
             assert!(
                 census.files.contains(&relative),
                 "{relative} is a set file and the census did not read it"
@@ -1590,5 +1629,55 @@ namespace OpenSim.Framework
         // Each type's own `Shared` is one member, so no collision; the census
         // groups by owner, which is what keeps the two apart.
         assert!(collisions("npc-oracle", &found).is_empty());
+    }
+
+    #[test]
+    fn no_census_key_carries_the_hosts_separator() {
+        // Q810's Windows failure, and what keeps it fixed. A key is compared
+        // against a path a caller builds and against the forward-slash literals
+        // the tests above assert on, so it has to be spelled the same on every
+        // host. `relative_path` joins components and a component carries no
+        // separator, so no key this module produces can carry the host's own.
+        //
+        // The separator itself is observable only on Windows, where a walked path
+        // carries `\` and a `&str` of forward slashes joined to the same root
+        // keeps its own; on the hosts that write `/` the two routes already agreed,
+        // which is why the failure showed on `windows-latest` alone and a green run
+        // here cannot be read as a witness to it. What this test pins is the
+        // property the failure turned on — no key carries a separator that is not
+        // `/` — over the real tree and all five rows of `PROJECTS`, so it is red on
+        // Windows before the fix, where the census's keys were the walked paths'
+        // own spelling. It is not vacuous: with `'\\'` in `join_component` in
+        // place of `'/'` it reddens here on the first key it meets, and reddens
+        // the coverage test beside it at that test's own forward-slash literal,
+        // which the Windows run never reached because its per-file loop failed
+        // first. A repair that made only the two routes agree would have left
+        // that literal red.
+        for project in PROJECTS {
+            let (census, _) = read(project);
+            assert!(
+                !census.files.is_empty(),
+                "{} contributed no file to the census",
+                project.name
+            );
+            for file in &census.files {
+                assert!(
+                    !file.contains('\\'),
+                    "{}: the key {file:?} is not written with forward slashes",
+                    project.name
+                );
+            }
+            // A member's file is the key `relative_path` handed the scan, and it is
+            // what a collision message names, so a clash a merge round has to fix
+            // names its file the same way the coverage test does.
+            for declaration in &census.declarations {
+                assert!(
+                    !declaration.file.contains('\\'),
+                    "{}: the member's file {:?} is not written with forward slashes",
+                    project.name,
+                    declaration.file
+                );
+            }
+        }
     }
 }
