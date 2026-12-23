@@ -5159,6 +5159,79 @@ mod tests {
         assert!(regions.contains("InternalPort = 9000"));
     }
 
+    /// Q153a: the grid writer takes the pins' keys by the region's own kind,
+    /// and the *placement* is what is under test here. `live_args.rs`'s
+    /// `the_selection_writes_the_pins_own_literals_and_nothing_else` asserts
+    /// the strings the enum returns; this asserts the ini this writer
+    /// assembles around them, so a key written outside `[Startup]`, a `[Jolt]`
+    /// section appended in the wrong place, or the Ferroan region carrying a
+    /// key its own physics reader answers for nothing, each fails here.
+    #[test]
+    fn the_grid_writer_takes_the_pins_keys_by_the_regions_own_kind() {
+        // A C# region takes both keys inside `[Startup]`, and the section that
+        // lets the loader take a library the module has no record of, placed
+        // where the writer puts it: after `[Architecture]` and before the
+        // capture file's `[ClientStack.LindenUDP]`.
+        let mut csharp = sample_region(Some("capture-udp.cap"));
+        csharp.physics = Physics::Jolt;
+        let ini = region_server_ini(&csharp).unwrap();
+        for key in ["physics = Jolt", "meshing = Meshmerizer"] {
+            assert!(ini.contains(key), "no {key}");
+            assert_eq!(ini.matches(key).count(), 1, "{key} appears twice");
+            assert!(
+                ini.find("[Startup]").unwrap() < ini.find(key).unwrap(),
+                "{key} sits outside [Startup]"
+            );
+            assert!(
+                ini.find(key).unwrap() < ini.find("[Network]").unwrap(),
+                "{key} sits after [Network]"
+            );
+        }
+        assert!(ini.contains("[Jolt]\n    AllowUnrecordedNative = true\n"));
+        assert_eq!(ini.matches("[Jolt]").count(), 1);
+        assert!(ini.find("[Architecture]").unwrap() < ini.find("[Jolt]").unwrap());
+        assert!(
+            ini.find("[Jolt]").unwrap() < ini.find("[ClientStack.LindenUDP]").unwrap(),
+            "[Jolt] sits after the capture file's section"
+        );
+
+        // The Ferroan region takes the pass-through key Q153c reads and nothing
+        // else: no meshing key, Ferroan having no mesher choice to set (D109),
+        // and no `[Jolt]` section, whose key it links no native to read.
+        let mut ferroan = sample_region(Some("capture-udp.cap"));
+        ferroan.physics = Physics::Jolt;
+        ferroan.ferroan = true;
+        let ini = region_server_ini(&ferroan).unwrap();
+        assert!(ini.contains("physics = Jolt"));
+        assert!(!ini.contains("meshing"));
+        assert!(!ini.contains("[Jolt]"));
+        assert!(!ini.contains("AllowUnrecordedNative"));
+        assert!(ini.find("[Startup]").unwrap() < ini.find("physics = Jolt").unwrap());
+        assert!(ini.find("physics = Jolt").unwrap() < ini.find("[Network]").unwrap());
+
+        // The two selections that are not Jolt carry no `[Jolt]` section, which
+        // is what they carried before this row, and the shipped default writes
+        // no physics key at all.
+        for physics in [Physics::Shipped, Physics::Basic] {
+            let mut region = sample_region(Some("capture-udp.cap"));
+            region.physics = physics;
+            let ini = region_server_ini(&region).unwrap();
+            assert!(
+                !ini.contains("[Jolt]"),
+                "{physics:?} carries a [Jolt] section"
+            );
+            assert!(
+                !ini.contains("AllowUnrecordedNative"),
+                "{physics:?} carries the unrecorded key"
+            );
+        }
+        let mut shipped = sample_region(Some("capture-udp.cap"));
+        shipped.physics = Physics::Shipped;
+        let ini = region_server_ini(&shipped).unwrap();
+        assert!(!ini.contains("physics ="));
+        assert!(!ini.contains("meshing"));
+    }
+
     #[test]
     fn generated_listeners_stay_inside_the_port_base() {
         let base = 25_000u16;
