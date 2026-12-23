@@ -1787,11 +1787,17 @@ fn the_removal_offers_the_calling_part_and_not_the_root() {
 /// the root while the field is set and drop it when the field goes — the bit is
 /// derived from the field at block build (`from_store`), the port of the pin's
 /// send-time `GetEffectiveObjectFlags` OR (`SceneObjectPart.cs` 2644-2651,
-/// `Scene.Permissions.cs` 204), and the stored word never carries it — while
-/// the child's word never carries it: the group's aggregation copies the root's
-/// effective flags onto the children and the `Flags` setter strips the bit back
-/// off (`SceneObjectGroup.cs` 3078-3086), and Ferroan writes the field on the
-/// root alone.
+/// `Scene.Permissions.cs` 204), and the stored word never carries it. The
+/// child's word carries none in this scenario because Ferroan writes the field
+/// on the root alone and the derivation reads each part's own field; the pin
+/// keeps the child's stored word clear the same way — the group's aggregation
+/// copies the root's effective flags onto the children through the stripping
+/// `Flags` setter (`SceneObjectGroup.cs` 3078-3086, `SceneObjectPart.cs`
+/// 1605-1615) — and a child seeded with the field from storage is a state the
+/// pin rides only after the child's own fold has run, which
+/// `prim_update.rs`'s `the_child_s_wire_word_carries_the_drop_bit_from_its_own_field`
+/// witnesses ungated and `docs/decisions/D-Q448-the-drop-bit-rides-without-the-fold-gate.md`
+/// records.
 #[test]
 fn the_drop_offers_the_whole_group_on_both_branches() {
     let child = Uuid::from_u128(EDITS_CHILD);
@@ -1829,7 +1835,7 @@ fn the_drop_offers_the_whole_group_on_both_branches() {
     assert_eq!(
         child_on.2 & FLAG_ALLOW_DROP,
         0,
-        "the child's wire word never carries the bit: the setter strips it back off the group's copy (SceneObjectGroup.cs 3078-3086)"
+        "the child's wire word carries no bit in this scenario: Ferroan writes the field on the root alone and the derivation reads each part's own field — the pin keeps the child clear through the stripping setter on the group's copy (SceneObjectGroup.cs 3078-3086), and the seeded-child state is D-Q448-the-drop-bit-rides-without-the-fold-gate's record"
     );
 
     let answer = edits_call_from(&frame, SCENE_ALLOW_INVENTORY_DROP, child, int_args(&[0]));

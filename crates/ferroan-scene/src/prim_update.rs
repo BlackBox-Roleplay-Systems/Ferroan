@@ -654,6 +654,47 @@ mod tests {
         );
     }
 
+    /// The derivation makes no root/child distinction, and the pin's fold
+    /// makes none either: `aggregateScriptEvents` (`SceneObjectPart.cs`
+    /// 5451-5502) re-derives the part's own `m_localFlags` from the part's own
+    /// `AllowedDrop` (5478-5483, the assignment at 5483) whenever that part's
+    /// fold runs, so a child restored from storage with the field set rides its
+    /// own fold in the pin — the group's copy of the root's effective word
+    /// never carries the bit onto a child, the stripping setter eating it
+    /// (`SceneObjectGroup.cs` 3078-3086) — and rides ungated here, because
+    /// Ferroan tracks no script events to run a fold on. The root-shaped twin
+    /// above ties the constant; this case holds the no-distinction fact a
+    /// root-only gate would break.
+    /// [D-Q448-the-drop-bit-rides-without-the-fold-gate](../../../docs/decisions/D-Q448-the-drop-bit-rides-without-the-fold-gate.md)
+    /// records the pin's fold-run gate and the window the ungated derivation
+    /// opens.
+    #[test]
+    fn the_child_s_wire_word_carries_the_drop_bit_from_its_own_field() {
+        let mut root = crate::xml::blank_part();
+        root.local_id = 4;
+        root.uuid = Uuid::from_u128(4);
+        root.owner_id = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        let mut child = root.clone();
+        child.local_id = 5;
+        child.uuid = Uuid::from_u128(5);
+        let linkset = LinksetUpdateFlags::from_parts(&root, std::slice::from_ref(&child));
+
+        child.allowed_drop = true;
+        let update = StoredPrimUpdate::from_store(&child, &linkset, 5, 4, false, false).unwrap();
+        assert_ne!(
+            update.block.update_flags & 0x0001_0000,
+            0,
+            "the derivation reads each part's own field and makes no root/child distinction: a child's field puts the bit on its wire word, the pin's fold being per part too and gated only on that part's own aggregateScriptEvents having run"
+        );
+        assert_eq!(
+            child.flags & 0x0001_0000,
+            0,
+            "the derivation must not write the bit back into the child's stored word"
+        );
+    }
+
     #[test]
     fn a_revised_compressed_part_keeps_its_payload_at_the_new_crc() {
         let mut root = crate::xml::blank_part();

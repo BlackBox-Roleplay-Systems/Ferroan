@@ -6467,7 +6467,13 @@ impl StoredScene {
     /// wire for a part an archive or database load restored with the field
     /// set and the word clear — the state both loaders leave, the pin's
     /// `Flags` setter and Ferroan's own strips keeping the bit out of the
-    /// word (`objects.rs` 990, 1891, 2672; `xml_read.rs` `FLAG_STRIP`).
+    /// word (`objects.rs` 990, 1891, 2672; `xml_read.rs` `FLAG_STRIP`). The
+    /// pin gates the bit on the part's own fold having run — `m_localFlags`
+    /// is runtime-only, no load path re-derives it, and the fold's triggers
+    /// are the part's script events and the drop call itself — while the
+    /// derivation here is ungated because Ferroan tracks no script events to
+    /// fold on; `docs/decisions/D-Q448-the-drop-bit-rides-without-the-fold-gate.md`
+    /// records the gate and the window it opens.
     ///
     /// The pin's group schedule returns before any step while no client is
     /// connected (`SceneObjectGroup.cs` 4051-4052); `StoredScene` keeps no
