@@ -66,10 +66,12 @@ later instance skips it.
 - **An inventory service that answers false still reaches the appearance block.**
   `CreateUser` logs the warning at 832-833 and then runs
   `if (m_CreateDefaultAvatarEntries)` at 841 *outside* the success test, so
-  `CreateDefaultAppearanceEntries` runs against a principal with no folders and
-  `GetFolderForType` answers null at 860, which raises `NullReferenceException`.
-  `CreateUser` has no catch, so it escapes to the caller with the account row
-  already stored at 791. The case records the warning, the exception type and
+  `CreateDefaultAppearanceEntries` runs against a principal with no folders:
+  `GetFolderForType` answers null at 860 (BodyPart) and 862 (CurrentOutfit), and
+  the first dereference, `eyes.Folder = bodyPartsFolder.ID;` at 870, raises
+  `NullReferenceException`. `CreateUser` has no catch, so it escapes to the
+  caller with the account row already stored at 791. The case records both
+  `[XINVENTORY]` warnings, the account service's own, the exception type and
   message, and the one account row with no folders, items or appearance rows.
 - **An inventory service that raises does the same, earlier.** The exception is
   the pin's own SQLite driver's, raised by a connection string naming a path that
@@ -135,7 +137,7 @@ The rows come from the three files this program created, so no bound here is on
 outside input; each is a bound on what one run may accumulate before it refuses
 instead of growing. `MaxDumpRows` is 4096 per dump statement (a fresh principal
 gets 22 folders, 12 items and 10 appearance rows), `MaxLoggedLines` is 4096 per
-attempt (the model case writes 18), `MaxAttempts` is 32, and `MaxFixtureBytes`
+attempt (the heaviest case writes 18), `MaxAttempts` is 32, and `MaxFixtureBytes`
 is 16 MiB, which bounds the one value that does arrive from outside the process,
 the fixture `verify` reads, before the read.
 

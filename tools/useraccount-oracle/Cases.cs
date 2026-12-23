@@ -11,8 +11,9 @@
 //
 // Every observation is what the pin does, including the four the pin does not
 // guard. An inventory service that answers false still reaches the appearance
-// block (UserAccountService.cs 827-847), and with no folders to read it raises
-// NullReferenceException at 860; an inventory service that throws escapes
+// block (UserAccountService.cs 827-847), and with no folders to read it answers
+// null at 860 and 862 and dereferences the first at 870, raising
+// NullReferenceException; an inventory service that throws escapes
 // CreateUser with the account row already stored (791 against 827-829); a model
 // with no appearance rows of her own does not take the "does not have an
 // established appearance" branch at 1010-1016, because GetAppearance answers an
@@ -612,7 +613,7 @@ static partial class UserAccountCases
 
     /// The pinned account service with its two optional plugins replaced. The
     /// fields are the ones the constructor's `LoadPlugin` calls fill (51-55 and
-    /// 74-81), and the constructor leaves them null when the ini names no
+    /// 66-82), and the constructor leaves them null when the ini names no
     /// plugin, so assigning them here is the same seam the configuration uses.
     sealed class ProbeAccountService : UserAccountService
     {
