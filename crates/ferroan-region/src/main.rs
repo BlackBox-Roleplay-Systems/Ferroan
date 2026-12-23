@@ -3938,7 +3938,7 @@ mod tests {
             .finish();
         // This thread's default, set before the region starts; the
         // current-thread runtime polls the region's tasks here.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
@@ -4006,7 +4006,7 @@ mod tests {
             .finish();
         // This thread's default, set before the region starts; the
         // current-thread runtime polls the region's tasks here.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
@@ -8453,7 +8453,7 @@ mod tests {
         // This thread's default, set before the wiring runs; the
         // current-thread runtime polls `build_create_context` here, so the
         // warn is dispatched into this capture.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let dir = ferroan_testkit::TempDir::new("ferroan-region-missing-store");
         let store = dir.path().join("EstateStore.db");
         assert!(!store.exists(), "the folder must not hold the store file");

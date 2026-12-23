@@ -1226,7 +1226,7 @@ async fn postgres_regions_store_of_an_empty_field_list_writes_nothing() {
     }
     let id = Uuid::new_v4();
     let warnings = Arc::new(Mutex::new(Vec::new()));
-    let capture = tracing::subscriber::set_default(WarnStore(Arc::clone(&warnings)));
+    let capture = ferroan_testkit::log_capture::set_default(WarnStore(Arc::clone(&warnings)));
     let answered = store
         .store(row(
             id,

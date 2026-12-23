@@ -3218,7 +3218,7 @@ mod tests {
         let capture = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let _guard = tracing::subscriber::set_default(capture);
+        let _guard = ferroan_testkit::log_capture::set_default(capture);
         let agent = Uuid::from_u128(11);
         let home_id = Uuid::from_u128(3);
         let user_row = |region: Uuid| {

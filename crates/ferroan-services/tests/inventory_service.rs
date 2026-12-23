@@ -2560,7 +2560,7 @@ async fn the_duplicate_system_folder_warning_matches_the_pins_line() {
         .unwrap();
     }
     let store = WarnStore(Arc::new(Mutex::new(Vec::new())));
-    let _default = tracing::subscriber::set_default(store.clone());
+    let _default = ferroan_testkit::log_capture::set_default(store.clone());
     let router = http.clone().into_router();
     let response = router
         .clone()
