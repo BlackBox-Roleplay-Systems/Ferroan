@@ -414,8 +414,14 @@ pub async fn send_shutdown_backup(
         tracing::error!("ferroan-region: shutdown backup failed: {error}");
         remember(&mut failure, error);
     }
-    if let Err(error) =
-        send_backup(live, ferroan_scene::BackupBatch::default(), None, true, bound).await
+    if let Err(error) = send_backup(
+        live,
+        ferroan_scene::BackupBatch::default(),
+        None,
+        true,
+        bound,
+    )
+    .await
     {
         tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
         remember(&mut failure, error);
@@ -1661,7 +1667,10 @@ mod tests {
         for region in 1..=3u128 {
             let end = closes_end(addr, region);
             assert!(
-                matches!(book.claim(agent, generation, end.clone()), Claim::New { .. }),
+                matches!(
+                    book.claim(agent, generation, end.clone()),
+                    Claim::New { .. }
+                ),
                 "the child for region {region} was not claimed"
             );
             let _ = book.accepted(agent, generation, end.region_id);

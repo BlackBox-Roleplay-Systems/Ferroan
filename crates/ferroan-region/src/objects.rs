@@ -336,7 +336,12 @@ mod tests {
         let root = after
             .groups
             .iter()
-            .find(|group| group.parts.first().is_some_and(|part| part.uuid == edited_root))
+            .find(|group| {
+                group
+                    .parts
+                    .first()
+                    .is_some_and(|part| part.uuid == edited_root)
+            })
             .expect("the edited group is still in the store");
         assert_ne!(
             root.parts[0].name, "edited root",
