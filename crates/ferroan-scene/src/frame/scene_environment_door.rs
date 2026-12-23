@@ -153,7 +153,7 @@ impl Scene {
     /// `region.settings-saves` readout and the line below and not through a
     /// caller. That is the pin's own shape for this save — `Save()` is an event
     /// invoke at `ArchiveReadRequest.cs` 775 with no answer channel — and the
-    /// divergence it leaves is recorded in [docs/found/Q219b.md].
+    /// divergence it leaves is recorded in [docs/found/Q219b.md](../../../../docs/found/Q219b.md).
     pub(super) fn admit_settings_save(
         &mut self,
         what: SettingsSave,
