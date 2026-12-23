@@ -161,8 +161,8 @@ pub(super) fn run(bulk: bool) -> Result<String, String> {
                 &mut robust,
                 None,
                 None,
-                // The memory runs carry no Rust service, so the skeleton
-                // stays on C# Robust.
+                // The memory run serves no Rust inventory service, so the
+                // skeleton stays on C# Robust's private port.
                 None,
                 robust_private,
                 AccountSeed {
@@ -392,6 +392,7 @@ fn start(
             profiles_uri: None,
             presence_uri: None,
             avatar_uri: None,
+            inventory_uri: None,
             metrics_port: None,
             parcel_seed: None,
             store,

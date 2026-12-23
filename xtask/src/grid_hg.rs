@@ -431,8 +431,8 @@ pub(super) fn start_second_grid(
         &mut robust,
         None,
         None,
-        // The second grid carries no Rust service (Q37a1a), so the skeleton
-        // stays on its own Robust.
+        // The second grid serves no Rust inventory service (Q37a1a), so the
+        // skeleton stays on its Robust's private port.
         None,
         private_port,
         super::AccountSeed {
@@ -647,6 +647,7 @@ fn start_hg_region(
         profiles_uri: None,
         presence_uri: None,
         avatar_uri: None,
+        inventory_uri: None,
         metrics_port: None,
         basic_physics: false,
         store: super::RegionStore::Standard,

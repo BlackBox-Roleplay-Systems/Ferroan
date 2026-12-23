@@ -529,12 +529,18 @@ jobs:
     # Q36g2 adds two steps after `Check login with the Rust avatar service`,
     # the step that records the `AvatarAppearance` body both of them read: the
     # Rust login over the C# regions, and the same over the Ferroan region.
-    # Measured on a 64-CPU box with warm caches, 54 s and 2m49s — 3.7 min and
-    # a 28th step — so the worst observed moves to about 50m and the same 1.5
-    # rule makes 75. Both figures are local measurements and not CI history;
-    # the runner is slower than this box, and `docs/found/Q36g2.md` carries
-    # the runs' own lines beside them.
-    timeout-minutes: 75
+    # Measured on a 64-CPU box with warm caches, 54 s and 2m49s — 3.7 min.
+    # Q28g adds one more, `Check login with the Rust inventory service`, the
+    # avatar step's shape one flag over: measured at 1m45s and 2m35s warm on a
+    # loaded box, against the sibling avatar step's 0m39s to 0m56s over the 36
+    # runs above. The cancelled run's 46.30 min estimate plus the larger local
+    # measurements of all three, 52.58 min, times the same 1.5 headroom makes
+    # 80 (52.58 x 1.5 = 78.87, rounded up to the next five); the CI anchor
+    # makes 78.9, also 80. Both figures are local measurements and not CI
+    # history, the runner is slower than this box, and `docs/found/Q36g2.md`
+    # and `docs/found/Q28g.md` carry the runs' own lines beside them. The
+    # re-sizing is this merge's; the table above stays the 26-step sample's.
+    timeout-minutes: 80
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -588,6 +594,8 @@ jobs:
       # and the logout on the Ferroan region.
       - name: Check login with the Rust login service on the Ferroan region
         run: cargo xtask live run login grid --region ferroan --rust login
+      - name: Check login with the Rust inventory service
+        run: cargo xtask live run login grid --rust inventory
       - name: Compare C# and Ferroan authentication services
         run: cargo xtask live compare auth
       - name: Compare C# and Ferroan grid-user services

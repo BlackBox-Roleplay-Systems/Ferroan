@@ -156,7 +156,6 @@ impl RunSpec {
             .iter()
             .any(|service| service == "profiles")
     }
-
     /// True when this grid run serves login from `ferroan-robust`.
     ///
     /// Q36g2's decision one: the flag **subsumes** the seven-service wiring
@@ -166,7 +165,7 @@ impl RunSpec {
     /// carrying fewer than all seven (`ferroan-robust`'s `run()`, the
     /// `required` list), so a run that serves login either configures the
     /// seven or is not a login run. `rust_service_union` below carries the
-    /// seven, the reasoning and the two sections that are not flags;
+    /// seven, the reasoning and the one section that is not a flag;
     /// `a_login_run_wires_the_seven_services` pins it. The C# side is wired
     /// to the one Rust process: Robust's `[ServiceList]` drops
     /// `LLLoginServiceInConnector` and its service sections point at the
@@ -177,15 +176,28 @@ impl RunSpec {
     pub(crate) fn rust_login(&self) -> bool {
         self.rust_services.iter().any(|service| service == "login")
     }
+
+    /// True when this grid run serves inventory from `ferroan-robust`.
+    ///
+    /// The caller lives in the Linux harness. Tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_inventory(&self) -> bool {
+        self.rust_services
+            .iter()
+            .any(|service| service == "inventory")
+    }
 }
 
 /// The services one grid run configures, with `--rust login`'s subsumption
 /// folded in (Q36g2's decision one,
 /// [D-Q36g2-the-login-run-subsumes-the-seven-services](../../docs/decisions/D-Q36g2-the-login-run-subsumes-the-seven-services.md)).
 ///
-/// Five of the seven are existing `--rust` names, each OR-ed with what the
-/// user asked for, so `--rust login` and `--rust login,accounts` wire the
-/// same run. The other two are not flags and follow the login on their own:
+/// Six of the seven are `--rust` names, each OR-ed with what the user asked
+/// for, so `--rust login` and `--rust login,accounts` wire the same run.
+/// Inventory is the one Q28g gave a name after this union was written; a
+/// login run carries it with itself all the same, because the mounted login
+/// reads its skeleton from that store. One of the seven is not a flag and
+/// follows the login on its own:
 ///
 /// - **Presence.** `--rust presence` on SQLite means the opposite of what a
 ///   login run needs — it deliberately leaves presence in the C# process
@@ -194,11 +206,14 @@ impl RunSpec {
 ///   run's presence is this section: the Null provider's, which the mounted
 ///   login's `LoginAgent`/`LogoutAgent` write and the regions'
 ///   `PresenceServerURI` and the settle probes read.
-/// - **Inventory.** It has no `--rust` name at all, so
-///   `assets::services_ini` writes its section when login is on; the pin
+/// - **Inventory.** `--rust inventory` (Q28g) names it and `assets::services_ini`
+///   writes its section when either that flag or the login is on; the pin
 ///   refuses an empty skeleton (`LLLoginService.cs` 539–545,
 ///   `XInventoryService.cs` 349–354) and the account-service divergence
-///   that leaves it uncreated is recorded in `docs/found/Q36g2.md`.
+///   that leaves it uncreated is recorded in `docs/found/Q36g2.md`. The
+///   regions' `InventoryServerURI` follows the same flag
+///   (`grid.rs::region_service_rewrites`), so the store the reply's skeleton
+///   names is the one the region reads and the one provisioning posted to.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RustServiceUnion {
@@ -210,12 +225,13 @@ pub(crate) struct RustServiceUnion {
     /// The login's own `[PresenceService]` section, not the `--rust presence`
     /// flag, which leaves presence in the C# process.
     pub login_presence: bool,
-    /// The login's `[InventoryService]` section, which has no `--rust` name.
+    /// The run's `[InventoryService]` section: the `--rust inventory` flag
+    /// (Q28g) or the login, whose reply skeleton is read from that store.
     pub inventory: bool,
 }
 
-/// The seven services a run configures: the five flags OR-ed with `login`,
-/// and the two sections the login carries with itself.
+/// The seven services a run configures: the six flags OR-ed with `login`,
+/// and the one section the login carries with itself.
 ///
 /// Pure, and beside the accessors it reads, so the central new behaviour of
 /// the flag can be pinned without starting a grid:
@@ -233,7 +249,7 @@ pub(crate) fn rust_service_union(spec: &RunSpec) -> RustServiceUnion {
         griduser: login || spec.rust_griduser(),
         grid: login || spec.rust_grid(),
         login_presence: login,
-        inventory: login,
+        inventory: login || spec.rust_inventory(),
     }
 }
 
@@ -246,13 +262,14 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "presence"
             && service != "agentprefs"
             && service != "avatar"
+            && service != "inventory"
             && service != "grid"
             && service != "groups"
             && service != "profiles"
             && service != "login"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, grid, groups, profiles and login"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, inventory, grid, groups, profiles and login"
             ));
         }
     }
@@ -1037,12 +1054,23 @@ mod tests {
         assert!(!profiles.rust_groups());
         let groups_profiles = run(&["run", "login", "grid", "--rust", "groups,profiles"]);
         assert!(groups_profiles.rust_groups() && groups_profiles.rust_profiles());
+        // Q28g: inventory joins the list, and its own run does not turn on
+        // another service's database.
+        let inventory = run(&["run", "login", "grid", "--rust", "inventory"]);
+        assert!(inventory.rust_inventory());
+        assert!(!inventory.rust_avatar());
+        assert!(!inventory.rust_accounts());
+        assert!(!inventory.rust_auth());
+        let paired = run(&["run", "login", "grid", "--rust", "avatar,inventory"]);
+        assert!(paired.rust_avatar() && paired.rust_inventory());
         assert!(require_known_services(&griduser.rust_services).is_ok());
         assert!(require_known_services(&avatar.rust_services).is_ok());
         assert!(require_known_services(&groups.rust_services).is_ok());
         assert!(require_known_services(&avatar_groups.rust_services).is_ok());
         assert!(require_known_services(&profiles.rust_services).is_ok());
         assert!(require_known_services(&groups_profiles.rust_services).is_ok());
+        assert!(require_known_services(&inventory.rust_services).is_ok());
+        assert!(require_known_services(&paired.rust_services).is_ok());
     }
 
     #[test]
@@ -1139,12 +1167,21 @@ mod tests {
         assert_eq!(rust_service_union(&named), alone);
         let reordered = run(&["run", "login", "grid", "--rust", "griduser,login"]);
         assert_eq!(rust_service_union(&reordered), alone);
-        // Without the login the run is what the user asked for: the five
+        // Without the login the run is what the user asked for: the six
         // flags answer their own names and neither section follows anything.
         let plain = rust_service_union(&run(&["run", "login", "grid", "--rust", "accounts,grid"]));
         assert!(plain.accounts && plain.grid);
         assert!(!plain.auth && !plain.griduser && !plain.avatar);
         assert!(!plain.login_presence && !plain.inventory);
+        // Q28g's `--rust inventory` serves inventory on its own, with no
+        // login: the union carries the flag as well as the login's own
+        // section, and nothing else follows it. A union that read only the
+        // login would drop this and take Q28g's flag with it.
+        let inventory = rust_service_union(&run(&["run", "login", "grid", "--rust", "inventory"]));
+        assert!(inventory.inventory, "--rust inventory is not wired");
+        assert!(!inventory.accounts && !inventory.auth && !inventory.griduser);
+        assert!(!inventory.grid && !inventory.avatar);
+        assert!(!inventory.login_presence);
         // `--rust presence` is not the login's presence: on SQLite it leaves
         // presence in the C# process, the opposite of what a login writing
         // sessions needs, so the pair is refused by name in `run_linux` and
@@ -1653,9 +1690,12 @@ mod tests {
             parse(&["run", "assets", "grid", "--backend", "xasset", "--db", "mysql"]),
             Err(ParseFail::Message(text)) if text.contains("live assets")
         ));
-        let error = require_known_services(&["assets".into(), "inventory".into()]).unwrap_err();
-        assert!(error.contains("inventory"));
+        let error = require_known_services(&["assets".into(), "nope".into()]).unwrap_err();
+        assert!(error.contains("nope"));
         assert!(error.contains("assets"));
+        // Q28g: `--rust inventory` is served, so it is no longer refused.
+        assert!(require_known_services(&["inventory".into()]).is_ok());
+        assert!(require_known_services(&["assets".into(), "inventory".into()]).is_ok());
     }
 
     /// Every scenario's grid / `--region ferroan` / `--physics basicphysics` /

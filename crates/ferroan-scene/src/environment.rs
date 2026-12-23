@@ -1666,6 +1666,331 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+
+        // Q668: the linkset column on the store the pin wrote. Ferroan reads the
+        // column the C# side wrote when it reopens its store (P2.9c, Q383), and
+        // the cell is compared as the bytes the server stored rather than as the
+        // string the driver decoded: MySQL's `linksetdata` is MEDIUMTEXT and
+        // takes its charset from the connection, so a writer whose connection
+        // charset differs from the reader's can store different bytes and still
+        // answer the same string. The dump's `cell` is that hex.
+        let linkset = dump["linkset"].as_array().unwrap();
+        assert_eq!(
+            linkset.len(),
+            3,
+            "the reopen region holds the two linksets' three parts"
+        );
+        let root_uuid = Uuid::parse_str(REOPEN_LINKSET_ROOT).unwrap();
+        let child_uuid = Uuid::parse_str(REOPEN_LINKSET_CHILD).unwrap();
+        let merge_uuid = Uuid::parse_str(REOPEN_MERGE_ROOT).unwrap();
+        let node = |uuid: Uuid| -> &serde_json::Value {
+            linkset
+                .iter()
+                .find(|node| node["uuid"].as_str() == Some(&uuid.as_hyphenated().to_string()))
+                .unwrap_or_else(|| panic!("the dump holds no linkset node for {uuid}"))
+        };
+        let groups = crate::objects::open_objects(&target.connection, REOPEN_REGION, kind)
+            .await
+            .unwrap();
+        assert_eq!(groups.len(), 2, "the reopen region holds two linksets");
+        // A part is found by its uuid and not by its group's place: the two
+        // groups arrive in the order the store returns them, which is the
+        // store's and not this test's.
+        let part_of = |uuid: Uuid| -> crate::objects::ObjectPart {
+            groups
+                .iter()
+                .find_map(|group| group.parts.iter().find(|part| part.uuid == uuid))
+                .unwrap_or_else(|| panic!("the loaded region has no part {uuid}"))
+                .clone()
+        };
+        let root_part = part_of(root_uuid);
+        let child_cell = part_of(child_uuid).raw.linkset_data.clone();
+        let merge_part = part_of(merge_uuid);
+        let want = node(root_uuid);
+        assert!(!want["null_cell"].as_bool().unwrap());
+        let hex = want["cell"].as_str().unwrap();
+        let stored: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+            .collect();
+        assert_eq!(stored.len(), want["bytes"].as_u64().unwrap() as usize);
+        assert_eq!(
+            root_part.raw.linkset_data.as_ref().map(String::as_bytes),
+            Some(stored.as_slice()),
+            "Ferroan read a different cell than the server stored"
+        );
+
+        // The child carries no store, and the two backends spell an absent one
+        // differently: MySQL writes NULL (`MySQLSimulationData.cs` 1771) and
+        // PostgreSQL writes empty text, because `CreateParameter` turns a null
+        // argument into "" (`PGSQLManager.cs` 269).
+        let child_node = node(child_uuid);
+        assert!(
+            !child_node["store"]["present"].as_bool().unwrap(),
+            "the pin's BuildPrim answered a store for the child"
+        );
+        match kind {
+            ObjectStoreKind::Mysql => {
+                assert!(child_node["null_cell"].as_bool().unwrap());
+                assert_eq!(child_cell, None, "MySQL's absent store is not a NULL cell");
+            }
+            ObjectStoreKind::Postgres => {
+                assert!(!child_node["null_cell"].as_bool().unwrap());
+                assert_eq!(child_node["bytes"].as_u64(), Some(0));
+                assert_eq!(
+                    child_cell.as_deref(),
+                    Some(""),
+                    "PostgreSQL's absent store is not empty text"
+                );
+            }
+            ObjectStoreKind::Sqlite => unreachable!(),
+        }
+
+        // The read half of the bridge: admitting the group reads the cell into
+        // the overlay, where the pin's `BuildPrim` reads it, so the five
+        // `llLinksetData*` figures answer the pin's store and not a null one.
+        let scene = crate::stored_scene::StoredScene::admit(
+            std::sync::Arc::new(groups),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            {
+                let mut next = 10u32;
+                move || {
+                    let id = next;
+                    next += 1;
+                    id
+                }
+            },
+        );
+        let admitted_root = scene
+            .groups
+            .iter()
+            .map(|group| group.parts.first())
+            .find_map(|part| part.filter(|part| part.uuid == root_uuid))
+            .expect("the admitted region has no linkset root");
+        let root = admitted_root.local_id;
+        let want_store = &want["store"];
+        assert!(want_store["present"].as_bool().unwrap());
+        assert_eq!(
+            scene.linkset_account_for_test(root),
+            Some((
+                want_store["count"].as_i64().unwrap() as i32,
+                want_store["bytes_used"].as_i64().unwrap() as i32,
+                want_store["bytes_free"].as_i64().unwrap() as i32,
+            )),
+            "the admitted overlay is not the store the pin's BuildPrim answered"
+        );
+        // The size-limit key: the pin charges the write that crossed the cap and
+        // clamps the account at 0 (TB224, section 5 item 6), so the cell carries
+        // a figure past `LINKSETDATA_MAX` and a reader that recomputes it
+        // diverges.
+        let keys = want_store["keys"].as_array().unwrap();
+        assert_eq!(
+            scene.linkset_available(Some(root)),
+            want_store["bytes_free"].as_i64().unwrap() as i32
+        );
+        assert!(
+            want_store["bytes_used"].as_i64().unwrap()
+                > crate::linkset_store::LINKSETDATA_MAX as i64,
+            "the size-limit key did not carry the account past the maximum"
+        );
+        assert_eq!(want_store["bytes_free"].as_i64().unwrap(), 0);
+        // The pin's `SortedList` walks a cultural order and `LinksetStore` an
+        // ordinal one; these three keys agree, and the agreement is the reason
+        // a column re-serialised from a loaded store is byte-identical.
+        let want_order: Vec<&str> = keys
+            .iter()
+            .map(|key| key["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(want_order, vec!["greeting", "locked", "quota"]);
+        let store = crate::linkset_store::LinksetStore::from_column(
+            root_part.raw.linkset_data.as_deref().unwrap(),
+        )
+        .expect("the pin's cell loads");
+        let got_order: Vec<&str> = store.keys().collect();
+        assert_eq!(
+            got_order, want_order,
+            "the pin's cultural key order and Ferroan's ordinal one differ"
+        );
+        let key = |name: &str| {
+            keys.iter()
+                .find(|entry| entry["key"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the pin's store holds no {name}"))
+        };
+        // Non-ASCII text: the pin's serializer escapes it to `\uXXXX` and
+        // Ferroan's reader answers the characters.
+        assert!(
+            key("greeting")["value"]
+                .as_str()
+                .unwrap()
+                .contains('\u{65e5}')
+        );
+        assert_eq!(
+            scene.linkset_read(Some(root), "greeting"),
+            key("greeting")["value"].as_str().unwrap()
+        );
+        // A protected key: the password is in the cell and the unprotected read
+        // answers nothing against it (Q440).
+        assert_eq!(key("locked")["password"].as_str().unwrap(), "reopen pass");
+        assert_eq!(scene.linkset_read(Some(root), "locked"), "");
+        // The value at the size limit, carried as a length and a digest rather
+        // than as 131070 characters of fixture.
+        assert!(key("quota").get("value").is_none());
+        assert_eq!(
+            scene.linkset_read(Some(root), "quota").len(),
+            key("quota")["value_bytes"].as_u64().unwrap() as usize
+        );
+        assert_eq!(scene.linkset_count_keys(Some(root)), 3);
+
+        // The near-full merge (Q667's `merge-near-cap`), whose column the row's
+        // first demand is about. The oracle builds the destination through the
+        // pin's own `MergeLinksetData` 321-355 and refuses to seed if what it
+        // serialises is not the length and digest below, so the figures compared
+        // here are Q667's recording of the SQLite column and this backend's
+        // stored bytes are held to them: that is what "the same near-full
+        // merge's column matches on MySQL and on PostgreSQL" means as a
+        // measurement rather than as a reading of two writers.
+        let merge_node = node(merge_uuid);
+        assert!(!merge_node["null_cell"].as_bool().unwrap());
+        assert_eq!(
+            merge_node["bytes"].as_u64(),
+            Some(REOPEN_MERGE_COLUMN_LENGTH),
+            "the merge's column is not the length Q667 recorded"
+        );
+        assert_eq!(
+            merge_node["sha256"].as_str(),
+            Some(REOPEN_MERGE_COLUMN_SHA256),
+            "the merge's stored bytes are not the column Q667 recorded"
+        );
+        let merge_hex = merge_node["cell"].as_str().unwrap();
+        let merge_stored: Vec<u8> = (0..merge_hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&merge_hex[index..index + 2], 16).unwrap())
+            .collect();
+        assert_eq!(
+            merge_part.raw.linkset_data.as_ref().map(String::as_bytes),
+            Some(merge_stored.as_slice()),
+            "Ferroan read a different merge cell than the server stored"
+        );
+        let merge_store = &merge_node["store"];
+        assert!(merge_store["present"].as_bool().unwrap());
+        assert_eq!(merge_store["count"].as_i64(), Some(2));
+        assert_eq!(merge_store["bytes_used"].as_i64(), Some(131_074));
+        assert_eq!(merge_store["bytes_free"].as_i64(), Some(0));
+        let merge_order: Vec<&str> = merge_store["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| key["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(merge_order, vec!["b0", "z0"]);
+        // The bridge reads this cell too: the admitted overlay answers the
+        // pin's account, past the maximum and clamped at zero, and not a
+        // recomputed one.
+        let merge_admitted = scene
+            .groups
+            .iter()
+            .map(|group| group.parts.first())
+            .find_map(|part| part.filter(|part| part.uuid == merge_uuid))
+            .expect("the admitted region has no merge root");
+        assert_eq!(
+            scene.linkset_account_for_test(merge_admitted.local_id),
+            Some((2, 131_074, 0)),
+            "the admitted merge overlay is not the store the pin's BuildPrim answered"
+        );
+        // And it writes the same column back: `to_column` over the store loaded
+        // from the server's bytes reproduces those bytes, which is the figure
+        // the swap's Ferroan-written region is held to.
+        let merge_reload = crate::linkset_store::LinksetStore::from_column(
+            merge_part.raw.linkset_data.as_deref().unwrap(),
+        )
+        .expect("the pin's merge cell loads");
+        let merge_keys: Vec<&str> = merge_reload.keys().collect();
+        assert_eq!(merge_keys, merge_order);
+        assert_eq!(
+            merge_reload
+                .to_column()
+                .as_deref()
+                .map(|text| text.as_bytes()),
+            Some(merge_stored.as_slice()),
+            "Ferroan re-serialised the merge's column to different bytes"
+        );
+        assert_eq!(scene.linkset_read(Some(merge_admitted.local_id), "z0"), "v");
+        assert_eq!(
+            scene
+                .linkset_read(Some(merge_admitted.local_id), "b0")
+                .len(),
+            131_069
+        );
+    }
+
+    /// Q668's reopen linkset: the two part ids `tools/regionstore-oracle`
+    /// seeds into region 33333333-… beside the settings, the environment, the
+    /// parcel and the estate, and the near-full merge's root beside them.
+    const REOPEN_LINKSET_ROOT: &str = "33333333-3333-3333-3333-000000000765";
+    const REOPEN_LINKSET_CHILD: &str = "33333333-3333-3333-3333-000000000766";
+    const REOPEN_MERGE_ROOT: &str = "33333333-3333-3333-3333-000000000769";
+    /// The merge's column as [Q667's recording](../../../fixtures/linkset-data/cases.json)
+    /// carries it — `merge-near-cap`'s `root_column_length` and
+    /// `root_column_sha256`, the SQLite column of the same state, held here as
+    /// the two figures that fixture carries rather than as 131 KiB of text.
+    const REOPEN_MERGE_COLUMN_LENGTH: u64 = 131_177;
+    const REOPEN_MERGE_COLUMN_SHA256: &str =
+        "d64a3a0aba07f392160e38ee947f12127ca94dafd6d5b4453b6c22eec266c21c";
+
+    /// The two figures above are the recording's, and this is the tie that says
+    /// so in code rather than by reading. The reopen tests hold the server's
+    /// column against these two constants and the oracle refuses to seed unless
+    /// what the pin's `SerializeLinksetData` answers is the same two, so the
+    /// chain the found note describes runs recording → pin → fixture → these
+    /// constants → the seeded store → the server's column, and every link in it
+    /// is enforced except the one between the fixture and the constants: a
+    /// literal restated here could drift from `cases.json` and every test would
+    /// still pass, because the oracle compares against these same literals and
+    /// not against the fixture. This test is that link.
+    ///
+    /// The step is selected by being the only one in the case that carries a
+    /// numeric `root_column_length`, which is a measurement rather than an
+    /// index: `merge-near-cap` records its column on its `merge` step and
+    /// carries no text for it, the way Q667's note records.
+    #[test]
+    fn the_merge_column_figures_are_the_recording_s() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/linkset-data/cases.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+        let recording: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("{} is not the recording: {error}", path.display()));
+        let case = recording["cases"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recording holds no cases"))
+            .iter()
+            .find(|case| case["name"].as_str() == Some("merge-near-cap"))
+            .unwrap_or_else(|| panic!("the recording holds no merge-near-cap case"));
+        let steps: Vec<&serde_json::Value> = case["log"]
+            .as_array()
+            .unwrap_or_else(|| panic!("merge-near-cap holds no log"))
+            .iter()
+            .filter(|step| step["root_column_length"].is_number())
+            .collect();
+        assert_eq!(
+            steps.len(),
+            1,
+            "merge-near-cap records its column on {} steps, not one",
+            steps.len()
+        );
+        assert_eq!(
+            steps[0]["root_column_length"].as_u64(),
+            Some(REOPEN_MERGE_COLUMN_LENGTH),
+            "the reopen tests hold a length that is not the recording's"
+        );
+        assert_eq!(
+            steps[0]["root_column_sha256"].as_str(),
+            Some(REOPEN_MERGE_COLUMN_SHA256),
+            "the reopen tests hold a digest that is not the recording's"
+        );
     }
 
     fn apply_fixture() -> serde_json::Value {

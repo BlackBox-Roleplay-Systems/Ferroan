@@ -47,6 +47,7 @@
 // It writes fixtures/attachments/. Ordinary `cargo xtask check` does not run
 // it. See README.md.
 
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -55,6 +56,17 @@ using System.Text;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework.Console;
+// The detach round's test-scene stack (Q571d). `OpenSim.Framework` is
+// deliberately not imported: it holds a nested `Console` namespace, which
+// would collide with `System.Console` at every one of this file's call sites,
+// so the three types the round needs from it — `IClientAPI`,
+// `TaskInventoryItem` and `AvatarAttachment` — are written out in full.
+using OpenSim.Region.CoreModules.Avatar.Attachments;
+using OpenSim.Region.CoreModules.Avatar.AvatarFactory;
+using OpenSim.Region.CoreModules.Framework.InventoryAccess;
+using OpenSim.Region.Framework.Scenes;
+using OpenSim.Services.Interfaces;
+using OpenSim.Tests.Common;
 
 static class AttachmentsOracle
 {
@@ -64,6 +76,8 @@ static class AttachmentsOracle
     const string ReportDigestFile = "report-digest.txt";
     const string CommandsFile = "commands.txt";
     const string CommandsDigestFile = "commands-digest.txt";
+    const string DetachFile = "detach.txt";
+    const string DetachDigestFile = "detach-digest.txt";
 
     static int Main(string[] args)
     {
@@ -100,6 +114,7 @@ static class AttachmentsOracle
         string config = RenderConfig(revision);
         string report = RenderReport(revision);
         string commands = RenderCommands(revision);
+        string detach = RenderDetach(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
@@ -110,12 +125,15 @@ static class AttachmentsOracle
         File.WriteAllText(Path.Combine(scratch, ReportDigestFile), Sha256Line(report));
         File.WriteAllText(Path.Combine(scratch, CommandsFile), commands);
         File.WriteAllText(Path.Combine(scratch, CommandsDigestFile), Sha256Line(commands));
+        File.WriteAllText(Path.Combine(scratch, DetachFile), detach);
+        File.WriteAllText(Path.Combine(scratch, DetachDigestFile), Sha256Line(detach));
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
             "generate: " + ConfigVariants.Length + " config variants, "
-            + ReportCases().Count + " report cases and "
-            + CommandCases().Count + " command cases over the pinned stack");
+            + ReportCases().Count + " report cases, "
+            + CommandCases().Count + " command cases and "
+            + DetachCases().Count + " detach cases over the pinned stack");
     }
 
     static void Verify(string directory, string revision)
@@ -123,10 +141,12 @@ static class AttachmentsOracle
         Compare(directory, ConfigFile, ConfigDigestFile, RenderConfig(revision));
         Compare(directory, ReportFile, ReportDigestFile, RenderReport(revision));
         Compare(directory, CommandsFile, CommandsDigestFile, RenderCommands(revision));
+        Compare(directory, DetachFile, DetachDigestFile, RenderDetach(revision));
         Console.WriteLine(
             "verify: " + ConfigVariants.Length + " config variants, "
-            + ReportCases().Count + " report cases and "
-            + CommandCases().Count + " command cases match the pin");
+            + ReportCases().Count + " report cases, "
+            + CommandCases().Count + " command cases and "
+            + DetachCases().Count + " detach cases match the pin");
     }
 
     static void Compare(string directory, string file, string digestFile, string expected)
@@ -163,6 +183,8 @@ static class AttachmentsOracle
                 ReportDigestFile,
                 CommandsFile,
                 CommandsDigestFile,
+                DetachFile,
+                DetachDigestFile,
             }
         )
         {
@@ -311,6 +333,7 @@ static class AttachmentsOracle
     }
 
     static string _moduleSource;
+    static string _factorySource;
     static string _logUsage;
     static string _showUsage;
     static string _showPrefix;
@@ -321,6 +344,8 @@ static class AttachmentsOracle
     static OutputTemplate _logSuccess;
     static List<OutputTemplate> _statusOutputs;
     static OutputTemplate _setSuccess;
+    static string _flushLost;
+    static string _saveDropped;
 
     /// The pin's `AttachmentsModule.cs`, read once from its embedded resource.
     /// The gate's warning literal (119), the four registrations' strings
@@ -343,6 +368,43 @@ static class AttachmentsOracle
         }
         return _moduleSource;
     }
+
+    /// The pin's `AvatarFactoryModule.cs`, read once from its embedded
+    /// resource. The save queue's two close-outcome warnings — the one
+    /// `FlushAppearanceSaveOnClose` (129-149) logs when the presence is gone
+    /// and the one `SaveAppearance` (884-932) logs when the save fires with no
+    /// presence — are plain literals read out of its own bytes by the same
+    /// reader the attachments module's texts use, so a pin move that edits,
+    /// moves or renames either fails the run instead of recording a stale
+    /// transcription (Q571d).
+    static string FactorySource()
+    {
+        if (_factorySource == null)
+        {
+            _factorySource = ShippedResource("AvatarFactoryModule.cs");
+            if (_factorySource == null)
+                throw new InvalidOperationException("the pin's AvatarFactoryModule.cs is not embedded");
+        }
+        return _factorySource;
+    }
+
+    /// <summary>
+    /// The two save-queue close-outcome warning templates, verbatim from the
+    /// pin's own bytes including the one structured hole each carries
+    /// (`{AgentId}`): `FlushAppearanceSaveOnClose`'s "could not be flushed on
+    /// close - no presence. The change is lost." and `SaveAppearance`'s
+    /// "dropping queued appearance save ... The change is lost.". Neither is
+    /// typed into the program, and neither is filled here — the fixture records
+    /// the template the pin would log, hole and all, because the oracle
+    /// captures no log output.
+    /// </summary>
+    static string FlushLostTemplate() =>
+        _flushLost ??= RefusalLiteral(
+            "FlushAppearanceSaveOnClose(UUID agentId)", "m_log.LogWarning(", 1, FactorySource());
+
+    static string SaveDroppedTemplate() =>
+        _saveDropped ??= RefusalLiteral(
+            "SaveAppearance(List<UUID> ids)", "m_log.LogWarning(", 1, FactorySource());
 
     /// The log handler's refusal (164): its one plain `Output` literal, the
     /// interpolated success output beside it read by [`LogSuccess`].
@@ -687,9 +749,9 @@ static class AttachmentsOracle
     /// or an interpolated literal passes over, since those format at
     /// runtime. All the texts must be equal, so a pair that disagrees fails
     /// the run.
-    static string RefusalLiteral(string signature, string callPattern, int expected)
+    static string RefusalLiteral(string signature, string callPattern, int expected, string source = null)
     {
-        List<string> texts = LiteralsAfter(signature, callPattern, expected);
+        List<string> texts = LiteralsAfter(signature, callPattern, expected, source);
         foreach (string text in texts)
             if (text != texts[0])
                 throw new InvalidOperationException($"{signature}'s refusal literals disagree");
@@ -702,11 +764,14 @@ static class AttachmentsOracle
     /// occurrence whose argument is a variable or an interpolated literal
     /// passes over, the interpolated ones being [`InterpolatedOutputs`]'s. The
     /// report's strings and the refusals are read through this one reader, so
-    /// both fail the same way on a pin move.
-    static List<string> LiteralsAfter(string signature, string callPattern, int expected)
+    /// both fail the same way on a pin move. `source` names the embedded pin
+    /// file to read — the attachments module by default, the avatar factory
+    /// for the save queue's two close-outcome warnings (Q571d) — so the same
+    /// reader serves both and neither stales the other.
+    static List<string> LiteralsAfter(string signature, string callPattern, int expected, string source = null)
     {
-        string source = ModuleSource();
-        (int start, int window) = MethodWindow(signature);
+        source ??= ModuleSource();
+        (int start, int window) = MethodWindow(signature, source);
         var texts = new List<string>();
         int at = source.IndexOf(callPattern, start, StringComparison.Ordinal);
         while (at >= 0 && at < window)
@@ -728,10 +793,11 @@ static class AttachmentsOracle
     /// where its body closes. The scan steps over string and character
     /// literals so interpolated braces inside them do not end it early. The
     /// plain and the interpolated readers both take their window from here, so
-    /// both fail the same way on a pin move.
-    static (int Start, int Window) MethodWindow(string signature)
+    /// both fail the same way on a pin move. `source` names the embedded pin
+    /// file to scan, defaulting to the attachments module.
+    static (int Start, int Window) MethodWindow(string signature, string source = null)
     {
-        string source = ModuleSource();
+        source ??= ModuleSource();
         int start = source.IndexOf(signature, StringComparison.Ordinal);
         if (start < 0)
             throw new InvalidOperationException($"the pin's source lost {signature}");
@@ -742,6 +808,11 @@ static class AttachmentsOracle
         while (i < source.Length)
         {
             char c = source[i];
+            if (c == '/' && i + 1 < source.Length && (source[i + 1] == '/' || source[i + 1] == '*'))
+            {
+                SkipComment(source, ref i);
+                continue;
+            }
             if (c == '"')
             {
                 SkipLiteral(source, ref i);
@@ -763,6 +834,38 @@ static class AttachmentsOracle
             i++;
         }
         throw new InvalidOperationException($"{signature}'s body never closes");
+    }
+
+    /// <summary>
+    /// Steps the window scan over one comment — a `//` line or a `/* … */`
+    /// block — leaving the index past it. The pin's own comments hold
+    /// apostrophes and braces and neither may start a literal or move the
+    /// brace depth: `AvatarFactoryModule.SaveAppearance`'s body (884-932)
+    /// carries "THIS region's inventory view" and "a child presence's", and
+    /// the scan that reads its drop warning out has to step over both or it
+    /// reads the apostrophe as the start of a character literal that never
+    /// closes (Q571d). A `//` inside a string literal is not reached here:
+    /// [`SkipLiteral`] has already stepped over it.
+    /// </summary>
+    static void SkipComment(string source, ref int i)
+    {
+        if (source[i + 1] == '/')
+        {
+            while (i < source.Length && source[i] != '\n')
+                i++;
+            return;
+        }
+        i += 2;
+        while (i < source.Length)
+        {
+            if (source[i] == '*' && i + 1 < source.Length && source[i + 1] == '/')
+            {
+                i += 2;
+                return;
+            }
+            i++;
+        }
+        throw new InvalidOperationException("an unterminated block comment");
     }
 
     /// One interpolated output the pin's handler sends: its `$"..."` literal
@@ -1516,6 +1619,865 @@ static class AttachmentsOracle
         }
         return text.ToString();
     }
+
+    // --- the detach round ----------------------------------------------------
+
+    /// <summary>
+    /// The detach outcomes (P2.13d, Q571d): what the pin's
+    /// `DetachSingleAttachmentToGround` leaves behind on a genuinely worn
+    /// linkset — the unpositioned form at 818-824 and the body both forms run
+    /// at 826-904 — and what `AvatarFactoryModule`'s save queue does when a
+    /// close or a fired save meets a presence that is gone.
+    ///
+    /// Every case runs the pin's own modules over a real test scene, the setup
+    /// the pin's own `AttachmentCameraTests` (55-80) uses, one fresh
+    /// `SceneHelpers` and `Scene` per case so nothing leaks between them, and
+    /// reads every line back off the pin's own objects after the call. Nothing
+    /// here is transcribed: the wear is `AttachmentsModule.AttachObject`
+    /// (594-601) over `AttachObjectInternal` (613-746), the detach is the
+    /// pin's own method, and the appearance record is populated by the pin's
+    /// own `AddSceneObjectAsNewAttachmentInInv` (1189-1208) and
+    /// `ShowAttachInUserInventory` (1391-1423). The reflection is only where
+    /// the pin keeps what the oracle must observe private: the save queue and
+    /// the update timer (`AvatarFactoryModule` 55-57), the two close-out paths
+    /// (129 and 884), `AttachmentsModule.Enabled`'s private setter (59) and
+    /// the scene's two cached services (`Scene.cs` 337 and 346).
+    ///
+    /// One object in the round is not the pin's: the test scene registers no
+    /// avatar-service module, so `Scene.AvatarService` (749-756) answers null
+    /// and the factory's write dies on it. A recording `IAvatarService` stands
+    /// in for it, which is what lets `write` report the avatar-service write
+    /// rather than the invoked method's return — both of `FlushAppearanceSaveOnClose`'s
+    /// and `SaveAppearance`'s loss legs return normally (136-142 and 891-901),
+    /// so a return-based key would read `completed` on all three factory cases.
+    ///
+    /// What is **not** recorded is everything the pin's own copy path
+    /// generates at random. `InventoryAccessModule.CreateItemForObject` gives
+    /// the new attachment's inventory item `UUID.Random()` and a wall-clock
+    /// creation date (879-886), so `FromItemID` — and with it the appearance
+    /// entry's item id (1414), the delete's argument (891) and the send's
+    /// (892) — differs on every run. Those are recorded by role and by the
+    /// facts that tie them together, which is all a port can match: that the
+    /// wear set it (1205), that the appearance entry carries the same one,
+    /// that the delete and the send carry the same one, and that the tail
+    /// zeroed it (866).
+    /// </summary>
+
+    /// The fixed ids, placements and shapes the round runs on. None is
+    /// generated: the region, the two agents, the script item and its asset
+    /// are literals, and the group's two part UUIDs are the ones
+    /// `SceneHelpers.CreateSceneObject` (718-735) derives from the tail the
+    /// round passes — the root `...000000000010` and the child
+    /// `...000000000011`.
+    static readonly UUID DetachRegion = new("7c7c0000-0000-4000-8000-0000000000d3");
+    static readonly UUID DetachAgent = new("5a5a0000-0000-4000-8000-0000000000d1");
+    static readonly UUID DetachOtherAgent = new("6b6b0000-0000-4000-8000-0000000000d2");
+    static readonly UUID DetachScriptItem = new("8d8d0000-0000-4000-8000-0000000000d4");
+    static readonly UUID DetachScriptAsset = new("9e9e0000-0000-4000-8000-0000000000d5");
+    /// The positioned form's drop point. It sits inside the region:
+    /// `Scene.PositionIsInCurrentRegion` (3074-3085) bounds X and Y by
+    /// `RegionInfo.RegionSizeX/Y`, which is `Constants.RegionSize` whatever
+    /// handle the scene was built with, and `SceneObjectGroup.AbsolutePosition`'s
+    /// setter (931-1004) takes the crossing branch and writes nothing when the
+    /// point is outside it.
+    static readonly Vector3 DetachDropPosition = new(200f, 100f, 30f);
+    /// A half turn about Z, which is exact in the pinned `Quaternion`'s four
+    /// floats: the rotation the positioned form writes (877) and the one the
+    /// fixture records are then the same bits, where a quarter turn derived
+    /// from a trigonometric call would not be.
+    static readonly Quaternion DetachDropTurn = new(0f, 0f, 1f, 0f);
+
+    /// <summary>
+    /// The instant the harness leaves `RootPart.Rezzed` at before the call. The
+    /// pin stamps it unconditionally — `rootPart.Rezzed = DateTime.Now;` (884)
+    /// sits in the locked tail with no branch around it — so a case that ran
+    /// inside one clock tick could not tell "stamped" from "not stamped" by
+    /// comparing two `DateTime.Now` readings. A fixed past instant can: the
+    /// value after the call is either past it or it is not, and no wall clock
+    /// enters the file either way.
+    /// </summary>
+    static readonly DateTime DetachFixedRezzed = new(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// The linkset's prim count, the uuid tail `SceneHelpers.AddSceneObject`
+    /// gives it, the offset the unknown-group case adds to the worn group's own
+    /// local id, and the region the round names.
+    const int DetachParts = 2;
+    const int DetachUuidTail = 0x10;
+    const uint DetachLocalIdMiss = 1000;
+    const string DetachRegionName = "Ferroan Detach";
+
+    /// <summary>
+    /// One detach case: the wear it sets up, the call it makes and the state
+    /// the pin is in before that call. `Wear` is `worn` (the pin's own recipe,
+    /// `addToInventory: true`), `temp` (the same call with `addToInventory:
+    /// false`, which leaves `FromItemID` nil — the shape the Linden-spec
+    /// comment at 844 names) or `unworn` (the object is added to the scene and
+    /// never worn). `Call` is the unpositioned ground form (818), the
+    /// positioned one (826), or one of the three save-queue close-out paths,
+    /// which are the avatar factory's and not the module's.
+    /// </summary>
+    sealed record DetachCase(
+        string Id,
+        string Wear,
+        string Call,
+        bool LocalIdMiss,
+        string Actor,
+        bool DenyRez,
+        string Enabled,
+        Vector3? Position,
+        Quaternion? Rotation);
+
+    static List<DetachCase> DetachCases() => new()
+    {
+        new DetachCase("ground-no-position", "worn", "detach-ground", false, "wearer", false, "on", null, null),
+        new DetachCase(
+            "ground-positioned-identity", "worn", "detach-positioned", false, "wearer", false, "on",
+            DetachDropPosition, Quaternion.Identity),
+        new DetachCase(
+            "ground-positioned-turn", "worn", "detach-positioned", false, "wearer", false, "on",
+            DetachDropPosition, DetachDropTurn),
+        // The config route the brief names: `[Attachments] Enabled = false`
+        // reaches Initialise (64-76), so AddRegion (78-93) never registers the
+        // module and the wear itself is refused at 597-598. The gate at 828 is the
+        // first statement of the body, so this case and the next one together
+        // are what prove it: an unattached object would also answer nothing at
+        // 835, and only a genuinely worn one distinguishes the two.
+        new DetachCase("refusal-disabled", "unworn", "detach-ground", false, "wearer", false, "off", null, null),
+        new DetachCase("refusal-disabled-worn", "worn", "detach-ground", false, "wearer", false, "flipped-off", null, null),
+        new DetachCase("refusal-unknown-group", "worn", "detach-ground", true, "wearer", false, "on", null, null),
+        new DetachCase("refusal-mismatch", "worn", "detach-ground", false, "other", false, "on", null, null),
+        new DetachCase("refusal-temp", "temp", "detach-ground", false, "wearer", false, "on", null, null),
+        new DetachCase("refusal-cannot-rez", "worn", "detach-ground", false, "wearer", true, "on", null, null),
+        new DetachCase("save-queue-flushed", "worn", "flush-close", false, "wearer", false, "on", null, null),
+        new DetachCase("save-queue-lost", "worn", "lost-close", false, "wearer", false, "on", null, null),
+        new DetachCase("save-queue-fires-with-no-presence", "worn", "save-appearance", false, "wearer", false, "on", null, null),
+    };
+
+    /// <summary>
+    /// One appearance record entry, reduced to what a port can match: the
+    /// point it sits at, and whether its item id is the group's own
+    /// `FromItemID` and its asset id is zero. The item id is the random one the
+    /// pin's copy path generated (see the round's summary) and the asset id is
+    /// the asset service's, so neither is a fixture value.
+    /// </summary>
+    sealed record AppearanceEntry(int Point, bool FromItem, bool ZeroAsset);
+
+    /// <summary>
+    /// One side of a case, read off the pin's own objects: the group's absolute
+    /// position and rotation, its attachment shape, the presence's attachment
+    /// list and appearance record, the script item's permissions, the save
+    /// queue's entry for the agent and the group's changed flag.
+    /// </summary>
+    sealed record DetachState(
+        Vector3 Position,
+        Quaternion Rotation,
+        bool IsAttachment,
+        List<(string Part, int State)> ShapeStates,
+        byte LastAttachPoint,
+        bool FromItemIdSet,
+        UUID AttachedAvatar,
+        int AttachmentCount,
+        List<AppearanceEntry> Appearance,
+        int PermsMask,
+        UUID PermsGranter,
+        bool SaveQueued,
+        long DeadlineSeconds,
+        bool GroupChanged);
+
+    /// <summary>
+    /// The two sends the detach tail makes, in order: `SendRemoveInventoryItem`
+    /// (892) and `SendClearFollowCamProperties` (913, reached from 899). The
+    /// pin's `TestClient` records the second into `ReceivedClearFollowCams`
+    /// (48, 1254-1257) but its first (818-820) is an empty body, so the proxy
+    /// records both and forwards everything else to the `TestClient` it wraps.
+    /// </summary>
+    public sealed class ClientSendLog
+    {
+        public readonly List<(string Kind, UUID Item)> Entries = new();
+    }
+
+    /// <summary>
+    /// The inventory deletes the detach tail makes (891), with the agent and
+    /// the item ids each carried.
+    /// </summary>
+    public sealed class InventoryDeleteLog
+    {
+        public readonly List<(UUID Agent, List<UUID> Items)> Entries = new();
+    }
+
+    /// <summary>
+    /// A recording proxy over the presence's `TestClient`. Everything forwards
+    /// to the wrapped client, so the pin's own behaviour is unchanged; only the
+    /// two sends the detach tail makes are also written down, in order. The
+    /// shape is the land-buy oracle's `ClientProxy` (`For` and `Invoke`, Program.cs 1740-1794): `Create` through
+    /// `object`, and a `TargetInvocationException` unwrapped to the pin's own
+    /// exception rather than the reflection wrapper's.
+    /// </summary>
+    public class ClientProxy : DispatchProxy
+    {
+        public object Target;
+        public ClientSendLog Log;
+
+        public static OpenSim.Framework.IClientAPI For(OpenSim.Framework.IClientAPI target, ClientSendLog log)
+        {
+            ClientProxy proxy = (ClientProxy)(object)Create<OpenSim.Framework.IClientAPI, ClientProxy>();
+            proxy.Target = target;
+            proxy.Log = log;
+            return (OpenSim.Framework.IClientAPI)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            if (method.Name == "SendRemoveInventoryItem")
+                Log.Entries.Add(("remove-inventory-item", (UUID)args[0]));
+            else if (method.Name == "SendClearFollowCamProperties")
+                Log.Entries.Add(("clear-follow-cams", (UUID)args[0]));
+            try
+            {
+                return method.Invoke(Target, args);
+            }
+            catch (TargetInvocationException wrapped) when (wrapped.InnerException is not null)
+            {
+                throw wrapped.InnerException;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A recording proxy over the scene's inventory service. The detach tail's
+    /// `DeleteItems` (891) is the only call this round records; everything else
+    /// — the folder read the wear's copy path makes (1198-1202), the item read
+    /// `ShowAttachInUserInventory` makes (1409) — forwards to the pin's own
+    /// `LocalInventoryServicesConnector`, which is what makes the wear genuine.
+    /// </summary>
+    public class InventoryProxy : DispatchProxy
+    {
+        public object Target;
+        public InventoryDeleteLog Log;
+
+        public static IInventoryService For(IInventoryService target, InventoryDeleteLog log)
+        {
+            InventoryProxy proxy = (InventoryProxy)(object)Create<IInventoryService, InventoryProxy>();
+            proxy.Target = target;
+            proxy.Log = log;
+            return (IInventoryService)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            if (method.Name == "DeleteItems")
+                Log.Entries.Add(((UUID)args[0], (List<UUID>)args[1]));
+            try
+            {
+                return method.Invoke(Target, args);
+            }
+            catch (TargetInvocationException wrapped) when (wrapped.InnerException is not null)
+            {
+                throw wrapped.InnerException;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The avatar-service writes the round observes. `SaveAppearance` reaches
+    /// `Scene.AvatarService.SetAppearance` (923) only past both of its presence
+    /// guards — the null one at 891-901 and the child one at 902-913 — so a
+    /// recorded call is the positive evidence that the write ran and an empty
+    /// log is the evidence that it did not. That is the distinction `write`
+    /// reports, and `presence-gone` alone only implies it.
+    /// </summary>
+    public sealed class AvatarWriteLog
+    {
+        public readonly List<UUID> Agents = new();
+    }
+
+    /// <summary>
+    /// A recording `IAvatarService`, installed where the test scene has none:
+    /// `Scene.AvatarService` (749-756) resolves through `RequestModuleInterface`
+    /// and answers null with no module registered, so the pin's own write died
+    /// on it and every case that reached the write recorded the same
+    /// `NullReferenceException` whatever leg it took. Nothing forwards here —
+    /// there is no target to forward to — and every member answers `default`,
+    /// which is unobserved at this pin: `SaveAppearance` calls `SetAppearance`
+    /// and ignores its answer (923-924).
+    /// </summary>
+    public class AvatarProxy : DispatchProxy
+    {
+        public AvatarWriteLog Log;
+
+        public static IAvatarService For(AvatarWriteLog log)
+        {
+            AvatarProxy proxy = (AvatarProxy)(object)Create<IAvatarService, AvatarProxy>();
+            proxy.Log = log;
+            return (IAvatarService)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            if (method.Name == "SetAppearance")
+                Log.Agents.Add((UUID)args[0]);
+            return method.ReturnType.IsValueType ? Activator.CreateInstance(method.ReturnType) : null;
+        }
+    }
+
+    /// <summary>
+    /// One case's scene, its wear and its recordings. Built fresh per case, so
+    /// no case sees another's presence, group, queue or timer.
+    /// </summary>
+    sealed class DetachRig
+    {
+        /// PERMISSION_TAKE_CONTROLS and PERMISSION_CONTROL_CAMERA — the two the
+        /// detach tail's own comment (898) names — and the mask the script item
+        /// is worn with.
+        public const int TakeControls = 4;
+        public const int ControlCamera = 2048;
+        public const int ScriptPerms = TakeControls | ControlCamera;
+
+        public readonly DetachCase Case;
+        public readonly Scene Scene;
+        public readonly ScenePresence Wearer;
+        public readonly ScenePresence Other;
+        public readonly SceneObjectGroup Group;
+        public readonly OpenSim.Framework.TaskInventoryItem ScriptItem;
+        public readonly AttachmentsModule Module;
+        public readonly AvatarFactoryModule Factory;
+        public readonly ClientSendLog Sends = new();
+        public readonly InventoryDeleteLog Deletes = new();
+        public readonly AvatarWriteLog AvatarWrites = new();
+        public readonly ConcurrentDictionary<UUID, long> SaveQueue;
+        public readonly System.Timers.Timer UpdateTimer;
+        public bool Attached;
+        public bool PresenceGone;
+        public string Invokes = "";
+        public string EntryRemovedBy = "";
+        public string Threw = "";
+        public string WriteOutcome = "";
+        public string WriteMessage = "";
+        public UUID FromItemIdBefore = UUID.Zero;
+
+        public DetachRig(DetachCase c)
+        {
+            Case = c;
+
+            // SceneHelpers loads the simulator service assemblies relative to
+            // the working directory (the sit-pose oracle's note applies here
+            // too), and prints a line per scene it sets up. The fixture is
+            // written to files, so that console noise stays out of it.
+            var helpers = new SceneHelpers();
+            Scene = helpers.SetupScene(DetachRegionName, DetachRegion, 1024, 1024);
+
+            var config = new IniConfigSource();
+            config.AddConfig("Modules").Set("InventoryAccessModule", "BasicInventoryAccessModule");
+            if (c.Enabled == "off")
+                config.AddConfig("Attachments").Set("Enabled", "false");
+
+            Module = new AttachmentsModule();
+            Factory = new AvatarFactoryModule();
+            SceneHelpers.SetupSceneModules(Scene, config, Module, new BasicInventoryAccessModule(), Factory);
+
+            // The factory's update timer (55, its 500 ms interval from
+            // m_checkTime 54, armed by RegionLoaded 151-157) would fire HandleAppearanceUpdateTimer (830-882) while
+            // the oracle is still reading, and once a deadline passes it runs
+            // SaveAppearance on a thread-pool thread. Disarm it here so every
+            // observation is synchronous and no queued save fires behind the
+            // fixture's back; QueueAppearanceSave's Start (404) then restarts a
+            // timer that cannot come due during the run.
+            UpdateTimer = (System.Timers.Timer)PrivateField(
+                typeof(AvatarFactoryModule), "m_updateTimer", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(Factory);
+            UpdateTimer.Stop();
+            UpdateTimer.Interval = int.MaxValue;
+            SaveQueue = (ConcurrentDictionary<UUID, long>)PrivateField(
+                typeof(AvatarFactoryModule), "m_savequeue", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(Factory);
+
+            Wearer = SceneHelpers.AddScenePresence(Scene, DetachAgent);
+            if (c.Actor == "other")
+                Other = SceneHelpers.AddScenePresence(Scene, DetachOtherAgent);
+
+            // The wearer's inventory, seeded the way the pin's own test helper
+            // seeds one: `UserAccountHelpers.CreateUserWithInventory` (150-157)
+            // calls `InventoryService.CreateUserInventory`, and
+            // `XInventoryService.CreateUserInventoryLocked` (146-213) makes the
+            // root and every system folder including Objects. Without it the
+            // wear's copy path reads a null folder at 1200 and dies there — the
+            // test scene's presence never logs in through the account service,
+            // which is the production path that creates it (UserAccountService
+            // 829). The pin's own AttachmentCameraTests does not need it because
+            // its wear passes addToInventory false (76-77), which skips
+            // UpdateUserInventoryWithAttachment (753) altogether.
+            Scene.InventoryService.CreateUserInventory(DetachAgent);
+
+            // The script item the pin's own test wears (AttachmentCameraTests
+            // 66-88): one fixed LSL item in the root part's inventory, granted
+            // to the wearer with both permissions the detach tail strips.
+            Group = SceneHelpers.AddSceneObject(Scene, DetachParts, DetachAgent, "hud", DetachUuidTail);
+            ScriptItem = new OpenSim.Framework.TaskInventoryItem
+            {
+                Name = "script",
+                ItemID = DetachScriptItem,
+                AssetID = DetachScriptAsset,
+                Type = (int)AssetType.LSLText,
+                InvType = (int)InventoryType.LSL,
+                PermsGranter = DetachAgent,
+                PermsMask = ScriptPerms,
+            };
+            Group.RootPart.Inventory.AddInventoryItem(ScriptItem, true);
+
+            // The recording proxies go on before any call the round records.
+            Wearer.ControllingClient = ClientProxy.For(Wearer.ControllingClient, Sends);
+            if (Other is not null)
+                Other.ControllingClient = ClientProxy.For(Other.ControllingClient, Sends);
+            IInventoryService connector = Scene.InventoryService;
+            PrivateField(typeof(Scene), "m_InventoryService", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(Scene, InventoryProxy.For(connector, Deletes));
+            // The scene has no avatar-service module, so `Scene.AvatarService`
+            // (749-756) would answer null and the factory's write would die on
+            // it; this stands in for it so the write is observed. It goes on
+            // after the presence exists, because the presence's own login
+            // resolves services before the round records anything.
+            PrivateField(typeof(Scene), "m_AvatarService", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(Scene, AvatarProxy.For(AvatarWrites));
+
+            if (c.Wear != "unworn")
+            {
+                // The pin's own wear: silent, addToInventory per the case, not
+                // appended, no experience. `temp` passes false, which skips
+                // UpdateUserInventoryWithAttachment (753) and leaves
+                // FromItemID nil — the shape the gate at 845 refuses.
+                Attached = Module.AttachObject(
+                    Wearer, Group, (uint)AttachmentPoint.Chest, true, c.Wear == "worn", false, UUID.Zero);
+                FromItemIdBefore = Group.FromItemID;
+            }
+
+            if (c.Enabled == "flipped-off")
+            {
+                // The module was set up enabled and the object genuinely worn;
+                // `Enabled`'s setter is private (59), so the gate at 828 is
+                // reached on a worn object and not only on an unattached one.
+                typeof(AttachmentsModule).GetProperty("Enabled")
+                    .GetSetMethod(nonPublic: true).Invoke(Module, new object[] { false });
+            }
+
+            if (c.DenyRez)
+            {
+                // Scene.Permissions.CanRezObject (251-263) answers true with no
+                // handler subscribed, so the gate at 854 passes by default;
+                // this subscribes the one handler that answers false.
+                Scene.Permissions.OnRezObject += (int count, UUID owner, Vector3 position) => false;
+            }
+
+            // The fixed past instant the `rezzed` line is measured against, set
+            // after the wear so nothing the wear does to the field survives it.
+            Group.RootPart.Rezzed = DetachFixedRezzed;
+        }
+
+        /// <summary>
+        /// The case's call, and the two sides read around it. The detach cases
+        /// drain the save queue first: the presence's own login queues an entry
+        /// (AvatarFactoryModule 267, from the client-event handler
+        /// `SubscribeToClientEvents` arms) and the wear queues another (1421), so
+        /// without the drain an entry present after the call would not show
+        /// whether the tail's re-queue at 861 ran. The three factory cases keep
+        /// the entry — it is the thing they are about — and the reference the
+        /// deadline is measured from is the instant immediately before the call.
+        /// </summary>
+        public (DetachState Before, DetachState After) Run()
+        {
+            if (Case.Call.StartsWith("detach-", StringComparison.Ordinal))
+                SaveQueue.TryRemove(DetachAgent, out _);
+            // Whatever the wear wrote through the avatar service is not the call
+            // under test's, so the log starts empty here and `write` reads off
+            // what the call itself recorded.
+            AvatarWrites.Agents.Clear();
+            DetachState before = Snapshot(DateTime.Now.Ticks);
+            long referenceTicks = DateTime.Now.Ticks;
+            ScenePresence actor = Case.Actor == "other" ? Other : Wearer;
+            uint localId = Group.LocalId + (Case.LocalIdMiss ? DetachLocalIdMiss : 0);
+            switch (Case.Call)
+            {
+                case "detach-ground":
+                    Module.DetachSingleAttachmentToGround(actor, localId);
+                    break;
+                case "detach-positioned":
+                    Module.DetachSingleAttachmentToGround(
+                        actor, localId, Case.Position.Value, Case.Rotation.Value);
+                    break;
+                case "flush-close":
+                    // The presence is still here, so the close reaches
+                    // SaveAppearance (148) and the write is the pin's own.
+                    Invokes = "flush-appearance-save-on-close";
+                    EntryRemovedBy = "the-close";
+                    PresenceGone = Scene.GetScenePresence(DetachAgent) is null;
+                    CatchWrite(() => Invoke(Case.Call, new object[] { DetachAgent }));
+                    break;
+                case "lost-close":
+                    // The presence goes first, by the scene graph's own removal
+                    // (SceneGraph.RemoveScenePresence 758-800), which raises
+                    // nothing: Scene.RemoveClient (4009) would raise
+                    // OnRemovePresence and run the very path this case drives by
+                    // hand. Then the close.
+                    DropPresence();
+                    Invokes = "flush-appearance-save-on-close";
+                    EntryRemovedBy = "the-close";
+                    PresenceGone = Scene.GetScenePresence(DetachAgent) is null;
+                    CatchWrite(() => Invoke(Case.Call, new object[] { DetachAgent }));
+                    break;
+                case "save-appearance":
+                    // The timer takes the entry out before it saves (859), so
+                    // the case mirrors that and then fires the save itself.
+                    DropPresence();
+                    SaveQueue.TryRemove(DetachAgent, out _);
+                    Invokes = "save-appearance";
+                    EntryRemovedBy = "the-harness";
+                    PresenceGone = Scene.GetScenePresence(DetachAgent) is null;
+                    CatchWrite(() => Invoke(Case.Call, new object[] { new List<UUID> { DetachAgent } }));
+                    break;
+                default:
+                    throw new InvalidOperationException($"the detach round knows no call {Case.Call}");
+            }
+            // The outcome is read off the recorded write rather than off the
+            // invoked method's return, so a loss leg cannot report a completion
+            // and a detach case cannot report the field's default.
+            WriteOutcome = Threw.Length == 0 ? "completed" : Threw;
+            if (AvatarWrites.Agents.Count == 0)
+                WriteOutcome = "not-attempted";
+            return (before, Snapshot(referenceTicks));
+        }
+
+        /// <summary>
+        /// Reads one side off the pin's own objects. `referenceTicks` is the
+        /// instant the save deadline is measured from; the entry is the pin's
+        /// `DateTime.Now.Ticks + m_savetime * 1000 * 10000` (403-404) with
+        /// `m_savetime = 5` (51), so the fixture records a whole number of
+        /// seconds and never an absolute time.
+        /// </summary>
+        public DetachState Snapshot(long referenceTicks)
+        {
+            var appearance = new List<AppearanceEntry>();
+            foreach (OpenSim.Framework.AvatarAttachment attachment in Wearer.Appearance.GetAttachments())
+                appearance.Add(new AppearanceEntry(
+                    attachment.AttachPoint,
+                    attachment.ItemID.Equals(FromItemIdBefore) && !FromItemIdBefore.IsZero(),
+                    attachment.AssetID.IsZero()));
+            // GetAttachments walks a dictionary of points, so the order is not
+            // guaranteed; the fixture sorts it by point and, within a point, by
+            // the item's role, so two renders agree.
+            appearance.Sort((left, right) => left.Point.CompareTo(right.Point));
+
+            bool queued = SaveQueue.TryGetValue(DetachAgent, out long deadline);
+            return new DetachState(
+                Group.AbsolutePosition,
+                Group.GroupRotation,
+                Group.IsAttachment,
+                // The parts' shape states, keyed by the part's own id and
+                // sorted by it: `Parts` is the link order, but a sort makes the
+                // recording's order the ids' and not an array's.
+                PartShapeStates(Group),
+                Group.RootPart.Shape.LastAttachPoint,
+                !Group.FromItemID.IsZero(),
+                Group.AttachedAvatar,
+                Wearer.GetAttachments().Count,
+                appearance,
+                ScriptItem.PermsMask,
+                ScriptItem.PermsGranter,
+                queued,
+                queued ? (long)Math.Round((deadline - referenceTicks) / 10000000d, MidpointRounding.AwayFromZero) : 0,
+                Group.HasGroupChanged);
+        }
+
+        /// <summary>
+        /// Every part's shape state, keyed by the part's own id and sorted by
+        /// it. `AttachmentPoint`'s setter (445-458) writes the root part only,
+        /// while `ClearPartAttachmentData` (476-490) writes all of them, so the
+        /// two sides of a detach differ per part and the recording carries each
+        /// part rather than the linkset's order.
+        /// </summary>
+        static List<(string Part, int State)> PartShapeStates(SceneObjectGroup group)
+        {
+            var states = new List<(string, int)>();
+            foreach (SceneObjectPart part in group.Parts)
+                states.Add((part.UUID.ToString(), part.Shape.State));
+            states.Sort((left, right) => string.CompareOrdinal(left.Item1, right.Item1));
+            return states;
+        }
+
+        /// <summary>
+        /// The factory's write, caught and named by what it reached. `write`
+        /// reports the avatar-service write and not the invoked method's return:
+        /// `FlushAppearanceSaveOnClose` (129-149) returns normally on its own
+        /// loss leg (136-142), so "completed" would read the same on a case that
+        /// wrote nothing as on one that did, and the two no-presence cases would
+        /// be told apart only by the keys beside them. `Run` clears the log
+        /// before the call, so what it holds is the call under test and nothing
+        /// the wear queued, and reads the outcome off it for every case —
+        /// including the detach ones, which never reach the factory at all.
+        /// </summary>
+        void CatchWrite(Action write)
+        {
+            try
+            {
+                write();
+            }
+            catch (Exception exception)
+            {
+                // The pin's own exception, not the reflection wrapper's: the
+                // close-out paths are reached through MethodInfo.Invoke.
+                Exception actual = exception is TargetInvocationException wrapped
+                    && wrapped.InnerException is not null
+                    ? wrapped.InnerException
+                    : exception;
+                WriteMessage = actual.Message ?? "";
+                Threw = "threw " + actual.GetType().Name;
+            }
+        }
+
+        void DropPresence()
+        {
+            object graph = PrivateField(typeof(Scene), "m_sceneGraph", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(Scene);
+            PrivateMethod(graph.GetType(), "RemoveScenePresence").Invoke(graph, new object[] { DetachAgent });
+        }
+
+        /// <summary>
+        /// The factory's two close-out paths, both private:
+        /// `FlushAppearanceSaveOnClose(UUID)` (129) for the two close cases and
+        /// `SaveAppearance(List&lt;UUID&gt;)` (884) for the fired save.
+        /// </summary>
+        void Invoke(string call, object[] arguments)
+        {
+            string name = call is "flush-close" or "lost-close"
+                ? "FlushAppearanceSaveOnClose"
+                : "SaveAppearance";
+            PrivateMethod(typeof(AvatarFactoryModule), name).Invoke(Factory, arguments);
+        }
+
+        static FieldInfo PrivateField(Type owner, string name, BindingFlags flags)
+        {
+            FieldInfo field = owner.GetField(name, flags);
+            if (field is null)
+                throw new InvalidOperationException($"{owner.Name} lost its {name} field");
+            return field;
+        }
+
+        static MethodInfo PrivateMethod(Type owner, string name)
+        {
+            MethodInfo method = owner.GetMethod(
+                name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            if (method is null)
+                throw new InvalidOperationException($"{owner.Name} lost its {name} method");
+            return method;
+        }
+    }
+
+    static string RenderDetach(string revision)
+    {
+        // SceneHelpers loads the simulator service assemblies by bare name
+        // through Assembly.LoadFrom (ServerUtils.cs 240), which resolves
+        // against the working directory rather than the assembly's own — the
+        // sit-pose oracle's note applies here too, and without this the
+        // inventory connector's plugin load answers null and Initialise throws
+        // "make sure your ini files in config-include are updated". It also
+        // prints a line per scene it sets up; the fixture goes to files, so
+        // that console noise stays out of it. The directory argument is
+        // already absolute by the time this runs.
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("openmetaverse ").Append(OpenMetaverseVersion()).Append('\n');
+        text.Append("env culture=").Append(CultureInfo.CurrentCulture.Name).Append('\n');
+        text.Append("source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (Initialise 64-76, AddRegion 78-93, RegionLoaded 106-151, AttachObject 594-601, AttachObjectInternal 613-746, UpdateUserInventoryWithAttachment 748-756, DetachSingleAttachmentToGround 818-824 and 826-904, ClearScriptedCamera 911-914, AddSceneObjectAsNewAttachmentInInv 1189-1208, ShowAttachInUserInventory 1391-1423)\n");
+        text.Append("source Source/OpenSim.Region.CoreModules/Avatar/AvatarFactory/AvatarFactoryModule.cs (m_savetime 51, m_updateTimer 55, m_savequeue 56, m_sendqueue 57, AddRegion 78-86, RegionLoaded 151-157, Close 159-161, QueueAppearanceSave 387-406, HandleAppearanceUpdateTimer 830-882, FlushAppearanceSaveOnClose 129-149, SaveAppearance 884-932, SetAppearanceAssets 940)\n");
+        text.Append("source Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs (SetupScene 138-212, StartInventoryService 255-268, SetupSceneModules 391-422, AddScenePresence 486-489 and 543-561, AddSceneObject 647-655, CreateSceneObject 718-735)\n");
+        text.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.cs (m_InventoryService 337, InventoryService 636-652, m_AvatarService 346, AvatarService 749-756, AttachmentsModule 776, AvatarFactory 781-784, GetScenePresence 5725-5728), SceneGraph.cs (m_scenePresenceMap 70, GetScenePresence 995-1019, RemoveScenePresence 758-800), Scene.Permissions.cs (OnRezObject 123, CanRezObject 251-263), SceneBase.cs (Permissions 169)\n");
+        text.Append("source Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs (IsAttachment 319, Parts 695-699, AttachmentPoint 445-458, ClearPartAttachmentData 476-490, GroupRotation 634-638, AbsolutePosition 931-1004, LocalId 2026, FromItemID 2192, UpdateGroupRotationR 5973-5976), SceneObjectPart.cs (RotationOffset 997-1043, UpdateRotation 5188-5199, Rezzed 847), ScenePresence.cs (Appearance 481-489, ControllingClient 769, GetAttachments 5882-5886, RemoveAttachment 5991-5997, AbsolutePosition 784-850)\n");
+        text.Append("source Source/OpenSim.Framework/AvatarAppearance.cs (GetAttachments 568-580, SetAttachment 634, DetachAttachment 724-745), AvatarAttachment.cs (AttachPoint 35, ItemID 36, AssetID 37), TaskInventoryItem.cs (Type 105, InvType 106, ItemID 107, Name 111, PermsGranter 123, PermsMask 124)\n");
+        text.Append("source Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs (CopyToInventory 442-483, CopyBundleToInventory 496-650, CreateItemForObject 722-889)\n");
+        text.Append("sender the pin's own methods run over a real test scene: AttachmentsModule.AttachObject and DetachSingleAttachmentToGround, AvatarFactoryModule's queue and both close-out paths, Scene, ScenePresence, SceneObjectGroup, AvatarAppearance, LocalInventoryServicesConnector and TestClient\n");
+        text.Append("harness one fresh SceneHelpers and Scene per case; the modules are the pin's own AttachmentsModule, BasicInventoryAccessModule and AvatarFactoryModule set up by SceneHelpers.SetupSceneModules the way AttachmentCameraTests 60-61 does, plus the factory so Scene.AvatarFactory is not null\n");
+        text.Append("harness the wear is AttachmentsModule.AttachObject(sp, group, Chest, silent true, addToInventory, append false, experience Zero) (594-601) over a two-prim linkset with one fixed LSL script item, admitted by SceneHelpers.AddSceneObject and AddInventoryItem exactly as AttachmentCameraTests' AttachScriptedObject (66-80) does\n");
+        text.Append("harness the recording client is a DispatchProxy over the presence's TestClient (ScenePresence.ControllingClient 769) and the recording inventory service a DispatchProxy over the scene's LocalInventoryServicesConnector, cached back into Scene.m_InventoryService (337) so the tail's DeleteItems (891) is caught; every other call forwards to the pin's own object\n");
+        text.Append("harness the factory's update timer (55, its 500 ms interval from m_checkTime 54) is disarmed at once — stopped and its interval raised — and no queued save fires asynchronously, so every queue observation is synchronous and the deadline is read rather than awaited\n");
+        text.Append("harness FlushAppearanceSaveOnClose (129) and SaveAppearance (884) are private and are invoked by reflection (BindingFlags.NonPublic | BindingFlags.Instance); for the two no-presence cases the presence is removed first by SceneGraph.RemoveScenePresence (758-800), which raises nothing, so GetScenePresence (995) answers null\n");
+        text.Append("harness the scene registers no avatar-service module, so Scene.AvatarService (749-756) answers null and the pin's write dies on it wherever a case reaches it; the harness installs a recording IAvatarService in its place, so SaveAppearance's SetAppearance (923) is observed and write says not-attempted exactly when the call never reached it. The proxy forwards to nothing — there is no target to forward to — and answers default, which the pin does not read at that call site\n");
+        text.Append("harness the wear's own inventory item is generated by the pin's copy path with UUID.Random() and a wall-clock date (InventoryAccessModule 879-886), so FromItemID and everything derived from it is recorded by role — set or zero, from-item or other — and never as a value\n");
+        text.Append("harness no absolute time, no UUID.Random and no dictionary order reaches the file: the ids, the region, the positions and the rotations are fixed, the save deadline is a whole number of seconds from the instant before the call, Rezzed is recorded as stamped or not-stamped against a fixed past instant rather than as a time, appearance entries are sorted by point and floats are invariant R\n");
+        text.Append("harness the wearer's inventory is seeded with InventoryService.CreateUserInventory before the wear, the call the pin's own UserAccountHelpers.CreateUserWithInventory (150-157) makes: the test scene's presence never logs in through the account service, which is the production path that creates the root and the system folders (UserAccountService 829, XInventoryService.CreateUserInventoryLocked 146-213), and without the seeding the wear's copy path reads a null folder at 1200. The pin's own AttachmentCameraTests does not need it because its wear passes addToInventory false (76-77)\n");
+        text.Append("harness the detach cases drain the save queue before the call: the presence's login (AvatarFactoryModule 267) and the wear (1421) each queue an entry, so only a drained queue makes an entry present after the call evidence of the tail's own re-queue at 861. The three factory cases keep the entry, which is what they are about\n");
+        text.Append("harness the scene's local ids are not values: its constructor seeds the allocation counter from Random.Shared (Scene.cs 870) and SceneBase.AllocateLocalId (290-293) increments it, so the fixture records whether the id asked for is the group's own or an offset past it (asked-local-id own|miss)\n");
+        text.Append("harness the three factory cases carry the group's identity lines (group, prim-count, worn-point, asked-local-id) but no group state lines: their subject is the queue, and the two no-presence cases remove the presence the worn group hangs off before the call, so the group's own position then reads as something other than what it held\n");
+        text.Append("harness write reports the avatar-service write and not the invoked method's return: FlushAppearanceSaveOnClose returns normally on its own loss leg (136-142) and SaveAppearance on its own (891-901), so both no-presence cases would read write completed if write reported the return; the four keys invokes, presence-gone, entry-removed-by and warning-witness name which leg each took and which header warning witnesses it\n");
+        text.Append("harness RootPart.Rezzed is left at a fixed past instant (2001-01-01) before the call rather than read as it arrived: the pin stamps it unconditionally (884), so a case inside one clock tick could not tell stamped from not stamped by comparing two DateTime.Now readings, and a fixed instant cannot leak a wall clock into the file\n");
+        text.Append("warning flush-lost ").Append(Escape(FlushLostTemplate())).Append('\n');
+        text.Append("warning save-dropped ").Append(Escape(SaveDroppedTemplate())).Append('\n');
+        foreach (DetachCase c in DetachCases())
+            text.Append(RenderDetachCase(c));
+        return text.ToString();
+    }
+
+    static string RenderDetachCase(DetachCase c)
+    {
+        DetachRig rig = new(c);
+        var text = new StringBuilder();
+        text.Append("case ").Append(c.Id).Append('\n');
+        text.Append("wear ").Append(c.Wear).Append('\n');
+        text.Append("call ").Append(c.Call).Append('\n');
+        text.Append("enabled ").Append(rig.Module.Enabled ? "true" : "false").Append('\n');
+        text.Append("attached ").Append(rig.Attached ? "true" : "false").Append('\n');
+        text.Append("group ").Append(rig.Group.UUID.ToString()).Append('\n');
+        text.Append("prim-count ").Append(rig.Group.PrimCount).Append('\n');
+        text.Append("worn-point ").Append((int)AttachmentPoint.Chest).Append('\n');
+        // The scene's local ids are not fixture values: its constructor seeds the
+        // allocation counter from Random.Shared (Scene.cs 870) and
+        // SceneBase.AllocateLocalId (290-293) increments it, so the worn group's
+        // id differs on every run. What the two local-id cases turn on is
+        // whether the id asked for is the group's own or an offset past it, so
+        // that is what is recorded.
+        text.Append("asked-local-id ").Append(c.LocalIdMiss ? "miss" : "own").Append('\n');
+        if (c.Actor == "other")
+            text.Append("actor ").Append(DetachOtherAgent.ToString()).Append('\n');
+        if (c.DenyRez)
+            text.Append("rez-handler false\n");
+        // A nullable pattern unwraps, so `position` and `rotation` are the
+        // values themselves rather than optionals over them.
+        if (c.Position is Vector3 position)
+            text.Append("drop-position ").Append(Vector(position)).Append('\n');
+        if (c.Rotation is Quaternion rotation)
+            text.Append("drop-rotation ").Append(QuaternionText(rotation)).Append('\n');
+
+        // Run reads the before side itself, after the drain the detach cases
+        // need, and the after side once the call has returned; the deadline is
+        // measured from the instant Run took immediately before the call.
+        (DetachState before, DetachState after) = rig.Run();
+        AppendState(text, "before", before, rig, false);
+        AppendState(text, "after", after, rig, true);
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// One side's lines. `final` is the side read after the call: only it
+    /// carries the save deadline, whether `Rezzed` advanced, the sends, the
+    /// deletes and the factory's write, because none of those has an outcome
+    /// before the call runs. The three factory cases carry no group lines at
+    /// all: their subject is the queue, and the two no-presence cases remove
+    /// the presence the worn group hangs off before the call, which leaves the
+    /// group's own position reading as something other than what it held.
+    /// </summary>
+    static void AppendState(StringBuilder text, string side, DetachState state, DetachRig rig, bool final)
+    {
+        if (!FactoryCall(rig.Case))
+        {
+            text.Append(side).Append(" position ").Append(Vector(state.Position)).Append('\n');
+            text.Append(side).Append(" rotation ").Append(QuaternionText(state.Rotation)).Append('\n');
+            text.Append(side).Append(" is-attachment ").Append(state.IsAttachment ? "true" : "false").Append('\n');
+            foreach ((string part, int value) in state.ShapeStates)
+                text.Append(side).Append(" shape-state ").Append(part).Append(' ').Append(value).Append('\n');
+            text.Append(side).Append(" last-attach-point ").Append(state.LastAttachPoint).Append('\n');
+            text.Append(side).Append(" from-item-id ").Append(state.FromItemIdSet ? "set" : "zero").Append('\n');
+            text.Append(side).Append(" attached-avatar ").Append(state.AttachedAvatar.ToString()).Append('\n');
+            text.Append(side).Append(" attachment-count ").Append(state.AttachmentCount).Append('\n');
+            text.Append(side).Append(" appearance ").Append(state.Appearance.Count).Append('\n');
+            foreach (AppearanceEntry entry in state.Appearance)
+                text.Append(side).Append(" appearance-entry ").Append(entry.Point)
+                    .Append(' ').Append(entry.FromItem ? "from-item" : "other")
+                    .Append(' ').Append(entry.ZeroAsset ? "asset-zero" : "asset-set").Append('\n');
+            text.Append(side).Append(" perms-mask ").Append(state.PermsMask).Append('\n');
+            text.Append(side).Append(" perms-granter ").Append(state.PermsGranter.ToString()).Append('\n');
+            text.Append(side).Append(" group-changed ").Append(state.GroupChanged ? "true" : "false").Append('\n');
+        }
+        text.Append(side).Append(" save-queue ").Append(state.SaveQueued ? "present" : "absent").Append('\n');
+
+        if (!final)
+            return;
+        if (state.SaveQueued)
+            text.Append("save-deadline-seconds ").Append(state.DeadlineSeconds).Append('\n');
+        if (FactoryCall(rig.Case))
+        {
+            // What the case actually called, what the queue and the presence
+            // looked like when it called, and which of the two header warnings
+            // is the witness for the branch that state forces. The two
+            // no-presence cases are told apart by `invokes` and
+            // `entry-removed-by`; both report `write not-attempted`, which the
+            // recording avatar service measures rather than assumes, because
+            // neither leg reaches SetAppearance (923).
+            text.Append("invokes ").Append(rig.Invokes).Append('\n');
+            text.Append("presence-gone ").Append(rig.PresenceGone ? "true" : "false").Append('\n');
+            text.Append("entry-removed-by ").Append(rig.EntryRemovedBy).Append('\n');
+            text.Append("warning-witness ").Append(WarningWitness(rig)).Append('\n');
+        }
+        else
+        {
+            text.Append("rezzed ").Append(rig.Group.RootPart.Rezzed > DetachFixedRezzed ? "stamped" : "not-stamped").Append('\n');
+        }
+        text.Append("sends ").Append(rig.Sends.Entries.Count).Append('\n');
+        int index = 1;
+        foreach ((string kind, UUID item) in rig.Sends.Entries)
+            text.Append("send ").Append(index++).Append(' ').Append(kind).Append(' ')
+                .Append(SendRole(kind, item, rig)).Append('\n');
+        text.Append("deletes ").Append(rig.Deletes.Entries.Count).Append('\n');
+        index = 1;
+        foreach ((UUID agent, List<UUID> items) in rig.Deletes.Entries)
+        {
+            bool allFromItem = items.Count > 0 && items.TrueForAll(id => id.Equals(rig.FromItemIdBefore));
+            text.Append("delete ").Append(index++).Append(" agent ").Append(agent.ToString())
+                .Append(" items ").Append(items.Count)
+                .Append(" items-are-from-item ").Append(allFromItem ? "true" : "false").Append('\n');
+        }
+        text.Append("write ").Append(rig.WriteOutcome).Append('\n');
+        if (rig.WriteMessage.Length > 0)
+            text.Append("message ").Append(Escape(rig.WriteMessage)).Append('\n');
+    }
+
+    /// <summary>
+    /// The three cases whose subject is the avatar factory's save queue rather
+    /// than the detach: the two close-out paths and the fired save.
+    /// </summary>
+    static bool FactoryCall(DetachCase c) =>
+        c.Call is "flush-close" or "lost-close" or "save-appearance";
+
+    /// <summary>
+    /// Which of the two header warning templates is the witness for a factory
+    /// case, named by the branch the case's own recorded state forces: a
+    /// `FlushAppearanceSaveOnClose` that finds no presence logs the one at
+    /// 138-140 and returns at 141, and a `SaveAppearance` that finds none logs
+    /// the one at 897-899 and continues. With the presence there, no warning is
+    /// due and the write's own outcome is the evidence. The oracle captures no
+    /// log output, so this names the template rather than quoting a call.
+    /// </summary>
+    static string WarningWitness(DetachRig rig)
+    {
+        if (!rig.PresenceGone)
+            return "none";
+        return rig.Invokes == "save-appearance" ? "save-dropped" : "flush-lost";
+    }
+
+    /// <summary>
+    /// A sent id, by role, because the two sends carry different kinds of id
+    /// and neither is a fixture value. `SendRemoveInventoryItem` (892) carries
+    /// the inventory item the tail deleted, which is the random one the wear's
+    /// copy path generated; `SendClearFollowCamProperties` (913) carries the
+    /// group's own UUID, which is fixed. `zero` is the tail's `UUID.Zero` and
+    /// `other` is a value this recording cannot name.
+    /// </summary>
+    static string SendRole(string kind, UUID item, DetachRig rig)
+    {
+        if (kind == "clear-follow-cams")
+            return item.Equals(rig.Group.UUID) ? "group" : "other";
+        if (item.IsZero())
+            return "zero";
+        return item.Equals(rig.FromItemIdBefore) ? "from-item" : "other";
+    }
+
+    static string Vector(Vector3 value) =>
+        value.X.ToString("R", CultureInfo.InvariantCulture) + " "
+        + value.Y.ToString("R", CultureInfo.InvariantCulture) + " "
+        + value.Z.ToString("R", CultureInfo.InvariantCulture);
+
+    static string QuaternionText(Quaternion value) =>
+        value.X.ToString("R", CultureInfo.InvariantCulture) + " "
+        + value.Y.ToString("R", CultureInfo.InvariantCulture) + " "
+        + value.Z.ToString("R", CultureInfo.InvariantCulture) + " "
+        + value.W.ToString("R", CultureInfo.InvariantCulture);
 
     // --- the shared helpers --------------------------------------------------
 
