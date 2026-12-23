@@ -36,13 +36,13 @@
 //! Three of the pin's shapes are load-bearing and each is kept here rather
 //! than smoothed over:
 //!
-//! - **The registries enumerate in .NET `Dictionary` order, which is slot
-//!   order with the freed slots reused last-in-first-out.** `CheckAtTargets`
+//! - **The registries enumerate in slot order with a freed slot reused
+//!   last-in-first-out — witnessed once by the pin's recording, in the one
+//!   section that removes and refills: `720004 720003`, the survivor left where
+//!   it stood (`fixtures/script-oracle/targets.txt` 69).** `CheckAtTargets`
 //!   iterates `m_targets.Values` (6399) and `m_rotTargets.Values` (6441) and
-//!   posts the reached targets in that order, so a remove followed by a
-//!   re-register changes the order the events fire in. [`TargetRegistries`]
-//!   therefore keeps a slot vector and a LIFO free list rather than a plain
-//!   vec, and enumeration walks the slots skipping the empty ones.
+//!   posts in that order, so a remove followed by a re-register changes the
+//!   order; [`TargetRegistries`] keeps a slot vector and a LIFO free list.
 //! - **The handle list is a `List<int>`, so its `RemoveAt(0)` shifts.** The
 //!   eight-cap eviction takes `handles[0]`, the oldest, and the list's own
 //!   order is insertion order with no holes.
