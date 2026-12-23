@@ -31,6 +31,8 @@
 //! `FERROAN_REGIONSTORE=1` and `FERROAN_REGIONSTORE_ORACLE`, as every
 //! oracle-backed test in the crate does; the rest run in `cargo xtask check`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::sync::Arc;
 
 use ferroan_db::{Backend, Pool};

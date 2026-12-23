@@ -54,6 +54,8 @@
 //! module rather than a copy is `crates/ferroan-region/tests/environment_door.rs`'s
 //! `the_frame_reads_the_regions_own_module_and_not_a_copy`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use ferroan_scene::{
     DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule, ViewerEnvironment,
 };
