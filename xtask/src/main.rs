@@ -115,6 +115,15 @@
 //! SQLite. The differences Q28b and Q28c record are stated as rules the run must
 //! cover and every one of which must fire; `docs/found/Q28g1.md` states them.
 //!
+//! `useraccount service-generate` builds `tools/useraccount-oracle` and records
+//! what the pinned `UserAccountService` leaves in the three stores when it
+//! creates one account — the account row, the folders, the items, the links, the
+//! appearance rows and the log lines each case writes — over the pinned
+//! `XInventoryService` and `AvatarService` on SQLite. `service-verify` runs the
+//! pin again and requires the same file. There is no HTTP, no port and no live
+//! harness: Robust reaches the account service in process, so the suite calls
+//! `CreateUser` directly.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -511,6 +520,7 @@ mod slua_conformance;
 mod terrain_image_bmp;
 mod trailing_fixtures;
 mod twice;
+mod useraccount_oracle;
 mod xasset_live;
 mod yengine_globals;
 mod yengine_tokens;
@@ -606,6 +616,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
        cargo xtask inventory service-replay mysql|postgres
+       cargo xtask useraccount service-generate|service-verify
        cargo xtask offlineim service-generate|service-verify
        cargo xtask offlineim parsers-generate|parsers-verify
        cargo xtask offlineim cross
@@ -1342,6 +1353,8 @@ fn main() -> ExitCode {
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
         ["inventory", "service-replay", backend] => inventory_replay::replay(backend),
+        ["useraccount", "service-generate"] => useraccount_oracle::useraccount_service(true),
+        ["useraccount", "service-verify"] => useraccount_oracle::useraccount_service(false),
         ["offlineim", "service-generate"] => offlineim_oracle::service(true),
         ["offlineim", "service-verify"] => offlineim_oracle::service(false),
         ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
