@@ -133,7 +133,11 @@ const FIXTURE_BYTES: u64 = 1024 * 1024;
 
 /// One probe reply's read bound, the `live.hg-reply-bytes` limit
 /// (`docs/limits/live.hg-reply-bytes.md`). The largest reply the recording
-/// carries is the `link_region` struct at 701 bytes at Pin10.
+/// carries is the known-name `link_region` struct at 807 bytes at Pin10,
+/// measured from `fixtures/hg-baseline/baselines.json`, which is the figure
+/// that entry file carries: 799 for the first grid's own reply, 700 for an
+/// unknown name and 685 for an empty one. The bound leaves three orders of
+/// magnitude over the largest.
 const REPLY_BYTES: u64 = 1024 * 1024;
 /// One `regions` dump's read bound, the `live.hg-dump-bytes` limit
 /// (`docs/limits/live.hg-dump-bytes.md`). The pair's grids hold one region
