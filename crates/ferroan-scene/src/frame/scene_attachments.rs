@@ -516,7 +516,13 @@ impl Scene {
         // (`frame.rs`'s `ActionTarget`) carries the false because a derez never
         // reaches the check, TB184 and `DeRezObjects` 2915–2921's tautology —
         // and an attach request can name a worn group, which is the one case
-        // the derez path's tautology was written without.
+        // the derez path's tautology was written without. The packet's own id
+        // is the argument and not `root`, because the registry resolves one:
+        // `StoredScene::is_attachment` takes `root_local(local_id)` and tests
+        // that, which is the pin's `part.ParentGroup.IsAttachment` over
+        // `GetSceneObjectPart(objectLocalID)` — a packet naming a linkset
+        // member is refused for the group that holds it, as 1973–1975 refuses
+        // it. `root` below is the same id resolved once more for the writes.
         if self.objects.is_attachment(local_id) {
             self.send(&agent, AvatarPacket::AgentAlert(TAKE_REFUSAL.to_owned()));
             return;

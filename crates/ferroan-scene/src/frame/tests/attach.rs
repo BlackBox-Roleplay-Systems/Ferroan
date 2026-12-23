@@ -879,7 +879,7 @@ const ATTACH_SKIPPED: [(&str, &str); 11] = [
     ),
     (
         "after group-position",
-        "the fixture reads `128 128 25.960001` in every case that attaches, including the ones whose offset 637–640 zeroed and whose `after attached-pos` reads `0 0 0`, so it tracks the wearer's position and is not a reading of 1148's write; this side stores the write and `attach_band` compares the offset, not this",
+        "the fixture reads `128 128 25.960001` in every case that attaches, including the ones whose offset 637–640 zeroed and whose `after attached-pos` reads `0 0 0`, because `SceneObjectPart.GroupPosition`'s getter answers the wearer's absolute position for a worn group (`SceneObjectPart.cs` 888–893: `ParentGroup.IsAttachment` → `TryGetScenePresence(ParentGroup.AttachedAvatar)` → `sp.AbsolutePosition`) and not `m_groupPosition`, which is the field 1148's setter writes; this side stores the write and its field answers the write, and `docs/found/Q571c.md` records the divergence",
     ),
     (
         "after from-item-id",

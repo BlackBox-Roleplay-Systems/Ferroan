@@ -1339,19 +1339,26 @@ fn ground_root_writes(part: &mut ObjectPart, point: u8, pos: [f32; 3]) {
 /// [`ground_root_writes`] with the parent added and `last_attach_point`
 /// dropped. The source shows why: the wear writes `AttachmentPoint` at 710 and
 /// 1146, and that property is `Shape.State` alone (`SceneObjectGroup.cs`
-/// 450–457), while `LastAttachPoint`'s writers on this path are the detach's
-/// 863 and the two rez loops (`Scene.Inventory.cs` 3440 and 3524, both guarded
-/// by `IsAttachment == false`). The pin's 1144 gives the root the wearer's
-/// local id as its parent, which a root's own `parent_id` of 0 does not carry.
+/// 450–457). `LastAttachPoint` has three writers and the attach path reaches
+/// only the third, which is not in this module: the detach's 863, the two rez
+/// loops (`Scene.Inventory.cs` 3440 and 3524, both guarded by
+/// `IsAttachment == false`), and `InventoryAccessModule.CopyBundleToInventory`
+/// 521–529, which writes `Shape.LastAttachPoint = (byte)AttachmentPoint` under
+/// the comment "Restore attachment data after trip through the sim" and runs
+/// only on the leg whose `FromItemID` is nil, because that is the leg 751–753
+/// copies and 1198–1203 reaches it through. The pin's 1144 gives the root the
+/// wearer's local id as its parent, which a root's own `parent_id` of 0 does not
+/// carry.
 ///
-/// What the pin's *recording* says about the field is a separate question and
-/// this part does not settle it by reading: `fixtures/attachments/detach.txt`
-/// carries `last-attach-point 1` on every worn case and `0` on the temp one,
-/// and no writer above runs on either (`docs/found/Q571d.md` records the same
-/// reading and hands the state byte to this row). The attach round therefore
-/// records the field before and after its own call, and Ferroan's port writes
-/// neither byte here; if the two disagree the replay says so and the writer is
-/// found there rather than guessed at here. (Q571c)
+/// The attach round settled what the detach round left open, and the answer is
+/// the third writer's: `fixtures/attachments/attach.txt` carries
+/// `before last-attach-point 0` against `after last-attach-point 1` with
+/// `from-item-id zero` → `set` on every case whose group was copied, and `0`
+/// against `0` on the one whose actor is a second presence and whose copy leg
+/// therefore never ran. Ferroan's copy is Q212's take job on the region's take
+/// worker and `TakeJob` carries no reply channel (D6), so the leg it cannot
+/// complete is the leg that writes the byte, and this part writes neither.
+/// `docs/found/Q571c.md` records the gap and names its owner. (Q571c)
 fn attach_root_writes(part: &mut ObjectPart, pos: [f32; 3], parent: u32) {
     part.parent_id = parent;
     part.group_position = pos;
