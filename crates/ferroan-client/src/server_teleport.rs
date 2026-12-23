@@ -94,6 +94,61 @@ pub trait HomeSource: Send + Sync {
     fn home(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = HomeOutcome> + Send + '_>>;
 }
 
+/// What the region's name source answered for a `RegionName` spec (Q511).
+/// The pin's `Scene.RequestTeleportLocation` resolves the name before it
+/// reaches the module (`Scene.cs` 5402-5417 at Pin10 `7dbaf74dd6`): a region
+/// the grid knows answers its handle, a name the grid does not know leaves
+/// the handle at zero and the caller sends
+/// `SendTeleportFailed("The region '<name>' could not be found.")`, and a
+/// connector exception propagates out of the script's own fire-and-forget
+/// thread and sends no packet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TeleportNameOutcome {
+    /// `GetRegionByName` answered a region: `GridRegion.RegionHandle`, which
+    /// `Util.UIntsToLong(RegionLocX, RegionLocY)` packs from the reply's world
+    /// location (`IGridService.cs` 496-499).
+    Found(u64),
+    /// No such region on the grid: the zero handle, and the pin's sentence.
+    NotFound,
+    /// The lookup itself failed. No packet, as C#'s exception sends none.
+    Failed,
+}
+
+/// The region's read of one destination region's handle by name:
+/// `GridServicesConnector.GetRegionByName` (293-327), the read
+/// `Scene.RequestTeleportLocation`'s name overload makes.
+///
+/// [`HomeSource`] is the same split for the home leg, and for the same
+/// reason: the pin runs both lookups synchronously on the caller's thread —
+/// the script's, or the `Util.FireAndForget` thread the far `os*` legs hand
+/// them to — and Ferroan's frame loop and script thread must not block on
+/// HTTP (D6), so the read leaves the circuit's loop and its answer comes back
+/// on the same seat.
+pub trait TeleportNameSource: Send + Sync {
+    /// Resolve one region's handle by name within `scope`. Runs on the task
+    /// the circuit spawns for the command; the boxed future is the shape the
+    /// workspace's dyn-friendly async traits keep. The two borrows share one
+    /// lifetime, spelled out because the return type has two elided candidates
+    /// and [`HomeSource::home`]'s single `'_` would not cover both.
+    fn region_handle_by_name<'a>(
+        &'a self,
+        scope: Uuid,
+        name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = TeleportNameOutcome> + Send + 'a>>;
+}
+
+/// The destination a `ServerTeleport::RegionName` spec names beside the name
+/// itself (Q511). The read resolves only the handle, so the position, the look
+/// and the flags ride back with the answer on the seat's own queue: the
+/// resolved teleport is then the one the frame queued, and a second frame call
+/// for the same agent cannot substitute its own destination between the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeleportNameDestination {
+    pub position: [f32; 3],
+    pub look_at: [f32; 3],
+    pub flags: u32,
+}
+
 /// One command on a seat's queue.
 #[derive(Clone, Debug)]
 pub enum ServerTeleportCommand {
@@ -101,6 +156,17 @@ pub enum ServerTeleportCommand {
     Request(ferroan_scene::ServerTeleport),
     /// The home resolution the circuit's task pushed back.
     Resolved(HomeOutcome),
+    /// The name resolution the circuit's task pushed back (Q511): the name it
+    /// resolved — the failure sentence interpolates it — the destination the
+    /// spec named, and the answer.
+    NameResolved {
+        /// The destination's name.
+        name: Box<str>,
+        /// The position, look and flags the spec carried.
+        destination: TeleportNameDestination,
+        /// What the grid answered.
+        outcome: TeleportNameOutcome,
+    },
     /// A caller's pre-start `TeleportStart` (Q663): the packet the pin's
     /// estate handler sends to the prey's own client **before**
     /// `TeleportClientHome` (`EstateRequestHandler.cs` 162 and 196 at Pin10
