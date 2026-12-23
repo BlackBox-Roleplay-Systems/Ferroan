@@ -1656,7 +1656,9 @@ mod tests {
             "{line}"
         );
         assert!(
-            line.ends_with("the region's setposition goes to the Rust listener, which this run does not proxy"),
+            line.ends_with(
+                "the region's setposition goes to the Rust listener, which this run does not proxy"
+            ),
             "{line}"
         );
 
@@ -1698,9 +1700,7 @@ mod tests {
         ] {
             fs::write(
                 &path,
-                format!(
-                    "{{\"last_position\":{stored:?},\"arrival_position\":{arrived:?}}}"
-                ),
+                format!("{{\"last_position\":{stored:?},\"arrival_position\":{arrived:?}}}"),
             )
             .unwrap();
             let error = verify_rust_login_position(&path).unwrap_err();
