@@ -647,7 +647,7 @@ pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 /// `save-join` were bounded by a later commit on the same row, and a catalog
 /// that understates what an id reports sends a reader of a readout looking for
 /// a step that is not there: `staged-closes`
-/// (`child_drive::close_staged_after_stop`), `chat-route` (`StartChat::close`'s
+/// (`child_drive::close_staged_closes`), `chat-route` (`StartChat::close`'s
 /// join of the delivery thread, whose task a crossing leaves owned by the stop's
 /// own slot rather than detached), `save-collect` (the frame's `force_backup`
 /// answer), `save-queue` (either send into the writer's bounded queue),

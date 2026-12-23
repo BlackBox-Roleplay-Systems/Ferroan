@@ -349,8 +349,8 @@ pub async fn finish_object_backup(
         // writer's own await points: it holds at most one batch in hand
         // (`run_backup_writer`, `crates/ferroan-region/src/objects.rs`
         // 104–115), and that batch is one transaction — `write_backup_batch`
-        // runs the saves and every remove beside them in a single transaction on
-        // either backend (`crates/ferroan-scene/src/persist.rs`) — so an abort
+        // runs the saves and every remove beside them in one transaction on all
+        // three backends (`crates/ferroan-scene/src/persist.rs`) — so an abort
         // rolls the whole batch back instead of leaving a half-written one. What
         // it leaves is the batch unwritten, which is the failure this records.
         //

@@ -174,7 +174,7 @@ async fn write_default_parcel(
 
 /// One batch, one transaction. [`write_backup_batch`] replaces every saved
 /// group's rows and deletes every removed group's inside a single transaction on
-/// either backend, so the abort a runtime stop's `save-join` leg performs rolls
+/// all three backends, so the abort a runtime stop's `save-join` leg performs rolls
 /// the whole batch back. Writing the two halves through [`ferroan_scene::save_groups`]
 /// and [`ferroan_scene::remove_group`] would commit them separately and leave a
 /// batch half written whenever the abort landed between them.
