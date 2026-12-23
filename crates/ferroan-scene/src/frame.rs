@@ -78,12 +78,12 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
-    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
+    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -183,6 +183,7 @@ use crate::instant_message::{
 };
 use crate::inventory_rez;
 use crate::inventory_transfer;
+use crate::item_delete::ItemDelete;
 use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
@@ -331,6 +332,19 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
+// appearance attachment model and the two ground-detach forms live here, and
+// this file carries the declaration, the `Inbound::ObjectDrop` post's apply
+// arm and the two viewer packets' sends. The inventory form, its two helpers
+// and the deferred tail are the row's second part.
+mod scene_detach;
+// Q484a's own module, not a Q795 move and not a Q495 extension: the three
+// names the frame can answer — `llKey2Name`, `llGetUsername` and
+// `llGetDisplayName` — read the frame's own name facts, so their bodies live
+// in their own `impl Scene` and this file carries only the declaration and
+// the one dispatch arm below that reaches them. The scene ids come from the
+// glob at the top of this file (Q806), so the declaration adds no name list.
+mod scene_name_facts;
 // Q480d's (P4.G9.6d) own module, not a Q795 move: the row adds no banner group
 // to this file, so the four part-camera write handlers live in their own
 // `impl Scene` from the start, and this file carries only the declaration, the
@@ -365,6 +379,16 @@ mod scene_position;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
+// Q480a's own module, not a Q795 move: the row adds no banner group to this
+// file, so the two constant-getter relays (ids 48002-48003) live in their own
+// `impl Scene` from the start and this file carries only the declaration and
+// the two dispatch arms, the shape Q528's and Q456's rows set.
+mod scene_camera_constants;
+// Q483's agent-information row: the six scene handlers of P4.G9.9 and their
+// constants. New methods of this row land there and not in this file, which is
+// busy; the declarations and the dispatch arms below are the only edits it
+// carries, as the Q795c split asks and Q490's and Q495's rows did.
+mod scene_agent_information;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2011,6 +2035,17 @@ fn appearance_channel() -> (
     tokio::sync::mpsc::channel(APPEARANCE_SAVE_JOBS)
 }
 
+fn item_delete_channel() -> (
+    tokio::sync::mpsc::Sender<ItemDelete>,
+    tokio::sync::mpsc::Receiver<ItemDelete>,
+) {
+    // The guard for the one delete worker, sized by
+    // [`crate::item_delete::ITEM_DELETE_JOBS`], whose full-queue drop reports
+    // `ferroan_diag::REGION_ITEM_DELETE_JOBS`
+    // (docs/limits/region.item-delete-jobs.md).
+    tokio::sync::mpsc::channel(crate::item_delete::ITEM_DELETE_JOBS)
+}
+
 fn terrain_channel() -> (
     tokio::sync::mpsc::Sender<TerrainSaveJob>,
     tokio::sync::mpsc::Receiver<TerrainSaveJob>,
@@ -2473,9 +2508,11 @@ pub(crate) enum Request {
         fly_slow: bool,
         reply: oneshot::Sender<()>,
     },
-    /// `Backup(true)`. The batch is collected here. The region task writes it.
+    /// `Backup(true)`. The batch is collected here, and a pending
+    /// default-parcel write the flush could not send rides along (Q648). The
+    /// region task writes them.
     ForcedBackup {
-        reply: oneshot::Sender<crate::persist::BackupBatch>,
+        reply: oneshot::Sender<crate::persist::ForcedBackupAnswer>,
     },
     Frames {
         reply: oneshot::Sender<u64>,
@@ -4052,6 +4089,11 @@ pub struct TerrainFrame {
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
+    /// Inventory item deletes the frame has accepted and the region's delete
+    /// worker has not taken (Q571d), bounded by
+    /// [`crate::item_delete::ITEM_DELETE_JOBS`]. Handed out once by
+    /// [`Self::item_delete_inbox`].
+    item_delete_rx: Mutex<Option<tokio::sync::mpsc::Receiver<ItemDelete>>>,
     /// Heightmaps the frame's terrain tick and bakes have handed off and
     /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
@@ -6331,6 +6373,14 @@ impl TerrainFrame {
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
+    }
+
+    /// `ObjectDrop` (114, Q571d): the local id the viewer dropped, with the
+    /// circuit's own agent as the wearer. One inbound slot, no answer, as
+    /// `Client_OnObjectDrop` (`AttachmentsModule.cs` 1537–1546) invokes the
+    /// module and returns nothing.
+    pub fn object_drop(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDrop { agent, local_id })
     }
 
     /// `ParcelSelectObjects` (Q705). One inbound slot, no answer. The owner
@@ -9258,6 +9308,13 @@ fn answer(
         }
         Request::ForcedBackup { reply } => {
             scene.backup_stopped = true;
+            // Q648: the pending default-parcel write goes on the channel when
+            // there is room. A full channel keeps it, and the answer carries
+            // it: the region's blocking sends then put it on the channel ahead
+            // of the finish message — the writer exits on finish and never
+            // sees the frame's pending slot (docs/found/Q648.md).
+            scene.flush_pending_land();
+            let land = scene.land_queue.pending.take();
             scene.note_occupancy();
             let mut clock = crate::viewer_cache::utc_ticks;
             let prepared = scene.objects.collect_backup(
@@ -9271,7 +9328,10 @@ fn answer(
                 scene.offer_edit(&[Offer::Full(*id)]);
             }
             scene.objects.commit_backup(&prepared.roots);
-            let _ = reply.send(prepared.batch);
+            let _ = reply.send(crate::persist::ForcedBackupAnswer {
+                batch: prepared.batch,
+                land,
+            });
         }
         Request::Frames { reply } => {
             let _ = reply.send(frames);
@@ -15571,16 +15631,36 @@ impl Scene {
     /// `FlushAppearanceSaveOnClose` (144) skips a child on removal as well. Both
     /// of those paths reach this function, so the guard is here.
     fn queue_save(&self, agent: Uuid) {
-        let Some(viewer) = self.viewers.get(&agent) else {
+        // `SaveAppearance`'s null-presence leg (`AvatarFactoryModule.cs`
+        // 893–899): the presence went away between queueing and firing, so
+        // the change can no longer be read and is lost. The pin's comment
+        // above it names `FlushAppearanceSaveOnClose` as what makes the leg
+        // unreachable on a normal close, and Q571d's row makes the drop a
+        // reported one and not a silent one — a `tracing::warn!` carrying the
+        // agent id and the reason, with no limit id, the decision the row
+        // gives both of its drops (docs/found/Q571d.md). The pin resolves the
+        // presence and reads the outfit from it; Ferroan's job carries the
+        // look the viewer link holds, so the presence test comes first and
+        // the viewer read stays where the payload needs it.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: dropping queued appearance save for {agent}: no presence when the save fired. The change is lost."
+            );
             return;
-        };
+        }
         if self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.body.is_child())
         {
+            // The authoritative write barrier (902–912), which the pin logs at
+            // debug level and Ferroan stays quiet about, as it does the
+            // queue-time child guard in [`Self::set_appearance`].
             return;
         }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
         let Some(tx) = &self.save_tx else {
             return;
         };
@@ -15623,9 +15703,33 @@ impl Scene {
             .appearance
             .get_mut(&agent)
             .is_some_and(|timing| timing.save.take().is_some());
-        if pending {
-            self.queue_save(agent);
+        // The `take` above is the pin's `TryRemove` (132), which takes the
+        // agent out of `m_savequeue` — a dictionary of its own, `m_sendqueue`
+        // being the other (56–57). Ferroan holds both deadlines in one entry,
+        // so the entry leaves only when the send half is not pending either:
+        // the condition [`Self::appearance_due`]'s retain (14541–14542) already
+        // applies, and nothing is kept for a later close.
+        if !self
+            .appearance
+            .get(&agent)
+            .is_some_and(|timing| timing.send.is_some() || timing.save.is_some())
+        {
+            self.appearance.remove(&agent);
         }
+        if !pending {
+            return;
+        }
+        // `FlushAppearanceSaveOnClose`'s null-presence leg (135–141): the
+        // entry was pending and the presence is already gone, so the change
+        // cannot be read and is lost. The pin's own warning, which Q571d's
+        // row decides reports as a logged loss with no limit id.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: pending appearance change for {agent} could not be flushed on close - no presence. The change is lost."
+            );
+            return;
+        }
+        self.queue_save(agent);
     }
 
     /// `CopyBundleToInventory` 623–640's reply: the deleter's own client when
@@ -16153,7 +16257,14 @@ impl Scene {
         let Some(next) = map.replaced(local_id, updated) else {
             return;
         };
+        // Q648: the stored edit reaches the store the way the pin's
+        // `UpdateLandObject` does — through the event chain to
+        // `StoreLandObject` — for the default parcel, D39's ordinary path.
+        let queued = Self::default_parcel_store_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
+        if let Some(land) = queued {
+            self.queue_land_write(land);
+        }
         self.send_land_update(local_id, outcome.need_overlay);
     }
 
@@ -16482,7 +16593,14 @@ impl Scene {
         let mut updated = current.clone();
         updated.other_clean_time = seconds;
         if let Some(next) = map.replaced(local_id, updated) {
+            // Q648: `SetParcelOtherCleanTime` stores the one field and then
+            // calls `UpdateLandObject` (LandManagementModule.cs 2387-2389),
+            // which reaches the store the same way the properties edit does.
+            let queued = Self::default_parcel_store_write(&next, local_id);
             self.parcels = Some(Arc::new(next));
+            if let Some(land) = queued {
+                self.queue_land_write(land);
+            }
         }
     }
 
@@ -19594,6 +19712,15 @@ impl Scene {
             SCENE_MODIFY_LAND => self.scene_modify_land(call),
             SCENE_SET_GROUND_TEXTURE => self.scene_set_ground_texture(call),
             SCENE_GET_GROUND_TEXTURE => self.scene_get_ground_texture(call),
+            // Q480a's two constant getters: the pin's bodies are the two
+            // literals the scripting crate's camera bodies carry, relayed
+            // over the bridge the way the wallclock's is (D181: a float
+            // answer exists only on a scene marker). The two handlers live
+            // in their own module, `frame/scene_camera_constants.rs`, as
+            // Q528's and Q456's rows' do; this file carries the declaration
+            // and the arms.
+            SCENE_GET_CAMERA_ASPECT => self.scene_get_camera_aspect(),
+            SCENE_GET_CAMERA_FOV => self.scene_get_camera_fov(),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -19673,6 +19800,16 @@ impl Scene {
             | SCENE_GET_SCRIPT_NAME
             | SCENE_SET_OBJECT_DESC
             | SCENE_SET_OBJECT_NAME => self.scene_identity_getters(call),
+            // Q484a's names row — the three scene bindings of P4.G9.10a the
+            // frame's own name facts answer, `llKey2Name`, `llGetUsername` and
+            // `llGetDisplayName` at ids 48400-48402. One arm and one call, as
+            // the identity row above: the bodies are the `impl Scene` methods
+            // in `frame/scene_name_facts.rs`, and the three ids arrive through
+            // the glob at the top of this file (Q806), so this arm adds no name
+            // list to it.
+            SCENE_KEY2NAME | SCENE_GET_USERNAME | SCENE_GET_DISPLAY_NAME => {
+                self.scene_name_facts(call)
+            }
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -19687,6 +19824,12 @@ impl Scene {
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
             SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
+            SCENE_GET_AGENT_INFO => self.scene_get_agent_info(call),
+            SCENE_GET_AGENT_SIZE => self.scene_get_agent_size(call),
+            SCENE_GET_AGENT_LANGUAGE => self.scene_get_agent_language(call),
+            SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
+            SCENE_IS_FRIEND => self.scene_is_friend(call),
+            SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -31652,6 +31795,7 @@ impl Scene {
         let roots = prepared.roots.clone();
         match self.backup_tx.try_send(crate::persist::QueuedBackup {
             batch: prepared.batch,
+            land: None,
             done: None,
             finish: false,
         }) {
@@ -31661,6 +31805,75 @@ impl Scene {
                 self.objects.restore_deletes(&queued.batch.delete);
             }
         }
+    }
+
+    /// Queue one stored edit of the default parcel for the store (Q648): the
+    /// pin's `UpdateLandObject` reaches `StoreLandObject` through
+    /// `TriggerLandObjectUpdated` (LandObject.cs 719, LandManagementModule.cs
+    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring). D39's
+    /// ordinary path writes the default parcel only — the rule
+    /// [`crate::parcels::ParcelMap::default_local_id`] states — so a stored
+    /// edit of another parcel queues nothing and waits on P2.0e4.w1. The frame
+    /// posts; the region task writes (D6, Q74).
+    fn queue_land_write(&mut self, land: crate::persist::StoredLand) {
+        self.land_queue.pending = Some(land);
+        self.flush_pending_land();
+    }
+
+    /// Try the pending default-parcel write. A full channel keeps it for the
+    /// next flush — the heartbeat and `ForcedBackup` both flush, the latest
+    /// edit has already replaced anything older, the row upsert being
+    /// idempotent, and `ForcedBackup` hands back whatever is still pending in
+    /// its answer (Q648) so the region's blocking sends deliver it before the
+    /// finish message. A closed channel drops it once with a warning: no writer
+    /// is left to take it, and C#'s synchronous store has no window like this
+    /// one (docs/found/Q648.md records the difference).
+    fn flush_pending_land(&mut self) {
+        let Some(land) = self.land_queue.pending.take() else {
+            return;
+        };
+        match self.backup_tx.try_send(crate::persist::QueuedBackup {
+            batch: crate::persist::BackupBatch::default(),
+            land: Some(land),
+            done: None,
+            finish: false,
+        }) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
+                self.land_queue.pending = queued.land;
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
+                if !self.land_queue.dropped_warned {
+                    self.land_queue.dropped_warned = true;
+                    log::warn!(
+                        "ferroan-scene: dropped the pending land write for parcel {}: the backup writer is gone",
+                        queued
+                            .land
+                            .as_ref()
+                            .map_or(Uuid::nil(), |land| land.parcel.id)
+                    );
+                }
+            }
+        }
+    }
+
+    /// The default parcel's store write for one stored edit, when the edit
+    /// landed on the parcel D39's ordinary path covers. The payload is the
+    /// stored parcel as the map now holds it plus the `Bitmap` bytes its land
+    /// row arrived with (Q648); `None` for another parcel, which waits on
+    /// P2.0e4.w1.
+    fn default_parcel_store_write(
+        map: &crate::parcels::ParcelMap,
+        local_id: i32,
+    ) -> Option<crate::persist::StoredLand> {
+        if map.default_local_id() != Some(local_id) {
+            return None;
+        }
+        let parcel = map.by_local_id(local_id)?.clone();
+        Some(crate::persist::StoredLand {
+            parcel,
+            bitmap: map.stored_bitmap(local_id).map(<[u8]>::to_vec),
+        })
     }
 
     /// Full updates for parts whose wire CRC advanced. A shape-type change
@@ -33385,6 +33598,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_info_replay;
     mod animation_replay;
     mod attachments;
     mod ban_enforcement;
@@ -33393,6 +33607,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
@@ -33404,6 +33619,7 @@ mod tests {
 
     mod creation_replay;
     mod damage_health_replay;
+    mod detach;
     mod detected_identity_replay;
     mod detected_pose_replay;
     mod dialog_replay;
@@ -33413,6 +33629,7 @@ mod tests {
     mod email_part_facts;
     mod estate_bans;
     mod estate_flag_write;
+    mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_edits_replay;
@@ -33651,6 +33868,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
@@ -33668,6 +33886,7 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            land_queue: crate::persist::LandQueue::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -55459,11 +55678,19 @@ mod tests {
                 // own `llTakeControls`, never on an arrival, and reports no
                 // agent id: the packet's one DataBlock names the controls
                 // word and the two flags, which the controls tests read
-                // straight off the feed. The light-share push (Q569d) falls
-                // on an environment refresh and names the method, not an
-                // agent id, in the packet's own `MethodData`.
+                // straight off the feed.
+                // The two ground-detach replies (Q571d) fall on the viewer's
+                // own `ObjectDrop`, never on an arrival, and report no agent
+                // id: 270's DataBlock names the item that left the inventory
+                // and 160's names the object whose scripted camera was
+                // cleared, which the detach tests read straight off the feed.
+                // The light-share push (Q569d) falls on an environment
+                // refresh and names the method, not an agent id, in the
+                // packet's own `MethodData`.
                 | AvatarPacket::ScriptControlChange(_)
-                | AvatarPacket::GenericMessage(_) => None,
+                | AvatarPacket::GenericMessage(_)
+                | AvatarPacket::RemoveInventoryItem(_)
+                | AvatarPacket::ClearFollowCamProperties(_) => None,
             })
             .collect()
     }
@@ -57440,6 +57667,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
@@ -57457,6 +57685,7 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            land_queue: crate::persist::LandQueue::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -62134,6 +62363,465 @@ mod tests {
             replies.is_empty(),
             "the off module sends nothing for a live parcel, the frame sent {}",
             replies.len()
+        );
+    }
+
+    /// The regionstore fixture's West parcel: local id 1, the map's default
+    /// under D39's rule, and the parcel Q648's store write covers.
+    fn west_owner() -> Uuid {
+        uuid::uuid!("00000000-0000-0000-0000-000000000001")
+    }
+
+    /// One message off the writer's hold channel, or nothing.
+    fn take_queued(scene: &mut Scene) -> Option<crate::persist::QueuedBackup> {
+        scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver")
+            .try_recv()
+            .ok()
+    }
+
+    /// Q648: a stored edit of the default parcel queues the store write the
+    /// pin's `UpdateLandObject` reaches through `TriggerLandObjectUpdated`
+    /// (LandObject.cs 719, LandManagementModule.cs 274, EventManager.cs
+    /// 2057-2060 and the `Scene.cs` 953 wiring to `StoreLandObject`). The
+    /// payload is the stored row's bytes: the two-byte `Bitmap` column the
+    /// load read for West, and the deduplicated access list the loader
+    /// attached — the fixture stores `…011,1` twice and the load's
+    /// `GROUP BY` drops the duplicate once, in first-occurrence order.
+    #[tokio::test]
+    async fn a_default_parcel_edit_queues_the_store_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = west_owner();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        assert_eq!(current.name, "West", "the fixture's default parcel");
+        // The pin's literals, not the port's constants: OpenMetaverse 1.2.9 —
+        // the package the pin references — reads ParcelFlags.SoundLocal as
+        // 32768, and the parcel-props recording (fixtures/parcel-props/
+        // observations.json, case `sound-local-change-needs-overlay`) stores
+        // the pin's own base ^ 32768. An expectation derived from the port's
+        // constants would let a divergent bit pass input and assertion alike.
+        let mut args = echo_args(&current, current.flags ^ 32768);
+        args.name = "Edited West".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: 1,
+                args,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the edit queued a land write");
+        assert!(queued.batch.save.is_empty() && queued.batch.delete.is_empty());
+        assert!(!queued.finish);
+        let land = queued.land.expect("a land write, not an object batch");
+        assert_eq!(land.parcel.id, current.id);
+        assert_eq!(land.parcel.local_id, 1);
+        assert_eq!(land.parcel.name, "Edited West");
+        assert_eq!(
+            land.parcel.flags,
+            (current.flags ^ 32768) | 1024,
+            "the stored flags are the pin's delta arithmetic: the SoundLocal \
+             toggle at the recorded 32768, plus the ban-list bit the pin's \
+             705-711 rule forces on West's ban entry — UseBanList as 1024 in \
+             the same recording (case `ban-entry-forces-use-ban-list`) and in \
+             OpenMetaverse 1.2.9"
+        );
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some([0x82u8, 0x01].as_slice()),
+            "the write returns the Bitmap bytes the row arrived with"
+        );
+        let access: Vec<(Uuid, u32)> = land
+            .parcel
+            .access
+            .iter()
+            .map(|entry| (entry.agent, entry.flags))
+            .collect();
+        assert_eq!(
+            access,
+            vec![
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 1),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000012"), 2),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 2),
+            ],
+            "the loader's deduplication, in first-occurrence order"
+        );
+        assert!(take_queued(&mut scene).is_none(), "one edit, one message");
+    }
+
+    /// The clean-time path stores through the same event (`SetParcelOtherCleanTime`
+    /// assigns the field and calls `UpdateLandObject`, LandManagementModule.cs
+    /// 2387-2389), so its edit queues the write too — with the one field moved
+    /// and the rest of the row as the map holds it.
+    #[tokio::test]
+    async fn a_clean_time_edit_of_the_default_parcel_queues_the_store_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 4242,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the clean time queued a land write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.other_clean_time, 4242);
+        assert_eq!(land.parcel.name, "West", "the rest of the row is stored");
+        assert_eq!(land.bitmap.as_deref(), Some([0x82u8, 0x01].as_slice()));
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// D39's ordinary path writes the default parcel only, so an edit that
+    /// landed on another parcel — here the generated remainder at local id 3,
+    /// which P2.0e4.w1 owns — stores in memory and queues nothing.
+    #[tokio::test]
+    async fn an_edit_of_a_non_default_parcel_queues_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let generated = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        assert_ne!(generated, 1, "the fixture's default is West");
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(generated)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(
+            &current,
+            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+        );
+        args.name = "Generated edit".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: generated,
+                args,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(generated)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.name, "Generated edit",
+            "the in-memory edit stores as Q647 does"
+        );
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// A refused edit stores nothing, so it queues nothing either: the pin's
+    /// gate returns before `UpdateLandObject`, and the store never hears the
+    /// stranger's packet.
+    #[tokio::test]
+    async fn a_refused_edit_of_the_default_parcel_queues_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let stranger = Uuid::from_u128(43);
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Stranger's name".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: stranger,
+                local_id: 1,
+                args,
+            },
+            &mut scene,
+        );
+
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .cloned()
+            .unwrap();
+        assert_eq!(after.name, "West");
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// A full writer channel keeps the write pending for the next flush —
+    /// the heartbeat and `ForcedBackup` both flush — because the latest edit
+    /// has already replaced anything older in the one slot.
+    #[tokio::test]
+    async fn a_full_channel_keeps_the_pending_land_write_for_the_next_flush() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 77,
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.land_queue.pending.is_some(),
+            "the full channel kept the write pending"
+        );
+        let rx = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver");
+        for _ in 0..4 {
+            rx.try_recv().expect("the four fillers leave");
+        }
+        assert!(rx.try_recv().is_err(), "the land write did not sneak in");
+
+        scene.flush_pending_land();
+        let queued = take_queued(&mut scene).expect("the flush delivers the pending write");
+        assert_eq!(
+            queued.land.expect("the land write").parcel.other_clean_time,
+            77
+        );
+        assert!(scene.land_queue.pending.is_none());
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// The shutdown answer carries a write the full channel kept pending
+    /// (Q648): the region's blocking sends then put it on the channel before
+    /// the finish message — the writer exits on finish and never sees the
+    /// frame's pending slot.
+    #[tokio::test]
+    async fn the_shutdown_answer_carries_a_pending_land_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 66,
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.land_queue.pending.is_some(),
+            "the full channel kept the write pending"
+        );
+
+        let (reply, answer_rx) = pending();
+        assert!(answer(
+            Request::ForcedBackup { reply },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let answer = answer_rx
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        assert_eq!(
+            answer
+                .land
+                .expect("the answer carries the pending write")
+                .parcel
+                .other_clean_time,
+            66
+        );
+        assert!(
+            scene.land_queue.pending.is_none(),
+            "the answer took the pending write"
+        );
+        assert!(
+            answer.batch.save.is_empty() && answer.batch.delete.is_empty(),
+            "the test scene holds no dirty group"
+        );
+        // The fillers are still the channel's only messages: the flush could
+        // not add the write, and the answer carried it instead.
+        let rx = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver");
+        for _ in 0..4 {
+            rx.try_recv().expect("the four fillers leave");
+        }
+        assert!(rx.try_recv().is_err(), "the land write did not sneak in");
+    }
+
+    /// A closed channel — the writer is gone, as on a store the backup does
+    /// not write — drops the write once with the warning `dropped_warned`
+    /// records; there is no receiver left to retry against.
+    #[tokio::test]
+    async fn a_closed_channel_drops_the_pending_land_write_once() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        scene._backup_hold = None;
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 88,
+            },
+            &mut scene,
+        );
+        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.dropped_warned);
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 99,
+            },
+            &mut scene,
+        );
+        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.dropped_warned);
+    }
+
+    /// The generated default parcel of a fresh region — the map Q74's initial
+    /// write covers before any row exists — queues a write with no bitmap
+    /// bytes, and the writer supplies the 256 m whole-region bitmap that
+    /// initial write uses (persist.rs `StoredLand`).
+    #[tokio::test]
+    async fn the_generated_default_parcel_queues_a_write_without_bitmap_bytes() {
+        let owner = Uuid::from_u128(77);
+        let map = crate::parcels::test_parcel_cover(owner, 0);
+        let mut scene = scene_with(&Arc::new(map));
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(
+            &current,
+            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+        );
+        args.name = "Fresh region".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: 1,
+                args,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the edit queued a land write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.name, "Fresh region");
+        assert_eq!(
+            land.bitmap, None,
+            "a generated parcel has no stored row bytes"
+        );
+    }
+
+    /// Q648: the heartbeat flushes a land write the full channel kept
+    /// pending. The edit's own flush found the writer's channel full, and
+    /// nothing else delivers the write in a region that never shuts down:
+    /// the next heartbeat puts it on the channel behind the fillers, and
+    /// the writer's FIFO runs it before anything queued after it. This
+    /// drives the real frame thread; the scene-level tests above drive the
+    /// doors' own code.
+    #[test]
+    fn the_heartbeat_flushes_a_pending_land_write() {
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_cover(owner, 0)),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let mut backup = frame.take_backup_inbox().expect("backup inbox");
+        for _ in 0..4 {
+            frame
+                .backup_sender()
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        frame.parcel_clean_time(owner, 1, 55).unwrap();
+
+        // The arrival overlay answers after the inbound drain that carries
+        // the edit, so by then the edit has applied while the fillers still
+        // hold the channel: its own flush found the channel full and the
+        // write stayed pending.
+        let members = std::collections::BTreeSet::new();
+        frame
+            .arrival_overlay(owner, [128.0, 128.0, 25.0], false, &members)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The fillers leave; only the heartbeat's flush can deliver the
+        // write now — the edit's flush already ran and failed.
+        let mut seen = None;
+        for _ in 0..200 {
+            while let Ok(job) = backup.try_recv() {
+                if job.land.is_some() {
+                    seen = Some(job);
+                    break;
+                }
+            }
+            if seen.is_some() {
+                break;
+            }
+            let _ = frames(&frame);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let job = seen.expect("the heartbeat flushed the pending land write");
+        assert_eq!(
+            job.land.expect("the land write").parcel.other_clean_time,
+            55
         );
     }
 

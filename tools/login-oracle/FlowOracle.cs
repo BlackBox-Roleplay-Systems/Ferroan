@@ -12,7 +12,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Nini.Config;
+using Nwc.XmlRpc;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Services.Connectors.Simulation;
 using OpenSim.Services.Interfaces;
@@ -21,6 +23,10 @@ using OpenSim.Services.LLLoginService;
 // The same alias LLLoginService.cs carries at its line 40: OpenMetaverse has a
 // GridRegion of its own and the service's grid recorder answers the interface's.
 using GridRegion = OpenSim.Services.Interfaces.GridRegion;
+
+// The friends recorder answers the interface's row, and OpenMetaverse has a
+// FriendInfo of its own (Q36g1).
+using FriendInfo = OpenSim.Services.Interfaces.FriendInfo;
 
 /// <summary>
 /// The login service's own flow, recorded from the pinned C# (Q36b, P1.13b).
@@ -140,6 +146,41 @@ static class FlowOracle
     const int TimestampWindowSeconds = 600;
 
     /// <summary>
+    /// The four members the success recordings substitute rather than
+    /// capture (Q36g1), and which <c>tests/login_flow.rs</c> substitutes with
+    /// the same values into Ferroan's own reply before it compares: the
+    /// circuit code, random per login (990), the session, random per login
+    /// (367), the caps path inside <c>seed_capability</c>, random per login
+    /// (<c>CapsUtil.cs</c> 53-57), and the epoch, which is the clock's (525,
+    /// 631) and takes <c>Program.FixedSecondsSinceEpoch</c> above the
+    /// oracle's own clock check. <c>manifest.txt</c> names the four beside
+    /// the two the god-kill body fixes.
+    /// </summary>
+    const int FixedCircuitCode = 1966080123;
+    static readonly UUID FixedSessionId = new("00000000-0000-4000-8000-0000000000f1");
+    static readonly UUID FixedCapsId = new("00000000-0000-4000-8000-0000000000f2");
+
+    /// <summary>
+    /// The canonical 8-4-4-4-12 run, the shape the pin's
+    /// <c>UUID.Random().ToString()</c> writes at 367 and
+    /// <c>CapsUtil.cs</c> 53-57 and the Rust side's own random members carry:
+    /// the fold replaces the runs and keeps the separators around them, so a
+    /// compound value's shape survives the way <c>FoldToken</c> folds the
+    /// launch bodies'.
+    /// </summary>
+    static readonly Regex DashedUuid = new(
+        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// The principal the friends recorder's rows carry. The reply reads the
+    /// rows' <c>Friend</c> texts and flags and nothing else
+    /// (<c>ConvertFriendListItem</c> 777-794), so the principal is the
+    /// fixture's and the recorded rows carry it beside them.
+    /// </summary>
+    static readonly UUID FriendPrincipalId = new("00000000-0000-4000-8000-0000000000a5");
+
+    /// <summary>
     /// The <c>[Messaging] MessageKey</c> the escaping case posts, carrying
     /// every character the writer's rule turns on: a carriage return, a line
     /// feed, a tab, the controls XML 1.0 forbids in content that the rule
@@ -253,6 +294,7 @@ static class FlowOracle
             AdmissionCases(revision, outputs);
             DestinationCases(revision, outputs);
             LaunchCases(revision, outputs);
+            SuccessCases(revision, outputs);
         }
         finally
         {
@@ -693,6 +735,86 @@ static class FlowOracle
                     ("BodyAsset", AvatarAssetId.ToString()));
                 rig.Start = "uri:Named Region&0.00001&100000000000000000000&30";
                 rig.NamedAt(sink, "Named Region", NamedRegionId);
+            });
+    }
+
+    // ------------------------------------------------------------------
+    // the success reply (Q36g1)
+    // ------------------------------------------------------------------
+
+    static void SuccessCases(string revision, SortedDictionary<string, byte[]> outputs)
+    {
+        var rows = new List<string>();
+        var bodies = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var (id, rule, build) in SuccessDefinitions())
+        {
+            using var rig = new Rig();
+            build(rig);
+            rows.Add(rig.RunSuccess(id, rule, bodies));
+        }
+        outputs["success.json"] = Encoding.UTF8.GetBytes(Document(revision, "success", rows));
+        foreach (var (name, bytes) in bodies)
+            outputs[name] = bytes;
+    }
+
+    /// <summary>
+    /// The two success cases (Q36g1): the Login driven past the launch's
+    /// answer at 654 to the tail at 656-689 and the reply it constructs,
+    /// recorded through both key sets the way the handler serializes them.
+    /// <c>full</c> configures everything the tail reads — the
+    /// friends service with the two rows <c>ConvertFriendListItem</c> skips
+    /// beside the two it answers, the gestures, the library and a registered
+    /// external endpoint — and <c>no-services</c> configures none of
+    /// them, which is the grid the pin's own null guards answer: the empty
+    /// buddy list, the empty gesture section, no library sections and the
+    /// LLSD form's library-root throw (TB350). Both land on the default
+    /// regions through the <c>last</c> start's null path (763-770), so the
+    /// decision's <c>where</c> is <c>"safe"</c> in both.
+    /// </summary>
+    static IEnumerable<(string Id, string Rule, Action<Rig> Build)> SuccessDefinitions()
+    {
+        yield return ("full",
+            "the friends fetch, the gestures read, the library sections and the endpoint's region fields",
+            rig =>
+            {
+                rig.WithSim(createAgent: true);
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(false);
+                rig.InventoryPopulated();
+                rig.PresenceAgents(0);
+                rig.PresenceLogin(true);
+                rig.HomeRegion();
+                rig.WithFriends(
+                    ("00000000-0000-4000-8000-000000000031", 5, 3),
+                    ("00000000-0000-4000-8000-000000000032", 4, 2),
+                    // TheirFlags -1: the row ConvertFriendListItem (777-794)
+                    // skips.
+                    ("00000000-0000-4000-8000-000000000033", 0, -1),
+                    // The unparseable identifier: the other skip.
+                    ("not an identifier", 0, 0));
+                rig.WithGestures(
+                    ("00000000-0000-4000-8000-000000000020", "00000000-0000-4000-8000-000000000021"),
+                    ("00000000-0000-4000-8000-000000000022", "00000000-0000-4000-8000-000000000023"));
+                rig.WithLibrary();
+                rig.DefaultRegionAtEndpoint();
+                rig.Set("DSTZone", "none");
+                rig.Set("WelcomeMessage", "Welcome <USERNAME>!");
+            });
+
+        yield return ("no-services",
+            "no friends service, no configured gestures and no library: the empty buddy list, the empty gesture section and the LLSD form's library-root throw",
+            rig =>
+            {
+                rig.WithSim(createAgent: true);
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(false);
+                rig.InventoryPopulated();
+                rig.PresenceAgents(0);
+                rig.PresenceLogin(true);
+                rig.DefaultRegions(Row(DefaultRegionId, "Default Region"));
+                rig.Set("DSTZone", "none");
             });
     }
 
@@ -1646,10 +1768,16 @@ static class FlowOracle
         /// <summary>
         /// The case handed the constructor a simulation service, so the launch
         /// runs and the flags 627-628 left reach <c>CreateAgent</c>'s log line.
+        /// <paramref name="createAgent"/> answers 994's create: false leaves
+        /// the launch refusing at 645-651, which every case recorded before
+        /// Q36g1 scripts, and true lands it, which is what the success cases
+        /// need to reach the tail at 656-689. The access question answers true
+        /// by default.
         /// </summary>
-        public Rig WithSim()
+        public Rig WithSim(bool createAgent = false)
         {
             m_recorders.SimInstalled = true;
+            m_recorders.Sim.CreateAgentResult = createAgent;
             return this;
         }
 
@@ -1681,6 +1809,68 @@ static class FlowOracle
         {
             m_recorders.AvatarInstalled = true;
             m_recorders.Avatar.Rows(rows);
+            return this;
+        }
+
+        /// <summary>
+        /// The case installed the friends service the tail's fetch reads
+        /// (658-660), with the rows its <c>GetFriends</c> answers. Each row
+        /// carries the stored identifier text and the two flag sets; the
+        /// reply's <c>buddy-list</c> is <c>ConvertFriendListItem</c> (777-794)
+        /// over them.
+        /// </summary>
+        public Rig WithFriends(params (string Friend, int MyFlags, int TheirFlags)[] rows)
+        {
+            m_recorders.FriendsInstalled = true;
+            m_recorders.Friends.Answer(rows.Select(row => new FriendInfo
+            {
+                PrincipalID = FriendPrincipalId,
+                Friend = row.Friend,
+                MyFlags = row.MyFlags,
+                TheirFlags = row.TheirFlags,
+            }).ToArray());
+            return this;
+        }
+
+        /// <summary>
+        /// The gestures the tail's read answers (670): the case's items, each
+        /// by its <c>ID</c> and <c>AssetID</c>, the two members the reply's
+        /// gesture section carries (366-369).
+        /// </summary>
+        public Rig WithGestures(params (string Id, string AssetId)[] rows)
+        {
+            m_recorders.Inventory.AnswerGestures(rows);
+            return this;
+        }
+
+        /// <summary>
+        /// The case handed the constructor the library the reply reads as its
+        /// seventh argument (276-280, 673-682). A plain object and not a
+        /// recorder: Ferroan's library is a value the reply reads and not a
+        /// service the call sequence shows, so the reply's library sections
+        /// are the evidence of the read and the call log carries none.
+        /// </summary>
+        public Rig WithLibrary()
+        {
+            m_recorders.LibraryInstalled = true;
+            return this;
+        }
+
+        /// <summary>
+        /// The default region whose registered host name and internal port
+        /// resolve to a literal external endpoint — the shape Q36f's
+        /// destination cases carry: the host <c>Util.getEndPoint</c>
+        /// (Util.cs 1835-1883) parses without a lookup, and the port the
+        /// internal endpoint holds. The reply's <c>sim_ip</c> and
+        /// <c>sim_port</c> (407-408) are the pin's resolution of them.
+        /// </summary>
+        public Rig DefaultRegionAtEndpoint()
+        {
+            var region = Row(DefaultRegionId, "Default Region");
+            region.ExternalHostName = "192.0.2.20";
+            region.InternalEndPoint = new IPEndPoint(IPAddress.Loopback, 9001);
+            region.ServerURI = "http://192.0.2.20:9000/";
+            m_recorders.Grid.AnswerDefaults([region]);
             return this;
         }
 
@@ -1728,6 +1918,12 @@ static class FlowOracle
                 return this;
             }
             var region = new GridRegion();
+            // The internal endpoint every row carries, as Row gives it:
+            // 618-620's debug line — and Q36g1's region renderer, which reads
+            // the resolved endpoint beside the row — evaluate
+            // ExternalEndPoint, whose getter reads the endpoint's port before
+            // getEndPoint can answer null for a blank host.
+            region.InternalEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
             if (listener)
             {
                 var loop = m_ini.Listener();
@@ -1804,33 +2000,8 @@ static class FlowOracle
             }
 
             var builder = new StringBuilder();
-            builder.Append("    {\n");
-            builder.Append("      \"id\": ").Append(JsonString(id)).Append(",\n");
-            builder.Append("      \"rule\": ").Append(JsonString(rule)).Append(",\n");
-            builder.Append("      \"config\": ").Append(JsonString(text)).Append(",\n");
-            if (m_ini.MemoryRows.Count > 0)
-            {
-                // The rows the ini format could not carry, recorded beside the
-                // text it did carry, because the pin read both.
-                builder.Append("      \"config_memory\": [\n");
-                builder.Append(string.Join(",\n", m_ini.MemoryRows.Select(row =>
-                    "        " + JsonObj(
-                        ("section", JsonString(row.Section)),
-                        ("key", JsonString(row.Key)),
-                        ("value", JsonString(row.Value)))))).Append("\n      ],\n");
-            }
-            builder.Append("      \"request\": {\n");
-            builder.Append("        \"first_name\": ").Append(JsonString(First)).Append(",\n");
-            builder.Append("        \"last_name\": ").Append(JsonString(Last)).Append(",\n");
-            builder.Append("        \"passwd\": ").Append(JsonString(Passwd)).Append(",\n");
-            builder.Append("        \"start\": ").Append(JsonString(Start)).Append(",\n");
-            builder.Append("        \"scope_id\": ").Append(JsonString(RequestScope.ToString())).Append(",\n");
-            builder.Append("        \"client_version\": ").Append(JsonString(ClientVersion)).Append(",\n");
-            builder.Append("        \"channel\": ").Append(JsonString(Channel)).Append(",\n");
-            builder.Append("        \"mac\": ").Append(JsonString(Mac)).Append(",\n");
-            builder.Append("        \"id0\": ").Append(JsonString(Id0)).Append(",\n");
-            builder.Append("        \"client_ip\": ").Append(JsonString(CallerAddress + ":50000")).Append("\n");
-            builder.Append("      },\n");
+            AppendHeader(builder, id, rule, text);
+            AppendRequest(builder);
             builder.Append("      \"reply\": ").Append(JsonString(Describe(reply))).Append(",\n");
             if (SetLevelCall)
             {
@@ -1846,6 +2017,113 @@ static class FlowOracle
                         Field(service, "m_MinLoginLevel"), CultureInfo.InvariantCulture)))
                     .Append(",\n");
             }
+            AppendFooter(builder, console, http);
+            builder.Append("    }");
+            return builder.ToString();
+        }
+
+        /// <summary>
+        /// One success case (Q36g1): the Login driven past the launch's answer
+        /// at 654 to the reply the tail (656-689) constructs, and the reply's
+        /// two key sets as their own files — <c>success-&lt;id&gt;.xml</c>
+        /// through <c>ToHashtable</c> (492-610) and the serializer
+        /// <c>BaseHttpServer</c> uses, <c>success-&lt;id&gt;.llsd</c> through
+        /// <c>ToOSDMap</c> (612-732) and <c>OSDParser.SerializeLLSDXmlBytes</c>
+        /// — with the four members nothing outside fixes substituted for the
+        /// values <c>tests/login_flow.rs</c> substitutes into Ferroan's own
+        /// reply. A drive that answers anything but a reply fails the run: a
+        /// success case that refuses would otherwise record a refusal file the
+        /// Rust side compares as a success.
+        /// </summary>
+        public string RunSuccess(string id, string rule, SortedDictionary<string, byte[]> bodies)
+        {
+            var raw = m_ini.Raw();
+            var text = m_ini.Build();
+            object service;
+            try
+            {
+                service = Construct(raw, m_temps, m_recorders, m_ini.MemoryRows);
+            }
+            catch (Exception e)
+            {
+                return Thrown(id, rule, text, Describe(e));
+            }
+            var console = (ConsoleProxy)(object)MainConsole.Instance;
+            var reply = ((ILoginService)service).Login(First, Last, Passwd, Start, RequestScope,
+                ClientVersion, Channel, Mac, Id0,
+                new IPEndPoint(IPAddress.Parse(CallerAddress), 50000));
+            var http = new List<string>();
+            var raws = new List<RawCall>();
+            var key = Field(service, "m_messageKey") as string;
+            foreach (var received in m_ini.Drain())
+                http.Add(Capture(received, bodies, raws, id, key));
+            if (raws.Count > 0)
+                throw new InvalidOperationException(id + ": a success case posted a god-kill");
+            if (reply is not LLLoginResponse response)
+                throw new InvalidOperationException(id + ": the success case answered " + Describe(reply));
+            var xmlName = "success-" + id + ".xml";
+            var llsdName = "success-" + id + ".llsd";
+            bodies[xmlName] = SuccessXml(id, response);
+            bodies[llsdName] = SuccessLlsd(id, response);
+            var builder = new StringBuilder();
+            AppendHeader(builder, id, rule, text);
+            AppendRequest(builder);
+            builder.Append("      \"reply\": ").Append(JsonString(Describe(reply))).Append(",\n");
+            builder.Append("      \"reply_xml\": ").Append(JsonString(xmlName)).Append(",\n");
+            builder.Append("      \"reply_llsd\": ").Append(JsonString(llsdName)).Append(",\n");
+            AppendFooter(builder, console, http);
+            builder.Append("    }");
+            return builder.ToString();
+        }
+
+        /// <summary>
+        /// The case's identity and its config: the id, the rule, the ini text
+        /// as the recording carries it and, beside it, the rows the case
+        /// installed on the loaded config source because the ini format could
+        /// not carry them.
+        /// </summary>
+        void AppendHeader(StringBuilder builder, string id, string rule, string text)
+        {
+            builder.Append("    {\n");
+            builder.Append("      \"id\": ").Append(JsonString(id)).Append(",\n");
+            builder.Append("      \"rule\": ").Append(JsonString(rule)).Append(",\n");
+            builder.Append("      \"config\": ").Append(JsonString(text)).Append(",\n");
+            if (m_ini.MemoryRows.Count > 0)
+            {
+                // The rows the ini format could not carry, recorded beside the
+                // text it did carry, because the pin read both.
+                builder.Append("      \"config_memory\": [\n");
+                builder.Append(string.Join(",\n", m_ini.MemoryRows.Select(row =>
+                    "        " + JsonObj(
+                        ("section", JsonString(row.Section)),
+                        ("key", JsonString(row.Key)),
+                        ("value", JsonString(row.Value)))))).Append("\n      ],\n");
+            }
+        }
+
+        /// <summary>The request the drive handed the service.</summary>
+        void AppendRequest(StringBuilder builder)
+        {
+            builder.Append("      \"request\": {\n");
+            builder.Append("        \"first_name\": ").Append(JsonString(First)).Append(",\n");
+            builder.Append("        \"last_name\": ").Append(JsonString(Last)).Append(",\n");
+            builder.Append("        \"passwd\": ").Append(JsonString(Passwd)).Append(",\n");
+            builder.Append("        \"start\": ").Append(JsonString(Start)).Append(",\n");
+            builder.Append("        \"scope_id\": ").Append(JsonString(RequestScope.ToString())).Append(",\n");
+            builder.Append("        \"client_version\": ").Append(JsonString(ClientVersion)).Append(",\n");
+            builder.Append("        \"channel\": ").Append(JsonString(Channel)).Append(",\n");
+            builder.Append("        \"mac\": ").Append(JsonString(Mac)).Append(",\n");
+            builder.Append("        \"id0\": ").Append(JsonString(Id0)).Append(",\n");
+            builder.Append("        \"client_ip\": ").Append(JsonString(CallerAddress + ":50000")).Append("\n");
+            builder.Append("      },\n");
+        }
+
+        /// <summary>
+        /// The stubs, the commands, the call sequence, the HTTP exchanges and
+        /// the console, in the order the admission rows have carried them.
+        /// </summary>
+        void AppendFooter(StringBuilder builder, ConsoleProxy console, List<string> http)
+        {
             AppendStubs(builder);
             builder.Append("      \"commands\": [\n");
             builder.Append(string.Join(",\n", console.Commands.Select(Line))).Append("\n      ],\n");
@@ -1856,26 +2134,95 @@ static class FlowOracle
             builder.Append("      \"console\": [\n");
             builder.Append(string.Join(",\n", (console.Driven.Count > 0 ? console.Driven : console.Outputs)
                 .Select(Line))).Append("\n      ]\n");
-            builder.Append("    }");
-            return builder.ToString();
+        }
+
+        /// <summary>
+        /// The reply's XML-RPC key set as <c>BaseHttpServer</c> serializes it,
+        /// with the four members nothing outside fixes substituted: the epoch
+        /// is checked against the oracle's clock inside the window the
+        /// god-kill timestamp is, and the circuit code, the session and the
+        /// caps path inside <c>seed_capability</c> take the fixed values
+        /// <c>manifest.txt</c> names.
+        /// </summary>
+        static byte[] SuccessXml(string id, LLLoginResponse reply)
+        {
+            var table = reply.ToHashtable();
+            CheckClock(id, "seconds_since_epoch",
+                Convert.ToInt64(table["seconds_since_epoch"], CultureInfo.InvariantCulture));
+            table["seconds_since_epoch"] = Program.FixedSecondsSinceEpoch;
+            table["circuit_code"] = FixedCircuitCode;
+            table["session_id"] = FixedSessionId.ToString();
+            table["seed_capability"] =
+                DashedUuid.Replace((string)table["seed_capability"], FixedCapsId.ToString());
+            return Program.Serialize(new XmlRpcResponse { Value = Program.Ordered(table) });
+        }
+
+        /// <summary>
+        /// The reply's LLSD key set through <c>OSDParser.SerializeLLSDXmlBytes</c>,
+        /// substituted the same way. A reply with no library root answers the
+        /// catch's <c>InternalError</c> map (726-731, TB350), which carries
+        /// none of the four and passes through as it came.
+        /// </summary>
+        static byte[] SuccessLlsd(string id, LLLoginResponse reply)
+        {
+            var osd = reply.ToOSDMap();
+            if (osd is OSDMap live && live.Keys.Contains("seconds_since_epoch"))
+            {
+                CheckClock(id, "seconds_since_epoch", live["seconds_since_epoch"].AsInteger());
+                live["seconds_since_epoch"] = OSD.FromInteger(Program.FixedSecondsSinceEpoch);
+                live["circuit_code"] = OSD.FromInteger(FixedCircuitCode);
+                live["session_id"] = OSD.FromUUID(FixedSessionId);
+                live["seed_capability"] = OSD.FromString(
+                    DashedUuid.Replace(live["seed_capability"].AsString(), FixedCapsId.ToString()));
+            }
+            return OSDParser.SerializeLLSDXmlBytes(Program.OrderedOsd(osd));
+        }
+
+        static void CheckClock(string id, string member, long observed)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (Math.Abs(now - observed) > TimestampWindowSeconds)
+                throw new InvalidOperationException(id + ": the captured " + member + " "
+                    + observed + " is " + Math.Abs(now - observed)
+                    + " s from the oracle's clock, outside the "
+                    + TimestampWindowSeconds.ToString(CultureInfo.InvariantCulture) + " s window");
         }
 
         /// <summary>
         /// The stubs block, shared by the admission and the destination cases:
         /// what every recorder was configured to answer, and whether the case
-        /// installed the inventory and simulation services at all.
+        /// installed the inventory and simulation services at all. The two
+        /// services the tail reads are beside them when the case installed
+        /// them — the friends recorder and the library the constructor took as
+        /// its argument — and the block's order is the order the cases
+        /// recorded before Q36g1 carry, so their fixtures do not move.
         /// </summary>
         void AppendStubs(StringBuilder builder)
         {
+            var stubs = new List<(string Key, string Json)>
+            {
+                ("account", m_recorders.Account.Describe()),
+                ("auth", m_recorders.Auth.Describe()),
+                ("grid_user", m_recorders.GridUser.Describe()),
+                ("avatar", m_recorders.Avatar.Describe(m_recorders.AvatarInstalled)),
+                ("region", m_recorders.Grid.Describe()),
+                ("presence", m_recorders.Presence.Describe()),
+                ("inventory", m_recorders.Inventory.Describe(m_recorders.InventoryInstalled)),
+                ("sim", m_recorders.Sim.Describe(m_recorders.SimInstalled, m_recorders.WireSim)),
+            };
+            if (m_recorders.FriendsInstalled)
+                stubs.Add(("friends", m_recorders.Friends.Describe()));
+            if (m_recorders.LibraryInstalled)
+                stubs.Add(("library", JsonObj(
+                    ("installed", "true"),
+                    ("root", JsonString(m_recorders.Library.RootName)))));
             builder.Append("      \"stubs\": {\n");
-            builder.Append("        \"account\": ").Append(m_recorders.Account.Describe()).Append(",\n");
-            builder.Append("        \"auth\": ").Append(m_recorders.Auth.Describe()).Append(",\n");
-            builder.Append("        \"grid_user\": ").Append(m_recorders.GridUser.Describe()).Append(",\n");
-            builder.Append("        \"avatar\": ").Append(m_recorders.Avatar.Describe(m_recorders.AvatarInstalled)).Append(",\n");
-            builder.Append("        \"region\": ").Append(m_recorders.Grid.Describe()).Append(",\n");
-            builder.Append("        \"presence\": ").Append(m_recorders.Presence.Describe()).Append(",\n");
-            builder.Append("        \"inventory\": ").Append(m_recorders.Inventory.Describe(m_recorders.InventoryInstalled)).Append(",\n");
-            builder.Append("        \"sim\": ").Append(m_recorders.Sim.Describe(m_recorders.SimInstalled, m_recorders.WireSim)).Append("\n");
+            for (var i = 0; i < stubs.Count; i++)
+            {
+                builder.Append("        ").Append(JsonString(stubs[i].Key)).Append(": ")
+                    .Append(stubs[i].Json);
+                builder.Append(i == stubs.Count - 1 ? "\n" : ",\n");
+            }
             builder.Append("      },\n");
         }
 
@@ -2202,6 +2549,17 @@ static class FlowOracle
         public readonly InventoryStub Inventory;
         public readonly SimStub Sim;
         public readonly AvatarStub Avatar;
+        public readonly FriendsStub Friends;
+
+        /// <summary>
+        /// The library the reply's constructor reads as its seventh argument
+        /// (673-682), the case hands <c>Construct</c> the way a standalone
+        /// hands it over (276-280). A plain object and not a recorder proxy:
+        /// Ferroan's library is a value the reply reads and not a service the
+        /// call sequence shows, so the reply's library sections are the
+        /// evidence of the read.
+        /// </summary>
+        public readonly Program.StubLibrary Library;
 
         /// <summary>
         /// The case installed no inventory recorder, so the pin's
@@ -2232,6 +2590,17 @@ static class FlowOracle
         /// </summary>
         public bool AvatarInstalled;
 
+        /// <summary>
+        /// The case installed the friends service the tail's fetch reads
+        /// (658-660, Q36g1). Absent, the pin's <c>m_FriendsService</c> stays
+        /// the null <c>LoadPlugin</c> answered and 658's guard keeps the fetch
+        /// away from it — the empty array at 657 is the answer.
+        /// </summary>
+        public bool FriendsInstalled;
+
+        /// <summary>The case handed the constructor the library (Q36g1).</summary>
+        public bool LibraryInstalled;
+
         public Recorders()
         {
             Account = new AccountStub(Log);
@@ -2242,6 +2611,8 @@ static class FlowOracle
             Inventory = new InventoryStub(Log);
             Sim = new SimStub(Log);
             Avatar = new AvatarStub(Log);
+            Friends = new FriendsStub(Log);
+            Library = new Program.StubLibrary(false);
         }
 
         public void Install(object service)
@@ -2255,6 +2626,8 @@ static class FlowOracle
                 Set(service, "m_InventoryService", Inventory.Proxy(Log));
             if (AvatarInstalled)
                 Set(service, "m_AvatarService", Avatar.Proxy(Log));
+            if (FriendsInstalled)
+                Set(service, "m_FriendsService", Friends.Proxy(Log));
         }
     }
 
@@ -2381,6 +2754,46 @@ static class FlowOracle
             Log.Add(Sig("Authenticate", Render(principalID), Render(password),
                 lifetime.ToString(CultureInfo.InvariantCulture), "out realID=" + Render(realID)));
             return m_token;
+        }
+    }
+
+    /// <summary>
+    /// The friends service the tail's fetch reads (658-660, Q36g1): the
+    /// case's rows, recorded under the call log like every other stub's. The
+    /// interface declares <c>GetFriends</c> twice, at a UUID and at a string
+    /// (IFriendsService.cs 84-85), and the recorder resolves by name and
+    /// parameter count, so the stub carries only the UUID overload the pin's
+    /// call names: a second one-argument method would be an ambiguous match
+    /// for either call.
+    /// </summary>
+    sealed class FriendsStub : Stub
+    {
+        readonly List<FriendInfo> m_friends = [];
+
+        public FriendsStub(CallLog log) : base(log, "IFriendsService") { }
+
+        public void Answer(params FriendInfo[] friends)
+        {
+            m_friends.Clear();
+            m_friends.AddRange(friends);
+        }
+
+        /// <summary>What the case configured this stub to answer.</summary>
+        public string Describe() => JsonObj(
+            ("rows", "[" + string.Join(", ", m_friends.Select(FriendRow)) + "]"));
+
+        static string FriendRow(FriendInfo friend) => JsonObj(
+            ("principal", JsonString(friend.PrincipalID.ToString())),
+            ("friend", JsonString(friend.Friend)),
+            ("my_flags", friend.MyFlags.ToString(CultureInfo.InvariantCulture)),
+            ("their_flags", friend.TheirFlags.ToString(CultureInfo.InvariantCulture)));
+
+        public override object Proxy(CallLog log) => Recorder.For<IFriendsService>(log, this);
+
+        public FriendInfo[] GetFriends(UUID principalID)
+        {
+            Log.Add(Sig("GetFriends", Render(principalID)));
+            return m_friends.ToArray();
         }
     }
 
@@ -2525,6 +2938,24 @@ static class FlowOracle
             Log.Add(Sig("LoggedOut", Render(userID), Render(sessionID), Render(regionID),
                 Render(lastPosition), Render(lastLookAt)));
             return true;
+        }
+
+        /// <summary>
+        /// 654's call: the login marker. The pin's service marks the stored
+        /// record online and answers it (<c>GridUserService.cs</c> 233-255),
+        /// so the stub answers the record it was configured with with
+        /// <c>Online</c> set — and the record the fetch answered null becomes
+        /// the fresh one the service creates, whose positions are the struct's
+        /// own defaults, not the ones the admission fabricated at 592-598.
+        /// The reply's home fields read this record and not either earlier
+        /// one.
+        /// </summary>
+        public GridUserInfo LoggedIn(string userID)
+        {
+            Log.Add(Sig("LoggedIn", Render(userID)));
+            var info = Build(userID) ?? new GridUserInfo { UserID = userID };
+            info.Online = true;
+            return info;
         }
     }
 
@@ -2691,6 +3122,14 @@ static class FlowOracle
 
         Skeleton m_skeleton = Skeleton.Empty;
 
+        // The gestures 670 reads (Q36g1): the case's rows, or the empty list
+        // the pin's own service answers for an agent with no active gestures.
+        // The null list the seam's `None` stands for is not one the pin's
+        // service ever answers, so the stub never answers one; the recording
+        // carries the rows only when the case configured them, and the cases
+        // recorded before Q36g1 never ran the read at all.
+        List<(string Id, string AssetId)> m_gestures;
+
         public InventoryStub(CallLog log) : base(log, "IInventoryService") { }
 
         /// <summary>The pre-Q36c entry point: null or empty, as before.</summary>
@@ -2709,17 +3148,37 @@ static class FlowOracle
 
         public void AnswerEmpty() => m_skeleton = Skeleton.Empty;
 
+        /// <summary>The gestures 670 answers, each by its ID and AssetID.</summary>
+        public void AnswerGestures(params (string Id, string AssetId)[] rows)
+            => m_gestures = rows.ToList();
+
         /// <summary>
         /// What the case configured this stub to answer, beside whether the
         /// case installed it at all: 527's gate turns on the service's presence
-        /// and not on the skeleton, so the recording carries both.
+        /// and not on the skeleton, so the recording carries both. The
+        /// gestures come beside them only when the case configured them.
         /// </summary>
-        public string Describe(bool installed) => JsonObj(
-            ("installed", installed ? "true" : "false"),
-            ("skeleton", "\"" + m_skeleton.ToString().ToLowerInvariant() + "\""),
-            ("folders", m_skeleton == Skeleton.Populated
-                ? "[" + FolderRow() + "]"
-                : "[]"));
+        public string Describe(bool installed)
+        {
+            var members = new List<(string Key, string Value)>
+            {
+                ("installed", installed ? "true" : "false"),
+                ("skeleton", "\"" + m_skeleton.ToString().ToLowerInvariant() + "\""),
+                ("folders", m_skeleton == Skeleton.Populated
+                    ? "[" + FolderRow() + "]"
+                    : "[]"),
+            };
+            if (m_gestures is not null)
+            {
+                members.Add(("gestures", "\"populated\""));
+                members.Add(("gesture_rows", "["
+                    + string.Join(", ", m_gestures.Select(gesture => JsonObj(
+                        ("id", JsonString(gesture.Id)),
+                        ("asset_id", JsonString(gesture.AssetId)))))
+                    + "]"));
+            }
+            return JsonObj(members.ToArray());
+        }
 
         static string FolderRow() => JsonObj(
             ("id", JsonString(FolderId.ToString())),
@@ -2751,6 +3210,24 @@ static class FlowOracle
                     },
                 ],
             };
+        }
+
+        /// <summary>
+        /// 670's read: the active gestures, the case's items by their ID and
+        /// AssetID — the two members the reply's gesture section carries (366-369)
+        /// — over the empty list the pin's own service answers when nothing is
+        /// configured. The items carry nothing else, the way the keys oracle's
+        /// gesture helper builds them.
+        /// </summary>
+        public List<InventoryItemBase> GetActiveGestures(UUID userId)
+        {
+            Log.Add(Sig("GetActiveGestures", Render(userId)));
+            var items = new List<InventoryItemBase>();
+            foreach (var (id, asset) in m_gestures ?? [])
+            {
+                items.Add(new InventoryItemBase { ID = new UUID(id), AssetID = new UUID(asset) });
+            }
+            return items;
         }
     }
 
@@ -3230,7 +3707,16 @@ static class FlowOracle
             : recorders is { SimInstalled: true }
                 ? (ISimulationService)recorders.Sim.Proxy(recorders.Log)
                 : null;
-        var service = new LLLoginService(source, sim, null);
+        // The library goes in through the constructor's own argument
+        // (276-280: "Using LibraryService given as argument"), the way a
+        // standalone hands it over, and only when the case installed one;
+        // without it the config's `LibraryService` key loads no plugin from
+        // this tool's assembly and the pin's field stays the null the reply's
+        // constructor skips (Q36g1).
+        ILibraryService library = recorders is { LibraryInstalled: true }
+            ? recorders.Library
+            : null;
+        var service = new LLLoginService(source, sim, library);
         recorders?.Install(service);
         return service;
     }
@@ -3333,16 +3819,40 @@ static class FlowOracle
     /// One region row, every member the Rust <c>RegionRow</c> carries: the
     /// identity the lookups key on, the URI the god-kill posts to and the
     /// sizes and location the clamp (786-787) and the reply's destination
-    /// section read.
+    /// section read. The resolved external endpoint comes beside them only
+    /// when the region answers one (Q36g1): the pin's
+    /// <c>Util.getEndPoint</c> (Util.cs 1835-1883) over the registered host
+    /// name and the internal endpoint's port, which the reply's
+    /// <c>sim_ip</c>/<c>sim_port</c> (407-408) and the 618-620 debug line
+    /// read. The null answer — the blank host name every row recorded before
+    /// Q36g1 carries — is the absent key, which the Rust side reads as
+    /// <c>None</c>, so those fixtures do not move. The host name and the HTTP
+    /// port come the same way: the <c>ServerURI</c> getter (IGridService.cs
+    /// 150-177) falls back to <c>"http://" + host + port + "/"</c> when the
+    /// row carries no raw URI, which is the seed capability's source (417),
+    /// so a bare row's <c>http:///</c> has to be rebuildable from the row.
     /// </summary>
-    static string RegionRow(GridRegion region) => JsonObj(
-        ("region_id", JsonString(region.RegionID.ToString())),
-        ("region_name", JsonString(region.RegionName)),
-        ("server_uri", JsonString(MaskPort(region.RawServerURI))),
-        ("size_x", region.RegionSizeX.ToString(CultureInfo.InvariantCulture)),
-        ("size_y", region.RegionSizeY.ToString(CultureInfo.InvariantCulture)),
-        ("loc_x", region.RegionLocX.ToString(CultureInfo.InvariantCulture)),
-        ("loc_y", region.RegionLocY.ToString(CultureInfo.InvariantCulture)));
+    static string RegionRow(GridRegion region)
+    {
+        var members = new List<(string Key, string Value)>
+        {
+            ("region_id", JsonString(region.RegionID.ToString())),
+            ("region_name", JsonString(region.RegionName)),
+            ("server_uri", JsonString(MaskPort(region.RawServerURI))),
+            ("size_x", region.RegionSizeX.ToString(CultureInfo.InvariantCulture)),
+            ("size_y", region.RegionSizeY.ToString(CultureInfo.InvariantCulture)),
+            ("loc_x", region.RegionLocX.ToString(CultureInfo.InvariantCulture)),
+            ("loc_y", region.RegionLocY.ToString(CultureInfo.InvariantCulture)),
+        };
+        var endpoint = region.ExternalEndPoint;
+        if (endpoint is not null)
+            members.Add(("external_endpoint", JsonString(endpoint.ToString())));
+        if (!string.IsNullOrEmpty(region.ExternalHostName))
+            members.Add(("external_host_name", JsonString(region.ExternalHostName)));
+        if (region.HttpPort != 0)
+            members.Add(("http_port", region.HttpPort.ToString(CultureInfo.InvariantCulture)));
+        return JsonObj(members.ToArray());
+    }
 
     /// <summary>
     /// One region row for a case to configure: the identity the lookups key on
@@ -3626,6 +4136,30 @@ static class FlowOracle
         builder.Append("names the departure and the recording does not carry it. Member order folds\n");
         builder.Append("away — the serializer's order fidelity is the region simulation client's byte\n");
         builder.Append("comparison's job.\n");
+        builder.Append("\n");
+        builder.Append("success.json is the success reply (Q36g1): the Login driven past the\n");
+        builder.Append("launch's answer at 654 to the tail at 656-689 and the reply it constructs.\n");
+        builder.Append("Each case is recorded twice, the way the two handlers serialize it:\n");
+        builder.Append("success-<id>.xml is ToHashtable (492-610) as BaseHttpServer serializes it,\n");
+        builder.Append("and success-<id>.llsd is ToOSDMap (612-732) through\n");
+        builder.Append("OSDParser.SerializeLLSDXmlBytes. Four members are substituted rather than\n");
+        builder.Append("captured, and tests/login_flow.rs substitutes the same fixed values into\n");
+        builder.Append("Ferroan's own reply before it compares — byte for byte on the XML and\n");
+        builder.Append("member by member on the LLSD: the circuit code, random per login (990);\n");
+        builder.Append("the session, random per login (367); the caps path inside seed_capability,\n");
+        builder.Append("random per login (CapsUtil.cs 53-57); and the epoch (525, 631), which the\n");
+        builder.Append("oracle checks against its own clock inside the window the god-kill\n");
+        builder.Append("timestamp is checked in before it substitutes. A case that answers anything\n");
+        builder.Append("but a reply, and a success case that posted a god-kill, fail the run: the\n");
+        builder.Append("offline record keeps the second away. The friends recorder is the eighth\n");
+        builder.Append("DispatchProxy and the library goes through the constructor's own argument\n");
+        builder.Append("(276-280) as a plain object, because Ferroan's library is a value the reply\n");
+        builder.Append("reads and not a service the call sequence shows; the reply's library\n");
+        builder.Append("sections are the evidence of the read. The endpoint the reply's region\n");
+        builder.Append("fields carry is recorded beside the region rows that resolve one —\n");
+        builder.Append("Util.getEndPoint (Util.cs 1835-1883) over a registered literal address,\n");
+        builder.Append("the host name the pin's DNS lookup and its 300 s cache would serve for\n");
+        builder.Append("anything else, which no Ferroan code performs (docs/found/Q36e.md).\n");
         builder.Append("\n");
         builder.Append("A loopback port is replaced by the token <port> wherever one appears. The\n");
         builder.Append("operating system hands the listener its port out and it differs on every run,\n");

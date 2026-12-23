@@ -730,6 +730,7 @@ pub(crate) fn terraform_parcel(owner: Uuid, group: Uuid, group_owned: bool, flag
         environment: None,
         environment_version: 0,
         access: Vec::new(),
+        stored_bitmap: None,
     }
 }
 
@@ -1037,6 +1038,7 @@ mod tests {
                     expires: entry.expires,
                 })
                 .collect(),
+            stored_bitmap: None,
         }
     }
 

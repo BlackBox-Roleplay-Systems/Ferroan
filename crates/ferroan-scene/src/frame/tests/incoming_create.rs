@@ -387,7 +387,7 @@ fn the_arrived_group_reaches_the_backup_where_it_stands() {
         IncomingCreateOutcome::Added
     );
 
-    let batch = frame.force_backup().unwrap().blocking_wait().unwrap();
+    let batch = frame.force_backup().unwrap().blocking_wait().unwrap().batch;
     assert_eq!(batch.save.len(), 1);
     assert!(batch.delete.is_empty());
     let group = &batch.save[0];

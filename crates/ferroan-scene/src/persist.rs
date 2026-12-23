@@ -45,7 +45,10 @@
 //! replaces each part's prim, shape and task-inventory rows by UUID, and
 //! leaves a part that left the group. [`remove_group`] deletes one group.
 //! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
-//! region has no land row, and no other land.
+//! region has no land row, and no other land. [`store_land_object`] refills one
+//! stored parcel's land row and rewrites its access rows the way
+//! `StoreLandObject` does (Q648); the frame queues it for a stored edit of the
+//! default parcel.
 //!
 //! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
 //! runs the same batch through [`crate::persist_mysql`], which ports
@@ -67,6 +70,7 @@ use crate::error::ObjectError;
 use crate::objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, MAX_TASK_ITEMS, ObjectGroup, ObjectPart,
 };
+use crate::parcels::Parcel;
 
 /// `Scene.cs` `DEFAULT_MIN_TIME_FOR_PERSISTENCE`, in seconds.
 pub const DEFAULT_MIN_SECONDS: i64 = 60;
@@ -126,11 +130,58 @@ pub struct BackupBatch {
 
 /// One backup the region task writes, in queue order. `done` is the shutdown
 /// ack. A periodic backup leaves it empty. `finish` tells the writer to exit
-/// after this batch, while the circuit may still hold a sender.
+/// after this batch, while the circuit may still hold a sender. `land` is a
+/// default-parcel store write (Q648) riding the same channel: the writer runs
+/// it before the batch, and an edit queues it alone.
 pub struct QueuedBackup {
     pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
     pub done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     pub finish: bool,
+}
+
+/// One parcel's land-row store as `StoreLandObject` takes it (Q648): the stored
+/// parcel with its edited fields, and the `Bitmap` column bytes its land row
+/// arrived with. A generated default parcel has no row and no bytes; the writer
+/// then stores the same 256 m whole-region bitmap
+/// [`store_default_parcel_if_absent`] writes. The pin's `CreateDefaultParcel`
+/// (LandManagementModule.cs 312-318) encodes the region's own cell grid, which
+/// at 256 m — the only region size the config admits, the region refusing any
+/// other `SizeX`/`SizeY` — is exactly this bitmap: every cell claimed, 512
+/// bytes of `0xFF`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredLand {
+    pub parcel: Parcel,
+    pub bitmap: Option<Vec<u8>>,
+}
+
+/// The `Backup(true)` answer (Q648): the batch the frame collected and the
+/// default-parcel store write that was still pending when the shutdown flush
+/// found the writer's channel full. The region task writes the batch and
+/// carries `land` on that same message: its blocking send puts the write on
+/// the channel before the finish message, and the writer exits on finish
+/// without ever seeing the frame's pending slot. When the flush had room, the
+/// write is already on the channel ahead of the batch and `land` is `None`.
+#[derive(Debug)]
+pub struct ForcedBackupAnswer {
+    pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
+}
+
+/// The frame's one pending default-parcel store write (Q648). The frame holds
+/// at most this: while the writer's channel is full the latest edit replaces
+/// the pending one — a row upsert is idempotent and the newer parcel already
+/// carries the older edit's fields — and a closed channel drops it once, with
+/// the warning [`dropped_warned`] records, because no writer is left to take
+/// it. C#'s `StoreLandObject` is the synchronous call on the edit's own thread;
+/// the frame runs no SQL (D39, Q74), so the write trails the edit by however
+/// long the writer takes. At shutdown the flush either puts the write on the
+/// channel ahead of the region's messages, or — channel full — hands it back
+/// in the [`ForcedBackupAnswer`] the region carries before the finish message.
+#[derive(Debug, Default)]
+pub struct LandQueue {
+    pub pending: Option<StoredLand>,
+    pub dropped_warned: bool,
 }
 
 /// What [`crate::stored_scene::StoredScene::collect_backup`] selected.
@@ -486,6 +537,176 @@ pub async fn store_default_parcel_if_absent(
     tx.commit().await.map_err(store)?;
     Ok(())
 }
+
+/// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) for one stored parcel,
+/// and the write a default-parcel edit reaches through the pin's event chain:
+/// `LandObject.UpdateLandProperties` ends at `m_scene.LandChannel.UpdateLandObject`
+/// (LandObject.cs 719), `LandManagementModule.UpdateLandObject` (252-275) fires
+/// `TriggerLandObjectUpdated`, which fires `TriggerLandObjectAdded`
+/// (EventManager.cs 2057-2060), and `Scene.cs` 953 wires that to
+/// `simDataService.StoreLandObject`.
+///
+/// The `land` row is one upsert on its `UUID` primary key — the pin's
+/// `Rows.Find(GlobalID)` answers the same row — refilled column for column as
+/// `fillLandRow` (2439-2508) fills it, and the parcel's access rows are deleted
+/// and re-added from the stored list in first-occurrence order, exact
+/// `(agent, flags)` duplicates dropped as the pin's `HashSet` drops them
+/// (1103-1119). One transaction, as the pin's single `Commit()` is. The UUID
+/// match is the primary key's, exact and case-sensitive as the pin's ordinal
+/// `ToString()` comparison is; both servers write lower-case hyphenated UUIDs.
+///
+/// `Dwell` follows the pin's float-into-Int32-column assignment (the schema
+/// column is `INTEGER`, LandData.cs 117 is a float): .NET converts with
+/// banker's rounding, so `round_ties_even` matches. A value that arrives from
+/// the store is always integral, and no parcel edit on this row's paths moves
+/// it (the UDP args carry none; `SetParcelOtherCleanTime` stores the clean
+/// time), so the rounding is only ever exact.
+pub async fn store_land_object(
+    pool: &Pool,
+    region: Uuid,
+    land: &StoredLand,
+) -> Result<(), ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let parcel = &land.parcel;
+    let region_text = uuid_text(region);
+    let bitmap = land
+        .bitmap
+        .clone()
+        .unwrap_or_else(|| vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    sqlx::query(LAND_UPSERT)
+        .bind(uuid_text(parcel.id))
+        .bind(&region_text)
+        .bind(i64::from(parcel.local_id))
+        .bind(&bitmap)
+        .bind(&parcel.name)
+        .bind(&parcel.description)
+        .bind(uuid_text(parcel.owner))
+        .bind(if parcel.group_owned { "True" } else { "False" })
+        .bind(i64::from(parcel.area))
+        .bind(i64::from(parcel.auction))
+        .bind(i64::from(parcel.category))
+        .bind(i64::from(parcel.claim_date))
+        .bind(i64::from(parcel.claim_price))
+        .bind(uuid_text(parcel.group))
+        .bind(i64::from(parcel.sale_price))
+        .bind(i64::from(parcel.status))
+        .bind(i64::from(parcel.flags))
+        .bind(i64::from(parcel.landing_type))
+        .bind(i64::from(parcel.media_auto_scale))
+        .bind(uuid_text(parcel.media_id))
+        .bind(&parcel.media_url)
+        .bind(&*parcel.music_url)
+        .bind(f64::from(parcel.pass_hours))
+        .bind(i64::from(parcel.pass_price))
+        .bind(uuid_text(parcel.snapshot))
+        .bind(f64::from(parcel.location[0]))
+        .bind(f64::from(parcel.location[1]))
+        .bind(f64::from(parcel.location[2]))
+        .bind(f64::from(parcel.look_at[0]))
+        .bind(f64::from(parcel.look_at[1]))
+        .bind(f64::from(parcel.look_at[2]))
+        .bind(uuid_text(parcel.auth_buyer))
+        .bind(i64::from(parcel.other_clean_time))
+        // The rounded float always holds an integral value from the store's
+        // INTEGER column here, so the saturating cast cannot move it.
+        .bind(parcel.dwell.round_ties_even() as i64)
+        .bind(&parcel.media_type)
+        .bind(&parcel.media_description)
+        .bind(format!("{},{}", parcel.media_size[0], parcel.media_size[1]))
+        .bind(bit(parcel.media_loop))
+        .bind(bit(parcel.obscure_music))
+        .bind(bit(parcel.obscure_media))
+        .bind(bit(parcel.see_avs))
+        .bind(bit(parcel.any_av_sounds))
+        .bind(bit(parcel.group_av_sounds))
+        .bind(parcel.environment.as_deref().unwrap_or(""))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM landaccesslist WHERE LandUUID = ?1")
+        .bind(uuid_text(parcel.id))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    let mut stored = std::collections::HashSet::new();
+    for entry in &parcel.access {
+        if !stored.insert((entry.agent, entry.flags)) {
+            continue;
+        }
+        sqlx::query("INSERT INTO landaccesslist (LandUUID, AccessUUID, Flags) VALUES (?1, ?2, ?3)")
+            .bind(uuid_text(parcel.id))
+            .bind(uuid_text(entry.agent))
+            .bind(i64::from(entry.flags))
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?;
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// The `fillLandRow` column list (2439-2508) as one upsert: insert the row when
+/// the file holds none for the parcel's `UUID`, refill every column when it
+/// holds one. The column order is the port of `fillLandRow`'s assignment order.
+const LAND_UPSERT: &str = "INSERT INTO land (
+            UUID, RegionUUID, LocalLandID, Bitmap, Name, Desc, OwnerUUID, IsGroupOwned, Area,
+            AuctionID, Category, ClaimDate, ClaimPrice, GroupUUID, SalePrice, LandStatus, LandFlags,
+            LandingType, MediaAutoScale, MediaTextureUUID, MediaURL, MusicURL, PassHours, PassPrice,
+            SnapshotUUID, UserLocationX, UserLocationY, UserLocationZ, UserLookAtX, UserLookAtY,
+            UserLookAtZ, AuthbuyerID, OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize,
+            MediaLoop, ObscureMusic, ObscureMedia, SeeAVs, AnyAVSounds, GroupAVSounds, environment
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34,
+            ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44
+        )
+        ON CONFLICT(UUID) DO UPDATE SET
+            RegionUUID = excluded.RegionUUID,
+            LocalLandID = excluded.LocalLandID,
+            Bitmap = excluded.Bitmap,
+            Name = excluded.Name,
+            Desc = excluded.Desc,
+            OwnerUUID = excluded.OwnerUUID,
+            IsGroupOwned = excluded.IsGroupOwned,
+            Area = excluded.Area,
+            AuctionID = excluded.AuctionID,
+            Category = excluded.Category,
+            ClaimDate = excluded.ClaimDate,
+            ClaimPrice = excluded.ClaimPrice,
+            GroupUUID = excluded.GroupUUID,
+            SalePrice = excluded.SalePrice,
+            LandStatus = excluded.LandStatus,
+            LandFlags = excluded.LandFlags,
+            LandingType = excluded.LandingType,
+            MediaAutoScale = excluded.MediaAutoScale,
+            MediaTextureUUID = excluded.MediaTextureUUID,
+            MediaURL = excluded.MediaURL,
+            MusicURL = excluded.MusicURL,
+            PassHours = excluded.PassHours,
+            PassPrice = excluded.PassPrice,
+            SnapshotUUID = excluded.SnapshotUUID,
+            UserLocationX = excluded.UserLocationX,
+            UserLocationY = excluded.UserLocationY,
+            UserLocationZ = excluded.UserLocationZ,
+            UserLookAtX = excluded.UserLookAtX,
+            UserLookAtY = excluded.UserLookAtY,
+            UserLookAtZ = excluded.UserLookAtZ,
+            AuthbuyerID = excluded.AuthbuyerID,
+            OtherCleanTime = excluded.OtherCleanTime,
+            Dwell = excluded.Dwell,
+            MediaType = excluded.MediaType,
+            MediaDescription = excluded.MediaDescription,
+            MediaSize = excluded.MediaSize,
+            MediaLoop = excluded.MediaLoop,
+            ObscureMusic = excluded.ObscureMusic,
+            ObscureMedia = excluded.ObscureMedia,
+            SeeAVs = excluded.SeeAVs,
+            AnyAVSounds = excluded.AnyAVSounds,
+            GroupAVSounds = excluded.GroupAVSounds,
+            environment = excluded.environment";
 
 pub(crate) fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
     let mut prims = 0u64;
@@ -1325,6 +1546,293 @@ mod tests {
         (dir, pool)
     }
 
+    /// The persist fixture's environment text, in the notation the regionstore
+    /// fixture's parcel carries: the loader keeps it when it parses a version.
+    const ENVIRONMENT: &str = "<? llsd/notation ?>{\"env_version\":i7}";
+
+    /// The seeded row loaded the way the region loads it: the 256 m
+    /// whole-region default parcel at local id 1, with its stored bitmap.
+    async fn seeded_land(connection: &str, region: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::open_stored_parcels_at(
+            Some(connection),
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            uuid::uuid!("00000000-0000-0000-0000-000000000210"),
+            1_700_000_000,
+        )
+        .await
+        .expect("the seeded row loads")
+    }
+
+    /// Q648: `store_land_object` is the write a default-parcel edit queues and
+    /// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) answers: one
+    /// upsert on the `UUID` primary key (`createLandTable` sets it, and
+    /// `Rows.Find` answers the same row), the row refilled column for column,
+    /// and the access rows rewritten in first-occurrence order with exact
+    /// `(agent, flags)` duplicates dropped once — the pin's `HashSet`
+    /// behaviour, which its own comment says keeps the next save's delete
+    /// from missing a row.
+    #[tokio::test]
+    async fn the_store_write_refills_the_row_and_rewrites_the_access_list() {
+        let (dir, pool) = open_copy("land-refill").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Renamed by the edit".into();
+            parcel.category = 3;
+            parcel.group_owned = true;
+            parcel.media_size = [1024, 768];
+            parcel.other_clean_time = 99;
+            parcel.dwell = 3.5;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Two bytes the row did not arrive with: the write returns the bytes
+        // it is given, not the writer's 512-byte fallback.
+        let bitmap = vec![0x82u8, 0x01];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let land_id = "00000000-0000-0000-0000-0000000000c1";
+        let name: String =
+            sqlx::query_scalar("SELECT Name FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(name, "Renamed by the edit");
+        let category: i64 =
+            sqlx::query_scalar("SELECT Category FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(category, 3);
+        let group_owned: String =
+            sqlx::query_scalar("SELECT IsGroupOwned FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(group_owned, "True", "the pin writes bool.ToString()");
+        let media_size: String =
+            sqlx::query_scalar("SELECT MediaSize FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            media_size, "1024,768",
+            "the pin's comma-joined width,height"
+        );
+        let environment: String =
+            sqlx::query_scalar("SELECT environment FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(environment, ENVIRONMENT);
+        let clean: i64 =
+            sqlx::query_scalar("SELECT OtherCleanTime FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(clean, 99);
+        let dwell: i64 =
+            sqlx::query_scalar("SELECT Dwell FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            dwell, 4,
+            "the float lands in an Int32 column (createLandTable, line 1518): \
+             banker's rounding as Convert.ToInt32 does, 3.5 to 4"
+        );
+        let stored_bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(stored_bitmap, bitmap);
+        let agents: Vec<String> = sqlx::query_scalar(
+            "SELECT AccessUUID FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            agents,
+            vec![
+                agent_a.to_string(),
+                agent_b.to_string(),
+                agent_a.to_string()
+            ],
+            "first-occurrence order"
+        );
+        let flags: Vec<i64> = sqlx::query_scalar(
+            "SELECT Flags FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(flags, vec![1, 2, 2], "the exact duplicate is dropped once");
+        pool.close().await;
+    }
+
+    /// A row the file never held: the pin's `Rows.Find` answers null and the
+    /// write takes the Add branch. With no stored bytes — what the generated
+    /// default parcel of a fresh region carries before Q74's first write —
+    /// the writer supplies the 256 m whole-region bitmap.
+    #[tokio::test]
+    async fn the_store_write_inserts_a_missing_row_with_the_whole_region_bitmap() {
+        let (dir, pool) = open_copy("land-insert").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.id = uuid::uuid!("00000000-0000-0000-0000-0000000000d2");
+            parcel.name = "Written into an empty file".into();
+            parcel
+        };
+        let sqlite = pool.sqlite().unwrap();
+        sqlx::query("DELETE FROM land WHERE UUID = ?1 COLLATE NOCASE")
+            .bind("00000000-0000-0000-0000-0000000000c1")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: None,
+            },
+        )
+        .await
+        .unwrap();
+        let bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind("00000000-0000-0000-0000-0000000000d2")
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(bitmap, vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE RegionUUID = ?1 COLLATE NOCASE")
+                .bind(uuid_text(region))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(count, 1, "the Add branch added one row, not two");
+        pool.close().await;
+    }
+
+    /// The write reads back through the loader the region itself uses: the
+    /// edited fields arrive as the writer stored them, the access list keeps
+    /// its order and deduplication, and the bitmap comes back as stored.
+    #[tokio::test]
+    async fn the_store_write_round_trips_through_the_loader() {
+        let (dir, pool) = open_copy("land-roundtrip").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Round tripped".into();
+            parcel.flags = 12_345_678;
+            parcel.category = 4;
+            parcel.pass_hours = 1.5;
+            parcel.other_clean_time = 321;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Eight bytes, distinct from the 512-byte fallback: what the writer
+        // stores is what the loader reads back.
+        let bitmap = vec![0x42u8; 8];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let map = seeded_land(&connection, region).await;
+        let loaded = map.default_parcel().cloned().expect("the rewritten row");
+        assert_eq!(loaded.name, "Round tripped");
+        assert_eq!(loaded.flags, 12_345_678);
+        assert_eq!(loaded.category, 4);
+        assert_eq!(loaded.pass_hours, 1.5, "the REAL column holds 1.5 exactly");
+        assert_eq!(loaded.other_clean_time, 321);
+        assert_eq!(loaded.environment.as_deref(), Some(ENVIRONMENT));
+        assert_eq!(loaded.environment_version, 7);
+        let agents: Vec<Uuid> = loaded.access.iter().map(|entry| entry.agent).collect();
+        assert_eq!(agents, vec![agent_a, agent_b]);
+        let flags: Vec<u32> = loaded.access.iter().map(|entry| entry.flags).collect();
+        assert_eq!(flags, vec![1, 2]);
+        assert_eq!(map.stored_bitmap(1).map(<[u8]>::to_vec), Some(bitmap));
+    }
+
     #[tokio::test]
     async fn a_dirty_save_matches_the_pin9_column_dump() {
         let expected = std::fs::read_to_string(fixture_dir().join("edited-columns.txt")).unwrap();
@@ -1655,6 +2163,401 @@ mod tests {
                 (0x4770_00a3, "sit")
             ]
         );
+    }
+
+    /// The swap's root part: the uuid `tools/regionstore-oracle/Program.cs`
+    /// names `SwapRoot` and seeds, and the fixture's `# linksetdata` section
+    /// keys its row by.
+    const SWAP_ROOT_UUID: &str = "00000000-0000-0000-0000-00000000075a";
+
+    /// The `prims.linksetdata` cell the pin's own MySQL store path wrote for
+    /// the Q668 swap region, at Pin10 `7dbaf74dd6`: 237 bytes, read out of the
+    /// container `cargo xtask regionstore mysql-writes` starts and committed as
+    /// the root's `linksetdata` cell in
+    /// [fixtures/regionstore/object-writes-mysql.txt](../../../fixtures/regionstore/object-writes-mysql.txt).
+    /// Three keys the pin's culture-sensitive `SortedList` and Ferroan's
+    /// ordinal `BTreeMap` walk alike, one of them protected, one carrying a
+    /// value `JavaScriptEncoder.Default` escapes to `\uXXXX`, and the account
+    /// `GetCost` (`LinksetData.cs` 440–461) charged: 5+10, 4+15+32 and 5+30,
+    /// which is 101 used and 130971 free of the 131072 maximum.
+    const PIN_LINKSET_COLUMN: &str = concat!(
+        "{\"Data\":{\"alpha\":{\"Password\":\"\",\"Value\":\"swap value\"},",
+        "\"beta\":{\"Password\":\"swap pass\",\"Value\":\"protected value\"},",
+        "\"gamma\":{\"Password\":\"\",\"Value\":\"h\\u00E9llo w\\u00F6rld \\u2014 \\u65E5\\u672C\\u8A9E \\u0100\"}},",
+        "\"BytesFree\":130971,\"BytesUsed\":101}",
+    );
+
+    /// A second linkset cell, distinct from [`PIN_LINKSET_COLUMN`], for the
+    /// child part of the group the chain test drives. It is
+    /// `cases/0/log/5/document` in
+    /// [fixtures/linkset-data/cases.json](../../../fixtures/linkset-data/cases.json),
+    /// a column the linkset oracle recorded from the pin at Q667, and its
+    /// account is the pin's own: key `k` and value `v` are one UTF-8 byte each,
+    /// so `GetCost` charges 2 of the 131072 maximum.
+    ///
+    /// Provenance is not what the child's assertion claims. What it claims is
+    /// pass-through — a part that is not the root keeps the cell the load read —
+    /// and any distinct non-empty text witnesses that. The recorded document is
+    /// used so the cell is one `LinksetStore::from_column` could load, which
+    /// is the state the stamp must leave alone, and so a reader can check the
+    /// bytes rather than take them on trust.
+    const CHILD_COLUMN: &str = "{\"Data\":{\"k\":{\"Password\":\"\",\"Value\":\"v\"}},\"BytesFree\":131070,\"BytesUsed\":2}";
+
+    /// Q668: the column bridge in both directions, on the cell the C# store
+    /// wrote, through the production backup enumeration, the real writer and
+    /// the real loader (Q440's requirement: a script's write reaches the column
+    /// and a restart shows it).
+    ///
+    /// The seed is the pin's own bytes, so the first half is the read: admitting
+    /// the group reads the cell into the overlay where `BuildPrim` reads it
+    /// (`MySQLSimulationData.cs` 1286–1290), and the five `llLinksetData*`
+    /// figures answer the pin's store rather than a null one. The second half is
+    /// the write: `collect_backup` stamps the cell from the overlay the way
+    /// `FillPrimCommand` 1765–1771 binds `SerializeLinksetData`, and a write a
+    /// script made and then undid leaves the cell byte-identical to the seed —
+    /// which is the whole round trip `from_column` into `to_column` measured on
+    /// a column neither side recomputed — while a write that stands reaches the
+    /// cell and survives the reopen.
+    ///
+    /// The sibling tests plant their part and their group by hand. This one
+    /// drives the real path over the group the store loaded, through the real
+    /// writer and the real loader, as
+    /// `the_backup_chain_carries_a_stored_write_past_the_seed_blob` does for the
+    /// animation list.
+    #[tokio::test]
+    async fn the_linkset_column_carries_a_script_write_past_the_stored_cell() {
+        // The seed is tied to the capture in code and not by reading alone. The
+        // fixture's `# linksetdata` section records the swap root's cell as a
+        // length and a digest over the bytes the MySQL server stored, and a
+        // literal regenerated from Ferroan's own `to_column` would pass every
+        // other assertion in this test and fail here. `sha2` is already a
+        // dependency of this crate.
+        let dump = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/object-writes-mysql.txt"),
+        )
+        .unwrap();
+        let section = dump
+            .split("# linksetdata rows: ")
+            .nth(1)
+            .expect("the MySQL fixture carries no linksetdata section");
+        let row = section
+            .lines()
+            .map(|line| line.split('|').collect::<Vec<&str>>())
+            .find(|fields| fields.first().is_some_and(|uuid| *uuid == SWAP_ROOT_UUID));
+        let fields = row
+            .unwrap_or_else(|| panic!("the linksetdata section holds no row for {SWAP_ROOT_UUID}"));
+        assert_eq!(
+            fields.len(),
+            3,
+            "the section's row is not uuid, bytes and sha256"
+        );
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(PIN_LINKSET_COLUMN.as_bytes());
+        let seed_digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            fields[1],
+            PIN_LINKSET_COLUMN.len().to_string(),
+            "the seed literal is not the length the server stored"
+        );
+        assert_eq!(
+            fields[2], seed_digest,
+            "the seed literal is not the cell the MySQL server stored"
+        );
+
+        let (dir, pool) = open_copy("linkset-column").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let mut group = groups[0].clone();
+        let child_cell = group
+            .parts
+            .get(1)
+            .and_then(|part| part.raw.linkset_data.clone());
+        group.parts[0].raw.linkset_data = Some(PIN_LINKSET_COLUMN.to_owned());
+        // Measured, not assumed: the persist fixture's child carries no cell —
+        // `fixtures/persist/seeded.db` holds two prims and neither has a
+        // `linksetdata` — so an assertion against the loaded child would compare
+        // `None` with `None`. Giving the child a cell of its own is what makes
+        // the preserved case testable at all.
+        assert!(
+            child_cell.is_none(),
+            "the fixture's child grew a cell of its own, so this test no longer \
+             distinguishes a preserved cell from an absent one"
+        );
+        group.parts[1].raw.linkset_data = Some(CHILD_COLUMN.to_owned());
+        let scene = admit_loaded(vec![group]);
+        let root = scene.groups[0].parts[0].local_id;
+
+        // The read: the overlay holds the pin's store, not a null one.
+        assert_eq!(
+            scene.linkset_account_for_test(root),
+            Some((3, 101, 130_971)),
+            "the admitted root's cell did not load as the pin's store"
+        );
+        assert_eq!(scene.linkset_read(Some(root), "alpha"), "swap value");
+        assert_eq!(
+            scene.linkset_read(Some(root), "gamma"),
+            "h\u{e9}llo w\u{f6}rld \u{2014} \u{65e5}\u{672c}\u{8a9e} \u{0100}",
+            "the escaped value did not load as the characters it escapes to"
+        );
+        // A protected key reads empty against the empty pass the unprotected
+        // call supplies (Q440), and the password is still in the store.
+        assert_eq!(scene.linkset_read(Some(root), "beta"), "");
+
+        // The write, through the body the frame's binding calls.
+        let written = scene.linkset_write(Some(root), "delta", "written by a script");
+        assert!(
+            written.posted.is_some(),
+            "the write was refused with code {}",
+            written.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(prepared.batch.save.len(), 1);
+        let saved = prepared.batch.save[0].parts[0].raw.linkset_data.clone();
+        let saved = saved.expect("the backup carries the root's cell");
+        assert!(
+            saved.contains("\"delta\":{\"Password\":\"\",\"Value\":\"written by a script\"}"),
+            "the script's write is not in the cell: {saved}"
+        );
+        // The pin's encoder escapes a non-ASCII character as `\uXXXX` with
+        // upper-case hex (`JavaScriptEncoder.Default`), and Ferroan's
+        // `push_json_string` spells it the same way, so the value survives the
+        // re-serialisation as the same six characters rather than as the
+        // characters themselves.
+        assert!(
+            saved.contains("\\u65E5"),
+            "the escaped value did not survive the re-serialisation: {saved}"
+        );
+        // The child's cell is the load's own, byte for byte: the overlay is
+        // keyed by the root, as the pin's `SceneObjectGroup.LinksetData`
+        // re-reads off the root, so the stamp touches the root's cell and
+        // nothing else. Comparing against the bytes planted above rather than
+        // against the loaded cell is what tells a preserved cell apart from an
+        // absent one, and what reddens a stamp that wrote every part.
+        assert_eq!(
+            prepared.batch.save[0]
+                .parts
+                .get(1)
+                .and_then(|p| p.raw.linkset_data.as_deref()),
+            Some(CHILD_COLUMN),
+            "the backup did not carry the child's own cell through unchanged"
+        );
+
+        // Undo the write through the production delete, and the cell must come
+        // back byte-identical to the pin's: the account is refunded, the three
+        // original entries are re-serialised in the order both sides walk, and
+        // the escaped value is escaped the same way.
+        let deleted = scene.linkset_write(Some(root), "delta", "");
+        assert!(
+            deleted.posted.is_some(),
+            "the delete was refused with code {}",
+            deleted.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let restored = prepared.batch.save[0].parts[0]
+            .raw
+            .linkset_data
+            .clone()
+            .expect("the backup carries the root's cell");
+        assert_eq!(
+            restored, PIN_LINKSET_COLUMN,
+            "the round trip is not byte-exact"
+        );
+
+        // The write that stands, the real writer over the enumeration's output
+        // and the real loader over what the writer stored: a restart shows it.
+        let written = scene.linkset_write(Some(root), "delta", "written by a script");
+        assert!(written.posted.is_some());
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let reloaded = &stored[0].parts[0].raw.linkset_data;
+        assert!(
+            reloaded
+                .as_deref()
+                .is_some_and(|text| text.contains("delta")),
+            "the written cell did not reach the store: {reloaded:?}"
+        );
+        let reopened = admit_loaded(vec![stored[0].clone()]);
+        let root = reopened.groups[0].parts[0].local_id;
+        // `GetCost` charges the key and the value: 5 + 19 onto the 101 the
+        // pin's cell carried, leaving 131072 - 125 free.
+        assert_eq!(
+            reopened.linkset_account_for_test(root),
+            Some((4, 125, 131_072 - 125)),
+            "the restarted store is not the written one"
+        );
+        assert_eq!(
+            reopened.linkset_read(Some(root), "delta"),
+            "written by a script"
+        );
+        assert_eq!(reopened.linkset_read(Some(root), "alpha"), "swap value");
+    }
+
+    /// Q668: a store that holds no keys is the pin's null as far as the column
+    /// is concerned, and the bridge has to write it that way or it writes the
+    /// document back. `SerializeLinksetData` 60–67 answers null for
+    /// `Data.Count <= 0` exactly as it does for a null `Data`, so a root whose
+    /// store emptied binds a null parameter on MySQL and an empty string on
+    /// PostgreSQL (`PGSQLManager.cs` 269), like a root that never held a store.
+    /// Two routes reach that state and this takes both: a cell that loads as an
+    /// empty store — `{"Data":{}}`, which `DeserializeLinksetData` 69–115
+    /// answers a store for and `payloads::linkset_record` 816–820 answers an
+    /// empty entry list for, a shape no writer of the pin produces and a cell
+    /// another server wrote can carry — and a store the production write and
+    /// the production delete empty. A rule that echoed the loaded text instead
+    /// of re-serialising the overlay is green on the test above and red here.
+    #[tokio::test]
+    async fn an_empty_linkset_store_writes_no_cell() {
+        let (dir, pool) = open_copy("linkset-empty").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let mut group = groups[0].clone();
+        group.parts[0].raw.linkset_data =
+            Some("{\"Data\":{},\"BytesFree\":131072,\"BytesUsed\":0}".to_owned());
+        let scene = admit_loaded(vec![group]);
+        let root = scene.groups[0].parts[0].local_id;
+
+        // The cell loads as a store that holds nothing, and the account is the
+        // document's own rather than a recomputed one.
+        assert_eq!(scene.linkset_count_keys(Some(root)), 0);
+        assert_eq!(scene.linkset_account_for_test(root), Some((0, 0, 131_072)));
+
+        // A group no script touched is not in a backup at all — `collect_backup`
+        // enumerates `runtime.dirty` — so the empty store reaches the cell
+        // through the write and the delete, which is the route the pin's own
+        // emptying takes. The document the write binds is the shape
+        // `PIN_LINKSET_COLUMN` shows the pin's writer binding: the two members
+        // in `LinksetDataEntry`'s order and the account in `LinksetData`'s,
+        // `GetCost` charging the key's 4 and the value's 8 onto the 0 the
+        // document carried.
+        let written = scene.linkset_write(Some(root), "solo", "only key");
+        assert!(
+            written.posted.is_some(),
+            "the write was refused with code {}",
+            written.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save[0].parts[0].raw.linkset_data.as_deref(),
+            Some(
+                "{\"Data\":{\"solo\":{\"Password\":\"\",\"Value\":\"only key\"}},\
+                 \"BytesFree\":131060,\"BytesUsed\":12}"
+            ),
+            "the written cell is not the document the pin's writer binds"
+        );
+        let deleted = scene.linkset_write(Some(root), "solo", "");
+        assert!(
+            deleted.posted.is_some(),
+            "the delete was refused with code {}",
+            deleted.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save[0].parts[0].raw.linkset_data, None,
+            "an emptied store wrote a cell the pin answers null for"
+        );
+
+        // And the store itself survives the writer: the cell is absent after
+        // the round trip, which is the figure a restart shows.
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert!(stored[0].parts[0].raw.linkset_data.is_none());
+    }
+
+    /// Q668: what the backup writes for a cell the overlay did not load. The
+    /// pin answers no store for four figures: a `NULL` cell, a whitespace cell,
+    /// a document `DeserializeLinksetData` 69–115 catches, and — alone of the
+    /// four — a cell past `region.linkset-column-bytes`, which the pin bounds
+    /// nothing on and would have read and re-serialised. Three are exercised
+    /// here. The whitespace and unparseable cells the pin writes as nothing and
+    /// so the backup writes as nothing. The cell past the bound is one of the
+    /// figures where the two cannot be equal — the other is a document the pin
+    /// parses where `from_column` refuses, recorded in
+    /// [docs/found/Q668.md](../../../docs/found/Q668.md) and not closed here,
+    /// because closing it would keep a cell the pin answers null for: Ferroan
+    /// refuses it and reports,
+    /// and a refusal bounds a read and not a keep, so the text the load read
+    /// stays rather than being deleted by a bound the pin does not have. The
+    /// `NULL` cell is not a case here: it arrives as `None`, has nothing to
+    /// keep, and takes the same branch as the two refusals.
+    ///
+    /// Each case is dirtied by a plain text edit rather than by a linkset write,
+    /// because a write creates the store and takes the other branch: the state
+    /// this holds is a group whose cell Ferroan cannot read and whose scripts
+    /// never touched, backed up because something else edited it.
+    #[tokio::test]
+    async fn a_cell_ferroan_cannot_load_is_not_deleted_by_the_backup() {
+        let (_dir, pool) = open_copy("linkset-unloadable").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+
+        // 8 MiB plus one byte, the bound `from_column` measures on the text
+        // before it parses.
+        let over_bound = "x".repeat(8 * 1024 * 1024 + 1);
+        assert!(
+            crate::linkset_store::LinksetStore::column_past_bound(&over_bound),
+            "the test's cell is not past the bound"
+        );
+
+        for (cell, keeps_the_text) in [
+            (over_bound.clone(), true),
+            ("   ".to_owned(), false),
+            ("not a document".to_owned(), false),
+        ] {
+            let mut group = groups[0].clone();
+            group.parts[0].raw.linkset_data = Some(cell.clone());
+            let scene = admit_loaded(vec![group]);
+            let root = scene.groups[0].parts[0].local_id;
+            assert_eq!(
+                scene.linkset_account_for_test(root),
+                None,
+                "the cell loaded as a store, so the case tests nothing"
+            );
+            assert!(
+                scene.set_text(root, Some("renamed".to_owned()), None),
+                "the edit did not take, so the group is not in the backup"
+            );
+            let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+            assert_eq!(prepared.batch.save.len(), 1);
+            let saved = prepared.batch.save[0].parts[0].raw.linkset_data.clone();
+            if keeps_the_text {
+                // The kept cell is the 8 MiB-plus-one string above, so an
+                // equality failure would print the whole thing; compare the
+                // length and the digest instead.
+                assert_eq!(
+                    cell_fingerprint(saved.as_deref()),
+                    cell_fingerprint(Some(&cell)),
+                    "a cell past the bound was deleted by the backup"
+                );
+            } else {
+                assert_eq!(saved, None, "a cell the pin answers null for wrote a cell");
+            }
+        }
+    }
+
+    /// A cell's byte length and SHA-256, so a comparison on a cell at the size
+    /// bound reports two short figures rather than the cell.
+    fn cell_fingerprint(text: Option<&str>) -> Option<(usize, String)> {
+        let text = text?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        Some((
+            text.len(),
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        ))
     }
 
     fn forced_policy() -> BackupPolicy {

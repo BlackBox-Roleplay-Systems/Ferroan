@@ -322,6 +322,10 @@ impl ParcelMap {
         // the same split the divide records (docs/found/Q649.md), closed by
         // `refresh_box` taking the grid's X and Y and keeping the Z the load
         // stored. A removed parcel's box goes with its slot; nothing reads it.
+        // Q648's bitmap bytes ride the parcel itself: a removed
+        // parcel's slot keeps its position (its local id goes to zero)
+        // and its bytes with it, and the master's clone carries the
+        // bytes its load read.
         let mut map = Self {
             width: self.width,
             cells,
