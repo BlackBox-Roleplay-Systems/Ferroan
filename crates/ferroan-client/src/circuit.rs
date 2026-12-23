@@ -108,10 +108,10 @@ use ferroan_protocol::msgs::{
     EstateOwnerMessage, ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData,
     LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
-    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
-    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
+    ObjectDeselect, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
+    ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
+    ObjectShape, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
+    ParcelBuyPass, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
     ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
     ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects,
     ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
@@ -621,6 +621,12 @@ pub enum SceneCall {
     ParcelObjectOwners { local_id: i32 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
+    /// `ObjectDrop` (114, Q571d): the local id the viewer dropped, and the
+    /// circuit's own agent, which the frame reads as the wearer. One post, no
+    /// answer: the pin's `Client_OnObjectDrop` (`AttachmentsModule.cs`
+    /// 1537–1546) invokes the module and sends nothing itself, and the module's
+    /// own replies are the frame's.
+    ObjectDrop(u32),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
     MultipleObjectUpdate(Vec<ObjectEdit>),
     /// Texture, shape, extra parameters, click action or material. One post, no answer.
@@ -1852,6 +1858,32 @@ impl State {
                 // trait. The packet carries no `AgentData`, so there is no
                 // session to stamp.
                 AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
+                // `SendRemoveInventoryItem` (270, Q571d): the sender sets
+                // `Header.Zerocoded` on a packet class whose constructor
+                // leaves it off, so the template's `Unencoded` is overridden
+                // to zero coding, the override the `PreloadSound` arm below
+                // takes for the same shape — and the send path keeps the zero
+                // coding only when it is not longer and clears the flag
+                // otherwise (`LLUDPServer.cs` 774–792). `AgentData.SessionID`
+                // is the circuit's own session, which the frame leaves nil,
+                // as `RegionInfo` and `EstateAccessList` above. The pin's
+                // throttle category is `Asset`, which this circuit does not
+                // model, so the task outbox carries it as it carries
+                // `CreateUpdate` (Q213, Q683).
+                AvatarPacket::RemoveInventoryItem(packet) => {
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    let mut payload = encode_payload(&stamped)?;
+                    payload.coding = Coding::Zero;
+                    payload
+                }
+                // `SendClearFollowCamProperties` (160, Q571d): `OutPacket` on
+                // the task category, the template marks 160 `Trusted
+                // Unencoded` and the packet class sets no header field, so
+                // `encode_payload`'s reliable and plain defaults are the
+                // wire's. The packet carries no `AgentData`, so there is no
+                // session to stamp.
+                AvatarPacket::ClearFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
                 // `SendGenericMessage` (Q569d) hand-builds the packet: the
                 // header is the static `GenericMessageHeader`
                 // (`LLClientView.cs` 1258-1263, reliable only — "not doing
@@ -3626,6 +3658,25 @@ impl State {
                     .map(|block| block.object_local_id)
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
+            }
+        } else if packet.id == ObjectDrop::ID {
+            // `HandleObjectDrop` (LLClientView.cs 9437–9448) invokes
+            // `OnObjectDrop` once per block with the client itself, and its
+            // `is null` guard (9439–9440) is the module's subscription: the
+            // attachments module subscribes at `OnNewClient` only while it is
+            // registered (`AttachmentsModule.cs` 87, 995–1002), so a disabled
+            // module decodes nothing. Ferroan's circuit decodes and posts
+            // either way and the frame body's own enabled gate refuses, which
+            // is the same observable answer. NeedValidateIDs already checked
+            // the packet's agent and session: 114 is `NotTrusted` and carries
+            // both (`message_template.msg` 2426–2435).
+            if let Ok(request) = packet.decode::<ObjectDrop>() {
+                for block in &request.object_data {
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::ObjectDrop(block.object_local_id),
+                    );
+                }
             }
         } else if packet.id == MultipleObjectUpdate::ID {
             // HandleMultipleObjUpdate does not check AgentData. NeedValidateIDs already did.
@@ -7631,6 +7682,7 @@ mod tests {
                 | SceneCall::ParcelGodMark { .. }
                 | SceneCall::ParcelObjectOwners { .. }
                 | SceneCall::ObjectDeselect(_)
+                | SceneCall::ObjectDrop(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
                 | SceneCall::PrimFlags(_)
