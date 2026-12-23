@@ -408,7 +408,7 @@ struct Mysql {
 impl Drop for Mysql {
     fn drop(&mut self) {
         let _ = std::process::Command::new("docker")
-            .args(["rm", "-f", &self.name])
+            .args(["rm", "-f", "-v", &self.name])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -423,7 +423,7 @@ fn start_mysql(port: u16) -> Result<Mysql, String> {
 
     let name = format!("ferroan-q377-alias-{}", std::process::id());
     let _ = Command::new("docker")
-        .args(["rm", "-f", &name])
+        .args(["rm", "-f", "-v", &name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -453,7 +453,7 @@ fn start_mysql(port: u16) -> Result<Mysql, String> {
         .map_err(|error| format!("could not run docker: {error}"))?;
     if !status.success() {
         let _ = Command::new("docker")
-            .args(["rm", "-f", &name])
+            .args(["rm", "-f", "-v", &name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
