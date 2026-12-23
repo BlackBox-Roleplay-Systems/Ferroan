@@ -2142,15 +2142,6 @@ pub(crate) struct InertiaObservation {
 }
 
 pub(crate) enum Request {
-    /// The region's user-account reach (Q484b), installed before the region's
-    /// scripts start: the pin's `World.UserAccountService` for `llRequestUsername`
-    /// and `llName2Key` (`LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10). `None`
-    /// answers the pin's null service, which is what a region with no
-    /// `[UserAccountService] UserAccountServerURI` gets there too.
-    AccountNames {
-        accounts: Option<Arc<dyn AccountNames>>,
-        reply: oneshot::Sender<()>,
-    },
     /// One account lookup's answer, posted by the region's account worker with
     /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
     /// asker's prim or drops it, and answers the `ByName` answer's parked call.
@@ -2159,6 +2150,15 @@ pub(crate) enum Request {
     AccountFetched {
         job: AccountJob,
         answer: AccountAnswer,
+    },
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: the pin's `World.UserAccountService` for `llRequestUsername`
+    /// and `llName2Key` (`LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10). `None`
+    /// answers the pin's null service, which is what a region with no
+    /// `[UserAccountService] UserAccountServerURI` gets there too.
+    AccountNames {
+        accounts: Option<Arc<dyn AccountNames>>,
+        reply: oneshot::Sender<()>,
     },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
@@ -8881,6 +8881,9 @@ fn answer(
     };
     let presences = &mut scene.presences;
     match request {
+        Request::AccountFetched { job, answer } => {
+            scene.account_resolved(job, answer);
+        }
         Request::AccountNames { accounts, reply } => {
             // Q484b: the region's user-account reach, installed before the
             // region's scripts start. A region with none keeps the field `None`,
@@ -8888,9 +8891,6 @@ fn answer(
             // "no account" on every leg that would have read it.
             scene.account_names = accounts;
             let _ = reply.send(());
-        }
-        Request::AccountFetched { job, answer } => {
-            scene.account_resolved(job, answer);
         }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
