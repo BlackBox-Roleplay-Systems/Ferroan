@@ -55,6 +55,7 @@
 //! and compiles Jolt, which is a run's work and not a gate's. The guards the
 //! recipe makes over its own configure are probed by
 //! [`xtask/src/jolt_native.rs`](../src/jolt_native.rs).
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};

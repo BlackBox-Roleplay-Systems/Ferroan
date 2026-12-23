@@ -2213,16 +2213,16 @@ fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<
             let name = name.to_string_lossy();
             if is_region_server_log(&name) {
                 let bytes = read_capped_bytes(&entry.path())?;
-                // The bytes from the snapshot's length are this start's. A file
-                // the snapshot never recorded, and one that shrank under it - a
-                // roll or a replacement, which leaves no boundary to read from -
-                // start at zero and are read whole. A fragment of a line the
-                // previous run left unfinished is *not* dropped: a process that
-                // appends without seeking writes its first line at the old file's
-                // end, so seeking to the next newline would discard a line this
-                // start wrote. The fragment cannot complete a phrase the old bytes
-                // began, because a match inside `bytes[start..]` lies wholly
-                // inside it.
+                // The bytes from the snapshot's length are this start's. A file the
+                // snapshot never recorded starts at zero and is read whole; one that
+                // shrank under it is clamped to its new length and reads as nothing,
+                // the bytes it now holds not being this start's, and a whole read
+                // admitting another start's - the false green the window refuses. A
+                // fragment of a line the previous run left unfinished is *not* dropped:
+                // a process that appends without seeking writes its first line at the
+                // old file's end, so seeking to the next newline would discard a line
+                // this start wrote. The fragment cannot complete a phrase the old bytes
+                // began, because a match inside `bytes[start..]` lies wholly inside it.
                 let start = window.length_of(&entry.path()).min(bytes.len());
                 text.push('\n');
                 text.push_str(&String::from_utf8_lossy(&bytes[start..]));
