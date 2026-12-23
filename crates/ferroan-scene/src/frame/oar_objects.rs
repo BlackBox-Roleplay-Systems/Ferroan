@@ -646,6 +646,17 @@ impl Scene {
         // root the dirty mark `ForceInventoryPersistence` and `HasGroupChanged`
         // leave (`SceneGraph.cs` 355-359), so the next backup persists the group
         // where the load placed it.
+        //
+        // The pin's next line, `sceneObject.InvalidateDeepEffectivePerms()` at
+        // `SceneGraph.cs` 360, has no counterpart here and needs none. The pin
+        // flushes a cache of effective permission masks; Ferroan stores no such
+        // cache, keeping only `ObjectPart`'s four base masks in `objects.rs` and
+        // deriving the result on demand in `take.rs`'s
+        // `current_and_folded_next_permissions`, so there is nothing to invalidate
+        // and nothing can go stale across a load. `script_rez.rs` records the same
+        // call the same way for the script-rez path. This is therefore not a
+        // divergence from the pin, which is why `docs/found/Q219b.md` carries no
+        // bullet for it.
         let meta = (group.from_item_id, group.rez_parameter);
         self.commit_new_group(&parts, &schedules, meta);
 
