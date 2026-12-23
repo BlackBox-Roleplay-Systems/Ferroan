@@ -30,10 +30,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, MIN_TIMER_INTERVAL_SECONDS, RegionNote, RegionSink,
-    RunState, ScriptThread, SessionState, StartRouting,
+    CHANGED_REGION_START, EngineLayout, ListenLimits, ListenManager, MIN_TIMER_INTERVAL_SECONDS,
+    RegionNote, RegionSink, RunState, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue,
+    ScriptThread, SessionState, StartRouting, scene_ids::SCENE_LISTEN,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -295,6 +297,75 @@ fn queue_phrase(queue: &[&'static str]) -> String {
     }
 }
 
+/// The scene-call bridge the recording's `llListen` rides (Q366). The region
+/// frame installs one at startup and every scene call runs through it (Q432c);
+/// a run with no frame installs one of its own. P4.6 (Q240) stood an `llListen`
+/// seam beside the timer binding that counted the session's handles so
+/// `timers.lsl` could run before the listen manager existed, and Q366 retired
+/// it with the four generated bindings. This bridge answers `llListen` from a
+/// real [`ListenManager`] — the manager the frame's own handlers own — so the
+/// call stays on the real path with no frame to answer it. The recording's
+/// script registers one listen on channel 7 and ignores its handle, and the
+/// run's drives are posted through [`ScriptThread::post_listen`] as before, so
+/// what the bridge answers reaches none of the recording's lines.
+struct ListenBridge(Mutex<ListenManager>);
+
+impl ListenBridge {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(
+            ListenManager::new(ListenLimits::default()),
+        )))
+    }
+}
+
+impl SceneBridge for ListenBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        let mut listens = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (Some(item), Some(channel)) = (call.item, call.args.ints.first()) else {
+            return SceneAnswer::Failed("llListen arrived without its item or its channel".into());
+        };
+        if call.func != SCENE_LISTEN || call.args.texts.len() != 3 {
+            return SceneAnswer::Failed("a run with no frame answers only llListen".into());
+        }
+        let host = match call.owner {
+            SceneOwner::Part(host) => host,
+            SceneOwner::Local(_) => Uuid::nil(),
+        };
+        SceneAnswer::Value(SceneValue::Int(listens.add(
+            item,
+            host,
+            *channel,
+            &String::from_utf8_lossy(&call.args.texts[0]),
+            Uuid::parse_str(&String::from_utf8_lossy(&call.args.texts[1])).unwrap_or_default(),
+            &String::from_utf8_lossy(&call.args.texts[2]),
+        )))
+    }
+
+    /// The release the drive makes at a script end the pin releases on (Q366's
+    /// review FIX), over the manager this bridge answers `llListen` from: the
+    /// frame's own bridge sends the release to the frame's thread, and this one
+    /// holds the registrations itself, so it applies them here. Without it a run
+    /// with no frame would release nothing at its reset and its state change and
+    /// would not be the production path's.
+    fn release_listens(&self, item: Option<Uuid>, forget: bool) {
+        let Some(item) = item else {
+            return;
+        };
+        let mut listens = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if forget {
+            listens.forget(item);
+        } else {
+            listens.remove_all(item);
+        }
+    }
+}
+
 /// One section's run: the thread, its sink, and the collected says and
 /// events. Every command that can drive a session is synchronous, and the
 /// drive hands its notes over before its reply, so the notes of a drain are
@@ -321,6 +392,7 @@ impl Run {
         let item = Uuid::from_u128(tag);
         let asset = Uuid::from_u128(tag.wrapping_add(0x0090_0000));
         thread.set_region_clock(Some(T0)).unwrap();
+        thread.set_scene_bridge(ListenBridge::new()).unwrap();
         thread
             .region_start(
                 item,
