@@ -212,8 +212,33 @@ pub(super) fn service_exchanges(directory: &Path) -> Result<Value, String> {
     service_exchanges_selected(directory, false)
 }
 
-pub(super) fn root_arrival_exchanges(directory: &Path) -> Result<Value, String> {
-    service_exchanges_selected(directory, true)
+/// The two root-arrival exchanges this run's captures hold.
+///
+/// `presence_capture` is `Some` for a `--region ferroan --rust login` run,
+/// whose home region posts its Presence `report` to the Rust presence
+/// listener behind a capturing proxy (Q36g2), so that one exchange is read
+/// from the capture the proxy wrote and not from the private one. The
+/// GridUser `setposition` went to the same listener with no proxy in front of
+/// it, so it is not in this map and the comparison's own name list says which
+/// exchange it compared; the settle probe and `verify_rust_login_position`
+/// witness that one. Every other Ferroan run has both exchanges in the
+/// private capture, and this returns both and requires them as it always did.
+pub(super) fn root_arrival_exchanges(
+    directory: &Path,
+    presence_capture: Option<&Path>,
+) -> Result<Value, String> {
+    let Some(path) = presence_capture else {
+        return service_exchanges_selected(directory, true);
+    };
+    let selected = service_exchanges_in(path, directory, true)?;
+    let mut output = Map::new();
+    match selected.get("presence-report") {
+        Some(report) => {
+            output.insert("presence-report".to_string(), report.clone());
+            Ok(Value::Object(output))
+        }
+        None => Err("the presence capture has no unambiguous presence-report exchange".to_string()),
+    }
 }
 
 /// The C# login scenario uses one fresh circuit and one GridUser report. Only
@@ -275,30 +300,44 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 
 /// The root-arrival wire comparison against `fixtures/root-arrival/`.
 ///
-/// `rust_regions` says the regions posted both of their exchanges to a Rust
-/// listener instead of C# Robust's private port, so the capture holds neither
-/// and the comparison drops out: `--rust login` points the regions'
-/// `PresenceServerURI` and `GridUserServerURI` at the one Rust listener
-/// (Q36g2), and no proxy of the run sits in front of it. This is the shape
-/// `compare` already carries for `--rust grid`'s register and deregister
-/// exchanges (Q29f), and the line says what witnessed each exchange instead,
-/// because a reader must not take the fixture comparison for having run. The
-/// condition is the login flag and not the two service flags beside it: a
-/// `--region ferroan` run with `--rust griduser` or `--rust presence` alone
-/// moves one exchange only, keeps the other in the capture, and still gets
-/// the comparison — and a name that went missing there refuses, as it should.
-pub(super) fn compare_root_arrival(directory: &Path, rust_regions: bool) -> Result<String, String> {
-    if rust_regions {
-        return Ok("root arrival http: the Presence report and the GridUser setposition went to the Rust listener, which no proxy of this run sits in front of; the settle probe read both from that listener, and `live compare presence` and `live compare griduser` compare those two forms with C#".to_string());
-    }
-    let mut actual = root_arrival_exchanges(directory)?;
+/// `presence_capture` is the capture this run's home region posted its
+/// Presence to: `Some` for a `--region ferroan --rust login` run, whose
+/// `PresenceServerURI` is the capturing proxy `grid.rs::run_linux` binds in
+/// front of the Rust presence listener (Q36g2), and `None` for every other
+/// Ferroan run, which posts to C# Robust's private port.
+///
+/// The login moved the GridUser `setposition` to that listener too, and no
+/// proxy of the run sits in front of that half, so under `Some` the Presence
+/// report is compared here and the setposition is not, and the line names
+/// what witnessed it instead: the settle probe read it from the listener and
+/// `verify_rust_login_position` compared the run's two online observations
+/// against it. This is the shape `compare` already carries for `--rust grid`'s
+/// register and deregister exchanges (Q29f), and a reader must not take the
+/// fixture comparison for having covered both. The condition is the capture
+/// and not the two service flags beside it: a `--region ferroan` run with
+/// `--rust griduser` or `--rust presence` alone moves one exchange only,
+/// keeps it in the private capture, and still gets both compared here — and a
+/// name that went missing there refuses, as it should.
+pub(super) fn compare_root_arrival(
+    directory: &Path,
+    presence_capture: Option<&Path>,
+) -> Result<String, String> {
+    let mut actual = root_arrival_exchanges(directory, presence_capture)?;
     let baseline: Value = serde_json::from_slice(&bounded(
         &crate::repo_root().join("fixtures/root-arrival/exchanges.json"),
         MAX_BODY,
     )?)
     .map_err(|error| error.to_string())?;
     let mut expected = baseline["services"].clone();
-    for name in ["presence-report", "griduser-setposition"] {
+    // Which exchanges this run's captures hold. The login's setposition is
+    // the one exchange a `--region ferroan --rust login` run cannot put in a
+    // capture, so it is the one this comparison skips and its line names.
+    let names: &[&str] = if presence_capture.is_some() {
+        &["presence-report"]
+    } else {
+        &["presence-report", "griduser-setposition"]
+    };
+    for &name in names {
         actual[name]
             .as_object_mut()
             .ok_or("missing root-arrival actual exchange")?
@@ -346,6 +385,9 @@ pub(super) fn compare_root_arrival(directory: &Path, rust_regions: bool) -> Resu
                 "root-arrival HTTP differs for {name}; inspect private grid captures"
             ));
         }
+    }
+    if presence_capture.is_some() {
+        return Ok("root arrival http: the Presence report matches C# (terrain Z pending), read from the capture in front of the Rust presence listener; the GridUser setposition went to that listener with no proxy in front of it, the settle probe read it from there, `verify_rust_login_position` compared the run's two online observations against it and `live compare griduser` compares that form with C#".to_string());
     }
     Ok(
         "root arrival http: Presence report and GridUser setposition match C# (terrain Z pending)"
@@ -1418,7 +1460,46 @@ pub(super) fn compare_logout_region(
 }
 
 fn service_exchanges_selected(directory: &Path, root_arrival: bool) -> Result<Value, String> {
-    let records = records(&directory.join("proxy-robust-private.cap"))?;
+    let output = service_exchanges_in(
+        &directory.join("proxy-robust-private.cap"),
+        directory,
+        root_arrival,
+    )?;
+    let required: &[&str] = if root_arrival {
+        &["presence-report", "griduser-setposition"]
+    } else {
+        &[
+            "presence-get",
+            "presence-missing",
+            "presence-logout",
+            "griduser-loggedout",
+        ]
+    };
+    for name in required {
+        if !output.contains_key(*name) {
+            return Err(format!("C# capture has no unambiguous {name} exchange"));
+        }
+    }
+    Ok(Value::Object(output))
+}
+
+/// The named exchanges one capture holds, normalised the way this run's own
+/// rewrites say.
+///
+/// `capture` is the file the records are read from and `directory` the run's,
+/// which carries the port rewrites and, for the four names, the isolated
+/// missing-session probe's capture. Since Q36g2 the two are not always the
+/// same file: a `--region ferroan --rust login` run's home region posts its
+/// Presence `report` to the Rust presence listener behind a capturing proxy,
+/// so that exchange is in `proxy-presence.cap` and not in the private one.
+/// The required-names check lives in the caller, because which names a run's
+/// captures hold is the caller's question and not this function's.
+fn service_exchanges_in(
+    capture: &Path,
+    directory: &Path,
+    root_arrival: bool,
+) -> Result<Map<String, Value>, String> {
+    let records = records(capture)?;
     let normalizer = Normalizer {
         home_port: String::new(),
         item_ids: BTreeMap::new(),
@@ -1538,22 +1619,7 @@ fn service_exchanges_selected(directory: &Path, root_arrival: bool) -> Result<Va
         );
         output.insert("presence-missing".into(), captured);
     }
-    let required: &[&str] = if root_arrival {
-        &["presence-report", "griduser-setposition"]
-    } else {
-        &[
-            "presence-get",
-            "presence-missing",
-            "presence-logout",
-            "griduser-loggedout",
-        ]
-    };
-    for name in required {
-        if !output.contains_key(*name) {
-            return Err(format!("C# capture has no unambiguous {name} exchange"));
-        }
-    }
-    Ok(Value::Object(output))
+    Ok(output)
 }
 
 pub(super) fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
@@ -2447,55 +2513,156 @@ mod tests {
     }
 
     #[test]
-    fn the_rust_regions_substitutions_read_nothing_and_the_capture_path_refuses() {
+    fn the_missing_captures_refuse_rather_than_answer() {
         let directory = crate::repo_root()
             .join(".scratch")
             .join(format!("rust-regions-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
+        let private = directory.join("proxy-robust-private.cap");
+        let presence = directory.join("proxy-presence.cap");
 
-        // The root-arrival substitution answers over a directory holding no
-        // capture and no fixture of its own, which is the claim it makes: the
-        // region's exchanges went to a listener this run does not proxy, so
-        // there is nothing here to read and nothing to compare. A branch that
-        // started depending on the capture or the fixture reddens on the
-        // missing file.
-        let arrival = compare_root_arrival(&directory, true).unwrap();
-        assert!(
-            arrival.starts_with(
-                "root arrival http: the Presence report and the GridUser setposition went to the Rust listener"
-            ),
-            "{arrival}"
-        );
+        // Neither comparison answers over a directory holding no capture: a
+        // branch that answered without reading would print a line for a
+        // comparison that never ran.
+        assert!(compare_root_arrival(&directory, None).is_err());
+        assert!(compare_logout_region(&directory, None).is_err());
 
-        // The same directory refuses on the capture path, so the flag
-        // substitutes for a comparison that would run and not for the
-        // comparison itself. A zero-byte private capture gets it past the
-        // open and into the capture reader, which refuses it by its own
-        // minimum: that error is the proof the `false` path really reads the
-        // file, and a branch that stopped reading could not produce it.
-        fs::write(directory.join("proxy-robust-private.cap"), []).unwrap();
+        // A zero-byte capture gets each past the open and into the capture
+        // reader, which refuses it by its own minimum: that error is the proof
+        // the path really reads the file, and a branch that stopped reading
+        // could not produce it.
+        fs::write(&private, []).unwrap();
         for result in [
-            compare_root_arrival(&directory, false),
+            compare_root_arrival(&directory, None),
             compare_logout_region(&directory, None),
         ] {
             let error = result.unwrap_err();
             assert!(error.contains("capture file is too short"), "{error}");
         }
+        fs::remove_file(&private).unwrap();
 
-        // And with the capture absent both still refuse rather than answer.
-        fs::remove_file(directory.join("proxy-robust-private.cap")).unwrap();
-        assert!(compare_root_arrival(&directory, false).is_err());
-        assert!(compare_logout_region(&directory, None).is_err());
-
-        // `logoutregion` carries no substitution left (Q36g2): the run that
-        // cannot witness it is refused on the capture it was given, whether
-        // that capture is unreadable or missing.
-        let presence = directory.join("proxy-presence.cap");
+        // The `Some` path reads the capture it is given and not the private
+        // one, proved in both directions by which file is missing: with the
+        // presence capture zero-byte and the private one absent, the refusal is
+        // the reader's own minimum, and with the presence capture absent and
+        // the private one zero-byte, it is the open's error naming the file the
+        // call was given. A branch reading the private capture on this path
+        // answers the other error in each direction.
         fs::write(&presence, []).unwrap();
+        let error = compare_root_arrival(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains("capture file is too short"), "{error}");
         let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
         assert!(error.contains("capture file is too short"), "{error}");
         fs::remove_file(&presence).unwrap();
-        assert!(compare_logout_region(&directory, Some(&presence)).is_err());
+        fs::write(&private, []).unwrap();
+        let error = compare_root_arrival(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains(&presence.display().to_string()), "{error}");
+        let error = compare_logout_region(&directory, Some(&presence)).unwrap_err();
+        assert!(error.contains(&presence.display().to_string()), "{error}");
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Q36g2: the Presence report a `--region ferroan --rust login` run's home
+    /// region posts is in the capture in front of the Rust presence listener,
+    /// so the root-arrival comparison reads it from there and still compares it
+    /// with the C# baseline, while the GridUser setposition — the one exchange
+    /// no proxy of that run sits in front of — is named as witnessed elsewhere
+    /// instead of claimed. Written over the baseline's own request and response
+    /// bytes, so the passing case is the fixture and not a transcription of it,
+    /// and every refusal below is a difference the comparison has to see.
+    #[test]
+    fn the_root_arrival_comparison_reads_the_presence_capture_it_is_given() {
+        let directory = crate::repo_root()
+            .join(".scratch")
+            .join(format!("root-arrival-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let presence = directory.join("proxy-presence.cap");
+        let baseline: Value = serde_json::from_slice(
+            &bounded(
+                &crate::repo_root().join("fixtures/root-arrival/exchanges.json"),
+                MAX_BODY,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let report = &baseline["services"]["presence-report"];
+        // The baseline carries the fixture's own region constant, because the
+        // run's region UUID is folded to it on the way in; a capture holds the
+        // run's UUID and is folded the same way, so the request below carries
+        // `REGION_UUID` where the fixture carries `REGION`.
+        let request = report["request"]
+            .as_str()
+            .unwrap()
+            .replace(REGION, crate::live::REGION_UUID);
+        let response = report["response"].as_str().unwrap().to_string();
+        // One posted exchange over the baseline's own bytes.
+        let posted = |body: &str, time_ms: u64| {
+            write_capture(&[
+                request_over(
+                    "/presence",
+                    "application/x-www-form-urlencoded",
+                    body.as_bytes(),
+                    time_ms,
+                ),
+                reply(200, "application/xml", response.as_bytes(), time_ms + 1),
+            ])
+            .unwrap()
+        };
+
+        fs::write(&presence, posted(&request, 1)).unwrap();
+        let line = compare_root_arrival(&directory, Some(&presence)).unwrap();
+        assert!(line.contains("the Presence report matches C#"), "{line}");
+        assert!(
+            line.contains("read from the capture in front of the Rust presence listener"),
+            "{line}"
+        );
+        assert!(line.contains("verify_rust_login_position"), "{line}");
+        // The line the substitution answered before claimed no proxy of the run
+        // sat in front of the listener at all; this one does not, and the
+        // setposition it skips is named with its own witness.
+        assert!(!line.contains("no proxy of this run"), "{line}");
+        assert!(
+            line.contains("the GridUser setposition went to that listener"),
+            "{line}"
+        );
+
+        // The private capture is not read on this path: a zero-byte file there
+        // beside a good one here passes.
+        fs::write(directory.join("proxy-robust-private.cap"), []).unwrap();
+        fs::write(&presence, posted(&request, 1)).unwrap();
+        assert!(compare_root_arrival(&directory, Some(&presence)).is_ok());
+
+        // A request the baseline does not carry refuses, so the comparison is
+        // the bytes and not the presence of an exchange alone.
+        let moved = request.replace("VERSIONMIN=1", "VERSIONMIN=2");
+        fs::write(&presence, posted(&moved, 1)).unwrap();
+        let error = compare_root_arrival(&directory, Some(&presence)).unwrap_err();
+        assert!(
+            error.contains("root-arrival HTTP differs for presence-report"),
+            "{error}"
+        );
+
+        // A capture holding the region's `logoutregion` calls and no report for
+        // this region refuses on its own message, not on a missing name further
+        // along.
+        let calls = pin_logoutregion_request();
+        fs::write(
+            &presence,
+            write_capture(&[
+                request_over("/presence", "application/x-www-form-urlencoded", &calls, 1),
+                reply(200, "application/xml", response.as_bytes(), 2),
+                request_over("/presence", "application/x-www-form-urlencoded", &calls, 3),
+                reply(200, "application/xml", response.as_bytes(), 4),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let error = compare_root_arrival(&directory, Some(&presence)).unwrap_err();
+        assert!(
+            error.contains("no unambiguous presence-report exchange"),
+            "{error}"
+        );
 
         fs::remove_dir_all(directory).unwrap();
     }
@@ -2622,12 +2789,34 @@ mod tests {
     /// One captured presence request carrying `form` as its body, over the
     /// path and content type the pin's recording names.
     fn http_request(form: &[u8], time_ms: u64) -> Record {
-        let mut bytes = b"POST /presence HTTP/1.1\r\n".to_vec();
-        bytes.extend_from_slice(b"Content-Type: application/x-www-form-urlencoded\r\n");
-        bytes.extend_from_slice(format!("Content-Length: {}\r\n\r\n", form.len()).as_bytes());
-        bytes.extend_from_slice(form);
+        request_over(
+            "/presence",
+            "application/x-www-form-urlencoded",
+            form,
+            time_ms,
+        )
+    }
+
+    /// One captured request over `path` with `content_type` and `body`.
+    fn request_over(path: &str, content_type: &str, body: &[u8], time_ms: u64) -> Record {
+        let mut bytes = format!("POST {path} HTTP/1.1\r\n").into_bytes();
+        bytes.extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
+        bytes.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+        bytes.extend_from_slice(body);
         Record {
             kind: Kind::HttpRequest,
+            time_ms,
+            bytes,
+        }
+    }
+
+    /// One captured reply over `content_type` and `body`.
+    fn reply(status: u16, content_type: &str, body: &[u8], time_ms: u64) -> Record {
+        let mut bytes = format!("HTTP/1.1 {status} OK\r\n").into_bytes();
+        bytes.extend_from_slice(format!("Content-Type: {content_type}\r\n\r\n").as_bytes());
+        bytes.extend_from_slice(body);
+        Record {
+            kind: Kind::HttpResponse,
             time_ms,
             bytes,
         }

@@ -2370,14 +2370,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         // `live compare grid` witnesses that surface against C#.
         let comparison = login_capture::compare(&root, !rust_grid)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
-            // The same substitution one branch above: `--rust login` sends
-            // both regions' Presence report and GridUser `setposition` to the
-            // Rust listener, so the private capture holds neither and the
-            // root-arrival fixture comparison drops those two names (Q36g2).
-            // The settle probe read both from that listener, and the
-            // comparison's own line names the two commands that witness the
-            // forms against C#.
-            login_capture::compare_root_arrival(&root, rust_login)?
+            // The same retarget one branch above, and the same capture as the
+            // comparison below: `--rust login` sends both regions' Presence
+            // report and GridUser `setposition` to the Rust listener. The home
+            // region's Presence report is behind the presence capture this run
+            // binds, so the comparison reads it from there and still compares
+            // it with the C# baseline; the setposition has no proxy in front
+            // of it, so the settle probe and `verify_rust_login_position`
+            // witness it and the comparison's own line names them (Q36g2).
+            login_capture::compare_root_arrival(&root, captures.presence.as_deref())?
         } else {
             String::new()
         };

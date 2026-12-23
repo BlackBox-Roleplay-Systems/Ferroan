@@ -572,16 +572,16 @@ jobs:
         run: cargo xtask live run login grid --rust login
       # What this step witnesses and what it does not. The Ferroan region's
       # Presence report and logoutregion and its GridUser setposition go to
-      # the Rust listener. Its GridUser setposition and its Presence report
-      # are substituted by the run's own two online observations and the
-      # settle probe, and the report line names them. Its logoutregion is
-      # witnessed (Q36g2): a capturing proxy is bound in front of the Rust
-      # presence listener for the home region's whole lifetime, the home
-      # region's PresenceServerURI is that proxy, and both calls are compared
-      # against fixtures/pin3/login-robustness.json as they always were; the
-      # grid http line carries the capture's own count beside the four. The
-      # step still proves the login, the admission, the settle against the C#
-      # baseline and the logout on the Ferroan region.
+      # the Rust listener, and a capturing proxy is bound in front of the
+      # presence half of it for the home region's whole lifetime (Q36g2), so
+      # both are read from that capture: the Presence report against
+      # fixtures/root-arrival/exchanges.json and the two logoutregion calls
+      # against fixtures/pin3/login-robustness.json. The GridUser setposition
+      # is the one exchange no proxy of this run sits in front of, and the
+      # report line names the settle probe and verify_rust_login_position as
+      # its witnesses; the grid http line carries the presence capture's count
+      # beside the four. The step still proves the login, the admission, the
+      # settle against the C# baseline and the logout on the Ferroan region.
       - name: Check login with the Rust login service on the Ferroan region
         run: cargo xtask live run login grid --region ferroan --rust login
       - name: Compare C# and Ferroan authentication services

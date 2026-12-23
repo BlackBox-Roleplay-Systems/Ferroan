@@ -1012,7 +1012,10 @@ pub fn generate_root_arrival(directory: &Path) -> Result<String, String> {
             ));
         }
     }
-    let root_arrival = json!({"source":"csharp", "revision":pin,"channel_version":marker["channel_version"],"services":super::login_capture::root_arrival_exchanges(directory)?,"online":online});
+    // The C# baseline: both exchanges are in the private capture, because a
+    // C# run posts them to Robust's own port and binds no presence capture
+    // (Q36g2's proxy is a `--region ferroan --rust login` harness only).
+    let root_arrival = json!({"source":"csharp", "revision":pin,"channel_version":marker["channel_version"],"services":super::login_capture::root_arrival_exchanges(directory, None)?,"online":online});
     let target = crate::repo_root().join("fixtures/root-arrival");
     fs::create_dir_all(&target).map_err(|error| error.to_string())?;
     fs::write(
