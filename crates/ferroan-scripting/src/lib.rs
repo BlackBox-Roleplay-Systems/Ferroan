@@ -267,7 +267,10 @@ pub use scene::{
 /// by build.rs from the one scan the pure ids and the shim's enums come
 /// from. The region frame's scene-call handler matches on these, and the
 /// generated dispatch in the executor module reads them through the same
-/// module, so the frame and the shim cannot drift from the markers.
+/// module, so the frame and the shim cannot drift from the markers. The
+/// module also carries the master-switch test the scene entry runs for the
+/// ids whose pin bodies open with the gate, generated from the same scan
+/// (Q545): the entry's frameless path runs it where the dispatch never runs.
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }

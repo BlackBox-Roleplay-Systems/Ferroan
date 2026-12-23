@@ -76,7 +76,7 @@ pub use names::{
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{
     HomeInfo, HomeOutcome, HomeSource, SERVER_TELEPORT_QUEUE, ServerTeleportCommand,
-    ServerTeleportHub,
+    ServerTeleportHub, TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
 };
 pub use source_hop::{
     CONNECT_INNER, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL, NOT_FOUND, RESOLVE_FAILED,

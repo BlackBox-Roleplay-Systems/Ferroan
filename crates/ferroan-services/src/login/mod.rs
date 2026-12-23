@@ -31,8 +31,10 @@
 //!   which [`keys`] and [`buddy`] hold (P1.13f, Q36f).
 //! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (656–689): the
 //!   friends fetch, the welcome message's `<USERNAME>` replacement, the
-//!   gestures read and the response construction, which [`response::build`]
-//!   and [`response::welcome_message`] follow (P1.13f, Q36f).
+//!   gestures read and the response construction, which [`native`]'s tail
+//!   (`finish`, P1.13g1, Q36g1) runs over [`response::build`] and
+//!   [`response::welcome_message`], on the sections and key sets (P1.13e,
+//!   Q36e; P1.13f, Q36f) they read.
 //! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (103–235,
 //!   303–352, 376–522, 691–696, 1173–1226, 1234–1240, 1242–1276) with
 //!   `Util.cs` (2154–2174) and `WebUtil.cs` (283–302, 333–349): the
@@ -94,7 +96,10 @@
 //! `fixtures/login/flow/destination.json` by driving the pin's private
 //! `FindDestination` by reflection; `docs/found/Q36c.md` and
 //! `docs/found/Q36d.md` name the boundary and the rest of what the recording
-//! found.
+//! found. Q36g1 moved the boundary again, to the reply: [`native`]'s `finish`
+//! runs the tail at 656–689 and [`service::LoginService`] joins the admission
+//! and the tail under the pin's one catch at 691–696, so the service the wire
+//! layer mounts answers the success the flow recordings' success cases carry.
 //!
 //! [`response`] holds the sections themselves: what `LLLoginResponse`'s main
 //! constructor leaves in the reply object, in the order it fills them, and
@@ -111,13 +116,16 @@
 //!
 //! [`open`] gates the section the way the pin's connector constructor does
 //! and [`http`] dispatches the two serving modes of
-//! `BaseHttpServer`'s login path. Until the native service is mounted over
-//! the five Ferroan services, the
-//! process refuses a grid that enables the connector: the pin's Robust
-//! serves the three registrations around a null service when the module will
-//! not load, and this build refuses the startup instead, so
-//! `docs/found/Q36a.md` records the difference.
+//! `BaseHttpServer`'s login path. The native service is mounted:
+//! `ferroan-robust` serves the pin's module over [`adapter::ServiceStores`],
+//! the eight Ferroan services behind the seam (Q36g1), and refuses the
+//! startup for any other module, any of the seven service sections the seam
+//! requires, a friends or library key the grid cannot serve, or a root path
+//! sharing the login root. The pin's Robust serves the three registrations
+//! around a null service when a module will not load; this build refuses
+//! instead, so `docs/found/Q36a.md` records the difference.
 
+pub mod adapter;
 pub mod buddy;
 pub mod failed;
 pub mod god_kill;
@@ -131,6 +139,7 @@ pub mod response;
 pub mod service;
 pub mod startup;
 
+pub use adapter::{LIST_BYTE_CAP, ServiceStores};
 pub use buddy::{BuddyInfo, BuddyList, convert_friend_list_item};
 pub use failed::FailedLoginResponse;
 pub use god_kill::{
@@ -146,9 +155,9 @@ pub use launch::{
     WireAppearance, make_agent, random_circuit_code, set_service_urls, settle,
 };
 pub use native::{
-    AccountRow, Admission, Admitted, AuthToken, CommandOutcome, Decision, Failure, GridUserInfoRow,
-    LLLoginService, LoginStores, RegionRow, TELEPORT_GODLIKE, TELEPORT_VIA_HOME,
-    TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, URI_REGEX,
+    AccountRow, Admission, Admitted, AuthToken, COMMANDS, CommandOutcome, Decision, Failure,
+    GridUserInfoRow, LLLoginService, LoginCommand, LoginStores, RegionRow, TELEPORT_GODLIKE,
+    TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, URI_REGEX,
 };
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};

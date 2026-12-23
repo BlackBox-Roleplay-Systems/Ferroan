@@ -805,6 +805,14 @@ async fn stage_workers(
     // (`EntityTransferModule.cs` 1722, 1742). Built here, beside the drives,
     // because the estate handler's attach below (Q663) shares it: the two
     // home methods' pre-start packet rides the same seats the door does.
+    // The name read is Q511's leg of the same door: the `osTeleportAgent`
+    // and `osTeleportOwner` region-name forms hand a foreign name to
+    // `Scene.RequestTeleportLocation`, which resolves it through
+    // `GridService.GetRegionByName` and answers "The region '<name>' could
+    // not be found." on a zero handle (`Scene.cs` 5402-5417 at Pin10). The
+    // pin reaches that lookup from `Util.FireAndForget`'s thread, so
+    // Ferroan's circuit runs it off its own loop and the answer comes back
+    // on the agent's seat (D6).
     let teleport_hub = ServerTeleportHub::new();
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
@@ -1278,6 +1286,7 @@ async fn stage_workers(
         circuit.install_server_teleport(
             teleport_hub.clone(),
             Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
+            Arc::new(ferroan_region::grid::GridNameSource::new(&config)),
         );
         let sink_hub = teleport_hub.clone();
         let installed = frame
