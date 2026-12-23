@@ -70,7 +70,10 @@ pub fn useraccount_service(writing: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let action = if writing { "generate" } else { "verify" };
-    let fixture: PathBuf = root.join("fixtures").join("useraccount").join("service.json");
+    let fixture: PathBuf = root
+        .join("fixtures")
+        .join("useraccount")
+        .join("service.json");
     // The three stores start from the committed schema fixtures, so the pin's
     // stores read the tables the Rust side and the other oracles read. The
     // account, avatar, folder and item stores each keep one static connection
