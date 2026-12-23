@@ -64088,10 +64088,7 @@ mod tests {
                     "two avatars at rest close at {:?} m/s",
                     report.relative_speed
                 );
-                assert_eq!(
-                    report.impulse, 0.0,
-                    "a controller-resolved contact (3735)"
-                );
+                assert_eq!(report.impulse, 0.0, "a controller-resolved contact (3735)");
             }
             Ok(())
         });

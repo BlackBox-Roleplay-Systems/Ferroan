@@ -5672,7 +5672,9 @@ mod tests {
             "the pin registers OnCharacterContactAdded (3162-3163)"
         );
         assert!(
-            CHARACTER_CONTACT_PROCS.OnCharacterContactPersisted.is_some(),
+            CHARACTER_CONTACT_PROCS
+                .OnCharacterContactPersisted
+                .is_some(),
             "the pin registers OnCharacterContactPersisted (3164-3165)"
         );
         assert!(
