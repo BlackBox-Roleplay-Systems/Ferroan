@@ -2077,22 +2077,59 @@ mod tests {
     /// The scan is textual and one line at a time, so it guards the shape every
     /// current site uses and a site that writes its arguments across several
     /// lines is not caught; the measurement above is what proves the argument
-    /// itself.
+    /// itself. It reads this crate's `src` at every depth, so a module added
+    /// under a subdirectory is scanned beside the top level's, and the walk is
+    /// bounded at 64 directories so a symlink cycle cannot hang the suite.
     #[test]
     fn every_container_removal_takes_its_volumes() {
         // This crate's own sources: `repo_root()` is the workspace root, one
         // level above, and `src` under it does not exist.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut paths: Vec<std::path::PathBuf> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
+        let mut problems: Vec<String> = Vec::new();
+        let mut pending = vec![dir.clone()];
+        let mut visited = 0;
+        while let Some(current) = pending.pop() {
+            visited += 1;
+            if visited > 64 {
+                problems.push(format!(
+                    "the walk past {} directories under {}, so a cycle is in it",
+                    visited,
+                    dir.display()
+                ));
+                break;
+            }
+            let entries = match std::fs::read_dir(&current) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    problems.push(format!("could not read {}: {error}", current.display()));
+                    continue;
+                }
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        problems.push(format!(
+                            "could not read an entry of {}: {error}",
+                            current.display()
+                        ));
+                        continue;
+                    }
+                };
                 let path = entry.path();
-                if path.extension().is_some_and(|ext| ext == "rs") {
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
                     paths.push(path);
                 }
             }
         }
         paths.sort();
+        assert!(
+            problems.is_empty(),
+            "the scan did not read the whole crate: {problems:?}"
+        );
         assert!(
             paths.len() >= 50,
             "the scan read {} source files under {}",
