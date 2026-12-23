@@ -1328,6 +1328,17 @@ impl Body {
         self.physics_velocity = velocity;
     }
 
+    /// The step velocity read whole, for a test outside this file. Both
+    /// production readers take part of it — the animator's `velocity_z` and
+    /// [`Self::step_physics`]' integrator — so nothing else sees all three
+    /// components, and [`Self::finish_step`] zeroes all three. `#[cfg(test)]`
+    /// and `pub(crate)` as `avatars.rs`'s `is_empty` is, so no production build
+    /// carries it.
+    #[cfg(test)]
+    pub(crate) fn step_velocity(&self) -> [f32; 3] {
+        self.physics_velocity
+    }
+
     /// The ground contact of the last step. The stand-in writes it from
     /// `walk::integrate`; Q153c's character owner writes it from the drained
     /// `SceneCharacterState`, which is the same source the pose comes from, so

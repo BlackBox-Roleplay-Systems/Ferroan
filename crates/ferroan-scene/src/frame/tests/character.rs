@@ -21,6 +21,7 @@ use crate::frame::character::{
     CharacterSeat, PoseOwner, acknowledge, apply, arrival_centre, forget_unplaced, heartbeat_work,
     region_extent, state_is_usable, work_for, work_is_idle,
 };
+use crate::motion::{CONTROL_AT_POS, CONTROL_FLY, MotionUpdate, clock_ms};
 use ferroan_config::Config;
 use ferroan_physics::{
     AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
@@ -111,12 +112,12 @@ fn walk(scene: &mut Scene, agent: Uuid) {
     walk_at(scene, agent, 1_000, 1);
 }
 
-/// [`walk`] at one frame's own clock. A viewer's `sequence` only rises and
-/// `Body::apply` reads the pair together, so a leg that pushes an update every
-/// frame has to move both.
-fn walk_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32) {
-    use crate::motion::{CONTROL_AT_POS, MotionUpdate};
-    let update = MotionUpdate {
+/// A viewer's `UpdateAgent` at one frame's own clock, written the way the
+/// inbound path writes it. A viewer's `sequence` only rises and `Body::apply`
+/// reads the pair together and drops an update whose sequence did not rise, so
+/// a leg that pushes an update every frame has to move both.
+fn update_at(now_ms: u64, sequence: u32, control_flags: u32) -> MotionUpdate {
+    MotionUpdate {
         now_ms,
         sequence,
         child: false,
@@ -129,11 +130,20 @@ fn walk_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32) {
         camera_left: [0.0, 1.0, 0.0],
         camera_up: [0.0, 0.0, 1.0],
         far: 128.0,
-        control_flags: CONTROL_AT_POS,
+        control_flags,
         flags: 0,
-    };
+    }
+}
+
+/// One inbound update, onto the presence `frame/inbound.rs` would write it to.
+fn inbound(scene: &mut Scene, agent: Uuid, update: &MotionUpdate) {
     let avatar = scene.presences.get_mut(&agent).expect("the presence");
-    avatar.body.apply(&update, 0, &mut avatar.pose);
+    avatar.body.apply(update, 0, &mut avatar.pose);
+}
+
+/// [`walk`] at one frame's own clock.
+fn walk_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32) {
+    inbound(scene, agent, &update_at(now_ms, sequence, CONTROL_AT_POS));
 }
 
 /// The owner is the region's ini and nothing else (Q153c, D38).
@@ -654,6 +664,94 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
         scene.presences[&agent].pose.position,
         [high, low, 9.0],
         "the clamp wrote both axes and left Z as it arrived"
+    );
+}
+
+/// The tail of [`apply`]: the delayed stop. Its doc claims the stop runs here "as
+/// it runs at the tail of `Body::step_physics`, so the two legs stop an avatar
+/// the same way", and nothing drove a character-owned presence past its
+/// deadline — [`walk_at`] never sets one — so the `finish_step` call could be
+/// deleted from the loop and every test in this module would still pass. This
+/// sets the stop the way `motion::tests` sets it, through the inbound flag: one
+/// update that flies while `CONTROL_AT_POS` is held, then one that releases it,
+/// which leaves the animator flying and `movement_flags` at 0 and lands
+/// `delayed_stop_ms` instead of commanding a stop.
+///
+/// The deadline is waited out on the clock [`apply`] reads rather than faked,
+/// because `apply` stamps `now` itself from `clock_ms(Instant::now())` and a
+/// synthetic `now_ms` would put the deadline in the future of a test binary that
+/// has run for less than the hold. The bound turns a clock that never moves into
+/// a failure instead of a hung suite.
+///
+/// The state answered with is moving, which is what makes the assertions below
+/// witnesses: the loop writes that velocity into the pose and into the body, so
+/// a leg without the stop leaves both non-zero. `target_velocity` is the purest
+/// of the three, because no write in the loop touches it and the only thing that
+/// can zero it here is the stop itself.
+#[test]
+fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
+    use std::time::{Duration, Instant};
+
+    let agent = Uuid::from_u128(24);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    let local_id = place(&mut scene, agent, 7);
+
+    let stamped = clock_ms(Instant::now());
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(stamped, 1, CONTROL_FLY | CONTROL_AT_POS),
+    );
+    inbound(&mut scene, agent, &update_at(stamped + 30, 2, CONTROL_FLY));
+    let deadline = scene.presences[&agent].body.view().delayed_stop_ms;
+    assert!(
+        deadline > 0,
+        "releasing the direction bit while flying did not set a delayed stop: \
+         {deadline}"
+    );
+    let held = scene.presences[&agent].body.view().target_velocity;
+    assert_ne!(held, [0.0; 3], "the flyer was already at rest");
+
+    let limit = Instant::now() + Duration::from_secs(10);
+    while i64::try_from(clock_ms(Instant::now())).unwrap_or(i64::MAX) <= deadline {
+        assert!(
+            Instant::now() < limit,
+            "the scene's clock never passed the delayed stop's deadline {deadline}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(local_id, [12.0, 20.0, 30.0], [2.0, 0.0, 0.0], true)],
+        },
+    );
+
+    let avatar = &scene.presences[&agent];
+    assert_eq!(
+        avatar.pose.velocity,
+        [0.0, 0.0, 0.0],
+        "the drained velocity rode past a deadline the stop had already called"
+    );
+    assert_eq!(
+        avatar.body.step_velocity(),
+        [0.0; 3],
+        "the body kept the drained velocity past its own stop"
+    );
+    assert_eq!(
+        avatar.body.view().target_velocity,
+        [0.0; 3],
+        "the request the inbound leg left is the one field no write in the loop \
+         touches, so only the stop can zero it"
+    );
+    assert_eq!(
+        avatar.body.view().delayed_stop_ms,
+        -1,
+        "the stop ran once and disarmed itself, as it does at the tail of \
+         `Body::step_physics`"
     );
 }
 
