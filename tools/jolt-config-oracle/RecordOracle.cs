@@ -179,6 +179,17 @@
 // summary figures. The turn run uses the pin's own CI parameters for the scenario, so
 // the pin's committed baseline for `iw-mouselook-turn` witnesses its summary
 // (MouselookOracle.cs).
+// It also writes motorcycle.txt (Q171, P3.24a): InWorldz's VEHICLE_TYPE_MOTORCYCLE
+// (10002) with the shipped presets at physics rate 0 - the pin's harness has no
+// motorcycle scenario, so the recorder assembles one from the pin's own Scenario
+// and Run API, the way the other recorders here assemble scenarios of their own -
+// with the forward key and the turn key held for 6 s, released for 4 s, the
+// forward key alone held for 8 s and released for the last 6 s of the 24 s run:
+// the preset as its own case over time, its motors disabled and enabled twice
+// inside it, the run's whole effective vehicle parameter set as the exact
+// corrective commands, the motor schedule as it ran, the motor-height rule's own
+// state at every heartbeat, the drive figures measured off the pin's samples and
+// the pin's own summary figures (MotorcycleOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -357,6 +368,10 @@ static partial class RecordOracle
         // Q574 (P3.87): the seven speed-modifier channels and the guard probe.
         foreach ((string file, _, _) in SpeedModifierChannels)
             manifest.Append(file).Append('\n');
+        // Q149 (P3.14c): the harness's two avatar push scenarios, named here in
+        // the order Generate writes them, beside the guard probe.
+        manifest.Append("avatar-push-up").Append('\n');
+        manifest.Append("avatar-push-flood").Append('\n');
         manifest.Append("avatar-guard").Append('\n');
         manifest.Append("avatar-jump").Append('\n');
         manifest.Append("avatar-jump-air").Append('\n');
@@ -426,6 +441,7 @@ static partial class RecordOracle
         manifest.Append("mouselook-hold").Append('\n');
         manifest.Append("mouselook-hold-out").Append('\n');
         manifest.Append("mouselook-bank").Append('\n');
+        manifest.Append("motorcycle").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -589,6 +605,12 @@ static partial class RecordOracle
             RejectMachinePaths(avatarModifier, reference);
             File.WriteAllText(Path.Combine(directory, file + ".txt"), avatarModifier);
         }
+        string avatarPushUp = AvatarPushText("push-avatar");
+        RejectMachinePaths(avatarPushUp, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-push-up.txt"), avatarPushUp);
+        string avatarPushFlood = AvatarPushText("push-flood");
+        RejectMachinePaths(avatarPushFlood, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-push-flood.txt"), avatarPushFlood);
         string avatarGuard = AvatarGuardText();
         RejectMachinePaths(avatarGuard, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-guard.txt"), avatarGuard);
@@ -732,6 +754,13 @@ static partial class RecordOracle
         string mouselookBank = MouselookBankText();
         RejectMachinePaths(mouselookBank, reference);
         File.WriteAllText(Path.Combine(directory, "mouselook-bank.txt"), mouselookBank);
+        // Q171 (P3.24a): the motorcycle channel, the InWorldz type's preset as
+        // its own case over time. The pin's harness has no motorcycle scenario,
+        // so the recorder assembles one from the pin's own Scenario and Run API
+        // and drives the motors off, on and off again inside the run.
+        string motorcycle = MotorcycleText();
+        RejectMachinePaths(motorcycle, reference);
+        File.WriteAllText(Path.Combine(directory, "motorcycle.txt"), motorcycle);
     }
 
 

@@ -63,6 +63,9 @@ avatar-walk-mod-neg
 avatar-run-mod-2
 avatar-run-mod-0
 avatar-run-mod-neg
+avatar-run-mod-4
+avatar-push-up
+avatar-push-flood
 avatar-guard
 avatar-jump
 avatar-jump-air
@@ -102,3 +105,4 @@ mouselook-turn
 mouselook-hold
 mouselook-hold-out
 mouselook-bank
+motorcycle
