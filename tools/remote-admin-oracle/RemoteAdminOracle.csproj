@@ -69,10 +69,14 @@
          broadcast and dialog bodies reach the seated presences and the count
          body reads the counter the seats raise, and `SceneHelpers` also
          brings the region module graph transitively, which is where the
-         `DialogModule` the two walk bodies reach comes from. Every path to a
-         project carries `GeneratePackageOnBuild=false`, which the xtask also
-         passes on the command line, so this edge follows the rule the two
-         edges above carry (Q794). -->
+         `DialogModule` the two walk bodies reach comes from. The P5.76
+         recording (Q693) needs the same edge for the same reason:
+         `XmlRpcGetAgentsMethod` 2145-2208 reads the presences off the scene and
+         `XmlRpcTeleportAgentMethod` 2210-2263 reads the one the request names,
+         root and child alike. Every path to a project carries
+         `GeneratePackageOnBuild=false`, which the xtask also passes on the
+         command line, so this edge follows the rule the two edges above carry
+         (Q794). -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>

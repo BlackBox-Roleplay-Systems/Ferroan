@@ -1680,6 +1680,60 @@ pub struct Seat {
     pub camera: [f32; 3],
 }
 
+/// One presence as the remote admin's agent list reads it (Q693, P5.76): the
+/// members `XmlRpcGetAgentsMethod` takes off a `ScenePresence`
+/// (`RemoteAdminPlugin.cs` 2145–2208 at Pin10 `7dbaf74dd6`), plus the two name
+/// parts `XmlRpcTeleportAgentMethod`'s name lookup compares
+/// (`SceneGraph.cs` 1027–1037). The frame reads them on its own thread and
+/// answers the whole list at once, so the ported body holds the pin's filter
+/// and lookup rather than the frame doing either.
+///
+/// The order of a [`TerrainFrame::presence_rows`] answer is Ferroan's own: the
+/// pin walks `SceneGraph.m_scenePresenceList`, cached from a `Dictionary`'s
+/// `Values` (`SceneGraph.cs` 963–975), which is insertion order until a removal
+/// reuses a slot and is not reproducible between runs. Ferroan's map is a hash
+/// map, so the rows come back sorted by [`Self::uuid`] — deterministic, and the
+/// row's own evidence carries one presence, where the two orders agree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresenceRow {
+    /// `ScenePresence.Name` (1202): `"{Firstname} {Lastname}"`, the two parts
+    /// read off the controlling client at 1200–1201. A presence whose two parts
+    /// are both empty — a view child seated before any attach — is named by a
+    /// single space, which is what that format leaves between them.
+    pub name: String,
+    /// `ScenePresence.UUID` (`m_uuid`, the client's `AgentId`, 1203).
+    pub uuid: Uuid,
+    /// `ScenePresence.PresenceType` (130–137), whose `.ToString()` the reply
+    /// spells `User` or `Npc`.
+    pub kind: crate::npc::PresenceType,
+    /// `ScenePresence.currentParcelUUID` (197–219). `None` is the pin's
+    /// `UUID.Zero` field initial at 197, which its `.ToString()` spells as the
+    /// nil uuid.
+    pub parcel: Option<Uuid>,
+    /// `ScenePresence.AbsolutePosition`.
+    pub position: [f32; 3],
+    /// `ScenePresence.Lookat` (648–655): the stored camera at axis with Z
+    /// dropped and normalised, through [`crate::terse::look_at`].
+    pub look_at: [f32; 3],
+    /// `ScenePresence.Velocity`.
+    pub velocity: [f32; 3],
+    /// `ScenePresence.Flying` (328–336): true only with a physics actor that
+    /// flies.
+    pub flying: bool,
+    /// `ScenePresence.SitGround` (362).
+    pub sit_ground: bool,
+    /// `ScenePresence.IsSatOnObject` (1019): `ParentID != 0`.
+    pub sat_on_object: bool,
+    /// `ScenePresence.IsChildAgent` (1001), the flag the agent list filters on
+    /// and the root lookups require clear.
+    pub child: bool,
+    /// `ScenePresence.Firstname` and `.Lastname` (659–660), which
+    /// `GetScenePresence(firstName, lastName)` compares as two parts rather
+    /// than as the joined [`Self::name`].
+    pub first: String,
+    pub last: String,
+}
+
 /// One inbound child `AgentPosition` after the source-cell shift.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChildViewUpdate {
@@ -3090,6 +3144,14 @@ pub(crate) enum Request {
         root: Uuid,
         reply: oneshot::Sender<usize>,
     },
+    /// Every presence as the remote admin's agent list reads it (Q693, P5.76):
+    /// `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), the shared list the
+    /// pin walks, root and child together. The frame answers the whole list and
+    /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
+    /// the one a recording compares against.
+    PresenceRows {
+        reply: oneshot::Sender<Vec<PresenceRow>>,
+    },
     /// One body inserted before the next simulate. The answer is the view
     /// after that step.
     QueueBody {
@@ -4406,6 +4468,18 @@ impl TerrainFrame {
     pub fn admin_agent_count(&self) -> Result<Pending<i32>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AdminAgentCount { reply })?;
+        Ok(answer)
+    }
+
+    /// Every presence the frame holds, as [`PresenceRow`] (Q693, P5.76): the
+    /// pin's `Scene.GetScenePresences()`, root and child together and in the
+    /// pin's own member set. The remote admin's agent list and its teleport
+    /// lookup both read this one answer, so the filter and the name match stay
+    /// in the ported body beside the C# they follow. A stopped frame refuses
+    /// the question.
+    pub fn presence_rows(&self) -> Result<Pending<Vec<PresenceRow>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PresenceRows { reply })?;
         Ok(answer)
     }
 
@@ -9932,6 +10006,9 @@ fn answer(
                 None => 0,
             };
             let _ = reply.send(offered);
+        }
+        Request::PresenceRows { reply } => {
+            let _ = reply.send(scene.presence_rows());
         }
         Request::QueueBody { placed, reply } => {
             if held_len(scene) >= REQUEST_QUEUE {
@@ -15636,6 +15713,62 @@ impl Scene {
             walked = walked.saturating_add(1);
         }
         walked
+    }
+
+    /// Every presence the frame holds as [`PresenceRow`] (Q693, P5.76): the
+    /// pin's `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), which answers
+    /// the scene graph's shared list — root and child presences together, its
+    /// own remark at 5770–5777 saying so. The members are the ones
+    /// `XmlRpcGetAgentsMethod` reads (2145–2208) and the two name parts the
+    /// teleport's lookup compares; the `IsChildAgent` filter and the name match
+    /// stay in the caller, beside the C# they follow.
+    ///
+    /// The order is Ferroan's own. The pin walks a list cached from a
+    /// `Dictionary`'s `Values` (`SceneGraph.cs` 963–975), which is insertion
+    /// order until a removal reuses a slot and is not reproducible between
+    /// runs; Ferroan's presence map is a hash map, so the rows come back sorted
+    /// by uuid and [`PresenceRow`] records that. The row's own evidence carries
+    /// one presence, where the two orders agree.
+    ///
+    /// The list is the frame's own presences and carries no cap of its own. What
+    /// bounds it is the region's own avatar limit and not a new one here:
+    /// `region.root-agents` admits at most 40 root sessions
+    /// (`RegionSettings.AgentLimit`), and a child admission holds one of
+    /// `region.dispatch-children`' 61 child places while it runs, so the rows
+    /// are bounded before the reply is built and nothing is cut silently.
+    fn presence_rows(&self) -> Vec<PresenceRow> {
+        let mut rows: Vec<PresenceRow> = self
+            .presences
+            .iter()
+            .map(|(agent, avatar)| {
+                // `ScenePresence.Name` (1202) is `String.Format("{0} {1}",
+                // Firstname, Lastname)`, and [`Self::presence_name_parts`]
+                // answers the two parts Q571b's name lookup already reads. A
+                // row is a presence the pin would hold a `ScenePresence` for,
+                // and that always takes its parts off a controlling client
+                // (1200–1201), so the no-look case — which the pin has no
+                // answer for — still answers the format's own single space
+                // rather than a text of its own.
+                let (first, last) = self.presence_name_parts(*agent, avatar);
+                PresenceRow {
+                    name: format!("{first} {last}"),
+                    uuid: *agent,
+                    kind: avatar.presence,
+                    parcel: avatar.parcel,
+                    position: avatar.pose.position,
+                    look_at: crate::terse::look_at(avatar.body.camera_at_axis()),
+                    velocity: avatar.pose.velocity,
+                    flying: avatar.body.flying(),
+                    sit_ground: avatar.body.view().sit_ground,
+                    sat_on_object: avatar.body.sits_on_object(),
+                    child: avatar.body.child_agent(),
+                    first,
+                    last,
+                }
+            })
+            .collect();
+        rows.sort_by_key(|row| row.uuid);
+        rows
     }
 
     /// The estate handler's teleport targets (Q663), behind the pin's one
