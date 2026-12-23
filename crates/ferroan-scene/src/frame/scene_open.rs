@@ -287,6 +287,7 @@ impl TerrainFrame {
         let buy_waiting = Arc::new(AtomicUsize::new(0));
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
+        let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (cross_tx, cross_rx) = cross_channel();
         let scene = Scene {
             presences: HashMap::new(),
@@ -417,6 +418,10 @@ impl TerrainFrame {
             notecard_cache: NotecardCache::new(),
             scene_reply_slot: None,
             pending_sync_reply: None,
+            pending_name_reply: None,
+            account_names: None,
+            account_tx: account_tx.clone(),
+            _account_hold: None,
             notecard_asset_tx,
             _notecard_asset_hold: None,
             appearance: HashMap::new(),
@@ -492,6 +497,7 @@ impl TerrainFrame {
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
+            account_rx: Mutex::new(Some(account_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             item_delete_rx: Mutex::new(Some(delete_rx)),
@@ -577,6 +583,16 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
+    }
+
+    /// The region's account worker takes this once and runs each admitted
+    /// lookup (Q484b). `None` when it was already taken.
+    pub fn account_inbox(&self) -> Option<AccountInbox> {
+        self.account_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(AccountInbox::new)
     }
 
     /// The region's asset worker takes this once and stores each admitted

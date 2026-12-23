@@ -1,0 +1,474 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q484b's two requests and the name→key lookup (P4.G9.10b): the three names
+//! that reach the user-account service, with the prim-wide `dataserver`
+//! delivery the pin runs beside them. Every body here is
+//! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10 `7dbaf74dd6` —
+//! `llRequestUsername` 4900-4931, `llRequestDisplayName` 4889-4892 and
+//! `llName2Key` 5169-5192 — and the signatures are the pinned engine's own
+//! `builtins.txt` at secondlife/slua `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`
+//! (371, 363 and 321): two `key … ( key id )` and one `key llName2Key( string name )`.
+//!
+//! The frame thread answers all three (D39), as it answers Q484a's three, and
+//! `frame.rs` holds the one dispatch arm that reaches this module, the one
+//! `mod` line that declares it, the three account requests and their arms.
+//!
+//! # The delivery the pin runs beside them
+//!
+//! `PostDataserverEvent` (19538-19546) does not post to the asker alone: it
+//! removes the query from the pending set to learn whether the asker is still
+//! owed it and hands the answer to `PostDataserverToPrim`
+//! (`PhloxEngine.cs` 2137-2163), which posts it to **every script item of the
+//! asker's prim**, the asker's own copy unmarked and the others' marked
+//! `answersOtherScript`. That fan-out is Q375's `notecard_fanout`, and this row
+//! shares it rather than writing a second one: the two requests' event is
+//! exactly what it posts, and the shape the pin's own comment at 19542-19543
+//! gives for it — "the reply goes to every script in the prim that made the
+//! request" — is the shape of a name answer no less than of a notecard line.
+//!
+//! # The account leg, and what it costs
+//!
+//! The presence leg is the frame's own state and answers inside the call. The
+//! account leg is not: `World.UserAccountService.GetUserAccount` blocks at the
+//! pin because the connector behind it does (`SynchronousRestFormsRequester`),
+//! and Ferroan's frame thread does no I/O (D39). So the lookup leaves the frame
+//! as a [`crate::name_requests::AccountJob`] on a bounded queue, the call
+//! answers what it already owes — the two requests answer the query key with
+//! the pin's 100 ms and `llName2Key` parks its reply — and the region's account
+//! worker's answer comes back through `Request::AccountFetched`, which runs the
+//! fan-out or answers the parked call. A job the queue refuses is answered the
+//! way a missing account is answered and reports on
+//! `region.account-lookup-jobs`; an answer that lands after the part is gone or
+//! the script is gone finds nothing to post to and goes nowhere.
+//!
+//! # The two divergences this module carries
+//!
+//! The pin has a pending-query set (`m_PendingDataserver`, 843-851) and drops a
+//! reply whose query is not in it, which is how a reset or a state change stops
+//! an old answer reaching a new one. Ferroan has no such set — Q375 recorded
+//! the same gap at `frame.rs` 24743-24746 — so a late account answer posts to
+//! whatever scripts the prim holds when it lands. `docs/found/Q484b.md`
+//! records it.
+//!
+//! And `llName2Key`'s split throws at the pin. `name.Trim().Split(new[] { ' ',
+//! '.' }, 2, StringSplitOptions.RemoveEmptyEntries)` answers an **empty array**
+//! for a name made only of spaces and dots — `" . "`, `"."`, `".."` — and
+//! 5174's `parts[0]` raises `IndexOutOfRangeException` on it, before the body's
+//! own scan and before `NeedsService`'s copy of the same split at 125-126 can
+//! answer anything. This module refuses the call instead of raising, which
+//! stops the script as the pin's exception stops it, and the bug is recorded in
+//! `docs/tranquillity-bugs/llname2key-separator-only-name.md`. The recording
+//! cannot carry the case: the harness's run helper requires every script to
+//! reach `Waiting` and to say every case, and a script the pin faults does
+//! neither.
+
+use super::*;
+
+use crate::name_requests::{AccountAnswer, AccountJob, AccountQuery, NamePresence, ACCOUNT_JOBS};
+
+/// The pause the pin's `SysReturn` leaves on the call at 4905: the query key
+/// comes back a tenth of a second after the call was made, whatever the lookup
+/// behind it answers. Halcyon's own hundred milliseconds, which the pin's
+/// comment at 4904 names.
+const NAME_REQUEST_SLEEP_MS: u32 = 100;
+
+/// The last name `llName2Key` answers for a name with no second part (5175).
+const NAME2KEY_DEFAULT_LAST: &str = "Resident";
+
+/// `UUID.Zero.ToString()`, the answer the pin gives for a name it finds
+/// neither in the region nor in the account service (5172, 5191) and the key
+/// `ReturnQueryKey` hands back for an id that does not parse (4902, 19536).
+const NAME_ZERO_KEY: &[u8] = b"00000000-0000-0000-0000-000000000000";
+
+impl Scene {
+    /// The Q484b dispatch: the three scene bindings of the names row that
+    /// reach the account service.
+    ///
+    /// `frame.rs` reaches this through one arm naming the three constants, as
+    /// the busy-file rule asks; every body is here. `llRequestDisplayName` is
+    /// the pin's one-line delegation at 4889-4892 and shares this module's
+    /// request body whole, so the two ids name one arm each and one body.
+    pub(super) fn scene_name_requests(&mut self, call: &SceneCall) -> SceneAnswer {
+        match call.func {
+            SCENE_REQUEST_USERNAME | SCENE_REQUEST_DISPLAY_NAME => {
+                self.name_request_username(call)
+            }
+            SCENE_NAME2KEY => self.name_name2key(call),
+            other => SceneAnswer::Failed(
+                format!("scene call {other} has no name-requests handler").into(),
+            ),
+        }
+    }
+
+    /// `llRequestUsername` (`LSLSystemAPI.cs` 4900-4931), and
+    /// `llRequestDisplayName` (4889-4892), which is that body and nothing else.
+    ///
+    /// The order is the pin's, and it is the order the recording reads: the id
+    /// is parsed first and an id that does not parse answers the zero key with
+    /// no query and no event (4902 through `ReturnQueryKey` 19536); every other
+    /// id draws a query and hands it back with the 100 ms at 4905 **before**
+    /// anything is looked up, so the key is owed whatever the lookup answers;
+    /// then the presence leg (4909-4913), an avatar the region holds and that
+    /// is not a child agent answering its own name; then the account leg
+    /// (4916-4928), whose null answer removes the query and returns into the
+    /// silence at 4924-4925 — the key still owed, the event never raised.
+    ///
+    /// Note what the body does not test. Unlike `llGetUsername` (4896) and
+    /// `llKey2Name` (4307) it never compares the parsed key with `UUID.Zero`,
+    /// so the zero key draws a query, finds neither a presence nor an account
+    /// and answers the key with silence.
+    fn name_request_username(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llRequestUsername arrived without the script's item".into(),
+            );
+        };
+        let owner_part = self.scene_owner_local(&call.owner);
+        let Some(key) = name_request_key(call) else {
+            // 4902: the parse refusal. No query is drawn, so there is nothing
+            // to owe and nothing to raise.
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Key(NAME_ZERO_KEY.to_vec()),
+                sleep_ms: 0,
+                shout: None,
+            };
+        };
+        let query = Uuid::new_v4();
+        // 4905, and every answer below carries it: the key is owed before the
+        // lookup runs, so no leg of the lookup can withhold it.
+        let owed = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(query.to_string().into_bytes()),
+            sleep_ms: NAME_REQUEST_SLEEP_MS,
+            shout: None,
+        };
+        // 4909-4913: the presence leg. `SceneGraph.GetScenePresence` reads the
+        // region-wide presence map (`SceneGraph.cs` 995-1013), so a child is
+        // found here and then refused by the `!sp.IsChildAgent` test at 4910 —
+        // the one body in Q484's six that reads the flag, and Q484a's record
+        // names this row as its next consumer.
+        if let Some(presence) = self.name_presence_of(key)
+            && !presence.child
+        {
+            let name = presence.name();
+            if let Some(part) = owner_part {
+                self.name_fanout(part, asker, &query, &name);
+            }
+            return owed();
+        }
+        // 4916-4928: the account leg. A region with no account service answers
+        // the pin's null service here — the query is removed and the body
+        // returns into the silence — and so does one whose lookup the queue
+        // refuses, which reports instead of being silent.
+        if self.account_names.is_none() {
+            return owed();
+        }
+        let Some(part) = owner_part else {
+            // The pin still runs the lookup and then posts to nothing:
+            // `PostDataserverToPrim` returns 0 at 2139 for a group that is null
+            // or deleted. Skipping the job answers the same and spends no
+            // request on it.
+            return owed();
+        };
+        let job = AccountJob {
+            query: AccountQuery::ByKey(key),
+            scope: self.sim_geo.scope_id,
+            query_id: *query.as_bytes(),
+            part,
+            asker,
+        };
+        match self.account_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
+                refuse(
+                    REGION_ACCOUNT_LOOKUP_JOBS,
+                    Kind::Hard,
+                    ACCOUNT_JOBS as u64,
+                    (ACCOUNT_JOBS as u64).saturating_add(1),
+                    "account-lookup",
+                );
+                log::warn!(
+                    "ferroan-scene: an account lookup was refused at the queue's depth; the request keeps its key and raises no event"
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
+                log::warn!(
+                    "ferroan-scene: an account lookup was dropped; no account worker holds the queue"
+                );
+            }
+        }
+        owed()
+    }
+
+    /// `llName2Key` (`LSLSystemAPI.cs` 5169-5192): the name→key lookup.
+    ///
+    /// The whitespace guard answers the zero key with no lookup at all (5172).
+    /// The split takes the first and the last part of `name.Trim()` on `' '`
+    /// and `'.'`, at most two parts, empty ones dropped, and a name with no
+    /// second part answers `"Resident"` as its last (5173-5175) — the probe
+    /// behind those three lines is in `docs/found/Q484b.md`. A name made only
+    /// of spaces and dots splits to nothing and the pin raises on it; this
+    /// module refuses the call, as the module doc records.
+    ///
+    /// Then the in-region scan (5177-5186): every presence that is not a child
+    /// agent, its two name parts equal to the split's under
+    /// `StringComparison.InvariantCultureIgnoreCase`, in the pin's walk order.
+    /// The first match answers and nothing else runs.
+    ///
+    /// Then the account fallback (5188-5191), which is the leg that leaves the
+    /// frame: `GetUserAccount(scopeID, firstName, lastName)` and its
+    /// `PrincipalID`, or the zero key for a null account.
+    fn name_name2key(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed("llName2Key arrived without the script's item".into());
+        };
+        let Some(raw) = call.args.texts.first() else {
+            return SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec()));
+        };
+        let name = String::from_utf8_lossy(raw);
+        // 5172: `string.IsNullOrWhiteSpace(name)`.
+        if name.trim().is_empty() {
+            return SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec()));
+        }
+        let Some((first, last)) = name_split(&name) else {
+            // 5174's `parts[0]` on the empty array the pin's split answers for
+            // a separator-only name: the pin raises `IndexOutOfRangeException`
+            // and the script stops there. The refusal stops it here.
+            return SceneAnswer::Failed(
+                "llName2Key: the name holds nothing but spaces and dots, which the pin's split \
+                 leaves no first part for"
+                    .into(),
+            );
+        };
+        // 5177-5186: the in-region scan, the pin's fast path.
+        if let Some(found) = self.name_find_presence(&first, &last) {
+            return SceneAnswer::Value(SceneValue::Key(found.to_string().into_bytes()));
+        }
+        // 5188-5191: the account fallback, and the one leg that leaves the
+        // frame. A region with no account service answers the pin's null
+        // service — the zero key — and answers it now.
+        if self.account_names.is_none() {
+            return SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec()));
+        }
+        let owner_part = self.scene_owner_local(&call.owner);
+        // The reply the call owes is parked exactly as Q376's synchronous
+        // notecard read parks one (`frame.rs` 25655-25693): the handler takes
+        // the arm's sender out of the scene reply slot, so the arm has nothing
+        // to answer with and the script thread waits for the worker instead of
+        // for the call. At most one is parked, as Q376's is, because the
+        // bridge admits one scene call at a time.
+        let Some(reply) = self.scene_reply_slot.take() else {
+            return SceneAnswer::Failed("llName2Key arrived without a reply to answer".into());
+        };
+        if self.pending_name_reply.is_some() {
+            log::warn!(
+                "ferroan-scene: an llName2Key account lookup is already parked; this one answers the zero key"
+            );
+            let _ = reply.send(SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec())));
+            return SceneAnswer::Failed("a parked llName2Key lookup has no answer of its own".into());
+        }
+        let job = AccountJob {
+            query: AccountQuery::ByName(first, last),
+            scope: self.sim_geo.scope_id,
+            // `llName2Key` draws no query: the pin's body returns a value and
+            // raises no event (5169-5192), so nothing carries an id.
+            query_id: [0; 16],
+            part: owner_part.unwrap_or(0),
+            asker,
+        };
+        match self.account_tx.try_send(job) {
+            Ok(()) => {
+                self.pending_name_reply = Some(reply);
+                // Unreachable while the slot was taken: the arm finds nothing
+                // to send. Q376's parked read answers the same way.
+                SceneAnswer::Failed("a parked llName2Key lookup has no answer of its own".into())
+            }
+            Err(_) => {
+                let _ = reply.send(SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec())));
+                SceneAnswer::Failed("a refused llName2Key lookup has no answer of its own".into())
+            }
+        }
+    }
+
+    /// The presence leg's one lookup: the frame's own facts for `key`, as
+    /// [`Self::name_presence_parts`] reads them and
+    /// [`crate::name_requests::NamePresence::child`] marks them.
+    fn name_presence_of(&self, key: Uuid) -> Option<NamePresence> {
+        let avatar = self.presences.get(&key)?;
+        let (first, last) = self.name_presence_parts(key, avatar);
+        Some(NamePresence {
+            key,
+            first,
+            last,
+            child: avatar.body.child_agent(),
+        })
+    }
+
+    /// `ScenePresence.Firstname` and `.Lastname` for one presence, read the way
+    /// [`Self::presence_name`] joins them: an NPC's seat look, a viewer's look,
+    /// and an empty pair for a presence that carries neither.
+    ///
+    /// Q484a's reach answers the joined name alone, which is what its three
+    /// getters need; `llName2Key` compares the two parts apart at 5182-5183, so
+    /// this row reads them apart. The same split Q571b's
+    /// `find_presence_by_name` runs.
+    fn name_presence_parts(&self, agent: Uuid, avatar: &Avatar) -> (String, String) {
+        if let Some(seat) = &avatar.npc {
+            return (seat.look.first_name.clone(), seat.look.last_name.clone());
+        }
+        if let Some(viewer) = self.viewers.get(&agent) {
+            return (
+                viewer.link.look.first_name.clone(),
+                viewer.link.look.last_name.clone(),
+            );
+        }
+        (String::new(), String::new())
+    }
+
+    /// The in-region scan (5177-5186): the first non-child presence whose two
+    /// name parts equal the arguments under the invariant culture's case
+    /// folding, walking the presences in sorted agent-id order.
+    ///
+    /// The pin's `ForEachScenePresence` walks its own presence dictionary and
+    /// takes the first match; Ferroan's walk order is the canonical one, as
+    /// Q571b's named match records, so a duplicate name resolves to one
+    /// presence on every run here. The fold is `dotnet_lower_invariant` on both
+    /// sides, the tree's reading of the pin's `InvariantCultureIgnoreCase`
+    /// (Q469's collision filter runs the same pair through it), and not
+    /// `eq_ignore_ascii_case`, which would refuse the non-ASCII names the
+    /// recording carries.
+    fn name_find_presence(&self, first: &str, last: &str) -> Option<Uuid> {
+        let first = crate::bot::dotnet_lower_invariant(first);
+        let last = crate::bot::dotnet_lower_invariant(last);
+        let mut agents: Vec<Uuid> = self.presences.keys().copied().collect();
+        agents.sort_unstable();
+        for agent in agents {
+            let avatar = &self.presences[&agent];
+            if avatar.body.child_agent() {
+                continue;
+            }
+            let (avatar_first, avatar_last) = self.name_presence_parts(agent, avatar);
+            if crate::bot::dotnet_lower_invariant(&avatar_first) == first
+                && crate::bot::dotnet_lower_invariant(&avatar_last) == last
+            {
+                return Some(agent);
+            }
+        }
+        None
+    }
+
+    /// The prim-wide delivery, which is Q375's fan-out under the name it
+    /// carries: `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163) on the
+    /// asker's prim, every script item of it in the pin's order, the asker's own
+    /// copy unmarked and the others' marked. This row shares it rather than
+    /// writing a second, as the dispatch asks.
+    fn name_fanout(&self, part: u32, asker: Uuid, query: &Uuid, name: &str) {
+        self.notecard_fanout(part, asker, query.as_bytes(), name);
+    }
+
+    /// The account worker's answer, on `Request::AccountFetched`.
+    ///
+    /// The `ByKey` answer is the two requests' event and rides the prim-wide
+    /// fan-out, or finds the part gone and posts nothing; the `ByName` answer
+    /// is `llName2Key`'s parked reply and answers the key the pin's fallback
+    /// would, the principal id or the zero key. An answer whose job the frame
+    /// can no longer place is dropped, which ends the wait with the bridge's own
+    /// refusal rather than a hang, as Q376's dropped reply does.
+    pub(super) fn account_resolved(&mut self, job: AccountJob, answer: AccountAnswer) {
+        match (job.query, answer) {
+            (AccountQuery::ByKey(_), AccountAnswer::Name(account)) => {
+                let Some((first, last)) = account else {
+                    // 4917-4925: no account, so the query is owed nothing and
+                    // no event is raised. The key went back at 4905 already.
+                    return;
+                };
+                self.notecard_fanout(job.part, job.asker, &job.query_id, &format!("{first} {last}"));
+            }
+            (AccountQuery::ByName(..), AccountAnswer::Key(account)) => {
+                let Some(reply) = self.pending_name_reply.take() else {
+                    log::warn!(
+                        "ferroan-scene: an llName2Key account answer came back with no parked call to answer"
+                    );
+                    return;
+                };
+                let key = account.unwrap_or_else(Uuid::nil);
+                let _ = reply.send(SceneAnswer::Value(SceneValue::Key(key.to_string().into_bytes())));
+            }
+            (query, answer) => {
+                // A worker that answered the wrong query. It cannot happen over
+                // the region's own client, whose two forms are one trait method
+                // each, so this is the wiring's bug and is logged rather than
+                // answered: the parked call, if there is one, is left for the
+                // answer that matches it.
+                log::warn!(
+                    "ferroan-scene: an account answer did not match its query ({query:?} answered {answer:?})"
+                );
+            }
+        }
+    }
+}
+
+/// The key argument the pin's `UUID.TryParse` reads at 4902, or `None` for the
+/// text that does not parse.
+///
+/// The parse is OpenMetaverse's and not Rust's — the same helper Q484a's
+/// `name_fact_key` runs and Q495's `llGetOwnerKey` runs before it — so the two
+/// rows cannot drift on what a key is. What this one does **not** do is what
+/// `name_fact_key` does: it does not refuse the zero key, because 4902 tests
+/// the parse alone and the three bodies that test `key == UUID.Zero` beside it
+/// (4307, 4882, 4896) are not this row's.
+fn name_request_key(call: &SceneCall) -> Option<Uuid> {
+    let target = call.args.texts.first()?;
+    let text = String::from_utf8_lossy(target);
+    crate::objects::omv_uuid_parsed(&text)
+}
+
+/// `name.Trim().Split(new[] { ' ', '.' }, 2, StringSplitOptions.RemoveEmptyEntries)`
+/// at 5173, and the `"Resident"` default at 5175.
+///
+/// The probe behind the three rules this carries is in `docs/found/Q484b.md`,
+/// measured on .NET 10 at the pin's own runtime:
+///
+/// - a leading separator produces no empty first part, so `".Nora"` splits to
+///   one part and answers `"Resident"` as its last;
+/// - the first separator ends the first part and everything after it is the
+///   second part **verbatim**, separators and inner spaces included, so
+///   `"Nora A Present"` answers `"A Present"` and `"a.b.c"` answers `"b.c"`;
+/// - a name with nothing but separators splits to **nothing at all**, which is
+///   the array 5174's `parts[0]` raises on, and is answered as `None` here.
+///
+/// A tab is not a separator and stays inside the part it falls in
+/// (`"Nora\tPresent"` answers one part), and the trim is the Unicode one the
+/// pin's `Trim()` runs.
+fn name_split(name: &str) -> Option<(String, String)> {
+    let trimmed = name.trim();
+    let bytes = trimmed.as_bytes();
+    let mut index = 0usize;
+    // The leading separators, which `RemoveEmptyEntries` drops.
+    while index < bytes.len() && is_name_separator(bytes[index]) {
+        index += 1;
+    }
+    if index >= bytes.len() {
+        return None;
+    }
+    let first_end = index;
+    while index < bytes.len() && !is_name_separator(bytes[index]) {
+        index += 1;
+    }
+    let first = &trimmed[first_end..index];
+    // The separators between the two parts, which `RemoveEmptyEntries` drops
+    // too: `"Nora  Present"` and `"Nora..Present"` both answer `"Present"`.
+    while index < bytes.len() && is_name_separator(bytes[index]) {
+        index += 1;
+    }
+    if index >= bytes.len() {
+        return Some((first.to_owned(), NAME2KEY_DEFAULT_LAST.to_owned()));
+    }
+    // `count: 2` makes the last part the remainder, separators and all.
+    Some((first.to_owned(), trimmed[index..].to_owned()))
+}
+
+/// One of the two separators the pin's split names at 5173.
+fn is_name_separator(byte: u8) -> bool {
+    byte == b' ' || byte == b'.'
+}

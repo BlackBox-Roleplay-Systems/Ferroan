@@ -615,6 +615,14 @@ pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
 /// here rather than under [`REGEX_MATCH_TIMEOUT`], which D131 gives the
 /// script regex calls that keep the pin's per-match shape.
 pub const REGION_NOTECARD_WALK_TIMEOUT: &str = "region.notecard-walk-timeout";
+/// The account lookups one region's queue holds and the region's account worker
+/// has not taken yet (Q484b). The pin blocks on its connector inside the script
+/// engine's own body, so it queues nothing; Ferroan's frame thread does no I/O
+/// (D39), so a lookup the two requests or `llName2Key` fall back to leaves the
+/// frame and a full queue answers it the way a missing account is answered —
+/// the query key with no event for the two requests, the zero key for
+/// `llName2Key` — and reports here.
+pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";

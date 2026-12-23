@@ -12484,8 +12484,16 @@ void populate_start(IEnvironment &environment, lua_State *L) {
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
-    register_lane(L, "ll", "llRequestUsername", "RequestUsername");
-    register_lane(L, "llcompat", "llRequestUsername", "RequestUsername");
+    // `llRequestUsername` is not here any more. Q273 (#684) registered the name
+    // as a lane placeholder while the lane had no body for it, so a script
+    // calling one faulted with the lane's message instead of reaching the
+    // engine's builtin; Q484b (P4.G9.10b) owns the function and registers it as
+    // a scene call from `src/bindings/request_username.cpp`, id 48403, whose
+    // frame thread body answers the query key, the 100 ms at
+    // `LSLSystemAPI.cs` 4905 and the account leg. The generated
+    // `register_scene(L, "ll")` and `register_scene(L, "llcompat")` above run
+    // before this list, so leaving the two lines here would push the lane entry
+    // over the scene one and fault every call.
     register_lane(L, "ll", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");

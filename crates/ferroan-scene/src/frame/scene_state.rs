@@ -689,6 +689,27 @@ pub(super) struct Scene {
     /// pin's own deferral has the same one-at-a-time shape (`Defer` parks the
     /// script in `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10).
     pub(super) pending_sync_reply: Option<(u32, Uuid, Sender<SceneAnswer>)>,
+    /// The reply of the one `llName2Key` call whose account lookup is in flight
+    /// (Q484b), parked the way Q376's synchronous notecard read parks one: the
+    /// handler takes the arm's sender out of the scene reply slot, so the
+    /// arm has nothing to answer with and the script thread waits for the
+    /// region's account worker instead of for the call. At most one entry, for
+    /// the bridge's one-call-in-flight rule, and `None` again once the answer
+    /// lands or the frame drops it.
+    pub(super) pending_name_reply: Option<Sender<SceneAnswer>>,
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: `Option<Arc<dyn AccountNames>>`, `None` for a region with
+    /// no `[UserAccountService] UserAccountServerURI`, which answers the pin's
+    /// own null-service answer — no account, and so the owed silence at
+    /// `LSLSystemAPI.cs` 4924-4925 for the two requests and the zero key for
+    /// `llName2Key`.
+    pub(super) account_names: Option<Arc<dyn crate::name_requests::AccountNames>>,
+    /// Cache-missed account lookups bound for the region's account worker
+    /// (Q484b).
+    pub(super) account_tx: tokio::sync::mpsc::Sender<crate::name_requests::AccountJob>,
+    /// Keeps the account channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _account_hold: Option<tokio::sync::mpsc::Receiver<crate::name_requests::AccountJob>>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
