@@ -269,6 +269,22 @@ fn attachment_hits() -> u64 {
         .unwrap_or(0)
 }
 
+/// The guard the two tests that read [`attachment_hits`]'s delta take.
+///
+/// The counter is process-wide and `ferroan-scene`'s lib test binary runs
+/// `#[test]` fns in parallel, so the bound's own test and the oracle replay —
+/// which drives a refusal at 38 and the temp shape at 39 — can interleave and
+/// read the delta as two where one happened. The guard serialises exactly those
+/// two; nothing else in the file reaches the bound, and no other test module in
+/// the binary seats thirty-eight attachments.
+static BOUND_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
+    BOUND_GUARD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 // --- the point-resolution chain (Q571c) --------------------------------------
 
 /// The pure chain the frame calls, read off `AttachmentsModule.cs` 632–675:
@@ -611,6 +627,9 @@ fn scene_with_worn(count: usize) -> (Scene, Arc<ViewerFeed>, u32) {
 /// with the readout and lands nothing.
 #[test]
 fn the_bound_admits_the_38th_and_refuses_the_39th() {
+    // Both deltas below are read off a process-wide counter, and the oracle
+    // replay drives refusals of its own; the guard is what makes them exact.
+    let _guard = bound_guard();
     let (mut scene, _feed, asked) = scene_with_worn(37);
     let before = attachment_hits();
     attach_post(&mut scene, wearer(), asked, 1);
@@ -718,6 +737,52 @@ fn a_private_hud_is_killed_for_every_client_but_the_wearer() {
     assert!(
         kills_of(&watcher_feed).is_empty(),
         "Chest is not a HUD point"
+    );
+}
+
+/// 1138–1142's per-part `RemoveFromPhysics`: a worn group has no `PhysActor` to
+/// simulate, and `StoredScene::physics_prims`'s attachment refusal is where the
+/// frame's next sync pass finds that out — it answers no prims for the root, so
+/// the pass over the dirty mark `attach_to_agent` leaves removes the bodies the
+/// group had instead of keeping a HUD simulated.
+///
+/// Read three times, because a refusal that answered empty for every root would
+/// pass the middle reading alone: the fixture group's bodies first, the worn
+/// group's emptiness second, and the ground detach's bodies back third, which is
+/// the `ApplyPhysics` (882) half of the same fact and the one that says the
+/// refusal is about the registry entry and not about the group.
+#[test]
+fn a_worn_group_answers_no_prims_and_a_drop_puts_them_back() {
+    let (mut scene, _feed, _save) = one_group_scene();
+    let local = root_of_uuid(&scene, Uuid::from_u128(ATTACH_TEST_TAIL));
+    let before = scene.objects.physics_prims(local);
+    assert!(
+        !before.is_empty(),
+        "the fixture group has bodies to remove, or the reading below proves nothing"
+    );
+
+    attach_post(&mut scene, wearer(), local, 1);
+    assert!(scene.objects.is_attachment(local), "the group is worn");
+    assert!(
+        scene.objects.physics_prims(local).is_empty(),
+        "and a worn group answers no prims for the sync pass"
+    );
+
+    apply(
+        Inbound::ObjectDrop {
+            agent: wearer(),
+            local_id: local,
+        },
+        &mut scene,
+    );
+    assert!(
+        !scene.objects.is_attachment(local),
+        "the ground detach lifted the registry entry"
+    );
+    assert_eq!(
+        scene.objects.physics_prims(local).len(),
+        before.len(),
+        "and the drop put the bodies back"
     );
 }
 
@@ -951,6 +1016,10 @@ const ATTACH_PRE_TAIL: u128 = 0x2111_1111_2222_4333_8444_5555_5555_0000;
 /// accounts for, so a growing fixture cannot slip past a shrinking comparison.
 #[test]
 fn the_attach_outcomes_match_the_attach_oracle() {
+    // Two of the sixteen cases drive a bound refusal and the last of them reads
+    // [`attachment_hits`]'s delta, which is a process-wide counter; the guard is
+    // what keeps the bound test's own delta exact beside it.
+    let _guard = bound_guard();
     let table = include_str!("../../../../../fixtures/attachments/attach.txt");
     let mut cases: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for line in table.lines() {
