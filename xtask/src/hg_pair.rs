@@ -377,9 +377,10 @@ fn link_region_call(region_name: &str) -> String {
 /// canonicalization `tools/grid-oracle/ServiceMode.cs` 1262-1285 carries
 /// through its `OrderedTable`, done here by reordering the `<member>`
 /// blocks the pin's serializer wrote instead of re-serializing, so every
-/// byte outside the member order is the pin's own. Names are ASCII at this
-/// pin, where Rust's byte-wise `Ord` and .NET's `StringComparer.Ordinal`
-/// agree.
+/// byte outside the member order is the pin's own. That holds only while the
+/// blocks tile the struct's content, which the check below measures rather
+/// than assumes. Names are ASCII at this pin, where Rust's byte-wise `Ord`
+/// and .NET's `StringComparer.Ordinal` agree.
 fn sort_struct_members(body: &str) -> Result<String, String> {
     let bytes = body.as_bytes();
     let open =
@@ -442,6 +443,26 @@ fn sort_struct_members(body: &str) -> Result<String, String> {
     }
     if blocks.is_empty() {
         return Err("the struct carries no members".to_string());
+    }
+    // The blocks must tile the struct's content. The rebuild writes the
+    // envelope, the member blocks in ordinal order and the rest of the body,
+    // so a byte inside `<struct>…</struct>` belonging to no member block —
+    // whitespace between two of them, a comment, anything a serializer adds —
+    // would be dropped without a word, and the recording would then carry a
+    // struct the pin never sent while the comparison stayed green on both
+    // sides. Whether the pin's serializer tiles its output is a property of
+    // an external program this row does not control, so it is measured on
+    // every recording rather than assumed.
+    let mut tiled = String::with_capacity(content.len());
+    for block in &blocks {
+        tiled.push_str(block);
+    }
+    if tiled != content {
+        return Err(format!(
+            "the struct's member blocks cover {} of its {} content bytes",
+            tiled.len(),
+            content.len()
+        ));
     }
     let mut named: Vec<(&str, &str)> = Vec::with_capacity(blocks.len());
     let mut seen: Vec<&str> = Vec::with_capacity(blocks.len());
@@ -1956,6 +1977,19 @@ mod tests {
             .is_err()
         );
         assert!(sort_struct_members("<struct><member><name>a</name></member>").is_err());
+        // A byte between two member blocks belongs to no block, so the rebuild
+        // would drop it: refused, and refused for the gap alone, since the same
+        // two members with nothing between them tile, sort and record.
+        let spaced =
+            "<struct><member><name>b</name></member> <member><name>a</name></member></struct>";
+        assert!(sort_struct_members(spaced).is_err());
+        assert!(sort_struct_members(spaced.replace(' ', "\n").as_str()).is_err());
+        let compact =
+            "<struct><member><name>b</name></member><member><name>a</name></member></struct>";
+        assert_eq!(
+            sort_struct_members(compact).unwrap(),
+            "<struct><member><name>a</name></member><member><name>b</name></member></struct>"
+        );
     }
 
     /// The refusal half of a `Result<ProbeReply, String>`, because
