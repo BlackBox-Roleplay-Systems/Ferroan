@@ -477,6 +477,7 @@ mod groups_mysql;
 mod host_names;
 mod http_oracle;
 mod iar_save_crosscheck;
+mod inventory_compare;
 mod inventory_pg;
 mod inventory_probe;
 mod inventory_replay;
