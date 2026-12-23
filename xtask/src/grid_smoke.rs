@@ -4,6 +4,11 @@
 //! Exercise the public persistent-grid commands, using their printed login
 //! address and password file. A wire LogoutReply and settled Robust services
 //! are both required before reusing the account.
+//!
+//! `--rust login` (Q815) checks the same commands with the seven services the
+//! login subsumes on `ferroan-robust`, and adds the grid-info probe
+//! [`probe_grid_info`] that records where the pin's `/get_grid_info` is
+//! answered from.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
@@ -32,15 +37,20 @@ const REPORT_FIELDS: &[&str] = &[
     "neighbour_http",
     "neighbour_udp",
     "ferroan_commit",
+    // Q815's three, the last two only on the `--rust login` form.
+    "serves",
+    "rust_http",
+    "rust_services_pid",
 ];
 
-pub(crate) fn run() -> ExitCode {
+pub(crate) fn run(rust_login: bool) -> ExitCode {
     #[cfg(target_os = "linux")]
     {
-        crate::live::finish(run_linux())
+        crate::live::finish(run_linux(rust_login))
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = rust_login;
         crate::live::finish(Err("cargo xtask live runs on Linux".into()))
     }
 }
@@ -50,6 +60,11 @@ struct Report {
     private_uri: String,
     password_file: PathBuf,
     pids: [u32; 3],
+    /// Q815: the `ferroan-robust` listener and its process. `None` for the
+    /// plain persistent grid, whose login is C# Robust's public port.
+    rust: Option<(SocketAddr, u32)>,
+    /// Which server answers which service, exactly as the report printed it.
+    serves: String,
     tcp: [SocketAddr; 4],
     udp: [SocketAddr; 2],
 }
@@ -84,6 +99,12 @@ impl Report {
             }
             Ok(value)
         };
+        let maybe_address = |key| -> Result<Option<SocketAddr>, String> {
+            match fields.get(key) {
+                None => Ok(None),
+                Some(_) => address(key).map(Some),
+            }
+        };
         let pid = |key| -> Result<u32, String> {
             field(key)?
                 .parse::<u32>()
@@ -100,10 +121,59 @@ impl Report {
         let udp = [address("home_udp")?, address("neighbour_udp")?];
         let login_uri = field("login_uri")?;
         let private_uri = field("robust_private_uri")?;
-        if login_uri != format!("http://{}/", tcp[0])
-            || private_uri.trim_end_matches('/') != format!("http://{}", tcp[1])
-        {
+        let rust = match (maybe_address("rust_http")?, fields.get("rust_services_pid")) {
+            (None, None) => None,
+            // Both come from the one flag, so a report carrying half of them
+            // was not written by this harness.
+            (Some(http), Some(text)) => Some((
+                http,
+                text.parse::<u32>()
+                    .ok()
+                    .filter(|pid| *pid > 1)
+                    .ok_or("persistent grid report has invalid rust_services_pid")?,
+            )),
+            _ => {
+                return Err("persistent grid report names half a rust services listener".into());
+            }
+        };
+        // The printed login URL is the URL a viewer or a bot logs in at, so it
+        // names whichever server answers login in this form.
+        let login_server = match &rust {
+            Some((http, _)) => {
+                if login_uri != format!("http://{http}/") {
+                    return Err(
+                        "persistent grid printed a login URL that is not its Rust listener".into(),
+                    );
+                }
+                "ferroan-robust"
+            }
+            None => {
+                if login_uri != format!("http://{}/", tcp[0]) {
+                    return Err(
+                        "persistent grid printed URLs do not match its listeners".to_string()
+                    );
+                }
+                "csharp-robust"
+            }
+        };
+        if private_uri.trim_end_matches('/') != format!("http://{}", tcp[1]) {
             return Err("persistent grid printed URLs do not match its listeners".into());
+        }
+        // Q815: the report says which server answers which service, and it has
+        // to agree with the login URL it printed beside it. The grid-info
+        // surface stays with C# Robust in both forms, because
+        // `ferroan-robust` refuses a `[GridInfoService]` beside its
+        // `[LoginService]` (`crates/ferroan-robust/src/main.rs` 238-252).
+        let serves = field("serves")?;
+        if !serves.contains(&format!("login={login_server}")) {
+            return Err(format!(
+                "persistent grid report says {login_server} answers login but prints {login_uri} as its login URL"
+            ));
+        }
+        if !serves.contains("gridinfo=csharp-robust") {
+            return Err(
+                "persistent grid report does not keep the grid-info surface with C# Robust".into(),
+            );
         }
         if field("account")? != "Test User" {
             return Err("persistent grid did not print its test account".into());
@@ -116,11 +186,24 @@ impl Report {
         if pids[0] == pids[1] || pids[0] == pids[2] || pids[1] == pids[2] {
             return Err("persistent grid did not print three distinct processes".into());
         }
+        // The Rust services listener is a fourth process, so a report that
+        // names it under one of the three C# pids was not written by this
+        // harness (Q815).
+        if let Some((_, rust_pid)) = rust
+            && pids.contains(&rust_pid)
+        {
+            return Err(
+                "persistent grid printed the rust services pid as robust_pid, home_pid or neighbour_pid"
+                    .into(),
+            );
+        }
         Ok(Self {
             login_uri: login_uri.to_owned(),
             private_uri: private_uri.trim_end_matches('/').to_owned(),
             password_file: PathBuf::from(field("password_file")?),
             pids,
+            rust,
+            serves: serves.to_owned(),
             tcp,
             udp,
         })
@@ -128,32 +211,47 @@ impl Report {
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux() -> Result<String, String> {
+fn run_linux(rust_login: bool) -> Result<String, String> {
     if crate::live::standalone_is_up()?.is_some() || crate::grid_state::survivor()?.is_some() {
         return Err(
             "a live harness is already running; stop it before the persistent grid check".into(),
         );
     }
-    let directory = if crate::ports::isolated() {
-        crate::ports::run_root().join("persistent-grid-check")
+    // One directory per form, so the two runs' bounded logs do not overwrite
+    // each other when both are run in one sitting.
+    let name = if rust_login {
+        "persistent-grid-check-rust"
     } else {
-        crate::live::live_root().join("persistent-grid-check")
+        "persistent-grid-check"
+    };
+    let directory = if crate::ports::isolated() {
+        crate::ports::run_root().join(name)
+    } else {
+        crate::live::live_root().join(name)
     };
     fs::create_dir_all(&directory).map_err(|_| "could not create persistent grid check logs")?;
     let mut observed = None;
     let outcome = (|| {
-        let stdout = command(
-            &["live", "up", "grid", "--region", "ferroan"],
-            &directory,
-            "up",
-            Duration::from_secs(600),
-        )?;
+        let up: Vec<&str> = if rust_login {
+            vec![
+                "live", "up", "grid", "--region", "ferroan", "--rust", "login",
+            ]
+        } else {
+            vec!["live", "up", "grid", "--region", "ferroan"]
+        };
+        let stdout = command(&up, &directory, "up", Duration::from_secs(600))?;
         let report = Report::parse(&read_text(&stdout, REPORT_LIMIT)?)?;
-        let identities = report
-            .pids
+        // The Rust services process is a fourth one to freeze and a fourth one
+        // `live down` has to stop, so it joins the three below (Q815).
+        let mut pids: Vec<u32> = report.pids.to_vec();
+        if let Some((_, rust_pid)) = report.rust {
+            pids.push(rust_pid);
+        }
+        let identities = pids
             .iter()
             .map(|pid| {
                 crate::live::process_start_time(*pid)
+                    .map(|start| (*pid, start))
                     .ok_or_else(|| format!("persistent grid process {pid} exited before login"))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -162,6 +260,11 @@ fn run_linux() -> Result<String, String> {
             .as_ref()
             .ok_or("missing persistent grid observation")?
             .0;
+        // The up report's service table, repeated in this check's own log so a
+        // red run says which server answered which service without a reader
+        // having to open the run directory (Q815).
+        println!("persistent grid: {}", report.serves);
+        probe_grid_info(report)?;
         let secret = fs::canonicalize(&report.password_file)
             .map_err(|_| "could not resolve the printed password file")?;
         let live_root = fs::canonicalize(crate::live::live_root())
@@ -203,7 +306,7 @@ fn run_linux() -> Result<String, String> {
                     }
                 })?;
                 crate::grid::login_probe::offline(&report.private_uri).await?;
-                println!("persistent grid: login {attempt}, wire LogoutReply and offline service state passed");
+                println!("persistent grid: login {attempt} over {}, wire LogoutReply and offline service state passed", report.login_uri);
             }
             Ok::<(), String>(())
         })
@@ -231,6 +334,76 @@ fn run_linux() -> Result<String, String> {
     }
 }
 
+/// Q815: where the pin's grid-info surface is answered from, and what a viewer
+/// is told to log in at.
+///
+/// `GridInfoServerInConnector.cs` 47-56 at Pin10 `7dbaf74dd6` registers
+/// `/get_grid_info`, `/json_grid_info` and `/get_grid_stats` on the server its
+/// connector is built with, which in this harness is C# Robust's public port:
+/// `grid.rs`'s `robust_ini` templates that connector and its `[GridInfoService]`
+/// section unconditionally. `ferroan-robust` serves the same three routes
+/// (`crates/ferroan-robust/src/status.rs`) but only from an ini carrying
+/// `[GridInfoService]`, and refuses that section beside `[LoginService]`
+/// (`crates/ferroan-robust/src/main.rs` 238-252), so the login port does not
+/// answer it and no row owns the port that would.
+///
+/// This witnesses the divergence in both directions. Closing it — the merged
+/// root router `docs/decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md`
+/// records as a row of its own — turns the second arm red, and that row then
+/// updates this assertion and `docs/found/Q815.md` rather than deleting it.
+#[cfg(target_os = "linux")]
+fn probe_grid_info(report: &Report) -> Result<(), String> {
+    let served =
+        |body: &str| body.contains("<gridinfo>") && body.contains("<platform>OpenSim</platform>");
+    let (status, body) =
+        crate::grid::http_get_url(&report.login_uri, "/get_grid_info").map_err(|error| {
+            format!(
+                "could not fetch /get_grid_info from {}: {error}",
+                report.login_uri
+            )
+        })?;
+    match &report.rust {
+        // The plain form's login URL is C# Robust's public port, which is
+        // where the pin serves it, so one fetch witnesses both.
+        None => {
+            if status != 200 || !served(&body) {
+                return Err(format!(
+                    "C# Robust did not serve the pin's grid info on {}: status {status}",
+                    report.tcp[0]
+                ));
+            }
+            println!(
+                "persistent grid: /get_grid_info answered by csharp-robust on {} with the pin's body",
+                report.tcp[0]
+            );
+        }
+        Some((http, _)) => {
+            if status == 200 && served(&body) {
+                return Err(format!(
+                    "ferroan-robust serves the pin's grid info on its login port {http}; the merged root router landed, so update probe_grid_info and docs/found/Q815.md"
+                ));
+            }
+            println!(
+                "persistent grid: /get_grid_info is not served on the ferroan-robust login port {http} (status {status}); a Grid Manager that fetches it there has nowhere to go yet"
+            );
+            let url = format!("http://{}/", report.tcp[0]);
+            let (status, body) = crate::grid::http_get_url(&url, "/get_grid_info")
+                .map_err(|error| format!("could not fetch /get_grid_info from {url}: {error}"))?;
+            if status != 200 || !served(&body) {
+                return Err(format!(
+                    "C# Robust did not serve the pin's grid info on {}: status {status}",
+                    report.tcp[0]
+                ));
+            }
+            println!(
+                "persistent grid: /get_grid_info is answered by csharp-robust on {} instead",
+                report.tcp[0]
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn leftover_grid_state() -> Option<PathBuf> {
     let legacy = crate::live::live_root().join("grid-state");
@@ -249,7 +422,7 @@ fn leftover_grid_state() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn verify_stopped(observed: Option<&(Report, Vec<u64>)>) -> Result<(), String> {
+fn verify_stopped(observed: Option<&(Report, Vec<(u32, u64)>)>) -> Result<(), String> {
     if let Some(path) = leftover_grid_state() {
         return Err(format!(
             "live down left grid process state behind ({})",
@@ -257,15 +430,21 @@ fn verify_stopped(observed: Option<&(Report, Vec<u64>)>) -> Result<(), String> {
         ));
     }
     if let Some((report, identities)) = observed {
-        for (pid, start) in report.pids.iter().zip(identities) {
+        // Every process the report named, the Rust services process included
+        // (Q815): `live down` has to stop all of them.
+        for (pid, start) in identities {
             if crate::live::process_start_time(*pid) == Some(*start) {
                 return Err(format!(
                     "live down left persistent grid process {pid} alive"
                 ));
             }
         }
-        for addr in report.tcp {
-            match TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
+        for addr in report
+            .tcp
+            .iter()
+            .chain(report.rust.iter().map(|(addr, _)| addr))
+        {
+            match TcpStream::connect_timeout(addr, Duration::from_secs(1)) {
                 Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
                 _ => return Err(format!("live down did not close TCP listener {addr}")),
             }
@@ -340,15 +519,69 @@ mod tests {
     use super::*;
 
     fn report() -> String {
-        "login_uri: http://127.0.0.1:8002/\nrobust_private_uri: http://127.0.0.1:8003\naccount: Test User\npassword_file: /scratch/live/password\nrobust_pid: 42\nhome_pid: 43\nneighbour_pid: 44\nrobust_public_http: 127.0.0.1:8002\nrobust_private_http: 127.0.0.1:8003\nhome_http: 127.0.0.1:9000\nhome_udp: 127.0.0.1:9000\nneighbour_http: 127.0.0.1:9001\nneighbour_udp: 127.0.0.1:9001\nferroan_commit: 5591af8b46ffe5f66b16ba0dd8eb8dcc87ff6acc\n".into()
+        "login_uri: http://127.0.0.1:8002/\nrobust_private_uri: http://127.0.0.1:8003\naccount: Test User\npassword_file: /scratch/live/password\nserves: login=csharp-robust, accounts=csharp-robust, auth=csharp-robust, griduser=csharp-robust, grid=csharp-robust, avatar=csharp-robust, inventory=csharp-robust, presence=csharp-robust, gridinfo=csharp-robust, assets=csharp-robust, agentprefs=csharp-robust, profiles=csharp-robust, groups=csharp-robust\nrobust_pid: 42\nhome_pid: 43\nneighbour_pid: 44\nrobust_public_http: 127.0.0.1:8002\nrobust_private_http: 127.0.0.1:8003\nhome_http: 127.0.0.1:9000\nhome_udp: 127.0.0.1:9000\nneighbour_http: 127.0.0.1:9001\nneighbour_udp: 127.0.0.1:9001\nferroan_commit: 5591af8b46ffe5f66b16ba0dd8eb8dcc87ff6acc\n".into()
+    }
+
+    /// Q815's form: the login is on `ferroan-robust`, so `login_uri` names the
+    /// Rust listener and the report carries its address and its process.
+    fn rust_report() -> String {
+        report()
+            .replacen("login_uri: http://127.0.0.1:8002/\n", "", 1)
+            .replacen(
+                "serves: login=csharp-robust,",
+                "serves: login=ferroan-robust, accounts=ferroan-robust, auth=ferroan-robust, griduser=ferroan-robust, grid=ferroan-robust, avatar=ferroan-robust, inventory=ferroan-robust, presence=ferroan-robust,",
+                1,
+            )
+            .replacen(
+                "account: Test User\n",
+                "login_uri: http://127.0.0.1:9005/\nrust_http: 127.0.0.1:9005\nrust_services_pid: 45\naccount: Test User\n",
+                1,
+            )
     }
 
     #[test]
     fn printed_login_uri_must_name_the_reported_public_listener() {
         let valid = Report::parse(&report()).unwrap();
         assert_eq!(valid.login_uri, "http://127.0.0.1:8002/");
+        assert!(valid.rust.is_none());
         assert!(Report::parse(&report().replacen("8002/", "8003/", 1)).is_err());
         assert!(Report::parse(&report().replace("127.0.0.1", "192.0.2.1")).is_err());
+    }
+
+    /// Q815: the `--rust login` report's login URL is the Rust listener, and a
+    /// report that disagrees with its own `serves:` line is refused.
+    #[test]
+    fn the_rust_form_names_its_listener_and_process() {
+        let valid = Report::parse(&rust_report()).unwrap();
+        assert_eq!(valid.login_uri, "http://127.0.0.1:9005/");
+        assert_eq!(valid.rust, Some(("127.0.0.1:9005".parse().unwrap(), 45)));
+        assert!(valid.serves.contains("login=ferroan-robust"));
+        assert!(valid.serves.contains("gridinfo=csharp-robust"));
+        // The public listener is still reported, so the grid-info probe can
+        // name the server that answers it.
+        assert_eq!(valid.tcp[0], "127.0.0.1:8002".parse().unwrap());
+        // A login URL that is not the Rust listener, a serves line that puts
+        // login elsewhere, and half a listener are each refused.
+        assert!(Report::parse(&rust_report().replacen("9005/", "8002/", 1)).is_err());
+        assert!(
+            Report::parse(&rust_report().replacen(
+                "login=ferroan-robust",
+                "login=csharp-robust",
+                1
+            ))
+            .is_err()
+        );
+        assert!(Report::parse(&rust_report().replace("rust_services_pid: 45\n", "")).is_err());
+        assert!(Report::parse(&rust_report().replace("rust_http: 127.0.0.1:9005\n", "")).is_err());
+        assert!(
+            Report::parse(&rust_report().replace("rust_services_pid: 45", "rust_services_pid: 43"))
+                .is_err()
+        );
+        // The plain form refuses a serves line that moved login to Rust.
+        assert!(
+            Report::parse(&report().replace("login=csharp-robust", "login=ferroan-robust"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -359,6 +592,13 @@ mod tests {
         );
         assert!(Report::parse(&format!("{}account: Other User\n", report())).is_err());
         assert!(Report::parse(&"x".repeat(REPORT_LIMIT + 1)).is_err());
+        // A report that omits the service table is not this harness's.
+        let no_serves: String = report()
+            .lines()
+            .filter(|line| !line.starts_with("serves: "))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(Report::parse(&no_serves).is_err());
     }
 
     #[test]
