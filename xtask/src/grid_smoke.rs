@@ -372,23 +372,6 @@ fn run_linux(rust_login: bool) -> Result<String, String> {
     }
 }
 
-/// Q815: where the pin's grid-info surface is answered from, and what a viewer
-/// is told to log in at.
-///
-/// `GridInfoServerInConnector.cs` 47-56 at Pin10 `7dbaf74dd6` registers
-/// `/get_grid_info`, `/json_grid_info` and `/get_grid_stats` on the server its
-/// connector is built with, which in this harness is C# Robust's public port:
-/// `grid.rs`'s `robust_ini` templates that connector and its `[GridInfoService]`
-/// section unconditionally. `ferroan-robust` serves the same three routes
-/// (`crates/ferroan-robust/src/status.rs`) but only from an ini carrying
-/// `[GridInfoService]`, and refuses that section beside `[LoginService]`
-/// (`crates/ferroan-robust/src/main.rs` 238-252), so the login port does not
-/// answer it and no row owns the port that would.
-///
-/// This witnesses the divergence in both directions. Closing it — the merged
-/// root router `docs/decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md`
-/// records as a row of its own — turns the second arm red, and that row then
-/// updates this assertion and `docs/found/Q815.md` rather than deleting it.
 /// Whether one fetch of `/get_grid_info` answered with the pin's grid-info
 /// body. The pin writes `<gridinfo>`, one `<key>value</key>` per entry of its
 /// `_info` map, and `</gridinfo>` (`GridInfoHandlers.cs` 218-229 at Pin10
@@ -406,6 +389,23 @@ fn grid_info_is_served(status: u16, body: &str) -> bool {
     status == 200 && body.contains("<gridinfo>") && body.contains("<platform>OpenSim</platform>")
 }
 
+/// Q815: where the pin's grid-info surface is answered from, and what a viewer
+/// is told to log in at.
+///
+/// `GridInfoServerInConnector.cs` 47-56 at Pin10 `7dbaf74dd6` registers
+/// `/get_grid_info`, `/json_grid_info` and `/get_grid_stats` on the server its
+/// connector is built with, which in this harness is C# Robust's public port:
+/// `grid.rs`'s `robust_ini` templates that connector and its `[GridInfoService]`
+/// section unconditionally. `ferroan-robust` serves the same three routes
+/// (`crates/ferroan-robust/src/status.rs`) but only from an ini carrying
+/// `[GridInfoService]`, and refuses that section beside `[LoginService]`
+/// (`crates/ferroan-robust/src/main.rs` 238-252), so the login port does not
+/// answer it and no row owns the port that would.
+///
+/// This witnesses the divergence in both directions. Closing it — the merged
+/// root router `docs/decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md`
+/// records as a row of its own — turns the second arm red, and that row then
+/// updates this assertion and `docs/found/Q815.md` rather than deleting it.
 #[cfg(target_os = "linux")]
 fn probe_grid_info(report: &Report) -> Result<(), String> {
     let (status, body) =
