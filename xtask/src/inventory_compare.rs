@@ -246,21 +246,26 @@ fn parse_recording(value: &serde_json::Value) -> Result<Recording, String> {
 }
 
 /// Lowercase hex to bytes, refusing an odd length or a non-hex digit. The
-/// fixture's replies are recorded that way, and a reply is outside input.
+/// fixture's replies are recorded that way, and a reply is outside input. The
+/// digits are read out of the bytes and not out of the `str`: a recorded reply
+/// that is not ASCII need not have a character boundary at an even offset, and
+/// slicing the string at one there would panic instead of taking the two error
+/// paths below. A two-byte chunk that is not a character is an invalid UTF-8
+/// error and one that is but is not hex is an invalid-digit error, so every
+/// input that is not lowercase hex ends in an `Err`.
 #[cfg(any(target_os = "linux", test))]
 fn unhex(text: &str) -> Result<Vec<u8>, String> {
     if !text.len().is_multiple_of(2) {
         return Err(format!("a recorded reply has {} hex digits", text.len()));
     }
     let mut out = Vec::with_capacity(text.len() / 2);
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
+    for pair in text.as_bytes().chunks(2) {
+        let digits = std::str::from_utf8(pair)
+            .map_err(|error| format!("a recorded reply is not hex: {error}"))?;
         out.push(
-            u8::from_str_radix(&text[index..index + 2], 16)
+            u8::from_str_radix(digits, 16)
                 .map_err(|error| format!("a recorded reply is not hex: {error}"))?,
         );
-        index += 2;
     }
     Ok(out)
 }
@@ -654,6 +659,35 @@ fn seeded_ids() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Every id the fold and the dump treat as known: the recording's own
+/// `known_uuids`, the ids this row's seed writes, and the three principals the
+/// seed and the added forms write their rows under.
+///
+/// The principals are not in [`seeded_ids`], which returns the ids of the rows
+/// the seed writes and not the owners it writes them under, and they are not in
+/// the recording's `known_uuids` either, since no recorded form reaches them.
+/// Left out of this list, every `agentID`, `creatorID` and `avatarID` cell
+/// holding one would render `generated` in the dump and the fold would number
+/// it in a reply body, so a side that stored another principal in either place
+/// would still compare equal. Split out of `compare_linux` so the list is
+/// testable without a server.
+#[cfg(any(target_os = "linux", test))]
+fn known_ids(recording: &Recording) -> Result<Vec<String>, String> {
+    let mut known = recording.known.clone();
+    for id in seeded_ids()? {
+        if !known.contains(&id) {
+            known.push(id);
+        }
+    }
+    for agent in [AGENT_A, AGENT_B, AGENT_C] {
+        let agent = agent.to_string();
+        if !known.contains(&agent) {
+            known.push(agent);
+        }
+    }
+    Ok(known)
+}
+
 // ---------------------------------------------------------------------------
 // The cases this row adds
 // ---------------------------------------------------------------------------
@@ -778,12 +812,7 @@ fn compare_linux() -> Result<String, String> {
     let recording = recording()?;
     let added = added_forms()?;
     let seed = seed_master(&recording)?;
-    let mut known = recording.known.clone();
-    for id in seeded_ids()? {
-        if !known.contains(&id) {
-            known.push(id);
-        }
-    }
+    let known = known_ids(&recording)?;
     // Two states, one pair of stores. The recording's 194 answers are answers about
     // the recording's own state, and this row's extra rows would change one of them:
     // form 34 enumerates every root folder there is and the seed adds two, which is
@@ -876,7 +905,11 @@ struct Exchange {
     folded: usize,
 }
 
-#[cfg(target_os = "linux")]
+// The impls of `Exchange` and of `Fold`, below, carry the same gate as the
+// types they implement and not `target_os = "linux"` alone: `compare_phase` and
+// the test module are built off Linux, and neither compiles against a type with
+// no `PartialEq` or no inherent methods.
+#[cfg(any(target_os = "linux", test))]
 impl PartialEq for Exchange {
     fn eq(&self, other: &Self) -> bool {
         self.status == other.status
@@ -885,7 +918,7 @@ impl PartialEq for Exchange {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 impl Eq for Exchange {}
 
 /// The canonicalising fold. Every UUID in a body that neither the recording's
@@ -900,7 +933,7 @@ struct Fold {
     seen: Vec<String>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 impl Fold {
     fn new(known: &[String]) -> Self {
         Self {
@@ -1611,13 +1644,85 @@ mod tests {
         }
     }
 
+    /// The known list carries the three principals on top of the recording's own
+    /// ids and the ids the seed writes, and carries no id a server could draw. A
+    /// principal missing from it would render `generated` in the dump and be
+    /// numbered by the fold, so a side storing another principal in either place
+    /// would still compare equal.
+    #[test]
+    fn the_known_list_carries_the_principals_the_seed_writes_no_row_for() {
+        let known = read(known_ids(&Recording::default()));
+        for agent in [AGENT_A, AGENT_B, AGENT_C] {
+            assert!(known.contains(&agent.to_string()), "{agent}");
+        }
+        assert!(known.contains(&root_id(AGENT_A)));
+        assert!(known.contains(&skeleton_id(AGENT_B, 0)));
+        // A uuid neither the recording nor this row wrote is still not in it, so
+        // `drawn` goes on reading one as a server's draw and the fold goes on
+        // numbering one.
+        let drawn_id = "9e9e9e9e-9e9e-4e9e-8e9e-9e9e9e9e9e9e".to_string();
+        assert!(!known.contains(&drawn_id));
+        assert!(drawn(&drawn_id, &known));
+        assert!(!drawn(AGENT_A, &known));
+    }
+
+    /// A recorded reply is read out of its bytes and not out of its characters,
+    /// so a reply that is not ASCII is an error and not a slice panic. `"a"`
+    /// followed by a three-byte character is four bytes, an even number, and the
+    /// character starts at an odd offset, so a two-digit slice of the string
+    /// lands inside it and the offset is not a character boundary.
+    #[test]
+    fn unhex_refuses_a_reply_that_is_not_ascii() {
+        assert!(unhex("a\u{4E00}").is_err());
+        assert!(unhex("\u{4E00}\u{4E00}").is_err());
+        assert!(unhex("é").is_err());
+        assert_eq!(unhex("3c3f").ok(), Some(b"<?".to_vec()));
+    }
+
     /// The skeleton is the pin's nineteen `EnsureSystemFolder` calls, and the
     /// names the added cases address by are all in it. The root is not an entry:
     /// `CreateUserInventory` creates it apart from the nineteen
     /// (`XInventoryService.cs` 158 against 166-210).
+    ///
+    /// The nineteen folder names and their order are transcribed from the pin's
+    /// source at 166-210, in the order its calls appear, so the list below is
+    /// read off the reference and not off [`SKELETON`]; a constant that renamed
+    /// or reordered an entry reddens here. The type numbers are not literals in
+    /// the pin's source — they are the pin's `FolderType` enum values, which no
+    /// `.cs` in the tree declares and which were measured from its
+    /// `OpenMetaverse.Types.dll` — so what this test pins of them is the first
+    /// entry, the last and the root's, and the middle seventeen are the Rust
+    /// port's `SYSTEM_FOLDERS`
+    /// (`crates/ferroan-services/src/inventory/service.rs` 161-181), which cites
+    /// the same lines.
     #[test]
     fn the_skeleton_is_the_pins_nineteen_and_the_cases_name_their_folders() {
         assert_eq!(SKELETON.len(), 19);
+        let names: Vec<&str> = SKELETON.iter().map(|(_, name)| *name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Animations",
+                "Body Parts",
+                "Calling Cards",
+                "Clothing",
+                "Current Outfit",
+                "Favorites",
+                "Gestures",
+                "Landmarks",
+                "My Outfits",
+                "Lost And Found",
+                "Notecards",
+                "Objects",
+                "Photo Album",
+                "Scripts",
+                "Sounds",
+                "Textures",
+                "Trash",
+                "Settings",
+                "Materials",
+            ]
+        );
         assert_eq!(SKELETON[0], (20, "Animations"));
         assert_eq!(SKELETON[18], (57, "Materials"));
         assert_eq!(ROOT_FOLDER_TYPE, 8);
