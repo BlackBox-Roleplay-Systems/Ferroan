@@ -4,7 +4,7 @@
 //! The reader half of the OAR object load (Q219b): the walk that runs off the
 //! frame thread and the bounded queue it feeds the frame.
 //!
-//! The pin's `DearchiveRegion` (`ArchiveReadRequest.cs` 429-590 at Pin10
+//! The pin's `DearchiveRegion` (`ArchiveReadRequest.cs` 429-604 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) reads the archive, collects the
 //! `objects/` members per scene and then places every one of them inside the
 //! calling thread's single run: the clear at 553-557, `LoadParcels` at 561 and
@@ -48,8 +48,8 @@ use crate::oar_owners::{OwnerLookups, OwnerOptions, OwnerResolver};
 
 /// Events one OAR object load may leave for the frame before the walk has to
 /// wait for it (Q219b), the bound `oar.objects-queue`. The pin has no queue and
-/// therefore no bound; [docs/limits/oar.objects-queue.md] states this one's
-/// shape.
+/// therefore no bound; [`docs/limits/oar.objects-queue.md`](../../../../docs/limits/oar.objects-queue.md)
+/// states this one's shape.
 pub const OAR_OBJECT_QUEUE_DEPTH: usize = 256;
 
 /// One archive the frame admitted, as the reader takes it.

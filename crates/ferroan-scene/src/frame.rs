@@ -31444,7 +31444,7 @@ impl Scene {
 
         // `HandleIncomingSceneObject` 3091–3092: the entry position replaces
         // the group's own when it is not zero. The clamp is
-        // `AddRestoredSceneObject`'s (SceneGraph.cs 302–347): a bound that
+        // `AddRestoredSceneObject`'s (SceneGraph.cs 300–347): a bound that
         // moved the position zeroes the root's velocities, and the pin's loop
         // writes the placed position to every part. A child's `GroupPosition`
         // getter answers the root's anyway (SceneObjectPart.cs 893–896), so
@@ -31468,8 +31468,8 @@ impl Scene {
             parts[0].acceleration = [0.0; 3];
         }
 
-        // `SceneGraph.AddSceneObject` 452–465: a zero uuid and an uuid the
-        // scene graph already holds are both refused, "the caller must not go
+        // `SceneGraph.AddSceneObject` 451–456 and 458–463: a zero uuid and an uuid
+        // the scene graph already holds are both refused, "the caller must not go
         // on as if this one had been added". Ferroan's lookup is stricter
         // than the pin's `Entities` map, which keys groups by their root uuid
         // and avatars by theirs: `root_of_uuid` also answers for an uuid an
@@ -31545,7 +31545,7 @@ impl Scene {
 
         // The commit installs the group over the runtime layer (Q71). The
         // root takes the dirty mark `ForceInventoryPersistence` and
-        // `HasGroupChanged` leave (SceneGraph.cs 353–356), so the next backup
+        // `HasGroupChanged` leave (SceneGraph.cs 355–359), so the next backup
         // persists the group where it stands.
         let meta = (job.group.from_item_id, job.group.rez_parameter.clone());
         self.commit_new_group(&parts, &schedules, meta);

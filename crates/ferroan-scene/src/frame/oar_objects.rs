@@ -65,7 +65,8 @@
 //! owns it (Q803). The pin's save persists the whole in-memory object;
 //! Ferroan's writes the telehub column of the stored row and leaves the frame's
 //! own settings model alone, because no frame-side model of it exists yet —
-//! [docs/found/Q219b.md] records the gap and the row that would close it.
+//! [`docs/found/Q219b.md`](../../../../docs/found/Q219b.md) records the gap and
+//! the rows that would close it.
 
 use super::*;
 
@@ -543,8 +544,8 @@ impl Scene {
         // and this one spends it before any local id is drawn, so a region that is
         // already full keeps what it holds and the tail reports what it placed.
         // The linkset bound needs no gate here: the reader that parsed the group
-        // already refused one past `region.linkset-prims` (`accept_parts` in
-        // `oar/xml_read.rs`).
+        // already refused one past `region.linkset-prims` (`accept_parts`,
+        // `xml_read.rs` 222).
         if !self.objects.room_for(parts.len() as u64, "oar-in") {
             log::warn!(
                 "ferroan-scene: refused archived object {}({}): the region's prims are at their bound; it was not placed",
@@ -572,11 +573,11 @@ impl Scene {
         // `ParentID` alone). The pin's root zero is guarded by the same
         // attachment test at 2383-2384, and this zero is not: an
         // attachment-shaped root there keeps the `ParentID` the archive gave it,
-        // but `crate::xml_read`'s `finish_parts` has already put 0 in that field
+        // but `xml_read`'s `finish_parts` has already put 0 in that field
         // for every group (`xml_read.rs` 253, where the pin's
-        // `SceneObjectSerializer.FromXml2Format` 277-340 and its `ProcessParentID`
-        // 1033-1036 do not), so the archived value never reaches the frame and a
-        // guard here could not be witnessed. [docs/found/Q219b.md] records the
+        // `SceneObjectSerializer.FromXml2Format` 277-349 and its `ProcessParentID`
+        // 1033-1037 do not), so the archived value never reaches the frame and a
+        // guard here could not be witnessed. `docs/found/Q219b.md` records the
         // divergence and the file that owns it. The scale clamp above carries no
         // guard at either pin: `AddSceneObject`'s `m_clampPrimSize` loop
         // (474-487) clamps every part of every group.

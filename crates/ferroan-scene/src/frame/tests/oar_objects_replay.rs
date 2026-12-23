@@ -171,8 +171,8 @@ fn case_archive(fixture: &Value, case: &Value) -> Vec<u8> {
 /// state is seeded from the case's telehub, spawn points and pre-existing roots.
 /// That state is the caller's and not the frame's: the load reads it and the
 /// frame applies what the walk decided, so the job carries it in and nothing
-/// carries it back. [docs/found/Q219b.md] records where that leaves the region's
-/// own startup state.
+/// carries it back. [`docs/found/Q219b.md`](../../../../../docs/found/Q219b.md)
+/// records where that leaves the region's own startup state.
 fn case_job(fixture: &Value, case: &Value) -> OarObjectsJob {
     let input = &case["input"];
     let estate_owner = uuid(
@@ -613,7 +613,7 @@ fn the_clear_deletes_what_the_scene_held_before_the_load_places() {
 /// A member that will not parse leaves what the pin leaves: the objects the walk
 /// decided before the throw are placed and stay placed, the tail carries the
 /// catch's own line, and the pin's tail line is not written.
-/// `ArchiveReadRequest.cs` 562-573 at Pin10, recorded by the oracle's own run
+/// `ArchiveReadRequest.cs` 559-576 at Pin10, recorded by the oracle's own run
 /// over an archive it wrote with the pin's `TarArchiveWriter`.
 #[test]
 fn an_unreadable_member_leaves_what_the_pin_leaves() {
@@ -755,9 +755,10 @@ fn a_load_with_no_reader_is_refused_and_reports_nothing() {
 ///
 /// The pin's second shape gate, the root's `ParentID` zero at
 /// `SceneObjectGroup.cs` 2383-2384, is not reproduced and cannot be witnessed
-/// here: `crate::xml_read`'s `finish_parts` puts 0 in that field for every group
+/// here: `xml_read`'s `finish_parts` puts 0 in that field for every group
 /// before the frame sees one, so the archived value never arrives.
-/// [docs/found/Q219b.md] records the divergence and the file that owns it.
+/// [`docs/found/Q219b.md`](../../../../../docs/found/Q219b.md) records the
+/// divergence and the file that owns it.
 #[test]
 fn an_attachment_shaped_root_keeps_its_position() {
     let _limits = crate::parcels::limits_lock();
