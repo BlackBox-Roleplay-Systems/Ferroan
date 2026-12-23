@@ -306,8 +306,11 @@ static partial class UserAccountCases
         string file = Path.Combine(
             Path.GetTempPath(),
             "ferroan-useraccount-" + Guid.NewGuid().ToString("N") + "-" + name);
-        File.Copy(committed, file);
+        // Registered before the copy, not after: `File.Copy` can throw partway
+        // through, and a path only the caller's list knows about is the one
+        // file a failed run leaves behind in the temp directory.
         temporary.Add(file);
+        File.Copy(committed, file);
         return file;
     }
 
