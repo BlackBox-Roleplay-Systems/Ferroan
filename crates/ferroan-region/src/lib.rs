@@ -55,6 +55,7 @@ pub mod parcel_id;
 pub mod parcel_properties;
 pub mod region_info_write;
 pub mod region_scripts;
+pub mod region_stop;
 pub mod remote_admin;
 pub mod remote_asset;
 pub mod remote_load_drive;

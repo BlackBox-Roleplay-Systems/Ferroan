@@ -1,0 +1,5 @@
+# `live.hg-dump-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `live.hg-dump-bytes` | 4 MiB | `xtask/src/hg_pair.rs` | hard | no | No C# counterpart. The hypergrid pair's recording (`cargo xtask live hg-pair`) reads each grid's `regions` table through the schema server's `mysql` client and caps what it accepts: the read accumulates in 8 KiB chunks and refuses as soon as the total would pass the bound, naming the id and reporting through `ferroan_diag`, so a store full of rows is never allocated whole. The pair's grids hold two rows each at Pin10 — the region's own and the hyperlink its console link wrote — 38 columns and 398 to 431 bytes a row; the bound leaves room for that column list, which the dump mirrors from `grid_compare.rs`, without admitting an unbounded table. |

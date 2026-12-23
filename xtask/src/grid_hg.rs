@@ -32,11 +32,16 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The harness's second grid (Q37a1a): `cargo xtask live run <scenario> grid
-//! --hg`. One run brings both grids up and down: the first grid unchanged,
-//! plus an HG Robust templated from `GridServer.HG.ini.example` the way
-//! [`super::robust_ini`] templates the plain example, with its own SQLite
-//! stores, its own provisioned account and one region of its own.
+//! The harness's hypergrid grids (Q37a1a, Q37a1b): the `--hg` second grid
+//! (`cargo xtask live run <scenario> grid --hg`) and the two grids
+//! `cargo xtask live hg-pair` starts for the baselines
+//! ([`super::hg_pair`]). One run brings the grids up and down: for `--hg`,
+//! the first grid unchanged plus an HG Robust templated from
+//! `GridServer.HG.ini.example` the way [`super::robust_ini`] templates the
+//! plain example, with its own SQLite stores, its own provisioned account
+//! and one region of its own; for the pair, two HG grids from this one
+//! template, each with its own slots, stores, account, region and run
+//! subdirectory, and a MySQL region store that writes.
 //!
 //! The second grid carries no proxies, no captures, no metrics and no Rust
 //! services; its Robust binds `127.0.0.1` directly, so nothing stands between
@@ -68,7 +73,6 @@ use crate::live;
 /// console parser keeps a double-quoted run as one parameter
 /// (`CommandConsole.cs` 662-718), which `show region name` requires
 /// (`GridService.cs` 976-990).
-#[cfg(target_os = "linux")]
 const HG_REGION_NAME: &str = "Ferroan HG";
 /// The second grid's name and nick, for `[GridInfoService]` — what
 /// `/get_grid_info` answers with.
@@ -84,24 +88,23 @@ const HG_ESTATE_OWNER: &str = "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947";
 /// The second grid's region location, one tile east of the first grid's
 /// neighbour. The grids are independent; the coordinates only keep the two
 /// runs from reusing a location in a report.
-#[cfg(target_os = "linux")]
 const HG_X: u32 = 1002;
-#[cfg(target_os = "linux")]
 const HG_Y: u32 = 1000;
 /// The provisioned account's name and address. The region's `[Estates]`
 /// section already carries this name and address for the first grid; the
-/// second grid's account matches them.
-#[cfg(target_os = "linux")]
-const HG_ACCOUNT_FIRST: &str = "Test";
-#[cfg(target_os = "linux")]
-const HG_ACCOUNT_LAST: &str = "User";
-#[cfg(target_os = "linux")]
-const HG_ACCOUNT_EMAIL: &str = "test@example.invalid";
+/// second grid's account matches them. `super::hg_pair` renders the pair's
+/// grids from the same three literals: the region ini's `[Estates]` block is
+/// shared by every hypergrid grid, so the account names are one set, while
+/// each grid's account row stays its own — its own store, its own estate
+/// owner UUID.
+pub(super) const HG_ACCOUNT_FIRST: &str = "Test";
+pub(super) const HG_ACCOUNT_LAST: &str = "User";
+pub(super) const HG_ACCOUNT_EMAIL: &str = "test@example.invalid";
 /// The cap the verification's whole-log read stops at — the same 32 MiB
 /// `live.rs`'s `read_capped` and `log_contains` apply to the harness's log
 /// reads — which the read refuses past, under its own limit id.
 #[cfg(target_os = "linux")]
-const HG_LOG_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const HG_LOG_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The connectors the second grid's `[ServiceList]` adds for hypergrid, in
 /// the example's order (154-160), with how many times each logs
@@ -119,6 +122,83 @@ const HG_CONNECTORS: [(&str, usize); 7] = [
     ("XInventoryInConnector loaded successfully", 2),
     ("AssetServiceConnector loaded successfully", 2),
 ];
+
+/// One hypergrid grid of the harness, the template's single source of
+/// identity (Q37a1b): the `--hg` second grid and the two grids
+/// `cargo xtask live hg-pair` starts are all rendered from this one shape,
+/// each with its own name, region, account, coordinates, run subdirectory
+/// and region store. The identity constants above are the second grid's;
+/// [`second_grid`] renders them, and the pair's partner grid renders its own
+/// constants in `super::hg_pair`.
+pub(super) struct HgGrid {
+    /// What the run's report and witnesses call this grid.
+    pub(super) label: &'static str,
+    /// The run-root subdirectory this grid's ini, stores, logs and map tiles
+    /// live under. The pair's two grids take `hg-a` and `hg-b`; the `--hg`
+    /// second grid keeps `hg`.
+    pub(super) subdirectory: &'static str,
+    /// `[GridInfoService] gridname` — what `/get_grid_info` answers with.
+    pub(super) grid_name: &'static str,
+    /// `[GridInfoService] gridnick`.
+    pub(super) grid_nick: &'static str,
+    /// The region's name. The console queries quote it: the console parser
+    /// keeps a double-quoted run as one parameter (`CommandConsole.cs`
+    /// 662-718), which `show region name` requires (`GridService.cs`
+    /// 976-990).
+    pub(super) region_name: &'static str,
+    /// The region's UUID: the needle the registration witness waits for, the
+    /// grid service learning it only when the region registers.
+    pub(super) region_uuid: &'static str,
+    /// The estate owner: the account row's key and the region's
+    /// `[Estates] DefaultEstateOwnerUUID`.
+    pub(super) estate_owner: &'static str,
+    /// The provisioned account's first name and last name.
+    pub(super) account_first: &'static str,
+    pub(super) account_last: &'static str,
+    /// The provisioned account's address.
+    pub(super) account_email: &'static str,
+    /// The region's location, region coordinates.
+    pub(super) x: u32,
+    pub(super) y: u32,
+}
+
+/// The grid service's region store (Q37a1b). SQLite has no `IRegionData`, so
+/// the `--hg` second grid keeps the Null provider and its region table in the
+/// process; the hypergrid pair's two grids write MySQL, the pin's on-disk
+/// region store, because the baseline records the hyperlink rows each side
+/// keeps and a row only persists in a store that is one.
+pub(super) enum HgRegionStore {
+    /// `OpenSim.Data.Null.dll` — the region table lives in the Robust process.
+    Null,
+    /// `OpenSim.Data.MySQL.dll` over a connection string the run built for a
+    /// database it created on the schema server and drops when the run ends.
+    /// The database name is carried beside the string so the witnesses and
+    /// the row reads name it without parsing the string back.
+    Mysql {
+        database: String,
+        connection: String,
+    },
+}
+
+/// The `--hg` second grid's descriptor: the identity constants above, the
+/// `hg` subdirectory and the Null region store, exactly as Q37a1a rendered
+/// them before the pair (Q37a1b) parameterized this template.
+pub(super) fn second_grid() -> HgGrid {
+    HgGrid {
+        label: "second grid",
+        subdirectory: "hg",
+        grid_name: HG_GRID_NAME,
+        grid_nick: HG_GRID_NICK,
+        region_name: HG_REGION_NAME,
+        region_uuid: HG_REGION_UUID,
+        estate_owner: HG_ESTATE_OWNER,
+        account_first: HG_ACCOUNT_FIRST,
+        account_last: HG_ACCOUNT_LAST,
+        account_email: HG_ACCOUNT_EMAIL,
+        x: HG_X,
+        y: HG_Y,
+    }
+}
 
 /// The second grid's Robust ini, following `GridServer.HG.ini.example`'s
 /// section order and key names the way [`super::robust_ini`] follows the
@@ -148,6 +228,7 @@ const HG_CONNECTORS: [(&str, usize); 7] = [
 ///
 /// The example's `[GatekeeperService] AuthenticationService` key is inert —
 /// nothing reads it (`GatekeeperService.cs` 98-104) — and stays out.
+#[allow(clippy::too_many_arguments)]
 fn hg_robust_ini(
     bind: Ipv4Addr,
     public_port: u16,
@@ -156,6 +237,8 @@ fn hg_robust_ini(
     library: &str,
     assets: &str,
     maptiles: &str,
+    grid: &HgGrid,
+    store: &HgRegionStore,
 ) -> Result<String, String> {
     super::plain(database, "database path")?;
     super::plain(library, "library path")?;
@@ -182,6 +265,36 @@ fn hg_robust_ini(
     };
     super::plain(&logfile, "log file path")?;
     let home_uri = format!("http://{bind}:{public_port}");
+    // The region store, per Q37a1b: the `--hg` second grid keeps the Null
+    // provider, and the hypergrid pair's two grids write MySQL, because the
+    // baseline records the hyperlink rows each side keeps and a row only
+    // persists in a store that is one. The realm stays the pin's default
+    // `regions` (GridServiceBase.cs 43, 65), so no `Realm` key is written.
+    let (store_comment, store_provider, store_connection) = match store {
+        HgRegionStore::Null => (
+            "    ;; SQLite has no IRegionData. Null keeps the region table in this process.\n",
+            "OpenSim.Data.Null.dll",
+            String::new(),
+        ),
+        HgRegionStore::Mysql { connection, .. } => {
+            // A MySQL connection string always carries `;`, which
+            // [`super::plain`] refuses; what an ini value must not carry is
+            // a quote or a break, which would end the quoted value early.
+            if connection.is_empty() || connection.contains(['"', '\n', '\r']) {
+                return Err(
+                    "the region store connection is empty or contains a quote or break".to_string(),
+                );
+            }
+            (
+                "    ;; The pair's grids write their hyperlink rows (Q37a1b): SQLite has no IRegionData, and MySQL is the pin's on-disk region store. The realm stays the default `regions` (GridServiceBase.cs 43, 65).\n",
+                "OpenSim.Data.MySQL.dll",
+                format!("    ConnectionString = \"{connection}\"\n"),
+            )
+        }
+    };
+    // The inline format args below capture these by name.
+    let grid_name = grid.grid_name;
+    let grid_nick = grid.grid_nick;
     Ok(format!(
         r#"[Const]
     BaseHostname = "{bind}"
@@ -256,9 +369,8 @@ fn hg_robust_ini(
 
 [GridService]
     LocalServiceModule = "OpenSim.Services.GridService.dll:GridService"
-    ;; SQLite has no IRegionData. Null keeps the region table in this process.
-    StorageProvider = "OpenSim.Data.Null.dll"
-    ;; Needed to display non-default map tile images for linked regions
+{store_comment}    StorageProvider = "{store_provider}"
+{store_connection}    ;; Needed to display non-default map tile images for linked regions
     ;; (example 404). HypergridLinker creates the directory it names and
     ;; defaults to one beside the process (HypergridLinker.cs 91-115), so it
     ;; stays under this run's tree, not the shared publish directory.
@@ -327,8 +439,8 @@ fn hg_robust_ini(
 
 [GridInfoService]
     login = http://{bind}:{public_port}/
-    gridname = "{HG_GRID_NAME}"
-    gridnick = "{HG_GRID_NICK}"
+    gridname = "{grid_name}"
+    gridnick = "{grid_nick}"
 
 [GatekeeperService]
     LocalServiceModule = "OpenSim.Services.HypergridService.dll:GatekeeperService"
@@ -391,29 +503,18 @@ fn hg_robust_ini(
     ))
 }
 
-/// The second grid's two processes and the report lines that witness them.
+/// One hypergrid grid's two processes and the report lines that witness them.
 #[cfg(target_os = "linux")]
-pub(super) struct SecondGrid {
+pub(super) struct HgGridProcs {
     pub(super) robust: super::Proc,
     pub(super) region: super::Proc,
     pub(super) witness: String,
 }
 
-/// Start the second grid: its HG Robust, its provisioned account, its
-/// region, and the witnesses that say all three came up as configured. A
-/// failure anywhere stops what started and fails the run; the processes
-/// belong to this function until it returns, so a `?` on the way drops
-/// them.
-///
-/// `ports` are the three slots the run allocated for this grid — HG Robust
-/// public, HG Robust private, region — in that order.
-///
-/// The order follows the dependencies the pin gives: the connectors load
-/// before the console prompt (`GridServerRuntime.Initialize`), `create user`
-/// needs the account connector loaded (`UserAccountService.cs` 117-119),
-/// and the region registers once it is up. The account is provisioned
-/// before the region because the region's `[Estates]` section names the
-/// same UUID.
+/// Start the `--hg` second grid (Q37a1a): the template rendered with the
+/// second grid's identity, its `hg` subdirectory and the Null region store —
+/// exactly as Q37a1a rendered them before the hypergrid pair (Q37a1b)
+/// parameterized this module. See [`start_hg_grid`] for the flow.
 #[cfg(target_os = "linux")]
 pub(super) fn start_second_grid(
     root: &Path,
@@ -422,11 +523,51 @@ pub(super) fn start_second_grid(
     ports: &[u16],
     password: &str,
     passwords: &[String],
-) -> Result<SecondGrid, String> {
+) -> Result<HgGridProcs, String> {
+    start_hg_grid(
+        root,
+        publish,
+        source,
+        ports,
+        password,
+        passwords,
+        &second_grid(),
+        &HgRegionStore::Null,
+    )
+}
+
+/// Start one hypergrid grid: its HG Robust, its provisioned account, its
+/// region, and the witnesses that say all three came up as configured. A
+/// failure anywhere stops what started and fails the run; the processes
+/// belong to this function until it returns, so a `?` on the way drops
+/// them.
+///
+/// `ports` are the three slots the run allocated for this grid — HG Robust
+/// public, HG Robust private, region — in that order. `grid` is the identity
+/// the template renders (Q37a1b) and `store` the grid service's region store.
+///
+/// The order follows the dependencies the pin gives: the connectors load
+/// before the console prompt (`GridServerRuntime.Initialize`), `create user`
+/// needs the account connector loaded (`UserAccountService.cs` 117-119),
+/// and the region registers once it is up. The account is provisioned
+/// before the region because the region's `[Estates]` section names the
+/// same UUID.
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start_hg_grid(
+    root: &Path,
+    publish: &Path,
+    source: &Path,
+    ports: &[u16],
+    password: &str,
+    passwords: &[String],
+    grid: &HgGrid,
+    store: &HgRegionStore,
+) -> Result<HgGridProcs, String> {
     let &[public_port, private_port, region_port] = ports else {
-        return Err("the second grid needs three ports".to_string());
+        return Err("a hypergrid grid needs three ports".to_string());
     };
-    let mut robust = start_hg_robust(root, public_port, private_port, passwords)?;
+    let mut robust = start_hg_robust(root, public_port, private_port, passwords, grid, store)?;
     super::provision_account(
         &mut robust,
         None,
@@ -436,11 +577,11 @@ pub(super) fn start_second_grid(
         None,
         private_port,
         super::AccountSeed {
-            first: HG_ACCOUNT_FIRST,
-            last: HG_ACCOUNT_LAST,
+            first: grid.account_first,
+            last: grid.account_last,
             password,
-            email: HG_ACCOUNT_EMAIL,
-            uuid: HG_ESTATE_OWNER,
+            email: grid.account_email,
+            uuid: grid.estate_owner,
         },
         passwords,
     )?;
@@ -451,21 +592,24 @@ pub(super) fn start_second_grid(
         password,
         [public_port, private_port, region_port],
         passwords,
+        grid,
     )?;
-    let witness = verify_second_grid(
+    let witness = verify_hg_grid(
         &mut robust,
         [public_port, private_port, region_port],
         root,
         passwords,
+        grid,
+        store,
     )?;
-    Ok(SecondGrid {
+    Ok(HgGridProcs {
         robust,
         region,
         witness,
     })
 }
 
-/// The second grid's HG Robust: the templated ini under the run root, the
+/// One hypergrid grid's HG Robust: the templated ini under the run root, the
 /// process from the publish directory, the prompt, both listeners, and the
 /// connector log. The ini carries no password; the account password goes
 /// through the console only, as on the first grid.
@@ -475,12 +619,14 @@ fn start_hg_robust(
     public_port: u16,
     private_port: u16,
     passwords: &[String],
+    grid: &HgGrid,
+    store: &HgRegionStore,
 ) -> Result<super::Proc, String> {
     let binary = live::grid_server_binary();
     if !binary.is_file() {
         return Err("run cargo xtask live build first".to_string());
     }
-    let hg_dir = root.join("hg");
+    let hg_dir = root.join(grid.subdirectory);
     fs::create_dir_all(&hg_dir)
         .map_err(|error| format!("could not create {}: {error}", hg_dir.display()))?;
     let database = hg_dir.join("robust.db");
@@ -502,6 +648,8 @@ fn start_hg_robust(
         library.to_str().ok_or("library path is not utf-8")?,
         assets.to_str().ok_or("asset set path is not utf-8")?,
         maptiles.to_str().ok_or("map tile path is not utf-8")?,
+        grid,
+        store,
     )?;
     let ini_path = hg_dir.join("robust.ini");
     live::write_secret(&ini_path, &ini)?;
@@ -510,7 +658,8 @@ fn start_hg_robust(
         .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
     let log = hg_dir.join("robust.log");
     println!(
-        "live: second grid HG Robust on {}:{public_port} (private {private_port})",
+        "live: {} HG Robust on {}:{public_port} (private {private_port})",
+        grid.label,
         super::ADVERTISED
     );
     let ini_arg = ini_path.to_str().ok_or("robust ini path is not utf-8")?;
@@ -606,10 +755,10 @@ fn hg_log_bytes(log: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The second grid's region: one C# region in its own working directory, on
-/// the plain `Grid.ini` path. The region's `[Const]` section points straight
-/// at this grid's Robust — the proxy fields carry the Robust ports because
-/// no proxy stands in front of the second grid — so the published
+/// One hypergrid grid's region: one C# region in its own working directory,
+/// on the plain `Grid.ini` path. The region's `[Const]` section points
+/// straight at this grid's Robust — the proxy fields carry the Robust ports
+/// because no proxy stands in front of a hypergrid grid — so the published
 /// `GridCommon.ini` resolves every service URI against it with no rewrite.
 #[cfg(target_os = "linux")]
 fn start_hg_region(
@@ -619,18 +768,21 @@ fn start_hg_region(
     password: &str,
     [public_port, private_port, region_port]: [u16; 3],
     passwords: &[String],
+    grid: &HgGrid,
 ) -> Result<super::Proc, String> {
     println!(
-        "live: second grid region {HG_REGION_NAME} on {}:{region_port}",
+        "live: {} region {} on {}:{region_port}",
+        grid.label,
+        grid.region_name,
         super::ADVERTISED
     );
     let spec = super::RegionStart {
         ferroan: false,
         login_only: false,
-        name: HG_REGION_NAME,
-        uuid: HG_REGION_UUID,
-        x: HG_X,
-        y: HG_Y,
+        name: grid.region_name,
+        uuid: grid.region_uuid,
+        x: grid.x,
+        y: grid.y,
         http_bind: super::ADVERTISED,
         udp_bind: super::ADVERTISED,
         advertised: super::ADVERTISED,
@@ -667,10 +819,10 @@ fn start_hg_region(
         sit_store: false,
         teleport_probe: None,
         remote_console: false,
-        estate_owner: HG_ESTATE_OWNER,
+        estate_owner: grid.estate_owner,
     };
     super::start_region(
-        &root.join("hg-region"),
+        &root.join(format!("{}-region", grid.subdirectory)),
         publish,
         source,
         password,
@@ -680,9 +832,10 @@ fn start_hg_region(
     )
 }
 
-/// What the run reports about the second grid: the region registered with
-/// its grid service, the stores in place, and the account row in the
-/// account store.
+/// What the run reports about one hypergrid grid: the region registered with
+/// its grid service, the stores in place, the account row in the account
+/// store, and — for the pair's MySQL region store (Q37a1b) — the region's own
+/// row in it.
 ///
 /// The registration query is the grid service's own `show region name`
 /// (`GridService.cs` 109-113, 976-990), which prints the region's ID row.
@@ -691,18 +844,20 @@ fn start_hg_region(
 /// only through the region's registration, so its presence in this log means
 /// the region is registered — the query only forces the display.
 #[cfg(target_os = "linux")]
-fn verify_second_grid(
+fn verify_hg_grid(
     robust: &mut super::Proc,
     [public_port, private_port, region_port]: [u16; 3],
     root: &Path,
     passwords: &[String],
+    grid: &HgGrid,
+    store: &HgRegionStore,
 ) -> Result<String, String> {
     let stdin = robust
         .stdin
         .as_mut()
-        .ok_or("the second grid's Robust was started without a console")?;
+        .ok_or("a hypergrid grid's Robust was started without a console")?;
     use std::io::Write;
-    let command = format!("show region name \"{HG_REGION_NAME}\"\n");
+    let command = format!("show region name \"{}\"\n", grid.region_name);
     stdin
         .write_all(command.as_bytes())
         .map_err(|error| format!("could not write the show region command: {error}"))?;
@@ -712,45 +867,97 @@ fn verify_second_grid(
     super::wait_log(
         &mut robust.child,
         &robust.log,
-        HG_REGION_UUID,
+        grid.region_uuid,
         Duration::from_secs(60),
         passwords,
     )
     .map_err(|error| {
-        format!("the second grid's region did not register with its grid service: {error}")
+        format!(
+            "the {}'s region did not register with its grid service: {error}",
+            grid.label
+        )
     })?;
-    verify_hg_stores(root)?;
+    verify_hg_stores(root, grid)?;
+    let store_note = match store {
+        HgRegionStore::Null => String::new(),
+        HgRegionStore::Mysql { database, .. } => {
+            verify_mysql_region_row(grid, database, &robust.log, passwords)?;
+            format!("; region store MySQL {database} holds the region's row")
+        }
+    };
     Ok(format!(
-        "second grid: HG Robust on {}:{public_port} (private {private_port}); region {HG_REGION_NAME} on {}:{region_port} registered with its grid service\n\
-         second grid: account {HG_ACCOUNT_FIRST} {HG_ACCOUNT_LAST} {HG_ESTATE_OWNER} in robust.db; stores robust.db, robust.db.assets, robust.db.auth and region OpenSim.db in place",
-        super::ADVERTISED,
-        super::ADVERTISED
+        "{label}: HG Robust on {advertised}:{public_port} (private {private_port}); region {region_name} on {advertised}:{region_port} registered with its grid service\n\
+         {label}: account {account_first} {account_last} {estate_owner} in robust.db; stores robust.db, robust.db.assets, robust.db.auth and region OpenSim.db in place{store_note}",
+        label = grid.label,
+        advertised = super::ADVERTISED,
+        region_name = grid.region_name,
+        account_first = grid.account_first,
+        account_last = grid.account_last,
+        estate_owner = grid.estate_owner,
     ))
 }
 
-/// The four store files the run must leave behind: the second grid's three
-/// SQLite stores beside its ini, and its region's store in its own working
-/// directory.
+/// The region's own row in the pair grid's MySQL region store: the
+/// registration above wrote it through the pin's `IRegionData`, and the
+/// hyperlink rows the baseline records are written the same way
+/// (`HypergridLinker.AddHyperlinkRegion`, `HypergridLinker.cs` 493-500). The
+/// count answers `1` or `0`; anything else is the query's own error text and
+/// fails the run.
 #[cfg(target_os = "linux")]
-fn verify_hg_stores(root: &Path) -> Result<(), String> {
-    let hg_dir = root.join("hg");
+fn verify_mysql_region_row(
+    grid: &HgGrid,
+    database: &str,
+    log: &Path,
+    passwords: &[String],
+) -> Result<(), String> {
+    // The UUID is one of this module's own constants, a valid v4 the tests
+    // pin; it carries no quote or break for the statement to carry.
+    let sql = format!(
+        "SELECT COUNT(*) FROM regions WHERE uuid = '{}';",
+        grid.region_uuid
+    );
+    let count = crate::form_compare::docker_mysql_query(database, &sql)
+        .map_err(|error| format!("could not read the {} region store: {error}", grid.label))?;
+    if count.trim() != "1" {
+        return Err(format!(
+            "the {}'s region row is not in its MySQL region store (count {:?})\n{}",
+            grid.label,
+            count.trim(),
+            super::tail(log, passwords)
+        ));
+    }
+    Ok(())
+}
+
+/// The four store files the run must leave behind: the grid's three SQLite
+/// stores beside its ini, and its region's store in its own working
+/// directory. The pair's grids keep these three SQLite stores — accounts,
+/// assets and authentication — and write their region store to MySQL instead
+/// of a file (`verify_mysql_region_row` witnesses it).
+#[cfg(target_os = "linux")]
+fn verify_hg_stores(root: &Path, grid: &HgGrid) -> Result<(), String> {
+    let hg_dir = root.join(grid.subdirectory);
     for name in ["robust.db", "robust.db.assets", "robust.db.auth"] {
         let path = hg_dir.join(name);
         if !path.is_file() {
             return Err(format!(
-                "the second grid's store {} is missing",
+                "the {}'s store {} is missing",
+                grid.label,
                 path.display()
             ));
         }
     }
-    let region_db = root.join("hg-region").join("OpenSim.db");
+    let region_db = root
+        .join(format!("{}-region", grid.subdirectory))
+        .join("OpenSim.db");
     if !region_db.is_file() {
         return Err(format!(
-            "the second grid's region store {} is missing",
+            "the {}'s region store {} is missing",
+            grid.label,
             region_db.display()
         ));
     }
-    verify_hg_account(&hg_dir.join("robust.db"))
+    verify_hg_account(&hg_dir.join("robust.db"), grid)
 }
 
 /// The account row the console `create user` wrote: the name and address the
@@ -758,7 +965,7 @@ fn verify_hg_stores(root: &Path) -> Result<(), String> {
 /// read with the same SQLite driver the harness already uses for the
 /// neighbour's terrain seed.
 #[cfg(target_os = "linux")]
-fn verify_hg_account(database: &Path) -> Result<(), String> {
+fn verify_hg_account(database: &Path, grid: &HgGrid) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -769,18 +976,19 @@ fn verify_hg_account(database: &Path) -> Result<(), String> {
             SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(database))
                 .await
                 .map_err(|error| {
-                    format!("could not open the second grid's account store: {error}")
+                    format!("could not open the {}'s account store: {error}", grid.label)
                 })?;
         let row = sqlx::query(
             "SELECT FirstName, LastName, Email FROM UserAccounts WHERE PrincipalID = ?",
         )
-        .bind(HG_ESTATE_OWNER)
+        .bind(grid.estate_owner)
         .fetch_optional(&mut conn)
         .await
-        .map_err(|error| format!("could not read the second grid's account store: {error}"))?;
+        .map_err(|error| format!("could not read the {}'s account store: {error}", grid.label))?;
         let Some(row) = row else {
             return Err(format!(
-                "the second grid's store has no account row for {HG_ESTATE_OWNER}"
+                "the {}'s store has no account row for {}",
+                grid.label, grid.estate_owner
             ));
         };
         // The fallible accessor: a database row is outside input, so an
@@ -795,15 +1003,19 @@ fn verify_hg_account(database: &Path) -> Result<(), String> {
         let email: Option<String> = row
             .try_get("Email")
             .map_err(|error| format!("could not read the account row's Email: {error}"))?;
-        conn.close()
-            .await
-            .map_err(|error| format!("could not close the second grid's account store: {error}"))?;
-        if first != HG_ACCOUNT_FIRST
-            || last != HG_ACCOUNT_LAST
-            || email.as_deref() != Some(HG_ACCOUNT_EMAIL)
+        conn.close().await.map_err(|error| {
+            format!(
+                "could not close the {}'s account store: {error}",
+                grid.label
+            )
+        })?;
+        if first != grid.account_first
+            || last != grid.account_last
+            || email.as_deref() != Some(grid.account_email)
         {
             return Err(format!(
-                "the second grid's account row is {first} {last} {:?}",
+                "the {}'s account row is {first} {last} {:?}",
+                grid.label,
                 email.as_deref()
             ));
         }
@@ -815,10 +1027,21 @@ fn verify_hg_account(database: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The descriptor the emitter tests render: the second grid's identity
+    /// and store, with the test run's paths.
+    fn test_grid() -> HgGrid {
+        second_grid()
+    }
+
     /// Render the emitter with test values: a distinct loopback address and
     /// ports, and slash-separated paths the way the first grid's emitter
     /// tests pass them on Windows.
     fn rendered() -> String {
+        rendered_with(&HgRegionStore::Null)
+    }
+
+    /// [`rendered`] against one region store.
+    fn rendered_with(store: &HgRegionStore) -> String {
         hg_robust_ini(
             Ipv4Addr::new(127, 0, 0, 5),
             8102,
@@ -827,6 +1050,8 @@ mod tests {
             "q37a1a-run/Libraries.xml",
             "q37a1a-run/assets/AssetSets.xml",
             "q37a1a-run/hg/maptiles",
+            &test_grid(),
+            store,
         )
         .unwrap()
     }
@@ -961,15 +1186,142 @@ mod tests {
         );
         // Zero or equal ports.
         let (bind, public, private, database, library, assets, maptiles) = base;
-        assert!(hg_robust_ini(bind, 0, private, database, library, assets, maptiles).is_err());
-        assert!(hg_robust_ini(bind, public, 0, database, library, assets, maptiles).is_err());
-        assert!(hg_robust_ini(bind, public, public, database, library, assets, maptiles).is_err());
+        let grid = test_grid();
+        let null = HgRegionStore::Null;
+        assert!(
+            hg_robust_ini(
+                bind, 0, private, database, library, assets, maptiles, &grid, &null
+            )
+            .is_err()
+        );
+        assert!(
+            hg_robust_ini(
+                bind, public, 0, database, library, assets, maptiles, &grid, &null
+            )
+            .is_err()
+        );
+        assert!(
+            hg_robust_ini(
+                bind, public, public, database, library, assets, maptiles, &grid, &null
+            )
+            .is_err()
+        );
         // A quote or a break in any interpolated value.
         assert!(
-            hg_robust_ini(bind, public, private, "ru\nb.db", library, assets, maptiles).is_err()
+            hg_robust_ini(
+                bind, public, private, "ru\nb.db", library, assets, maptiles, &grid, &null
+            )
+            .is_err()
         );
-        assert!(hg_robust_ini(bind, public, private, database, library, assets, "").is_err());
-        assert!(hg_robust_ini(bind, public, private, database, library, assets, "ru\nb").is_err());
+        assert!(
+            hg_robust_ini(
+                bind, public, private, database, library, assets, "", &grid, &null
+            )
+            .is_err()
+        );
+        assert!(
+            hg_robust_ini(
+                bind, public, private, database, library, assets, "ru\nb", &grid, &null
+            )
+            .is_err()
+        );
+        // The MySQL connection string is interpolated like every other value
+        // (Q37a1b): a quote or a break in it is refused the same way.
+        let mysql = |connection: &str| {
+            hg_robust_ini(
+                bind,
+                public,
+                private,
+                database,
+                library,
+                assets,
+                maptiles,
+                &grid,
+                &HgRegionStore::Mysql {
+                    database: "run-db".to_string(),
+                    connection: connection.to_string(),
+                },
+            )
+        };
+        assert!(mysql("Server=127.0.0.1;Password=a\"b;").is_err());
+        assert!(mysql("Server=127.0.0.1;\nPassword=x;").is_err());
+        assert!(mysql("Server=127.0.0.1;Password=x;").is_ok());
+    }
+
+    /// Q37a1b: the pair's grids render the MySQL region store, and the Null
+    /// store's shape stays exactly as Q37a1a rendered it — the two stores are
+    /// the only difference the pair makes to the second grid's config.
+    #[test]
+    fn the_pair_grids_render_the_mysql_region_store() {
+        let mysql = rendered_with(&HgRegionStore::Mysql {
+            database: "q37a1b_a_4242".to_string(),
+            connection: "Server=127.0.0.1;Port=13306;Database=q37a1b_a_4242;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false".to_string(),
+        });
+        for needle in [
+            "    StorageProvider = \"OpenSim.Data.MySQL.dll\"\n",
+            "    ConnectionString = \"Server=127.0.0.1;Port=13306;Database=q37a1b_a_4242;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false\"\n",
+        ] {
+            assert!(mysql.contains(needle), "missing {needle:?}");
+        }
+        // The realm stays the pin's default, so no Realm key is written, and
+        // the region store's Null shape is gone from this render. The
+        // presence service keeps its own Null provider in both variants —
+        // SQLite has no IPresenceData either — so only the region store's
+        // comment is checked for absence here.
+        assert!(!mysql.contains("Realm"));
+        assert!(!mysql.contains("SQLite has no IRegionData. Null keeps"));
+        // Everything else is the Null render's: the pair changes the store
+        // and nothing around it. Both renders go through the same strip of
+        // the store's own lines — its comment, its provider line and the
+        // MySQL render's connection string — and must come out equal line
+        // for line. The strip is scoped to the section that carries them,
+        // because `[PresenceService]` has a `StorageProvider` line of its own
+        // that stays Null in both renders: stripping every provider line in
+        // the file would let a provider changed outside `[GridService]` pass
+        // as "everything else is the Null render's", which is the one
+        // regression this comparison exists to catch.
+        let null = rendered();
+        let strip_store = |text: &str| -> String {
+            let mut section = String::new();
+            text.lines()
+                .filter(|line| {
+                    if line.starts_with('[') && line.trim_end().ends_with(']') {
+                        section.clear();
+                        section.push_str(line.trim_end());
+                    }
+                    let store_line = line.starts_with("    ;; SQLite has no IRegionData")
+                        || line.starts_with("    ;; The pair's grids write")
+                        || line.starts_with(
+                            "    ConnectionString = \"Server=127.0.0.1;Port=13306;Database=q37a1b",
+                        );
+                    let region_provider = section == "[GridService]"
+                        && line.contains("StorageProvider = \"OpenSim.Data.");
+                    !(store_line || region_provider)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(strip_store(&mysql), strip_store(&null));
+        // The grid's own identity renders from its descriptor: the partner
+        // grid's name and nick, not the second grid's.
+        let mut partner = test_grid();
+        partner.grid_name = "Ferroan HG Partner Grid";
+        partner.grid_nick = "ferroan-hg-partner";
+        let ini = hg_robust_ini(
+            Ipv4Addr::new(127, 0, 0, 5),
+            8102,
+            8103,
+            "q37a1b-run/hg-b/robust.db",
+            "q37a1a-run/Libraries.xml",
+            "q37a1a-run/assets/AssetSets.xml",
+            "q37a1b-run/hg-b/maptiles",
+            &partner,
+            &HgRegionStore::Null,
+        )
+        .unwrap();
+        assert!(ini.contains("    gridname = \"Ferroan HG Partner Grid\"\n"));
+        assert!(ini.contains("    gridnick = \"ferroan-hg-partner\"\n"));
+        assert!(!ini.contains("Ferroan HG Grid"));
     }
 
     #[test]
@@ -1078,17 +1430,18 @@ mod tests {
         });
         drop(runtime);
 
-        verify_hg_account(&matching).unwrap();
+        let grid = second_grid();
+        verify_hg_account(&matching, &grid).unwrap();
 
-        let error = verify_hg_account(&mismatch).unwrap_err();
+        let error = verify_hg_account(&mismatch, &grid).unwrap_err();
         assert!(error.contains("account row is"), "{error}");
 
-        let error = verify_hg_account(&empty).unwrap_err();
+        let error = verify_hg_account(&empty, &grid).unwrap_err();
         assert!(error.contains("no account row"), "{error}");
 
         // The blob answers as the decode refusal the fallible accessor
         // returns; the panicking `row.get` would fail this test instead.
-        let error = verify_hg_account(&blob_first).unwrap_err();
+        let error = verify_hg_account(&blob_first, &grid).unwrap_err();
         assert!(error.contains("FirstName"), "{error}");
     }
 }
