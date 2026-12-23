@@ -1527,13 +1527,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         },
         docker,
     )?);
-    if rust_accounts
-        || rust_griduser
-        || rust_agentprefs
-        || rust_avatar
-        || rust_grid
-        || rust_login
-    {
+    if rust_accounts || rust_griduser || rust_agentprefs || rust_avatar || rust_grid || rust_login {
         let log = require_started(&grid.robust, "Robust")?.log.clone();
         let text = fs::read_to_string(&log)
             .map_err(|error| format!("could not read {}: {error}", log.display()))?;

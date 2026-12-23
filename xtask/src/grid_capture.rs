@@ -287,10 +287,7 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 /// `--region ferroan` run with `--rust griduser` or `--rust presence` alone
 /// moves one exchange only, keeps the other in the capture, and still gets
 /// the comparison — and a name that went missing there refuses, as it should.
-pub(super) fn compare_root_arrival(
-    directory: &Path,
-    rust_regions: bool,
-) -> Result<String, String> {
+pub(super) fn compare_root_arrival(directory: &Path, rust_regions: bool) -> Result<String, String> {
     if rust_regions {
         return Ok("root arrival http: the Presence report and the GridUser setposition went to the Rust listener, which no proxy of this run sits in front of; the settle probe read both from that listener, and `live compare presence` and `live compare griduser` compare those two forms with C#".to_string());
     }
