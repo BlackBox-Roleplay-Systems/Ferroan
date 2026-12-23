@@ -32,6 +32,9 @@ first-occurrence order (1114-1118), and the only one whose load reads `Expires`
 back as zero (`buildLandAccessData` 2195-2202 assigns `entry.Expires = 0`). MySQL
 and PostgreSQL write the column and do not deduplicate, so a list naming one
 avatar twice with the same flags writes two rows there and one on SQLite.
+SQLite's deduplication arrived through the pin move: Pin9's `StoreLandObject`
+carries no `HashSet` and writes the duplicate, and the five lines Pin10 adds are
+measured in [docs/found/Q224.md](../../../docs/found/Q224.md).
 `Dwell` reaches an integer column three ways: SQLite converts client side in .NET
 (half to even), PostgreSQL's server rounds half to even and MySQL's server rounds
 half away from zero, all three measured on the pinned schemas' column types at

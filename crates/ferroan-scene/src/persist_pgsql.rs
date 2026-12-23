@@ -250,7 +250,7 @@ const PGSQL_DELETE_LAND_ACCESS: &str = r##"delete from landaccesslist where "Lan
 /// counterpart here. Four columns: this backend's `landaccesslist` gained
 /// `"Expires" integer NOT NULL DEFAULT 0` at `RegionStore.migrations` 1103, and
 /// `CreateLandAccessParameters` (1778-1790) writes it, so the load reads it back
-/// (`BuildLandAccessData`, 1560-1567 area). SQLite's table has no such column at
+/// (`BuildLandAccessData` 1266-1273). SQLite's table has no such column at
 /// all (`RegionStore.migrations` 195-198), which is the one place the three
 /// schemas differ on the access list.
 const PGSQL_INSERT_LAND_ACCESS: &str = r##"INSERT INTO landaccesslist ("LandUUID","AccessUUID","Flags","Expires") VALUES ($1,$2,$3,$4)"##;
@@ -843,7 +843,7 @@ async fn insert_default_parcel(
 /// between the pin's steps therefore leaves a state the pin can produce and this
 /// cannot: a `land` row gone with its access rows standing, or a `land` row
 /// written with none of its access rows. Both are loadable — `LoadLandObjects`
-/// (772-813) reads the region's `land` rows and then access rows only for a
+/// (771-813) reads the region's `land` rows and then access rows only for a
 /// parcel that is there — so nothing the reference can read back is lost, and
 /// [docs/found/Q224.md](../../../docs/found/Q224.md) records the divergence.
 pub(crate) async fn store_land_object(

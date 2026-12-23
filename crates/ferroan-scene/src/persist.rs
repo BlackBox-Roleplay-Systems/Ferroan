@@ -741,7 +741,7 @@ pub async fn store_land_object(
 /// The orphan state is loadable on all three: every backend's
 /// `LoadLandObjects` selects the region's `land` rows first and reads access
 /// rows only for a parcel that is there (`SQLiteSimulationData.cs` 1132-1156,
-/// `MySQLSimulationData.cs` 1017-1053, `PGSQLSimulationData.cs` 772-813), so a
+/// `MySQLSimulationData.cs` 1008-1053, `PGSQLSimulationData.cs` 771-813), so a
 /// standing access row is never read and the next `StoreLandObject` for that
 /// parcel deletes it. Ferroan still wraps each backend's deletes in one
 /// transaction, as Q75b already did for `RemoveObject`: the pin's two deletes

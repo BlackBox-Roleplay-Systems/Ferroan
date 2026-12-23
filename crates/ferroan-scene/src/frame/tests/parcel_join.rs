@@ -370,7 +370,10 @@ async fn a_parcel_join_queues_the_slaves_removals_then_the_masters_store() {
         .map(|parcel| (parcel.id, parcel.local_id, parcel.area))
         .collect();
     for id in &first.removals {
-        assert!(held.contains(id), "a removal names a parcel the region held");
+        assert!(
+            held.contains(id),
+            "a removal names a parcel the region held"
+        );
         let (_, local_id, _) = joined
             .iter()
             .find(|(parcel, _, _)| parcel == id)

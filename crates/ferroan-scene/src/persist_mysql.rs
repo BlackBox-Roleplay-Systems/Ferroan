@@ -166,7 +166,7 @@ const MYSQL_INSERT_LAND_ACCESS: &str =
 /// = ?UUID`. **This backend's removal does not touch `landaccesslist`** — the
 /// pin has no second delete here, on SQLite (1055-1064) or PostgreSQL (879-886)
 /// — so a removed parcel's access rows stand behind it as orphans on MySQL and
-/// on no other backend. They are loadable: `LoadLandObjects` (1017-1053) reads
+/// on no other backend. They are loadable: `LoadLandObjects` (1008-1053) reads
 /// the region's `land` rows and then access rows only for a parcel that is
 /// there, so an orphan is never returned, and the next `StoreLandObject` for
 /// that id deletes it at 818. The orphan is recorded in
