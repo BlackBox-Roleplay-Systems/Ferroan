@@ -799,26 +799,59 @@ fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
 /// last pose, and the frame does not ask again — the pin's `CreateAvatar`
 /// answers `PhysicsActor.Null` when the backend cannot make one
 /// (`JoltScene.cs` 1166-1168) and that avatar does not move either.
+///
+/// Q153c first-pass review, check 4: the refusal below is the worker's own
+/// answer and not a literal this test wrote. Every rule asserted here reads the
+/// [`CharacterAnswer`] the reconcile gets back, so a hand-built one proves the
+/// rules read a refusal and nothing proves the worker sends one. The other
+/// half — that the worker answers a refused create, remove and movement with
+/// the op and the id the work carried — is
+/// `a_refused_character_work_answers_one_refusal_per_entry_with_its_id` in
+/// `ferroan-physics`' thread tests, and this is the join between them.
+///
+/// The work posted is the reconcile's own with the descriptor's position made
+/// non-finite, because that is the create the worker refuses and the scene
+/// cannot make one itself: `work_for` builds the position from a presence's,
+/// which the inbound path has already checked finite.
 #[test]
 fn a_refused_create_leaves_the_avatar_on_its_last_pose() {
     let agent = Uuid::from_u128(18);
     let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
-    let local_id = {
-        let work = work_for(tuning(), &mut scene, None);
-        assert_eq!(work.create.len(), 1);
-        scene.characters[&agent].local_id
-    };
-    apply(
-        &mut scene,
-        &CharacterAnswer {
-            created: Vec::new(),
-            refused: vec![CharacterRefusal {
-                id: local_id,
-                op: CharacterOp::Create,
-            }],
-            states: Vec::new(),
-        },
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    // The worker answers a post only against a scene: with none it answers
+    // nothing at all, which would fail the assertion below for the wrong
+    // reason.
+    physics
+        .sync_scene_prims(Vec::new(), Vec::new())
+        .expect("the scene");
+    let mut work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "one arriving presence, one create");
+    let local_id = scene.characters[&agent].local_id;
+    assert_eq!(
+        work.create[0].user_data, local_id,
+        "the descriptor carries the id the refusal has to name"
     );
+    work.create[0].position = [f32::NAN, 20.0, 30.0];
+
+    let (_pose, answer) = physics
+        .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), work)
+        .expect("the post reaches the worker");
+    assert!(
+        answer.created.is_empty(),
+        "a descriptor the scene cannot cook answered a handle: {answer:?}"
+    );
+    assert_eq!(
+        answer.refused,
+        vec![CharacterRefusal {
+            id: local_id,
+            op: CharacterOp::Create,
+        }],
+        "the worker refused the create and named the local id"
+    );
+
+    apply(&mut scene, &answer);
     assert!(
         !scene.characters[&agent].placed(),
         "the refusal leaves the seat unplaced"

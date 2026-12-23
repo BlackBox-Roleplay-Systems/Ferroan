@@ -3912,6 +3912,124 @@ mod tests {
         );
     }
 
+    /// Q153c first-pass review, check 4: the frame's reconcile reads this
+    /// answer, so every refusal rule on that side assumes the worker answers a
+    /// refused create, a refused remove and a refused movement with the
+    /// [`CharacterOp`] and the id the work carried. Nothing proved it — every
+    /// scene-side refusal test hand-builds its [`CharacterAnswer`] — so this
+    /// posts real [`CharacterWork`] through
+    /// [`Physics::frame_tick_held_characters`] carrying all three and reads the
+    /// answer back.
+    ///
+    /// Two posts, because the disagreement the [`CharacterWork`] doc describes
+    /// happens in that order. The first creates one character and is the
+    /// positive control: a scene that could not make one at all would refuse
+    /// everything below and prove nothing. The second removes the handle that
+    /// post answered — which succeeds, so the remove door is witnessed open —
+    /// and then names a slot the scene never allocated in `remove`, that same
+    /// now-dead handle in `movement`, and a descriptor whose position is not
+    /// finite in `create`, which is the refusal [`RegionScene::add_character`]
+    /// documents for a field the pin guards.
+    #[test]
+    fn a_refused_character_work_answers_one_refusal_per_entry_with_its_id() {
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![25.0f32; cells])
+            .expect("the terrain");
+
+        /// One descriptor as the frame's reconcile builds it, at a size the
+        /// pin's own `BuildStandingCapsule` cooks.
+        fn standing(user_data: u32) -> crate::MarkerDesc {
+            crate::marker_descriptor(crate::MarkerRequest {
+                position: [170.0, 60.0, 26.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: 6.0,
+                subscribed_ms: 0,
+                user_data,
+            })
+        }
+
+        let (_pose, first) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![standing(4242)],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the first post");
+        assert!(
+            first.refused.is_empty(),
+            "a finite descriptor was refused: {first:?}"
+        );
+        assert_eq!(
+            first.created.len(),
+            1,
+            "the create answered nothing: {first:?}"
+        );
+        assert_eq!(first.created[0].0, 4242, "the answer carries the local id");
+        let handle = first.created[0].1;
+        assert_ne!(handle, 0, "the answer carries no handle");
+
+        // A slot `HandleSlots::add` never opened. The one character above took
+        // the first slot, so this generation-and-slot pair names nothing the
+        // scene holds: the handle a refused create leaves its owner holding.
+        let slot_bits = (1_u32 << 24) - 1;
+        let never = (handle & !slot_bits) | 7;
+        let mut refused = standing(4243);
+        refused.position = [f32::NAN, 60.0, 26.0];
+
+        let (_pose, answer) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![refused],
+                    remove: vec![handle, never],
+                    movement: vec![CharacterMovement {
+                        handle,
+                        desired: [1.0, 0.0, 0.0],
+                        jump: false,
+                        flying: false,
+                    }],
+                },
+            )
+            .expect("the second post");
+
+        assert!(
+            answer.created.is_empty(),
+            "a create the scene refused answered a handle: {answer:?}"
+        );
+        assert_eq!(
+            answer.refused,
+            vec![
+                CharacterRefusal {
+                    id: never,
+                    op: CharacterOp::Remove,
+                },
+                CharacterRefusal {
+                    id: 4243,
+                    op: CharacterOp::Create,
+                },
+                CharacterRefusal {
+                    id: handle,
+                    op: CharacterOp::Movement,
+                },
+            ],
+            "one refusal per entry, each with the op and the id the work \
+             carried, in the order the work listed them"
+        );
+        assert!(
+            answer.states.is_empty(),
+            "the step drained a character the same post removed: {answer:?}"
+        );
+    }
+
     #[test]
     fn a_configured_body_table_refuses_and_releases() {
         let _guard = crate::terrain::test_refusal_lock();
