@@ -2890,26 +2890,6 @@ pub(crate) enum Request {
         forget: bool,
         reply: Sender<()>,
     },
-    /// One script item's permissions ended at a script reset (Q809's review
-    /// FIX): the open question the item left against its granter's viewer, the
-    /// grant the answer wrote and any controls taken under it. The script
-    /// thread's drive asks for it beside the listen release of the same reset
-    /// (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`: `CancelPermissionRequests`
-    /// at 837 inside `ReleaseScriptResources`, then `EndPermissions` at 694), and
-    /// the frame applies it on the thread that owns the grant, the question and
-    /// the registrations (D39). Like [`Request::ListenRelease`] it is a request of
-    /// its own and not a `ScriptScene`, because no LSL function reaches it, and
-    /// its reply exists so the drive's wait ends once the end has landed rather
-    /// than on an argument about the channel's ordering. `owner` and `item` are
-    /// the two ids the pin's `m_host` and `m_itemID` are, and the frame resolves
-    /// the local id the grant is keyed by from the first. A state change does not
-    /// raise this: the pin's guard at 829 excludes the cancel and its
-    /// `OnStateChange` (704) ends nothing.
-    PermsEnd {
-        owner: SceneOwner,
-        item: Option<Uuid>,
-        reply: Sender<()>,
-    },
     /// `llDamage`'s body (Q474, P4.G8.11): the pin's shim defers it through
     /// `RunAsync` (`SyscallShim.cs` 7168-7175 at Pin10), so the lane worker
     /// that runs it asks the frame thread — which owns the scene state (D39) —
@@ -3222,6 +3202,26 @@ pub(crate) enum Request {
     #[cfg(test)]
     PendingRays {
         reply: oneshot::Sender<u32>,
+    },
+    /// One script item's permissions ended at a script reset (Q809's review
+    /// FIX): the open question the item left against its granter's viewer, the
+    /// grant the answer wrote and any controls taken under it. The script
+    /// thread's drive asks for it beside the listen release of the same reset
+    /// (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`: `CancelPermissionRequests`
+    /// at 837 inside `ReleaseScriptResources`, then `EndPermissions` at 694), and
+    /// the frame applies it on the thread that owns the grant, the question and
+    /// the registrations (D39). Like [`Request::ListenRelease`] it is a request of
+    /// its own and not a `ScriptScene`, because no LSL function reaches it, and
+    /// its reply exists so the drive's wait ends once the end has landed rather
+    /// than on an argument about the channel's ordering. `owner` and `item` are
+    /// the two ids the pin's `m_host` and `m_itemID` are, and the frame resolves
+    /// the local id the grant is keyed by from the first. A state change does not
+    /// raise this: the pin's guard at 829 excludes the cancel and its
+    /// `OnStateChange` (704) ends nothing.
+    PermsEnd {
+        owner: SceneOwner,
+        item: Option<Uuid>,
+        reply: Sender<()>,
     },
     /// The flag without changing it. The estate path reads this when the
     /// commands module is absent.
@@ -9865,17 +9865,6 @@ fn answer(
             scene.scene_listen_release(item, forget);
             let _ = reply.send(());
         }
-        Request::PermsEnd { owner, item, reply } => {
-            // The permission end a script reset asks for (Q809's review FIX):
-            // the pin's `CancelPermissionRequests` (837) and
-            // `EndPermissions(ALL_PERMISSIONS, ...)` (694, 3472-3503), applied
-            // here where the question, the grant and the registrations live, and
-            // answered once they have gone so the drive's wait ends and its next
-            // slice runs the fresh `state_entry` against the ended permissions.
-            // Nothing is posted: neither half of the pin's raises an event.
-            scene.scene_perms_end(&owner, item);
-            let _ = reply.send(());
-        }
         // Q474's two lane calls (P4.G8.11): the lane worker's body asks the
         // frame thread for the door's raise half, and the frame answers with the
         // post's remains and returns to its loop. The worker owns the door's
@@ -10152,6 +10141,17 @@ fn answer(
         #[cfg(test)]
         Request::PendingRays { reply } => {
             let _ = reply.send(scene.pending_rays);
+        }
+        Request::PermsEnd { owner, item, reply } => {
+            // The permission end a script reset asks for (Q809's review FIX):
+            // the pin's `CancelPermissionRequests` (837) and
+            // `EndPermissions(ALL_PERMISSIONS, ...)` (694, 3472-3503), applied
+            // here where the question, the grant and the registrations live, and
+            // answered once they have gone so the drive's wait ends and its next
+            // slice runs the fresh `state_entry` against the ended permissions.
+            // Nothing is posted: neither half of the pin's raises an event.
+            scene.scene_perms_end(&owner, item);
+            let _ = reply.send(());
         }
         Request::PhysicsFlag { reply } => {
             let _ = reply.send(scene.physics_enabled);
