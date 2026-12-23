@@ -2843,6 +2843,14 @@ pub(crate) enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// The three part-camera fields one part carries, for the Q480d
+    /// recording's replay. Test-only: no LSL function reads them back, so the
+    /// recording cannot carry a value and the replay compares these.
+    #[cfg(test)]
+    PartCameraState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartCameraState>>,
+    },
     /// The prim facts the email family's lane bodies read (Q370), on the same
     /// pattern and for the same reason as [`Request::SimulatorFacts`](#variant.SimulatorFacts)
     /// below: the body runs on a lane worker and must not hold the scene, so
@@ -2921,14 +2929,6 @@ pub(crate) enum Request {
     PartStatusState {
         local_id: u32,
         reply: oneshot::Sender<Option<PartStatusState>>,
-    },
-    /// The three part-camera fields one part carries, for the Q480d
-    /// recording's replay. Test-only: no LSL function reads them back, so the
-    /// recording cannot carry a value and the replay compares these.
-    #[cfg(test)]
-    PartCameraState {
-        local_id: u32,
-        reply: oneshot::Sender<Option<PartCameraState>>,
     },
     /// The vehicle parameter store one part carries, for the Q472 scene-call
     /// replay test. Test-only. The outer `None` is a part the scene does not
@@ -9571,6 +9571,11 @@ fn answer(
             scene.parcel_region = region;
             let _ = reply.send(());
         }
+        #[cfg(test)]
+        Request::PartCameraState { local_id, reply } => {
+            let state = scene.objects.part_camera_state(local_id);
+            let _ = reply.send(state);
+        }
         Request::PartFacts { prim, item, reply } => {
             // Q370: the prim facts the email family's lane bodies read, on the
             // Q460 pattern — the pin's `EmailModule.SendEmail` resolves them
@@ -9656,11 +9661,6 @@ fn answer(
         #[cfg(test)]
         Request::PartStatusState { local_id, reply } => {
             let state = scene.objects.part_status_state(local_id);
-            let _ = reply.send(state);
-        }
-        #[cfg(test)]
-        Request::PartCameraState { local_id, reply } => {
-            let state = scene.objects.part_camera_state(local_id);
             let _ = reply.send(state);
         }
         #[cfg(test)]
