@@ -4,8 +4,9 @@
 //! The environment module's door and the script-driven settings save's frame
 //! half (Q803), in its own file per the row's busy-file rule as Q569d's
 //! capability-light-share half is. `frame.rs` carries only the `mod` line, the
-//! three dispatch arms and the three [`Request`] variants; everything that
-//! reads the module, admits a save or hands the region its queue lives here.
+//! `settings_save_rx` field, the three dispatch arms and the three [`Request`]
+//! variants; everything that reads the module, admits a save or hands the
+//! region its queue lives here.
 //!
 //! The two halves are one ownership, not two. The region built the module and
 //! owns it behind an `Arc` of tokio's mutex

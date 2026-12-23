@@ -300,8 +300,11 @@ mod scene_capability_light_share;
 // Q803: the environment module's door and the script-driven settings save's
 // frame half, in its own file per the same rule, beside Q569d's — the two
 // halves of one ownership, the region's `SimulationState::environment` and
-// this. `frame.rs` carries the `mod` line, the three `SCENE_*` imports and the
-// three dispatch arms.
+// this. `frame.rs` carries the `mod` line, the `settings_save_rx` field, the
+// three `Request` variants and the three dispatch arms, and adds no import:
+// the door's types are reached from here by full path, and the `SCENE_*` names
+// this file already imports are `ferroan_scripting::scene_ids`'s, which the
+// door does not use.
 mod scene_environment_door;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the

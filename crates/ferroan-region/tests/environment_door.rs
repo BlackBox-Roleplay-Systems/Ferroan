@@ -758,10 +758,10 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
 /// The queue's other refusal: a save admitted from a frame whose receiver is
 /// gone. The sender for the queue lives on `Scene`
 /// (`frame/scene_state.rs` 582-591) and the receiver is handed to the write
-/// worker once, at startup (`startup.rs` 1538-1548), so taking it with
+/// worker once, at startup (`startup.rs` 1572-1583), so taking it with
 /// [`TerrainFrame::settings_save_inbox`] and dropping it without spawning a
 /// worker is the frame in that state. The admit then meets
-/// `TrySendError::Closed` at `scene_environment_door.rs` 167-174 — the log line
+/// `TrySendError::Closed` at `scene_environment_door.rs` 168-175 — the log line
 /// and the caller's `Err` — and neither is the bounded test's, because a full
 /// queue is a queue that is still open and a closed one has nobody on the other
 /// end at all.
@@ -772,11 +772,11 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
 /// `stage_estate` is the one production taker of it —
 /// `grep -rn "settings_save_inbox(" crates/ --include=*.rs | grep -v /tests/`
 /// answers the definition, that single call site and the one source-assertion
-/// string in `main.rs` — and it is called once (`startup.rs` 101), so a region
+/// string in `main.rs` — and it is called once (`startup.rs` 102), so a region
 /// that starts once never reaches `None`. The reachable shape is the worker's
 /// own end: `run_worker` returns when the write queue closes
-/// (`region_info_write.rs` 474) and shutdown aborts it (`startup.rs` 1846 and
-/// 2069), which drops the receiver while the sender lives on `Scene`. The gap
+/// (`region_info_write.rs` 474) and shutdown aborts it (`startup.rs` 1889 and
+/// 2119), which drops the receiver while the sender lives on `Scene`. The gap
 /// the review named is real whatever the route — the arm is new in this row, no
 /// test in either suite reached it, and its sibling `Full` arm has one — so the
 /// test is here and the route is corrected.
