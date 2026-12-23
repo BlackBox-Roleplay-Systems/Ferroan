@@ -1,30 +1,47 @@
 # Gate evidence, inventory row, C# side. Measured 22 December 2026 at
 # e38b5dd576bcdb222fee7912cf3b338b872017f6 by the commands in
 # fixtures/gate/README.md and recorded in docs/found/Q28g.md.
+# The four fixture members' literals are counts split out of the fixtures
+# below and are not lines either run printed; the gate compares the two
+# files' literals for equality, so they agree by construction. Each one's
+# measurement is the run's own compare, named in the note above it.
 scenario: inventory
 side: csharp
 member: window
 outcome: pass
 literal: inventory: pass
 ---
+# Not printed by `cargo xtask take verify`, which prints
+# `take: 20 cases verify passed`. The 16 take-family cases of
+# fixtures/take/cases.json; what the run measures is the pinned
+# `InventoryAccessModule` re-observing all 20 cases equal to the fixture
+# byte for byte.
 scenario: inventory
 side: csharp
 member: take
 outcome: pass
 literal: take: 16 cases pass
 ---
+# Not printed by any run: the 4 delete-* cases of the same fixture,
+# measured by the same verify run over all 20 cases.
 scenario: inventory
 side: csharp
 member: delete
 outcome: pass
 literal: delete: 4 cases pass
 ---
+# Not printed by `cargo xtask rez verify`, which prints
+# `rez: 26 cases verify passed`. The 4 took-* cases of
+# fixtures/rez/cases.json; what the run measures is the pinned `RezObject`
+# re-observing all 26 cases and the 12 recorded assets byte for byte.
 scenario: inventory
 side: csharp
 member: rez-csharp
 outcome: pass
 literal: rez-csharp: 4 cases pass
 ---
+# Not printed by any run: the 10 readable of the 12 recorded assets of
+# fixtures/rez/cases.json, re-observed by the same verify run.
 scenario: inventory
 side: csharp
 member: rez-ferroan
