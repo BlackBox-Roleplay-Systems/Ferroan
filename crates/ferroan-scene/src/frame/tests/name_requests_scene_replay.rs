@@ -922,7 +922,7 @@ fn the_places_cap_bounds_the_queue_well_before_the_account_bound() {
         stats.entered, NAME_REQUEST_PLACES
     );
     assert!(
-        stats.entered < ACCOUNT_JOBS as usize,
+        stats.entered < ACCOUNT_JOBS,
         "the queue holds {} of its {} jobs, so `region.account-lookup-jobs` \
          has no hit to report at this depth",
         stats.entered,

@@ -577,7 +577,7 @@ fn the_async_cap_section_replays_against_the_frame() {
     }
     let mut got: HashMap<&str, usize> = HashMap::new();
     for line in &recorded {
-        if not_reproduced.iter().any(|skipped| *skipped == line) {
+        if not_reproduced.contains(&line) {
             continue;
         }
         *got.entry(line.as_str()).or_default() += 1;
