@@ -92,7 +92,7 @@ impl Scene {
     /// three rules and `StoredScene::register_pos_target` reaches them.
     ///
     /// The pin's `WhileOurs` holder lock has no counterpart here, for the reason
-    /// `scene_open_remote_data_channel` records at `frame.rs` 24137-24139: this
+    /// `scene_open_remote_data_channel` records at `frame.rs` 24166-24168: this
     /// runs inside the script's own drive, where the script is alive by
     /// definition and the group is the scene's. The pin takes it on the two
     /// registers (11180 and 11194, the method at 586-598) and not on the two
