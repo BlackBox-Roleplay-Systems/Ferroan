@@ -43,6 +43,12 @@ impl AccountHttp {
         self.inner.service.pool_occupancy()
     }
 
+    /// In-process login and the HTTP handler use the same configured service
+    /// (Q36g1): the login adapter reads the account through this.
+    pub(crate) fn service(&self) -> &AccountService {
+        &self.inner.service
+    }
+
     pub fn new(
         service: AccountService,
         allow_create_user: bool,

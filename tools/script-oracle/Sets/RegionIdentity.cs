@@ -400,9 +400,13 @@ internal static partial class Program
     /// out-of-range zero on both sides and the bound at 16967 is read against
     /// a length both agree on. A beat the pin has actually published republishes
     /// the array at `StatsIndex.ArraySize`, 48, the extra seven being the
-    /// reporter's internal stats (`SimStats.cs` 150-160) that Ferroan's report
-    /// does not compute; those codes answer the pin's internal stat and
-    /// Ferroan's zero, and `docs/found/Q459.md` records the divergence.
+    /// reporter's internal stats (`SimStats.cs` 150-160). Since Q545
+    /// Ferroan's beat republishes those forty-eight as well — the jolt-file
+    /// stats fixture records the array the pin's own reporter leaves — while
+    /// the array installed here by reflection stays at forty-one, so this
+    /// recording's codes 41 through 47 keep answering the out-of-range zero
+    /// on both sides; `docs/found/Q545.md` records what Ferroan's internal
+    /// slots hold after a real beat.
     /// </summary>
     private static void InstallReportedStats(SchedulerHarness h)
     {

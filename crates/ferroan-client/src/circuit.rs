@@ -81,6 +81,7 @@ use crate::entity_feed::{
 use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::server_teleport::{
     HomeOutcome, HomeSource, ServerTeleportCommand, ServerTeleportHub, ServerTeleportSeat,
+    TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
 };
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
@@ -111,12 +112,13 @@ use ferroan_protocol::msgs::{
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
     PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
     ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
-    ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
-    packet_ack, start_ping_check,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer, RezObject,
+    SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -220,6 +222,19 @@ const MAX_GROUP_UPDATES: usize = 8;
 /// readout and no packet, the shape a connector exception's dropped command
 /// already has (`EntityTransferModule.cs` 1722).
 const MAX_HOME_READS: usize = 16;
+
+/// Name reads running now for this circuit, against the region-by-name
+/// lookup a `ServerTeleport::RegionName` spec needs (Q511). The same
+/// argument as [`MAX_HOME_READS`']s applies one step further along the pin's
+/// path: `Scene.RequestTeleportLocation`'s name overload runs
+/// `GridService.GetRegionByName` synchronously on the caller's thread
+/// (`Scene.cs` 5402-5409 at Pin10 `7dbaf74dd6`), which the `os*` region-name
+/// bodies reach from `Util.FireAndForget`'s thread and not the script's
+/// (`LSLSystemAPI.cs` 4531-4534), so Ferroan's circuit runs it off its own
+/// loop and the queue's bound does not bound it either. Sixteen is the same
+/// number and the same reasoning: the seat queue's, four times the pin's
+/// `SlTeleportBurst = 4`.
+const MAX_NAME_READS: usize = 16;
 
 /// `[ClientStack.LindenUDP]` timing values. RTO settings use milliseconds in
 /// Tranquillity configuration; inactivity settings use seconds. Zero RTO values
@@ -596,6 +611,14 @@ pub enum SceneCall {
     /// frame sees it, because the account service and the groups connector are
     /// not the frame's to call.
     ParcelGodMark { local_id: i32 },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. One post, no
+    /// answer on the circuit — the reply is the requester's own avatar packet,
+    /// and a refused caller gets nothing. The pin registers this handler
+    /// `doasync` (`LLClientView.cs` 8630), so a post off the packet thread is
+    /// the same shape; the general id check already covered the agent and the
+    /// session, which the packet's `AgentData` carries at the two offsets the
+    /// template marks.
+    ParcelObjectOwners { local_id: i32 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -1342,6 +1365,12 @@ struct State {
     /// The loop takes the slot before it spawns the read; the read's task
     /// frees it when the task ends, on every path.
     home_reads: Arc<AtomicUsize>,
+    /// The region's region-by-name read for `ServerTeleport::RegionName`
+    /// (Q511). Absent in tests and on a circuit the region has not armed.
+    name_source: Option<Arc<dyn TeleportNameSource>>,
+    /// Name reads running now for this circuit, against [`MAX_NAME_READS`],
+    /// on the same slot-and-task shape as [`Self::home_reads`].
+    name_reads: Arc<AtomicUsize>,
     /// Set before the source hop is spawned. Cleared when that task settles.
     in_transit: bool,
     /// A far hop asked this circuit to stop without a viewer kick.
@@ -1493,6 +1522,8 @@ impl State {
             teleport_seat: None,
             home_source: None,
             home_reads: Arc::new(AtomicUsize::new(0)),
+            name_source: None,
+            name_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
             leave: false,
             hop_agent: Uuid::nil(),
@@ -1980,6 +2011,14 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload
                 }
+                // `SendLandObjectOwners` (Q655) ends with
+                // `OutPacket(pack, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 7006) after setting
+                // `pack.Header.Zerocoded = true` (7005), and the template marks
+                // 57 `Trusted Zerocoded`, so `encode_payload`'s two rules both
+                // apply as written. The packet carries no AgentData, so there
+                // is no session for this side to stamp.
+                AvatarPacket::ParcelObjectOwners(packet) => encode_payload(packet)?,
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -3243,6 +3282,20 @@ impl State {
                 self.post_scene(
                     expect.agent_id,
                     SceneCall::ParcelGodMark {
+                        local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelObjectOwnersRequest::ID {
+            // `HandleParcelObjectOwnersRequest` (LLClientView.cs 10951-10955)
+            // reads only `ParcelData.LocalID` and passes the client itself, so
+            // the general id check above is the whole of the session gate — as
+            // the pin's own table entry marks this handler `doasync` (8630),
+            // the post below is the queue.
+            if let Ok(request) = packet.decode::<ParcelObjectOwnersRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelObjectOwners {
                         local_id: request.parcel_data.local_id,
                     },
                 );
@@ -4570,11 +4623,33 @@ impl State {
                 self.teleport_to(sock, to, expect, handle, position, look_at, flags)
                     .await
             }
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::RegionName {
+                name,
+                scope,
+                position,
+                look_at,
+                flags,
+            }) => {
+                let destination = TeleportNameDestination {
+                    position,
+                    look_at,
+                    flags,
+                };
+                self.teleport_name(name, scope, destination).await
+            }
             ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home) => {
                 self.teleport_home(sock, to, expect).await
             }
             ServerTeleportCommand::Resolved(outcome) => {
                 self.teleport_home_resolved(sock, to, expect, outcome).await
+            }
+            ServerTeleportCommand::NameResolved {
+                name,
+                destination,
+                outcome,
+            } => {
+                self.teleport_name_resolved(sock, to, expect, name, destination, outcome)
+                    .await
             }
             // The estate handler's pre-start (Q663): `SendTeleportStart(16)`
             // is the pin's queue-and-send on the prey's own client
@@ -4589,6 +4664,135 @@ impl State {
                 Ok(())
             }
         }
+    }
+
+    /// `Scene.RequestTeleportLocation`'s name overload ahead of its
+    /// `EntityTransferModule.Teleport` call (`Scene.cs` 5402-5419 at Pin10
+    /// `7dbaf74dd6`, Q511): the grid lookup runs on a spawned task whose
+    /// answer returns on this seat, the [`Self::teleport_home`] shape and for
+    /// the same reason — the pin reaches the lookup from
+    /// `Util.FireAndForget`'s thread and not the script's, and Ferroan's
+    /// script thread and frame loop must not block on HTTP (D6). One task per
+    /// command, its concurrent count bounded by [`MAX_NAME_READS`] and each
+    /// task ended by its answer.
+    /// The three the sibling commands take and this one does not: the spawn
+    /// sends nothing, and the answer comes back on the seat for
+    /// [`Self::teleport_name_resolved`] to send from.
+    async fn teleport_name(
+        &mut self,
+        name: Box<str>,
+        scope: Uuid,
+        destination: TeleportNameDestination,
+    ) -> Result<(), CircuitError> {
+        // The child refusal `RequestTeleportLocation` does not carry but
+        // `Teleport` answers: a child agent is a copy and the module tells
+        // its own client (619-627). The seat's own in-transit state is
+        // `teleport_to`'s to answer, after the read.
+        if self
+            .return_slot
+            .as_ref()
+            .is_some_and(|slot| slot.is_child())
+        {
+            return Ok(());
+        }
+        let (Some(source), Some(tx)) = (
+            self.name_source.clone(),
+            self.teleport_seat.as_ref().map(ServerTeleportSeat::sender),
+        ) else {
+            // The region installs the seat and the source together; without
+            // either the call has nowhere to resolve. C#'s connector throwing
+            // kills the script and sends no packet (Scene.cs 5407), so this
+            // drops the same way, and the frame's caller already carries its
+            // answer.
+            return Ok(());
+        };
+        let name_reads = self.name_reads.clone();
+        let waiting = name_reads.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_NAME_READS {
+            name_reads.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_SERVER_TELEPORT_NAME_READS,
+                Kind::Hard,
+                MAX_NAME_READS as u64,
+                waiting as u64 + 1,
+                "server teleport",
+            );
+            return Ok(());
+        }
+        tokio::spawn(async move {
+            // The slot frees when the task ends on any path: the answer sent,
+            // the seat closed under it, or the serve that ended while the read
+            // ran. The name rides along so the answer lands on the spec it
+            // belongs to.
+            struct Slot(Arc<AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _slot = Slot(name_reads);
+            let outcome = source.region_handle_by_name(scope, &name).await;
+            match tx.try_send(ServerTeleportCommand::NameResolved {
+                name,
+                destination,
+                outcome,
+            }) {
+                Ok(()) => {}
+                // The queue is full of commands or answers the loop has not
+                // drained: the limit, and the readout for it.
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE,
+                        Kind::Hard,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64 + 1,
+                        "server teleport",
+                    );
+                }
+                // The seat ended while the read ran: the serve is over, and
+                // with it the agent's place here. Dropped silently, as
+                // `teleport_home`'s own push-back is.
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        });
+        Ok(())
+    }
+
+    /// The name resolution's answer: `Scene.RequestTeleportLocation`'s own
+    /// zero-handle refusal (5411-5417), whose sentence interpolates the name
+    /// the caller asked for, and what remains is
+    /// `EntityTransferModule.Teleport(sp, regionHandle, position, lookAt,
+    /// teleportFlags)` (5419) with the flags the body passed — its own child
+    /// and in-transit checks included, since the read may have taken long
+    /// enough for a viewer request to start a hop meanwhile. A failed read
+    /// sends nothing, as C#'s exception does.
+    async fn teleport_name_resolved(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        name: Box<str>,
+        destination: TeleportNameDestination,
+        outcome: TeleportNameOutcome,
+    ) -> Result<(), CircuitError> {
+        let handle = match outcome {
+            TeleportNameOutcome::Found(handle) => handle,
+            TeleportNameOutcome::NotFound => {
+                let reason = teleport::fail_region_not_found(&name);
+                return self.send_teleport_failed(sock, to, expect, &reason).await;
+            }
+            TeleportNameOutcome::Failed => return Ok(()),
+        };
+        self.teleport_to(
+            sock,
+            to,
+            expect,
+            handle,
+            destination.position,
+            destination.look_at,
+            destination.flags,
+        )
+        .await
     }
 
     /// `EntityTransferModule.TeleportHome` ahead of its `Teleport` call
@@ -5517,6 +5721,9 @@ struct CircuitInner {
     teleport_hub: Mutex<Option<ServerTeleportHub>>,
     /// The region's home read for `ServerTeleport::Home`. Empty with the hub.
     home_source: Mutex<Option<Arc<dyn HomeSource>>>,
+    /// The region's region-by-name read for `ServerTeleport::RegionName`
+    /// (Q511). Empty with the hub.
+    name_source: Mutex<Option<Arc<dyn TeleportNameSource>>>,
 }
 
 impl Drop for CircuitInner {
@@ -5842,6 +6049,7 @@ impl CircuitServer {
                 world_map: Mutex::new(None),
                 teleport_hub: Mutex::new(None),
                 home_source: Mutex::new(None),
+                name_source: Mutex::new(None),
             }),
         })
     }
@@ -5989,12 +6197,19 @@ impl CircuitServer {
 
     /// Seat server-initiated teleports on every later serve (Q482c): `hub` is
     /// the region's seat map, whose deliver function the frame's teleport sink
-    /// points at, and `home` resolves `ServerTeleport::Home`'s `GridUserInfo`
-    /// read (`EntityTransferModule.TeleportHome` 1722, 1742). The region
-    /// installs both before logins are enabled, the way it installs the
-    /// parcel sink; a hub installed later seats only the serves that start
-    /// after it. An installed hub or source is left as it was.
-    pub fn install_server_teleport(&self, hub: ServerTeleportHub, home: Arc<dyn HomeSource>) {
+    /// points at, `home` resolves `ServerTeleport::Home`'s `GridUserInfo`
+    /// read (`EntityTransferModule.TeleportHome` 1722, 1742) and `name`
+    /// resolves `ServerTeleport::RegionName`'s `GetRegionByName` read
+    /// (`Scene.cs` 5407, Q511). The region installs all three before logins
+    /// are enabled, the way it installs the parcel sink; a hub installed later
+    /// seats only the serves that start after it. An installed hub or source
+    /// is left as it was.
+    pub fn install_server_teleport(
+        &self,
+        hub: ServerTeleportHub,
+        home: Arc<dyn HomeSource>,
+        name: Arc<dyn TeleportNameSource>,
+    ) {
         let mut slot = self
             .inner
             .teleport_hub
@@ -6010,6 +6225,14 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner());
         if home_slot.is_none() {
             *home_slot = Some(home);
+        }
+        let mut name_slot = self
+            .inner
+            .name_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if name_slot.is_none() {
+            *name_slot = Some(name);
         }
     }
 
@@ -6319,6 +6542,12 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let name = self
+            .inner
+            .name_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         serve_socket_reporting(
             &session,
             expect,
@@ -6339,6 +6568,7 @@ impl CircuitServer {
                 world_map,
                 teleport_hub,
                 home,
+                name,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
                 #[cfg(test)]
                 seated: None,
@@ -6363,6 +6593,9 @@ struct ServeExtra<'a> {
     /// seat. Absent in tests and on a circuit the region has not armed.
     teleport_hub: Option<ServerTeleportHub>,
     home: Option<Arc<dyn HomeSource>>,
+    /// The region's region-by-name read for `ServerTeleport::RegionName`
+    /// (Q511). Absent with `home`.
+    name: Option<Arc<dyn TeleportNameSource>>,
     throttles: Option<Arc<ThrottleBoard>>,
     /// A viewer already seated, so the first reliable send can be its chat.
     #[cfg(test)]
@@ -6402,6 +6635,7 @@ async fn serve_socket(
             world_map: None,
             teleport_hub: None,
             home: None,
+            name: None,
             throttles: None,
             #[cfg(test)]
             seated: None,
@@ -6474,6 +6708,7 @@ async fn serve_socket_reporting(
     state.pending_chat = extra.chat;
     state.pending_hub = extra.teleport_hub;
     state.home_source = extra.home;
+    state.name_source = extra.name;
     #[cfg(test)]
     if let Some(seated) = extra.seated {
         state.peer = Some(seated.peer);
@@ -7065,6 +7300,7 @@ impl SeatedSend {
                     world_map: None,
                     teleport_hub: None,
                     home: None,
+                    name: None,
                     throttles: None,
                     seated: Some(SeatedViewer { peer, seat }),
                 },
@@ -7393,6 +7629,7 @@ mod tests {
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ParcelGodForceOwner { .. }
                 | SceneCall::ParcelGodMark { .. }
+                | SceneCall::ParcelObjectOwners { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
