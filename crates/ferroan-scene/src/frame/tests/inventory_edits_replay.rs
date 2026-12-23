@@ -937,7 +937,7 @@ fn fixed_copy_transfer_picks_three_slots_and_not_two() {
 }
 
 /// The whole LSL value answers every bit of `PermissionMask.All`, and a mask
-/// index outside 0..=4 writes nothing (5553-5554) — the pin's `default: return`.
+/// index outside 0..=4 writes nothing (5550-5551) — the pin's `default: return`.
 /// `PERM_ALL` is 0x7fffffff, the LSL word and not `ferroan_types::PERM_ALL`'s
 /// 0x8e000, which is the object mask the converter's own table holds.
 #[test]
@@ -1632,30 +1632,43 @@ fn the_drop_offers_the_whole_group_on_both_branches() {
 /// The negative half of the pair, and the one place the row's offer and the
 /// pin's part company. The pin's `AggregatePerms` ends at
 /// `if (needUpdate) RootPart.ScheduleFullUpdate()`
-/// (`SceneObjectGroup.Inventory.cs` 346, 442-443), so a mask write moves the
-/// group's cached effective permissions and the pin schedules the root's full
-/// update for it; Ferroan caches no effective permissions to compare against and
-/// offers nothing. `docs/found/Q448.md` records the difference and the two ways
-/// to close it, and the handler's own doc names it as a divergence.
+/// (`SceneObjectGroup.Inventory.cs` 346, 442-443), and the `needUpdate` it
+/// compares is folded from the items' own words: `AggregateInnerPerms`
+/// (`SceneObjectPartInventory.cs` 1773-1783) ANDs `CurrentPermissions`,
+/// `GroupPermissions` and `EveryonePermissions` of every non-landmark item into
+/// the group's three cached aggregates. Slot 1 (`MASK_OWNER`) is therefore the
+/// slot that schedules, because the word it writes is one the fold reads, while
+/// slots 0 and 4 (`MASK_BASE`, `MASK_NEXT`) write words the fold reads nothing
+/// of and the pin leaves unscheduled. Ferroan caches no effective permissions
+/// to compare against and offers nothing on any of the five;
+/// `docs/found/Q448.md` records the difference and the two ways to close it.
 ///
 /// The case is worth holding for that reason and not for the write it repeats:
 /// the two above pass whether or not a handler offers, and this is the one that
-/// reddens if an implementation starts offering on every write.
+/// reddens if an implementation starts offering on a mask write. It reads the
+/// child's five words back as well, because a write the gate refused would also
+/// offer nothing and would prove nothing.
 #[test]
 fn the_mask_write_offers_nothing_which_is_the_recorded_divergence() {
     let child = Uuid::from_u128(EDITS_CHILD);
     let frame = edits_group_frame(vec![edits_part(), edits_child_part()], true, true);
+    let before = edits_masks_of(&frame, child, "Q448ChildMask");
     let feed = edits_viewer(&frame);
 
     let answer = edits_call_from(
         &frame,
         SCENE_SET_INVENTORY_PERM_MASK,
         child,
-        text_two_ints("Q448ChildMask", &[0, ferroan_types::PERM_MODIFY as i32]),
+        text_two_ints("Q448ChildMask", &[1, ferroan_types::PERM_MODIFY as i32]),
     );
     assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_ne!(
+        edits_masks_of(&frame, child, "Q448ChildMask"),
+        before,
+        "the write must land: a refused one would offer nothing for the wrong reason"
+    );
     assert!(
         edits_drain_fulls(&feed).is_empty(),
-        "the mask write offers nothing: the pin schedules it conditionally on a cache Ferroan carries none of, and docs/found/Q448.md records that"
+        "the mask write offers nothing, and slot 1 is the slot the pin schedules: docs/found/Q448.md records the divergence"
     );
 }

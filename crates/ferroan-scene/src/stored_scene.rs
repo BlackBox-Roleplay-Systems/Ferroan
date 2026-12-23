@@ -145,7 +145,7 @@ const SCRIPTED: u32 = 0x40;
 const ALLOW_INVENTORY_DROP: u32 = 0x0001_0000;
 /// The largest `mask` argument `llSetInventoryPermMask` writes (Q448):
 /// `MASK_NEXT` (`SlConst.cs` 153 at Pin10), the pin's `default: return`
-/// (`LSLSystemAPI.cs` 5553-5554) leaving every index past it writing nothing.
+/// (`LSLSystemAPI.cs` 5550-5551) leaving every index past it writing nothing.
 const PERM_MASK_ITEM_NEXT: u8 = 4;
 pub(crate) const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
@@ -6341,11 +6341,11 @@ impl StoredScene {
     /// `llSetInventoryPermMask`'s write (Q448): one task-inventory item's
     /// permission word, found by name under the pin's
     /// `m_host.Inventory.GetInventoryItem(itemName)` (`LSLSystemAPI.cs` 5530
-    /// at Pin10), written through `LSLPermToPermissionMask` (5560-5571) and
+    /// at Pin10), written through `LSLPermToPermissionMask` (5560-5570) and
     /// `FixedCopyTransfer` (5573-5574). `field` is the `mask` argument and
     /// picks the item's category — 0 base, 1 owner (the pin's
     /// `CurrentPermissions`), 2 group, 3 everyone, 4 next — and a value
-    /// outside 0..=4 is the pin's `default: return` (5553-5554), which writes
+    /// outside 0..=4 is the pin's `default: return` (5550-5551), which writes
     /// nothing and invalidates nothing, so this answers `None` for it before
     /// touching a part.
     ///
@@ -6353,14 +6353,28 @@ impl StoredScene {
     /// the one the call names (the pin writes `m_host.Inventory`, the calling
     /// part's own) and the item the first row whose name matches, the walk
     /// [`Self::script_part`] and Q447's by-name reads run unsorted. The CRC
-    /// takes no steps and the frame offers nothing: the pin calls
-    /// `ScheduleFullUpdate` nowhere on this path and ends with
-    /// `InvalidateDeepEffectivePerms()` and `AggregatePerms()` (5555-5556),
-    /// two cached-aggregate flags Ferroan caches none of —
-    /// `client_flags::LinksetPermissions::from_parts` folds the linkset's
-    /// effective permissions on read, off the very item rows this writes, so
-    /// the next read already answers the new fold. `Some(false)` is the name
-    /// the part holds nothing under (5531-5532), `Some(true)` the write.
+    /// takes no steps and the frame offers nothing, and **that offer is a
+    /// recorded divergence and not a match**. Where `llSetObjectPermMask` ends
+    /// at `InvalidateDeepEffectivePerms()` alone (11650), this body ends at
+    /// `InvalidateDeepEffectivePerms()` **and** `AggregatePerms()` (5554-5555),
+    /// and `AggregatePerms` (`SceneObjectGroup.Inventory.cs` 346) recomputes
+    /// each part's `AggregatedInner*Perms` from the inventory
+    /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2700, folding
+    /// `Inventory.AggregateInnerPerms`) and ends at
+    /// `if (needUpdate) RootPart.ScheduleFullUpdate()` (442-443). The fold
+    /// reads `CurrentPermissions`, `GroupPermissions` and `EveryonePermissions`
+    /// of every non-landmark item (1773-1783), so a write to slot 1, 2 or 3
+    /// moves a word the aggregates are folded from and the pin schedules the
+    /// root's full update, while slots 0 and 4 write words the fold reads
+    /// nothing of and the pin leaves unscheduled. Ferroan caches no effective
+    /// permissions to compare against —
+    /// `client_flags::LinksetPermissions::from_parts` folds the linkset's on
+    /// read, off the very item rows this writes, so the next read already
+    /// answers the new fold — and so cannot see that the aggregate moved; it
+    /// offers neither the schedule the pin makes nor the withholding it makes
+    /// when the aggregate does not move. `docs/found/Q448.md` records the
+    /// difference and the two ways to close it. `Some(false)` is the name the
+    /// part holds nothing under (5531), `Some(true)` the write.
     pub(crate) fn set_item_perm_mask(
         &self,
         local_id: u32,

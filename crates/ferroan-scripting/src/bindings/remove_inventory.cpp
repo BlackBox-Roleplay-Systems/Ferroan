@@ -22,9 +22,12 @@
 // docs/decisions/ records that reading.
 //
 // The frame thread answers and applies this call (D39): the handler in
-// crates/ferroan-scene/src/frame.rs runs those rules over the stored part's
-// item rows and the frame's own change path, so the removal reaches the
-// viewers with the frame's next offer, in frame order.
+// crates/ferroan-scene/src/frame/scene_inventory_edits.rs runs those rules over
+// the stored part's item rows and the frame's own change path, and offers the
+// **calling part's** full update — `m_part.ScheduleFullUpdate()`
+// (`SceneObjectPartInventory.cs` 1494) rides the part whose inventory the walk
+// read — so the removal reaches the viewers with the frame's next offer, in
+// frame order.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

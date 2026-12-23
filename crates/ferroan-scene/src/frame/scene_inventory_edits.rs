@@ -175,12 +175,15 @@ impl Scene {
     /// recomputes each part's `AggregatedInner*Perms` from the inventory
     /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2700, folding
     /// `Inventory.AggregateInnerPerms`) and ends at
-    /// `if (needUpdate) RootPart.ScheduleFullUpdate()` (442-443), so the pin
-    /// schedules the root's full update whenever the item's words move the
-    /// group's cached effective permissions — which a write to an item's mask
-    /// does. Ferroan caches no effective permissions to compare against, so it
-    /// cannot see that the aggregate moved, and offering unconditionally would
-    /// send the update the pin withholds when the aggregate does not move.
+    /// `if (needUpdate) RootPart.ScheduleFullUpdate()` (442-443). The fold
+    /// reads `CurrentPermissions`, `GroupPermissions` and `EveryonePermissions`
+    /// of every non-landmark item (`SceneObjectPartInventory.cs` 1773-1783), so
+    /// a write to slot 1, 2 or 3 moves a word the aggregates are folded from
+    /// and the pin schedules the root's full update, while slots 0 and 4 write
+    /// words the fold reads nothing of and the pin leaves unscheduled. Ferroan
+    /// caches no effective permissions to compare against, so it cannot see that
+    /// the aggregate moved, and offering unconditionally would send the update
+    /// the pin withholds on the two slots that do not move it.
     /// `docs/found/Q448.md` records the difference and the two ways to close it.
     pub(super) fn scene_set_inventory_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);

@@ -11,15 +11,21 @@
 // `SceneObjectPart.cs` 5451-5500: the aggregated script events are OR'd back
 // together, the `AllowInventoryDrop` prim flag (65536, `PrimFlags` in the
 // pin's OpenMetaverse dependency) is put into the part's local flags when the
-// field is set, and the root's aggregation recurses into the group. The
+// field is set, and the root's aggregation recurses into the group's own
+// (`SceneObjectPart.cs` 5491-5493, the `ParentGroup.RootPart == this` branch),
+// and that ends at `ScheduleGroupForFullUpdate()` (`SceneObjectGroup.cs` 3128,
+// 4047-4063): the root's full update **and every child's**. The
 // body's own comment at 5696-5697 records why the flag enters the object only
 // here — Halcyon re-aggregated on this call and Tranquillity does not — and
-// that aggregation is also what sends the update.
+// that aggregation is also what sends the update, on both branches of
+// `(add != 0)`, because the comparison picks the bit and the aggregation runs
+// whatever it picked.
 //
 // The frame thread answers and applies this call (D39): the handler in
-// crates/ferroan-scene/src/frame.rs sets the root part's drop flag and runs
-// the frame's change and offer path, so the update reaches the viewers with
-// the frame's next offer, in frame order.
+// crates/ferroan-scene/src/frame/scene_inventory_edits.rs sets the root part's
+// drop flag and offers a full update for every part of the group, root first,
+// so the update reaches the viewers with the frame's next offer, in frame
+// order.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
