@@ -457,13 +457,30 @@ fn up_linux(bind: Ipv4Addr, rust_login: bool) -> Result<String, String> {
 /// the login URL and this together to know where Firestorm's Grid Manager has
 /// to point.
 ///
-/// The seven the login subsumes are `rust_service_union`'s; the rest are the
-/// services neither persistent form moves. `gridinfo` is the family
-/// `status.rs::service_label` names, served at the pin by
+/// Eight names follow the flag: the login itself, which has no field of its
+/// own in `RustServiceUnion`, and the seven services `rust_service_union`
+/// names. The report's eight names are not the union's seven field names —
+/// the union's presence field is `login_presence` — so this list cannot be
+/// read out of the union; what ties the two together is
+/// `the_service_table_names_the_login_listener_and_keeps_grid_info_in_csharp`,
+/// which destructures the union and asserts the server this function names
+/// for every service the union moves. Destructuring is also what makes an
+/// eighth service in the union a compile error there, as it already is in
+/// `up_linux`, instead of a service this line silently leaves behind. The
+/// other five are the services neither persistent form moves. `gridinfo` is
+/// the family `status.rs::service_label` names, served at the pin by
 /// `GridInfoServerInConnector.cs` 47-56 on the server its connector is built
 /// with — C# Robust in both forms, because `robust_ini` templates that
 /// connector unconditionally and `ferroan-robust` refuses a `[LoginService]`
 /// beside a `[GridInfoService]` (`crates/ferroan-robust/src/main.rs` 238-252).
+//
+// Its only caller outside the test module is `up_linux`, which the Linux
+// harness gates, so the function is unreachable on another host and rustc
+// reports it as dead code there. `cargo xtask check`'s clippy leg runs with
+// `-D warnings` and `checks (windows-latest)` runs that check, so the gate is
+// the one `RunSpec::persistent_rust_login` carries and for the same reason:
+// the caller lives in the Linux harness, and the tests compile it too.
+#[cfg(any(target_os = "linux", test))]
 fn serves(rust_login: bool) -> String {
     let server = if rust_login {
         "ferroan-robust"
@@ -509,7 +526,9 @@ mod tests {
     /// Q815: the report's service table names `ferroan-robust` for the seven
     /// the login subsumes, and keeps the grid-info surface with C# Robust in
     /// both forms, because `ferroan-robust` refuses that section beside its
-    /// login section.
+    /// login section. The second half reads the set out of
+    /// `rust_service_union` rather than out of the table above, so the report
+    /// cannot name a server for a service the union does not move.
     #[test]
     fn the_service_table_names_the_login_listener_and_keeps_grid_info_in_csharp() {
         // One pair per service, thirteen of them, in one order: the line is
@@ -552,6 +571,56 @@ mod tests {
                 assert_eq!(owner, expected, "{name} in {text}");
             }
             assert_eq!(names, ORDER, "{text}");
+        }
+        // The loop above reads `ORDER`, which this file writes, so on its own
+        // it pins the table against itself. The report is the line the
+        // maintainer reads, so each of the eight names has to be checked
+        // against the set `up_linux` wires. The union is destructured rather
+        // than read field by field, so an eighth service in it is a compile
+        // error here too — `grid.rs::run_linux` and `up_linux` both destructure
+        // it for that reason — and the login is read from the spec because the
+        // union carries no field for it.
+        let spec = crate::live_args::RunSpec::persistent_rust_login();
+        let crate::live_args::RustServiceUnion {
+            accounts,
+            auth,
+            avatar,
+            griduser,
+            grid,
+            login_presence,
+            inventory,
+        } = crate::live_args::rust_service_union(&spec);
+        let report = serves(true);
+        let table: Vec<(&str, &str)> = report
+            .split(", ")
+            .map(|pair| {
+                pair.split_once('=')
+                    .unwrap_or_else(|| panic!("a pair carries no server: {pair}"))
+            })
+            .collect();
+        for (name, moved) in [
+            ("login", spec.rust_login()),
+            ("accounts", accounts),
+            ("auth", auth),
+            ("griduser", griduser),
+            ("grid", grid),
+            ("avatar", avatar),
+            ("inventory", inventory),
+            ("presence", login_presence),
+        ] {
+            assert!(
+                moved,
+                "{name} does not move under --rust login, so the report cannot name a server that serves it"
+            );
+            let owner = table
+                .iter()
+                .find(|(reported, _)| *reported == name)
+                .unwrap_or_else(|| panic!("{name} is missing from {report}"))
+                .1;
+            assert_eq!(
+                owner, "ferroan-robust",
+                "the union moves {name} and the report leaves it with {owner}"
+            );
         }
     }
 }
