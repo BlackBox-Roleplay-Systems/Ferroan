@@ -34,7 +34,7 @@
 
 //! The harness's hypergrid grids (Q37a1a, Q37a1b): the `--hg` second grid
 //! (`cargo xtask live run <scenario> grid --hg`) and the two grids
-//! `cargo xtask live hg-pair` starts for the baselines
+//! `cargo xtask live hg-pair` and `hg-cross` start for the baselines
 //! ([`super::hg_pair`]). One run brings the grids up and down: for `--hg`,
 //! the first grid unchanged plus an HG Robust templated from
 //! `GridServer.HG.ini.example` the way [`super::robust_ini`] templates the
@@ -125,11 +125,11 @@ const HG_CONNECTORS: [(&str, usize); 7] = [
 
 /// One hypergrid grid of the harness, the template's single source of
 /// identity (Q37a1b): the `--hg` second grid and the two grids
-/// `cargo xtask live hg-pair` starts are all rendered from this one shape,
-/// each with its own name, region, account, coordinates, run subdirectory
-/// and region store. The identity constants above are the second grid's;
-/// [`second_grid`] renders them, and the pair's partner grid renders its own
-/// constants in `super::hg_pair`.
+/// `cargo xtask live hg-pair` and `hg-cross` start are all rendered from
+/// this one shape, each with its own name, region, account, coordinates,
+/// run subdirectory and region store. The identity constants above are the
+/// second grid's; [`second_grid`] renders them, and the pair's partner grid
+/// renders its own constants in `super::hg_pair`.
 pub(super) struct HgGrid {
     /// What the run's report and witnesses call this grid.
     pub(super) label: &'static str,

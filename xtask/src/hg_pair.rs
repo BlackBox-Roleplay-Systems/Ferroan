@@ -1,16 +1,19 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! `cargo xtask live hg-pair [--write]` (Q37a1b): the Pin10-to-Pin10
-//! hypergrid baselines. Two HG grids from the one [`super::grid_hg`]
-//! template — each with its own port slots, its own MySQL region store, its
-//! own account row and region — come up together, are probed over raw
-//! sockets, are linked both ways through the console `link-region` command
-//! and the gatekeeper's `link_region`, and everything the pair answers is
-//! recorded into `fixtures/hg-baseline/baselines.json`. The plain first grid
-//! does not start and no existing run form starts more processes than it did
-//! before; the manager's 23 December 2026 decision (option (b) of
-//! [docs/found/Q37a1b.md](../../docs/found/Q37a1b.md)) gave this row the
+//! `cargo xtask live hg-pair [--write]` (Q37a1b) and `hg-cross [--write]`
+//! (Q37a1c): the hypergrid baselines. Two HG grids from the one
+//! [`super::grid_hg`] template — each with its own port slots, its own MySQL
+//! region store, its own account row and region — come up together, are
+//! probed over raw sockets, are linked both ways through the console
+//! `link-region` command and the gatekeeper's `link_region`, and everything
+//! the pair answers is recorded: `hg-pair` into
+//! `fixtures/hg-baseline/baselines.json` from two grids built from the pin's
+//! tree, `hg-cross` into `fixtures/hg-baseline/ngc12-baselines.json` from
+//! grid a on the pin's and grid b on the NGC 1.2 revision's. The plain first
+//! grid does not start and no existing run form starts more processes than it
+//! did before; the manager's 23 December 2026 decision (option (b) of
+//! [docs/found/Q37a1b.md](../../docs/found/Q37a1b.md)) gave Q37a1b the
 //! pair, because the harness's first grid carries none of the hypergrid
 //! config at this pin and one of the two directions was not a baseline at
 //! all.
