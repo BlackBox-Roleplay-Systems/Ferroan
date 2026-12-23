@@ -15503,6 +15503,86 @@ async fn a_fed_sit_response_is_the_captured_datagram() {
     );
 }
 
+/// The two packet stamps the region's frame health reads (Q805). The pin stamps
+/// `Scene.ThreadAlive(1)` and `ThreadAlive(2)` from its LLUDP packet threads
+/// (`LLUDPServer.cs` 1848 and 1894, `Scene.cs` 6468–6479); Ferroan's counting
+/// socket is the one place a datagram enters and leaves the region, so it stamps
+/// there. The two directions are stamped separately — a receive moves the
+/// incoming stamp and leaves the outgoing one, and the send does the reverse —
+/// and a socket that never attached a health stamps nothing at all.
+#[tokio::test]
+async fn the_counting_socket_stamps_both_frame_health_directions() {
+    let health = Arc::new(ferroan_scene::FrameHealth::new());
+    // Read the clock once so the process epoch exists, then let it move: 0 is
+    // what an unwritten stamp reads as, and the first reading of a fresh epoch
+    // is 0, so an assert on "moved" needs a clock that has moved.
+    let epoch = ferroan_scene::FrameHealth::now();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    let attached = CircuitServer::bind()
+        .await
+        .unwrap()
+        .with_frame_health(Arc::clone(&health));
+    let socket = &attached.inner.shared.socket;
+    let address = socket.local_addr().unwrap();
+
+    let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    peer.send_to(&[7; 3], address).await.unwrap();
+    let mut incoming = [0u8; 8];
+    let (size, from) = socket.recv_from(&mut incoming).await.unwrap();
+    assert_eq!(size, 3);
+    assert_eq!(&incoming[..size], &[7; 3]);
+    assert!(
+        health.stamps().last_incoming > epoch,
+        "the receive did not stamp the incoming direction"
+    );
+    assert_eq!(
+        health.stamps().last_outgoing,
+        0,
+        "the receive stamped the outgoing direction"
+    );
+
+    let before = health.stamps().last_outgoing;
+    let sent = socket.send_to(&[9; 2], from).await.unwrap();
+    assert_eq!(sent, 2);
+    assert!(
+        health.stamps().last_outgoing > before,
+        "the send did not stamp the outgoing direction"
+    );
+    // Neither stamp belongs to the socket: the frame's tick is the run loop's and
+    // the login is an arrival's.
+    assert_eq!(
+        health.stamps().last_frame_tick,
+        0,
+        "a socket stamped the frame's tick"
+    );
+    assert_eq!(health.stamps().last_login, 0, "a socket stamped a login");
+
+    // A socket with no health attached moves the datagram and stamps nothing.
+    let bare = CircuitServer::bind().await.unwrap();
+    assert!(
+        bare.inner.shared.socket.health().is_none(),
+        "a socket built without a health attached one"
+    );
+    let untouched = health.stamps().last_incoming;
+    let address = bare.inner.shared.socket.local_addr().unwrap();
+    peer.send_to(&[5; 1], address).await.unwrap();
+    let mut buffer = [0u8; 8];
+    let (size, _) = bare
+        .inner
+        .shared
+        .socket
+        .recv_from(&mut buffer)
+        .await
+        .unwrap();
+    assert_eq!(size, 1);
+    assert_eq!(
+        health.stamps().last_incoming,
+        untouched,
+        "a socket with no health stamped the region's"
+    );
+}
+
 // ---- Q511: the name door, the region-by-name read behind `RegionName` ----
 
 /// A name source that answers with whatever the test queued, in order, and

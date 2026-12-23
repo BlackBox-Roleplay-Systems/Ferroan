@@ -1159,6 +1159,16 @@ pub struct UdpCounters {
 struct CountingSocket {
     inner: UdpSocket,
     udp: Mutex<Option<Arc<UdpCounters>>>,
+    /// The region's frame health (Q805), the same `Arc` the frame's handle
+    /// holds. This socket is the one place a datagram enters and leaves the
+    /// region, so it stamps `Scene.ThreadAlive`'s two directions here: the pin
+    /// stamps them from its LLUDP inbound and outbound packet threads
+    /// (`LLUDPServer.cs` 1848 and 1894, `Scene.cs` 6468–6479), which cycle
+    /// whether or not a viewer sends, and Ferroan has no such threads — its
+    /// datagrams arrive on one shared read loop that blocks in `recv_from`
+    /// (`read_loop`, below). `None` while no region has attached its health,
+    /// which is what a socket built without one stamps nothing.
+    health: Mutex<Option<Arc<ferroan_scene::FrameHealth>>>,
     log: Mutex<Option<Arc<DatagramLog>>>,
 }
 
@@ -1167,6 +1177,7 @@ impl CountingSocket {
         Ok(Self {
             inner: UdpSocket::bind(address).await?,
             udp: Mutex::new(None),
+            health: Mutex::new(None),
             log: Mutex::new(None),
         })
     }
@@ -1181,6 +1192,20 @@ impl CountingSocket {
 
     fn counters(&self) -> Option<Arc<UdpCounters>> {
         self.udp
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn set_health(&self, health: Arc<ferroan_scene::FrameHealth>) {
+        *self
+            .health
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(health);
+    }
+
+    fn health(&self) -> Option<Arc<ferroan_scene::FrameHealth>> {
+        self.health
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
@@ -1224,6 +1249,7 @@ impl DatagramIo for UdpSocket {
 impl DatagramIo for CountingSocket {
     async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let counters = self.counters();
+        let health = self.health();
         let log = self.capture();
         let result = self.inner.recv_from(buf).await;
         if let Ok((size, _)) = &result {
@@ -1231,6 +1257,11 @@ impl DatagramIo for CountingSocket {
                 udp.packets_in.fetch_add(1, Ordering::Relaxed);
                 udp.bytes_in
                     .fetch_add(u64::try_from(*size).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+            // `Scene.ThreadAlive(1)` (`Scene.cs` 6468–6473), the direction code
+            // the datagram log below already carries as 1 (Q805).
+            if let Some(health) = &health {
+                health.note_incoming(ferroan_scene::clock_ms(std::time::Instant::now()));
             }
             if let Some(log) = &log {
                 log.write(1, &buf[..*size]);
@@ -1240,6 +1271,7 @@ impl DatagramIo for CountingSocket {
     }
     async fn send_to(&self, buf: &[u8], to: SocketAddr) -> io::Result<usize> {
         let counters = self.counters();
+        let health = self.health();
         let log = self.capture();
         let result = self.inner.send_to(buf, to).await;
         if let Ok(size) = &result {
@@ -1247,6 +1279,11 @@ impl DatagramIo for CountingSocket {
                 udp.packets_out.fetch_add(1, Ordering::Relaxed);
                 udp.bytes_out
                     .fetch_add(u64::try_from(*size).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+            // `Scene.ThreadAlive(2)` (`Scene.cs` 6474–6478), the direction code
+            // the datagram log below already carries as 2 (Q805).
+            if let Some(health) = &health {
+                health.note_outgoing(ferroan_scene::clock_ms(std::time::Instant::now()));
             }
             if let Some(log) = &log {
                 log.write(2, &buf[..*size]);
@@ -6458,6 +6495,17 @@ impl CircuitServer {
     }
     pub fn with_udp_counters(self, udp: Arc<UdpCounters>) -> Self {
         self.inner.shared.socket.set_counters(udp);
+        self
+    }
+    /// Attach the region's frame health (Q805), the same `Arc` the frame's
+    /// handle holds, so this socket stamps `Scene.ThreadAlive`'s two directions
+    /// (`Scene.cs` 6468–6479) on every datagram it receives and sends. The
+    /// pin's stamps come from its LLUDP packet threads rather than from the
+    /// socket, and [docs/found/Q805.md](../../../docs/found/Q805.md) records
+    /// what that difference leaves.
+    #[must_use]
+    pub fn with_frame_health(self, health: Arc<ferroan_scene::FrameHealth>) -> Self {
+        self.inner.shared.socket.set_health(health);
         self
     }
     pub fn with_handshake(self, handshake: HandshakeConfig) -> Self {
