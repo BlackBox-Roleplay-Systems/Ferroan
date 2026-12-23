@@ -674,6 +674,20 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// Inventory item delete jobs the frame has accepted and the region's delete
+/// worker has not taken yet (`region.item-delete-jobs`, Q571d). One job is one
+/// agent's item list and one ground detach posts one: the worn object's
+/// `FromItemID`, which `AttachmentsModule.DetachSingleAttachmentToGround`
+/// deletes through `InventoryService.DeleteItems` (`AttachmentsModule.cs` 891
+/// at Pin10) once the object is rezzed on the ground. The pin's call is
+/// synchronous into the service connector on the module's own thread and
+/// Ferroan's frame thread does not block on HTTP (D6), so the hand-off is this
+/// queue and its depth is the bound. A viewer's `ObjectDrop` (packet 114) fills
+/// it, one job per detach the wearer asked for, so the depth is outside input.
+/// A job past the bound is dropped and reported here. The detach has already
+/// rezzed the group on the ground by then, so what the dropped job leaves behind
+/// is the store's inventory row, for its own sweep, and not a lost object.
+pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -951,6 +965,10 @@ pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 /// Avatars one `jolt avatarstatus` report may hold.
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
+/// Contacts one character's update may note for `FinishCharacterContacts`.
+pub const PHYSICS_AVATAR_CONTACTS: &str = "physics.avatar-contacts";
+/// Hits the avatar strike pass keeps from its two casts.
+pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.
 pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";

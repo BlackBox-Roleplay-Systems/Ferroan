@@ -210,6 +210,32 @@ pub(super) enum Inbound {
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
     },
+    /// `ParcelRelease` (Q746): the parcel's abandon. The gate and the stored
+    /// fields are `ClientOnParcelAbandonRequest` (`LandManagementModule.cs`
+    /// 1750-1772); the sends are the overlay to every client and
+    /// `SendLandUpdateToAvatars` (LandObject.cs 1028-1052). One post, no
+    /// answer; a refused gate stores and sends nothing.
+    ParcelRelease {
+        agent: Uuid,
+        local_id: i32,
+    },
+    /// `ParcelReclaim` (Q746): the parcel's reclaim, `ClientOnParcelReclaim`
+    /// (1774-1799): the abandon reset plus the claim time and the three
+    /// avatar fields, and the same sends. One post, no answer.
+    ParcelReclaim {
+        agent: Uuid,
+        local_id: i32,
+    },
+    /// `ParcelDeedToGroup` (Q746): the parcel's deed to its own group,
+    /// `ClientOnParcelDeedToGroup` (1884-1901) into `LandObject.DeedToGroup`
+    /// (772-784), with the same sends. The circuit drops the packet before it
+    /// posts while no groups module is registered (LLClientView.cs
+    /// 12126-12128). One post, no answer.
+    ParcelDeedToGroup {
+        agent: Uuid,
+        local_id: i32,
+        group_id: Uuid,
+    },
     /// `ParcelAccessListUpdate` (Q651): the access and ban lists, as
     /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
     /// 683-730) reads them. One post, no answer: the pin's update path sends
@@ -290,6 +316,14 @@ pub(super) enum Inbound {
     /// `ObjectDeselect`. A still prim sends no terse update.
     ObjectDeselect {
         local_ids: Vec<u32>,
+    },
+    /// `ObjectDrop` (114, Q571d): the dropped local id and the circuit's own
+    /// agent as the wearer. The frame runs
+    /// `AttachmentsModule.Client_OnObjectDrop` (1537–1546) into
+    /// `DetachSingleAttachmentToGround`'s no-position form (818–824).
+    ObjectDrop {
+        agent: Uuid,
+        local_id: u32,
     },
     /// `MultipleObjectUpdate`. One block is one edit.
     ObjectChange {
@@ -729,6 +763,20 @@ pub(super) struct Avatar {
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
     pub(super) attachments: AttachmentList,
+    /// `ScenePresence.Appearance`'s attachment half — `AvatarAppearance
+    /// .m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs`
+    /// 566–773 at Pin10 `7dbaf74dd6`), the item/asset records this presence
+    /// wears by point (Q571d). It is the half the pin's `AvatarAppearance`
+    /// carries beside the look, and Ferroan's look (`AvatarLook`, which the
+    /// viewer link holds) carries no attachment: the two lists are separate
+    /// at the pin too, `m_attachments` on the appearance and `m_attachments`
+    /// on the presence (ScenePresence.cs 300), and this field is the first.
+    /// P2.13c's attach form and the login replay are its writers; this part's
+    /// is the ground detach's `DetachAttachment` (`AttachmentsModule.cs`
+    /// 859), so nothing fills it yet and the gate keeps a non-test build
+    /// quiet (docs/found/Q571d.md).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -999,7 +1047,17 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             owner_exists,
             group_exists,
         } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
+        Inbound::ParcelRelease { agent, local_id } => scene.apply_parcel_release(agent, local_id),
+        Inbound::ParcelReclaim { agent, local_id } => scene.apply_parcel_reclaim(agent, local_id),
+        Inbound::ParcelDeedToGroup {
+            agent,
+            local_id,
+            group_id,
+        } => scene.apply_parcel_deed(agent, local_id, group_id),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
+        Inbound::ObjectDrop { agent, local_id } => {
+            scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())
+        }
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
         Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
@@ -1204,6 +1262,7 @@ impl Avatar {
             owner: Uuid::nil(),
             seat: None,
             attachments: AttachmentList::default(),
+            appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,
         }
     }

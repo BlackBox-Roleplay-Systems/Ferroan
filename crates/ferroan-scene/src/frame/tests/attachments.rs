@@ -29,8 +29,11 @@ use super::*;
 // --- the attachments module's console half and marks (Q571b) --------------
 
 /// The oracle's escapes reversed: `\n`, `\r`, `\t` and `\\` become a
-/// newline, a carriage return, a tab and one backslash.
-fn unescape_oracle_line(text: &str) -> String {
+/// newline, a carriage return, a tab and one backslash. `pub(super)` so the
+/// sibling fixture-replay module (`detach.rs`, Q571d) reads the same
+/// attachments oracle's escapes the same way rather than carrying a second
+/// copy of the reader.
+pub(super) fn unescape_oracle_line(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
