@@ -983,10 +983,17 @@ pub(crate) fn post_body(
     // GridServer sends a complete `Connection: close` reply in single-digit
     // milliseconds and then holds the socket 2.001 s before closing it, on every
     // one of the 281 calls of a 10,000-item inventory fetch, where Ferroan closes
-    // at once (Q28g3, `docs/found/Q28g3.md`). A reply that declares no
-    // `Content-Length` is read to end of stream exactly as before, and
-    // [`parse_response`] still rejects a chunked one, so the bytes this returns
-    // are the bytes it always returned.
+    // at once (Q28g3, `docs/found/Q28g3.md`).
+    //
+    // What the change may not do is alter the bytes a compare sees, and it does
+    // not for any reply but one whose declarations disagree. A reply that
+    // declares no `Content-Length`, declares one this parser cannot read, or
+    // declares it more than once is read to end of stream exactly as before —
+    // the last of those because [`parse_response`] keeps the last declaration and
+    // [`content_length_of`] refuses to pick between them, returning `None` so no
+    // truncation happens. A reply with one readable declaration is read to that
+    // body and then sliced by the same length, and [`parse_response`] still
+    // rejects a chunked one. Two tests hold the first and the second case.
     let mut scanned = 0usize;
     let mut declared = None;
     let mut wanted = None;
@@ -1048,20 +1055,31 @@ fn header_end(bytes: &[u8], from: usize) -> Option<usize> {
         .map(|at| start + at + HEADER_END.len())
 }
 
-/// The `Content-Length` a header block declares, or `None` when it declares
-/// none. [`parse_response`] reads the same header again; this one only decides
-/// where to stop reading.
+/// The `Content-Length` a header block declares, or `None` when it declares no
+/// readable one — including when it declares one **more than once**.
+/// [`parse_response`] reads the same header again and keeps the **last**
+/// declaration, so a reply whose declarations disagree has no single length this
+/// module could stop at without changing what that parser produces. Returning
+/// `None` hands it back: the read loop runs to end of stream and [`parse_response`]
+/// slices the length it keeps, which is byte for byte what every reply got before
+/// this function existed. With one readable declaration the two agree by
+/// construction, because both trim the value and both read it with
+/// `usize::from_str`.
 #[cfg(any(target_os = "linux", test))]
 fn content_length_of(head: &[u8]) -> Option<usize> {
     let text = std::str::from_utf8(head).ok()?;
     let mut found = None;
+    let mut declared = 0usize;
     for line in text.split("\r\n") {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         if name.eq_ignore_ascii_case("content-length") {
+            declared += 1;
+            if declared > 1 {
+                return None;
+            }
             found = value.trim().parse::<usize>().ok();
-            break;
         }
     }
     found
@@ -2737,6 +2755,78 @@ mod tests {
         assert_eq!(reply.status, 200);
         assert_eq!(reply.content_type, "text/plain");
         assert_eq!(reply.body, "hello world");
+        server.join().expect("the server thread ends");
+    }
+
+    /// A reply that sends more bytes than it declares is cut at the declaration,
+    /// and the cut takes only bytes [`parse_response`] discarded anyway: the same
+    /// reply read to end of stream and sliced by the same length is the same
+    /// `Reply`, field for field. That is the claim the read loop's change rests
+    /// on, so it is asserted here rather than reasoned about.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reply_that_sends_more_than_it_declares_is_cut_at_the_declaration() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let mut whole = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n".to_vec();
+        whole.extend_from_slice(b"Content-Length: 5\r\n\r\nhello world");
+        let served = whole.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("the client connects");
+            let mut stream = stream;
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream.write_all(&served).expect("the reply is written");
+            // Closed, so end of stream arrives and the read-to-end path can finish
+            // as well as the read-to-the-declaration one.
+            stream
+                .shutdown(std::net::Shutdown::Both)
+                .expect("the socket closes");
+        });
+        let reply = super::post_body(port, "/xinventory", "POST", Some("a=1"), "text/plain", &[])
+            .expect("the declared body is read");
+        assert_eq!(reply.body, "hello");
+        let end_of_stream = super::parse_response(&whole).expect("the same reply parses");
+        assert_eq!(reply.status, end_of_stream.status);
+        assert_eq!(reply.content_type, end_of_stream.content_type);
+        assert_eq!(reply.body, end_of_stream.body);
+        server.join().expect("the server thread ends");
+    }
+
+    /// A reply that declares its length twice is read to end of stream, because
+    /// [`parse_response`] keeps the last declaration and this module refuses to
+    /// pick between them. The first declaration here is shorter than the body, so
+    /// stopping at it would have cost the reply the bytes that made it whole and
+    /// handed [`parse_response`] a body it then called short.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reply_that_declares_the_length_twice_is_read_to_end_of_stream() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let mut whole = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n".to_vec();
+        whole.extend_from_slice(b"Content-Length: 5\r\nContent-Length: 11\r\n\r\nhello world");
+        let served = whole.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("the client connects");
+            let mut stream = stream;
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream.write_all(&served).expect("the reply is written");
+            stream
+                .shutdown(std::net::Shutdown::Both)
+                .expect("the socket closes");
+        });
+        let reply = super::post_body(port, "/xinventory", "POST", Some("a=1"), "text/plain", &[])
+            .expect("both declarations are read");
+        assert_eq!(reply.body, "hello world");
+        let end_of_stream = super::parse_response(&whole).expect("the same reply parses");
+        assert_eq!(reply.body, end_of_stream.body);
         server.join().expect("the server thread ends");
     }
 
