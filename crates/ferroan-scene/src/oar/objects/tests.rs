@@ -1657,6 +1657,19 @@ fn assert_close(got: &[f32], want: &[f32], tolerance: f32, at: &str) {
     }
 }
 
+/// The tail's own line, which an abort never reaches: `ArchiveReadRequest.cs` 791
+/// writes it after the loop, and the two `unreadable-*` cases throw inside the
+/// loop, so their null counts are the abort's doing and not a figure of zero. This
+/// is the fact the recording carries for them instead, and the same substring the
+/// oracle's `tailRan` reads out of the dearchive run's logs.
+fn assert_no_tail_line(case: &str, logs: &[String]) {
+    assert!(
+        !logs.iter().any(|line| line.contains("[ARCHIVER]: Loaded ")),
+        "case {case}: an aborting load logged the tail's line, so its null counts are \
+         not the abort's doing: {logs:?}"
+    );
+}
+
 /// One placed object against the recording, with the ids folded: the archived root
 /// through [`OarObject::archived_root`], the part order through the archived view,
 /// and the item's own archived id through the `OldItemID` the pin keeps.
@@ -2034,8 +2047,24 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
         // and the run's own lines hold no such line, which is also the relation the
         // oracle used to write the null (`Program.cs` 524-525) and so guards the
         // fixture against a log and a count that disagree.
+        //
+        // Two of those eleven are not of the kind the paragraph above describes. The
+        // two `unreadable-*` cases throw inside the loop, so the tail at 791-808
+        // never runs and their null is the abort rather than a count of zero: the
+        // recording carries no figure for them, and what it does carry is that the
+        // run's logs hold no tail line at all. Those two check that, and still check
+        // Ferroan's own counts after the stop — against zero, and not against the
+        // pin, which recorded nothing.
         match expected.mergeskip {
             Some(number) => assert_eq!(load.mergeskip, number, "case {name}: mergeskip"),
+            None if expected.abort_type.is_some() => {
+                assert_no_tail_line(name, &expected.logs);
+                assert_eq!(
+                    load.mergeskip, 0,
+                    "case {name}: Ferroan's own collision count for the members it stopped \
+                     at, a figure the recording carries none of"
+                );
+            }
             None => {
                 assert_eq!(
                     load.mergeskip, 0,
@@ -2054,6 +2083,14 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
         }
         match expected.ignored {
             Some(number) => assert_eq!(load.ignored, number, "case {name}: ignored"),
+            None if expected.abort_type.is_some() => {
+                assert_no_tail_line(name, &expected.logs);
+                assert_eq!(
+                    load.ignored, 0,
+                    "case {name}: Ferroan's own ignored count for the members it stopped at, a \
+                     figure the recording carries none of"
+                );
+            }
             None => {
                 assert_eq!(
                     load.ignored, 0,

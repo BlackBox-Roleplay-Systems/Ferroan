@@ -541,7 +541,14 @@ static class Program
                 // The pin logs mergeskip one way or the other: "Replaced" under
                 // --mergeReplaceObjects and "Skipped ... that already existed in the
                 // scene" under --merge alone. Neither line is written when nothing
-                // collided, so null means no collision rather than a missing count.
+                // collided, so for a run that reaches the tail null means no
+                // collision rather than a missing count. It does not mean that for
+                // the two `unreadable-*` cases: the throw leaves the loop before the
+                // tail at 791-808, so those two are null because no line was written
+                // at all. The recording carries no figure for them, `ignored`
+                // included — 792 computes that subtraction inside the same tail —
+                // and neither number can be read off the request afterwards, because
+                // both are locals of `LoadObjects` and not fields.
                 mergeskip = LoggedNumber(logs, "Replaced ") ?? LoggedNumber(logs, "Skipped "),
                 ignored = LoggedNumber(logs, "Ignored "),
                 logs,
