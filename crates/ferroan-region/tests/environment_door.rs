@@ -27,9 +27,19 @@
 //! what makes the save's write of the pin's constants observable rather than a
 //! restatement of what was already there.
 //!
-//! Two of the tests are oracle-backed and skip without
-//! `FERROAN_REGIONSTORE=1` and `FERROAN_REGIONSTORE_ORACLE`, as every
-//! oracle-backed test in the crate does; the rest run in `cargo xtask check`.
+//! No test here is oracle-backed and none skips, so all ten run in
+//! `cargo xtask check` with no environment set. Seven of them copy
+//! `fixtures/regionstore/settings.db` per test through `copied_settings_db`,
+//! two of those seven also read `fixtures/regionstore/settings.json` through
+//! `include_str!`, and three start no store at all — one over a file that
+//! exists and is not a database, one with `None` for the store, and one with no
+//! worker. The crate's oracle-backed tests in `region_info_write.rs` do gate on
+//! `FERROAN_REGIONSTORE=1` and `FERROAN_REGIONSTORE_ORACLE`; these do not,
+//! because the fixture is the recorded read the C# side wrote and has read back
+//! rather than a run of the oracle, and a gate here would move ten proofs out
+//! of the gate that runs them. An earlier header on this file claimed two of
+//! them were oracle-backed and skipped; no test in it read either variable, so
+//! the claim is corrected here rather than the tests gated.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -745,8 +755,20 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
 }
 
 /// The write worker still serves the five viewer-driven paths with a settings
-/// leg attached: a `RegionWriteJob` queued on the same channel runs, which is
-/// what the second leg's `select!` must not stop doing.
+/// leg attached: a covenant job queued on the same channel runs to its row
+/// write, and the settings leg answers after it. The order the test asserts is
+/// the test's and not the worker's — `run_worker` `select!`s over the two
+/// queues and takes whichever job is ready first — so the covenant job is
+/// polled out of the row before the second save is posted, and what the test
+/// proves is that both legs are served rather than that one followed the other.
+///
+/// The job carries one id and not an empty `ids`, and that is the whole
+/// difference between a job that is observed and one that is not:
+/// `write_covenant_job` loops over `ids`, so an empty vector runs no body at
+/// all, the (260) covenant path has no answer channel, and a worker that
+/// discarded everything on the inbox queue would still pass this test on the
+/// strength of the settings leg alone. That is the finding the review round
+/// raised against this test, and the id is the remedy it asked for.
 #[tokio::test]
 async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
     let (_dir, connection) = copied_settings_db("ferroan-q803-mixed");
@@ -770,20 +792,54 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
         .expect("the post");
     assert!(done.await.expect("the save answers").is_ok());
 
-    // A covenant write on the viewer-driven queue, with no covenant to move:
-    // the job runs, its save is skipped because the pin's covenant column is
-    // already what the model holds, and the worker is still alive for the next
-    // job. The point is that the second leg did not take the worker off the
-    // first queue.
+    // An id the C#-written row does not carry, so the poll below cannot pass on
+    // the row it started from.
+    let seeded = match open_region_settings(&connection, STORED_REGION, ObjectStoreKind::Sqlite)
+        .await
+        .expect("the store reads")
+    {
+        SettingsSource::Row(Some(row)) => row.covenant,
+        other => panic!("the C#-written row is gone: {other:?}"),
+    };
+    let covenant = Uuid::from_u128(0x80301);
+    let at = 1_700_000_456i32;
+    assert_ne!(seeded, covenant, "the poll below is not vacuous");
+
     jobs.send(RegionWriteJob::Covenant(
         ferroan_region::region_info_write::CovenantWriteJob {
-            ids: Vec::new(),
-            at: 1_700_000_000,
+            ids: vec![covenant],
+            at,
         },
     ))
     .await
     .expect("the viewer-driven queue takes the job");
 
+    // Polled out of the row, the shape the crate's own covenant test uses for
+    // "the worker stored it". `select!` gives no order between the two queues,
+    // so this is what turns "the job was queued" into "the job ran".
+    let row = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            if let SettingsSource::Row(Some(row)) =
+                open_region_settings(&connection, STORED_REGION, ObjectStoreKind::Sqlite)
+                    .await
+                    .expect("the store reads")
+                && row.covenant == covenant
+            {
+                break *row;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the worker served the viewer-driven queue with the settings leg attached");
+    assert_eq!(
+        row.covenant_datetime, at,
+        "the row carries the stamp the job took, so the job ran and not merely closed"
+    );
+
+    // The covenant save writes the model's twelve fields over the row, so the
+    // first save's column does not survive it; the second save's does, and that
+    // is what the last assertion reads.
     let (done_tx, done) = oneshot::channel();
     frame
         .save_region_settings(false, Some(done_tx))
