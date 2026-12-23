@@ -94,8 +94,8 @@
 //! `live.hg-reply-bytes`, one `regions` dump at `live.hg-dump-bytes`, the
 //! console log reads at the `live.hg-log-bytes` cap the second grid's
 //! witnesses already use, and the committed fixture at 1 MiB the way
-//! `grid_capture.rs` reads fixtures. Each refusal names its id and reports
-//! through `ferroan_diag`.
+//! `grid_capture.rs` reads fixtures, whose overrun names the path and no id.
+//! The three bounds with a registered id refuse through `ferroan_diag`.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 

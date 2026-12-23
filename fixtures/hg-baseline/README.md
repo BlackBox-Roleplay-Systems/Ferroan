@@ -58,7 +58,7 @@ A second run reproduces this file byte for byte, so the recording folds four thi
 * **The dump's per-process columns.** `last_seen` folds with the same `IF(last_seen = 0, 'zero', 'clock')` the `grid_compare.rs` dump carries, the two sides stamping it a moment apart. `regionSecret` folds to `random-uuid` where the pin drew one (`RegionInfo.cs` 57, `UUID.Random()` per process) and stays as written where it is the remote handle; `regionMapTexture` folds to `random-uuid` for the map tile the region stores under `UUID.Random()` (`WorldMapModule.cs` 1610) and for the tile `GetMapImage` stores after a download that succeeds at this pin, while the `m_HGMapImage` sentinel and the zero UUID stay named because they are behaviours and not values.
 * **Headers.** `Date` and `Keep-Alive` are per-run and `Server` is the web server's own, so a step records the status, the content type, the `Connection`, the CORS and `X-Handlers-Provided` headers and the reply bytes, and nothing else.
 
-Every read is bounded before it allocates: a probe reply at `live.hg-reply-bytes` (1 MiB), a dump at `live.hg-dump-bytes` (4 MiB), the console log at `live.hg-log-bytes` (32 MiB) and this file at 1 MiB. Each refusal names its id.
+Every read is bounded before it allocates: a probe reply at `live.hg-reply-bytes` (1 MiB), a dump at `live.hg-dump-bytes` (4 MiB), the console log at `live.hg-log-bytes` (32 MiB) and this file at 1 MiB. Each of the three bounds with a registered id refuses through `ferroan_diag` under its own; this file's read goes through `grid_capture.rs`'s shared `bounded`, whose refusal names the path and its limit and carries no id, the fixture being a committed file rather than a size that comes from outside.
 
 ## Replaying
 
