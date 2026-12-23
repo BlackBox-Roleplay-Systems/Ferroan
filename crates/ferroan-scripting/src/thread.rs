@@ -6877,6 +6877,39 @@ fn script_main(
                             {
                                 lane.register_for(item, function, registration);
                             }
+                            // The six experience key-value bodies (Q445),
+                            // registered under this item whether or not the
+                            // session carries gate facts: the door is the
+                            // session's own box and the experience id the
+                            // item's own fact — the pin reads both at the call
+                            // itself (`LSLSystemAPI.cs` 20535-20559 with
+                            // `PhloxExperienceAdapter.cs` 230-237), and the
+                            // bodies hold neither. A session the frame started
+                            // without facts — a rootless link member — seats
+                            // them with the nil experience id: the wiki names
+                            // answer the pin's `0,5` no-experience code (or
+                            // `0,12` with no store) and the SL names take the
+                            // owner fallback over the session's nil host
+                            // owner, the divergences `docs/found/Q445.md`
+                            // records. The pin resolves its adapter and the
+                            // item's experience per call and carries no path
+                            // that closes a script on these calls
+                            // (KeyValueRequest 20535-20559; the Sync family
+                            // 20443-20517 with its wrappers 20712-20745), so
+                            // the lane's no-body fault — which closes the
+                            // session — is not an answer the pin gives for any
+                            // of the six. A restored session is the wider gap:
+                            // the restore path seats no lane body at all until
+                            // P4.27c wires the host facts its payload does not
+                            // carry, and its calls fault as they always have.
+                            let experience = facts.map_or(Uuid::nil(), |facts| {
+                                facts.item.map_or(Uuid::nil(), |item| item.experience_id)
+                            });
+                            for (name, registration) in
+                                crate::key_value::registrations(Arc::clone(&door), experience)
+                            {
+                                lane.register_for(item, name.to_owned(), registration);
+                            }
                             // The run-time mark goes in before the first
                             // drive, as the pin's fresh `RuntimeState` is
                             // built with its start reading before
@@ -9061,7 +9094,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let body_released = Arc::clone(&released);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9083,7 +9116,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let source = b"default {\
             state_entry() {\
                 llSay(0, \"ask\");\
-                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 llSay(0, \"never\");\
             }\
         }";
@@ -9155,7 +9188,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let body_released = Arc::clone(&released);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9176,7 +9209,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .unwrap();
         let source = b"default {\
             state_entry() {\
-                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
             }\
         }";
         thread
@@ -9249,7 +9282,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let mut thread = ScriptThread::start().unwrap();
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9261,7 +9294,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .unwrap();
         let source = b"default {\
             state_entry() {\
-                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
             }\
         }";
         let faults = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -9334,7 +9367,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let body_event = event;
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9354,7 +9387,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .unwrap();
         let source = b"default {\
             state_entry() {\
-                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 llSay(0, \"never\");\
             }\
         }";
@@ -9507,7 +9540,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let value = vec![b'x'; 131_072];
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9524,7 +9557,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .unwrap();
         let source = b"default {\
             state_entry() {\
-                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 llSay(0, \"never\");\
             }\
         }";
@@ -9590,7 +9623,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let mut thread = ScriptThread::start().unwrap();
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9608,7 +9641,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let source = b"default {\
             state_entry() {\
                 llSay(0, \"ask\");\
-                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                string n = llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 llSay(0, \"got [\" + n + \"]\");\
                 llSay(0, \"done\");\
             }\
@@ -9668,7 +9701,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let body_released = Arc::clone(&released);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9690,7 +9723,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let source = b"default {\
             state_entry() {\
                 llSay(0, \"ask\");\
-                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                string n = llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 llSay(0, \"got [\" + n + \"]\");\
             }\
             listen(integer channel, string name, key id, string message) {\
@@ -9775,7 +9808,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let body_calls = Arc::clone(&calls);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -9816,8 +9849,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
             default {\
             state_entry() {\
                 llSay(0, \"ask\");\
-                gA = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
-                gB = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\");\
+                gA = llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
+                gB = llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000b270\", 1);\
                 llSay(0, \"done\");\
             }\
             dataserver(key query_id, string data) {\
@@ -9856,7 +9889,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
     // ── The service door (Q273a) ──────────────────────────────────────────────
 
     use crate::service::{
-        EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+        EMAIL_POST_BYTES, EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost,
+        ServiceMail,
     };
 
     /// A test prim id, apart from every test item id.
@@ -10527,7 +10561,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let body_calls = Arc::clone(&calls);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::Void,
@@ -10556,7 +10590,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             state_entry() {\
                 integer i;\
                 for (i = 0; i < 65; i++) {\
-                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                    llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 }\
                 llSay(0, \"done\");\
             }\
@@ -10644,7 +10678,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let mut thread = ScriptThread::start().unwrap();
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::Void,
@@ -10670,7 +10704,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             state_entry() {\
                 integer i;\
                 for (i = 0; i < 17; i++) {\
-                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                    llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 }\
                 llSay(0, \"done\");\
             }\
@@ -10765,7 +10799,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let mut thread = ScriptThread::start().unwrap();
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::Void,
@@ -10794,7 +10828,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             state_entry() {\
                 integer i;\
                 for (i = 0; i < 64; i++) {\
-                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                    llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 }\
                 llSay(0, \"done\");\
             }\
@@ -10865,7 +10899,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let body_calls = Arc::clone(&calls);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::Void,
@@ -10897,14 +10931,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
             state_entry() {\
                 integer i;\
                 for (i = 0; i < 15; i++) {\
-                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                    llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 }\
                 llSay(0, \"done\");\
             }\
             dataserver(key query_id, string data) {\
                 gSeen++;\
                 llSay(0, \"ds \" + (string)gSeen);\
-                if (gSeen == 1) { llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\"); }\
+                if (gSeen == 1) { llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000b270\", 1); }\
             }\
         }";
         let (sink, notes) = channel_sink();
@@ -10933,69 +10967,319 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// The shipped default path (P4.21): `script_main` builds the lane with no
-    /// registrations, and `populate_start` installs `llReadKeyValue` and
-    /// `llRequestUsername` for every region script, so a production script
-    /// calling either one before the service wiring lands parks and then
-    /// faults with the lane's own message. Every other lane test registers a
-    /// body first, so nothing drove that path. The session closes and no say
-    /// reaches the sink: the handler is not resumed, it is closed with, so the
-    /// `llSay` after the call never runs.
+    /// The shipped default path for a lane function nothing seats (P4.21):
+    /// `script_main` builds the lane with no registrations, and
+    /// `populate_start` installs `llRequestUsername` for every region script
+    /// while no production body for it exists yet, so a production script
+    /// calling it before its own wiring arrives parks and then faults with the
+    /// lane's own message. Q445's review FIX seats the six key-value names per
+    /// session at admission whether or not the start carries facts —
+    /// `a_facts_less_session_answers_the_pin_s_no_store_codes_on_the_six_key_value_names`
+    /// drives them — so `llReadKeyValue` no longer faults here, and the
+    /// mechanics tests that drove a stand-in under the six names ride
+    /// `llRequestSimulatorData`, the pin's own `Defer` call Q460 seats. The
+    /// session closes and no say reaches the sink: the handler is not resumed,
+    /// it is closed with, so the `llSay` after the call never runs.
     #[test]
     fn a_lane_call_with_no_registered_body_faults_the_session() {
-        for (id, function, key) in [
-            (
-                111u128,
-                "llReadKeyValue",
-                "5a5a5a5a-0000-4000-8000-00000000a270",
+        let id = 112u128;
+        let function = "llRequestUsername";
+        let key = "5a5a5a5a-0000-4000-8000-00000000a270";
+        let mut thread = ScriptThread::start().unwrap();
+        let source = format!(
+            "default {{ state_entry() {{ {function}(\"{key}\"); llSay(0, \"never\"); }} }}"
+        );
+        let (sink, notes) = channel_sink();
+        let error = thread
+            .region_start(
+                item(id),
+                asset(id),
+                source.as_bytes(),
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .expect_err("a call with no registered body must fault the session");
+        match &error {
+            ScheduleError::Engine(message) => assert!(
+                message.contains(&format!("no service body is registered for {function}")),
+                "the fault must be the lane's own, got {message:?}"
             ),
-            (
-                112,
-                "llRequestUsername",
-                "5a5a5a5a-0000-4000-8000-00000000a270",
+            other => panic!("the session must close with the lane's fault, got {other:?}"),
+        }
+        // The one note the sink got is that fault: no say reached it, so
+        // the handler was closed with and not resumed.
+        match notes.recv_timeout(NOTE_WAIT) {
+            Ok(RegionNote::Fault(message)) => assert!(
+                message.contains(&format!("no service body is registered for {function}")),
+                "the sink's note must be the lane's own fault, got {message:?}"
             ),
-        ] {
-            let mut thread = ScriptThread::start().unwrap();
-            let source = format!(
-                "default {{ state_entry() {{ {function}(\"{key}\"); llSay(0, \"never\"); }} }}"
-            );
-            let (sink, notes) = channel_sink();
-            let error = thread
-                .region_start(
-                    item(id),
-                    asset(id),
-                    source.as_bytes(),
-                    executor::CHANGED_REGION_START,
-                    true,
-                    sink,
-                    test_routing(),
-                    None,
-                )
-                .expect_err("a call with no registered body must fault the session");
-            match &error {
-                ScheduleError::Engine(message) => assert!(
-                    message.contains(&format!("no service body is registered for {function}")),
-                    "the fault must be the lane's own, got {message:?}"
-                ),
-                other => panic!("the session must close with the lane's fault, got {other:?}"),
+            Ok(other) => panic!("no say may reach the sink, got {other:?}"),
+            Err(error) => panic!("the session must close with a fault note: {error}"),
+        }
+        assert_quiet(&notes);
+        // The session is gone, not held with a call nothing will answer.
+        assert!(
+            thread.region_state(item(id)).unwrap().is_none(),
+            "a faulted lane call must leave nothing held"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A session the region started without gate facts — a rootless link
+    /// member, the frame's shape for a part whose root no layer holds —
+    /// answers the six key-value names with the pin's codes instead of closing
+    /// the session (Q445's review FIX): the pin resolves its adapter and the
+    /// item's experience at the call and carries no path that kills a script
+    /// on these calls — `KeyValueRequest` (LSLSystemAPI.cs 20535-20559)
+    /// answers `0,12` with no store and `0,5` without an experience, and the
+    /// Sync family (20443-20517) takes the owner fallback or answers the
+    /// null-adapter wrappers' codes `0,13`/`0,14`/`0,15` (20712-20745). The
+    /// thread seats the six bodies per session at admission whether or not the
+    /// start carries facts, over the session's own door with a nil experience
+    /// id. This run drives the recording's own no-store script through a
+    /// thread with no service supply and expects the recording's no-store
+    /// lines (`fixtures/script-oracle/key-value.txt`: `answer create
+    /// 302c3132` = "0,12", `said 0 736c6320302c3133` = "slc 0,13", the
+    /// "slr 0,14" and "slu 0,15" beside it): the wiki names answer `0,12`,
+    /// the SL names the null-adapter codes, the handler finishes, and the
+    /// session survives — the fault that used to close it is gone.
+    #[test]
+    fn a_facts_less_session_answers_the_pin_s_no_store_codes_on_the_six_key_value_names() {
+        let mut thread = ScriptThread::start().unwrap();
+        // No `set_service_source`: the region started without the supply and
+        // every session boxes the no-services door, the shape the region's
+        // own install failure falls back to.
+        let source = include_str!("../../../fixtures/script-oracle/key-value-no-store.lsl");
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(113),
+                asset(113),
+                source.as_bytes(),
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .expect("the six bodies must be seated without facts and the start must not fault");
+        let says = collect_says(&notes, 8);
+        assert_eq!(
+            says,
+            vec![
+                say(0, b"slc 0,13"),
+                say(0, b"slr 0,14"),
+                say(0, b"slu 0,15"),
+                say(0, b"asked"),
+                say(0, b"create 4 0,12 2"),
+                say(0, b"read 4 0,12 2"),
+                say(0, b"update 4 0,12 2"),
+                say(0, b"update3 4 0,12 2"),
+            ],
+            "the recording's no-store section, answered through the seated bodies"
+        );
+        assert_quiet(&notes);
+        assert!(
+            thread.region_state(item(113)).unwrap().is_some(),
+            "the session must survive the calls the pin serves"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The same session with a key-value store behind its door: the wiki names
+    /// answer the pin's no-experience code `0,5` (the recording's
+    /// no-experience section: `answer create 302c35` → "create 3 0,5 5"), and
+    /// the SL names take the owner fallback the pin's Sync family makes
+    /// (20448-20451) — the recording's "slc 1,1", "slr 1,1" and "slu 1,2" —
+    /// over the facts-less session's nil host owner. The pin reads
+    /// `m_host.OwnerID` at the call; a session the frame started without facts
+    /// carries no owner for the fallback to take, so the writes land in the
+    /// nil namespace — the divergence `docs/found/Q445.md` records, witnessed
+    /// here by the door's namespace log: every reach the fallback made asked
+    /// for the nil id, and the answers are the pin's own.
+    #[test]
+    fn a_facts_less_session_answers_the_pin_s_no_experience_code_and_the_nil_owner_fallback() {
+        let seen: Arc<std::sync::Mutex<Vec<Uuid>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .set_service_source(Arc::new(KvStoreSource {
+                seen: Arc::clone(&seen),
+            }))
+            .unwrap();
+        let source = include_str!("../../../fixtures/script-oracle/key-value-no-experience.lsl");
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(114),
+                asset(114),
+                source.as_bytes(),
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .expect("the six bodies must be seated without facts and the start must not fault");
+        let says = collect_says(&notes, 8);
+        assert_eq!(
+            says,
+            vec![
+                say(0, b"slc 1,1"),
+                say(0, b"slr 1,1"),
+                say(0, b"slu 1,2"),
+                say(0, b"asked"),
+                say(0, b"create 3 0,5 5"),
+                say(0, b"read 3 0,5 5"),
+                say(0, b"update 3 0,5 5"),
+                say(0, b"update3 3 0,5 5"),
+            ],
+            "the recording's no-experience answers: the wiki form at 0,5, the SL forms over the fallback namespace"
+        );
+        assert_quiet(&notes);
+        let namespaces = seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert!(
+            !namespaces.is_empty(),
+            "the SL owner fallback must have reached the store"
+        );
+        assert!(
+            namespaces.iter().all(|namespace| namespace.is_nil()),
+            "the facts-less session carries no owner, so the owner fallback asks the nil namespace for every reach: {namespaces:?}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// One store row: the namespace and key a reach asks for, and the value
+    /// the store holds for it.
+    type KvRows = std::collections::BTreeMap<(Uuid, Vec<u8>), Vec<u8>>;
+
+    /// A service source whose doors hold a key-value store, for the
+    /// facts-less admission tests: every reach records the namespace it was
+    /// asked for, so a test witnesses where the SL owner fallback's writes
+    /// land. The store mirrors the pin's status order the row's own tests
+    /// mirror (`key_value.rs`'s FakeStore): a create of an existing key
+    /// answers `exists`, an update of a missing key answers `missing`, and a
+    /// checked update whose stored value is not the original answers
+    /// `mismatch`.
+    struct KvStoreSource {
+        seen: Arc<std::sync::Mutex<Vec<Uuid>>>,
+    }
+
+    impl ServiceDoorSource for KvStoreSource {
+        fn door(&self, host: ServiceHost) -> Arc<dyn ServiceDoor> {
+            Arc::new(KvStoreDoor {
+                host,
+                seen: Arc::clone(&self.seen),
+                data: std::sync::Mutex::new(KvRows::new()),
+            })
+        }
+    }
+
+    struct KvStoreDoor {
+        host: ServiceHost,
+        seen: Arc<std::sync::Mutex<Vec<Uuid>>>,
+        data: std::sync::Mutex<KvRows>,
+    }
+
+    impl KvStoreDoor {
+        /// One reach of the store, recorded by the namespace it asked for.
+        fn record(&self, experience: Uuid) {
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(experience);
+        }
+    }
+
+    impl ServiceDoor for KvStoreDoor {
+        fn host(&self) -> ServiceHost {
+            self.host
+        }
+
+        fn email_next(&self, _sender: &[u8], _subject: &[u8]) -> Option<ServiceMail> {
+            None
+        }
+
+        fn account_email(&self, _id: Uuid) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn email_send(&self, _request: &EmailSend) -> Option<&'static str> {
+            // A key-value double never sends: the pin's missing-module return.
+            None
+        }
+
+        fn kv_has_store(&self) -> bool {
+            true
+        }
+
+        fn kv_size(&self, experience: Uuid) -> Result<i64, KvDoorError> {
+            self.record(experience);
+            let data = self
+                .data
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Ok(data
+                .iter()
+                .filter(|((namespace, _), _)| *namespace == experience)
+                .map(|((_, key), value)| (key.len() + value.len()) as i64)
+                .sum())
+        }
+
+        fn kv_get(&self, experience: Uuid, key: &[u8]) -> Result<Option<Vec<u8>>, KvDoorError> {
+            self.record(experience);
+            Ok(self
+                .data
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&(experience, key.to_vec()))
+                .cloned())
+        }
+
+        fn kv_create(
+            &self,
+            experience: Uuid,
+            key: &[u8],
+            value: &[u8],
+        ) -> Result<String, KvDoorError> {
+            self.record(experience);
+            let mut data = self
+                .data
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if data.contains_key(&(experience, key.to_vec())) {
+                return Ok("exists".to_owned());
             }
-            // The one note the sink got is that fault: no say reached it, so
-            // the handler was closed with and not resumed.
-            match notes.recv_timeout(NOTE_WAIT) {
-                Ok(RegionNote::Fault(message)) => assert!(
-                    message.contains(&format!("no service body is registered for {function}")),
-                    "the sink's note must be the lane's own fault, got {message:?}"
-                ),
-                Ok(other) => panic!("no say may reach the sink, got {other:?}"),
-                Err(error) => panic!("the session must close with a fault note: {error}"),
+            data.insert((experience, key.to_vec()), value.to_vec());
+            Ok("success".to_owned())
+        }
+
+        fn kv_update(
+            &self,
+            experience: Uuid,
+            key: &[u8],
+            value: &[u8],
+            check: bool,
+            original: &[u8],
+        ) -> Result<String, KvDoorError> {
+            self.record(experience);
+            let mut data = self
+                .data
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match data.get(&(experience, key.to_vec())) {
+                None => Ok("missing".to_owned()),
+                Some(stored) if check && stored != original => Ok("mismatch".to_owned()),
+                Some(_) => {
+                    data.insert((experience, key.to_vec()), value.to_vec());
+                    Ok("success".to_owned())
+                }
             }
-            assert_quiet(&notes);
-            // The session is gone, not held with a call nothing will answer.
-            assert!(
-                thread.region_state(item(id)).unwrap().is_none(),
-                "a faulted lane call must leave nothing held"
-            );
-            thread.stop().unwrap();
         }
     }
 
@@ -11173,7 +11457,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let gate = Arc::clone(&released);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -11203,7 +11487,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let mut note_rx = Some(note_rx);
         let source = b"default {\
             state_entry() {\
-                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                 llSay(0, \"back\");\
             }\
         }";

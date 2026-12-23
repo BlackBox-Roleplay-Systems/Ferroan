@@ -138,6 +138,14 @@ pub enum TerrainError {
     /// (`PhloxEngine.cs` 304, 310), and the region does not start (Q348).
     #[error("engine throttle configuration: {0}")]
     EngineThrottle(#[from] ferroan_scripting::EngineThrottleError),
+    /// The script thread refused an observation-seam read (Q445): its command
+    /// mailbox is closed or full, so
+    /// [`TerrainFrame::script_session_state`](crate::TerrainFrame::script_session_state)
+    /// cannot answer a held session's run state and queue depth. The frame's
+    /// own failures — a stopped frame, a worker with no thread — answer
+    /// [`TerrainError::Stopped`] and [`TerrainError::Thread`] instead.
+    #[error("script thread did not answer the read-back: {0}")]
+    ScriptThread(#[from] ferroan_scripting::ScheduleError),
     /// The region ini's simulator environment could not be read: a
     /// `[Chat]` distance Nini's `GetInt` cannot convert. The pin's
     /// `PhloxEngine.Initialise` throws there (`PhloxEngine.cs` 279-285),

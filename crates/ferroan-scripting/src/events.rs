@@ -1806,11 +1806,14 @@ mod tests {
     /// iwGetAgentData`. The pin's parked call is `iwGetAgentData`, which the engine
     /// cannot compile — `builtins.txt` does not declare it, so the compiler refuses the
     /// source (the S1.2 compiler patch that would declare it is future work). The
-    /// stand-in is `llReadKeyValue`, which the pin defers on the same service lane
-    /// (`SyscallShim.cs`) and which `builtins.txt` does declare; the stand-in scripts
-    /// are the recorded ones with that one call swapped, and the async scripts run
-    /// verbatim. The line records the pin's function name, which the stand-in does not
-    /// reproduce, so it is classified pending with that reason rather than claimed.
+    /// stand-in is `llRequestSimulatorData`, which the pin defers on the same
+    /// service lane (`SyscallShim.cs`, Q460's own call) and which `builtins.txt`
+    /// does declare; it is not one of the six key-value names Q445's admission
+    /// seats per session, where a thread-level stand-in would be shadowed by the
+    /// session's own body. The stand-in scripts are the recorded ones with that one
+    /// call swapped, and the async scripts run verbatim. The line records the pin's
+    /// function name, which the stand-in does not reproduce, so it is classified
+    /// pending with that reason rather than claimed.
     ///
     /// The coverage check fails when a recorded line is neither matched by the Rust
     /// path nor pending, or when a pending line is no longer recorded, so nothing
@@ -1911,7 +1914,7 @@ mod tests {
         // observations against the recorded lines. The async scripts are the recorded
         // ones, byte for byte. The two sections whose recorded call the engine cannot
         // compile take the recorded body and substitute the stand-in's call —
-        // `iwGetAgentData` for `llReadKeyValue`, the reason the one pending line stays
+        // `iwGetAgentData` for `llRequestSimulatorData`, the reason the one pending line stays
         // pending — so what they replay is tied to `service.lsl` the way the async
         // section's is, by the hash check above rather than by a literal written
         // beside it.
@@ -1948,7 +1951,7 @@ mod tests {
 
         // What stays pending Q273, by its recorded line: the pin's parked call names
         // `iwGetAgentData`, which the engine cannot compile, so the stand-in's call is
-        // `llReadKeyValue` and this line is not reproduced. Every other line is matched.
+        // `llRequestSimulatorData` and this line is not reproduced. Every other line is matched.
         let pending: &[&str] = SERVICE_CALL_LANE_PENDING;
 
         // Coverage: every recorded observation is matched by the Rust lane or pending
@@ -1977,7 +1980,7 @@ mod tests {
     /// The recorded line that stays pending Q273: the pin's parked call names
     /// `iwGetAgentData`, which the engine cannot compile (`builtins.txt` does not
     /// declare it, so the compiler refuses the source), so the stand-in's call is
-    /// `llReadKeyValue`. The line records the pin's function name, which the
+    /// `llRequestSimulatorData`. The line records the pin's function name, which the
     /// stand-in does not reproduce, so it is classified pending with that reason
     /// rather than claimed. Every other recorded line is matched by the Rust lane.
     const SERVICE_CALL_LANE_PENDING: &[&str] = &["parked|call iwGetAgentData"];
@@ -2220,11 +2223,15 @@ mod tests {
 
     /// The stand-in for a recorded body. The recording's parked call is
     /// `iwGetAgentData`, which the engine cannot compile — `builtins.txt` does not
-    /// declare it — so the replayed script calls `llReadKeyValue`, which the pin
-    /// defers on the same service lane and `builtins.txt` does declare, and which
-    /// is why the one pending line stays pending. The stand-in takes the key alone
-    /// where the recording's call takes a key and a data name, so the substitution
-    /// drops the second argument.
+    /// declare it — so the replayed script calls `llRequestSimulatorData`, which
+    /// the pin defers on the same service lane (Q460's own call) and which
+    /// `builtins.txt` does declare, and which is why the one pending line stays
+    /// pending. Q445's admission seats the six key-value names per session whether
+    /// or not the start carries facts, so a stand-in under those names would be
+    /// shadowed by the session's own body; this name sits outside the six. The
+    /// stand-in takes the key alone where the recording's call takes a key and a
+    /// data name, so the substitution drops the second argument and appends the
+    /// integer the stand-in's wire declares.
     ///
     /// Derived from the recorded body rather than written out beside it, so the two
     /// cannot drift apart: the body comes from `service.lsl` under the hash check
@@ -2232,7 +2239,7 @@ mod tests {
     /// the substitution nothing to do and the assertion below fails.
     fn stand_in(recorded: &str) -> String {
         const CALL: &str = "iwGetAgentData(";
-        const STAND_IN: &str = "llReadKeyValue(";
+        const STAND_IN: &str = "llRequestSimulatorData(";
         let mut out = String::with_capacity(recorded.len());
         let mut rest = recorded;
         let mut swapped = 0usize;
@@ -2242,12 +2249,13 @@ mod tests {
             let args = &rest[at + CALL.len()..];
             match args.find(')') {
                 Some(close) => {
-                    // The key is the first argument; the stand-in takes none after
-                    // it, so everything from the comma on is dropped.
+                    // The key is the first argument; the stand-in's wire carries
+                    // one more integer after it, so everything from the comma on
+                    // is dropped and the fixed second argument appended.
                     let head = &args[..close];
                     let key = head.split_once(',').map_or(head, |(key, _)| key);
                     out.push_str(key);
-                    out.push(')');
+                    out.push_str(", 1)");
                     rest = &args[close + 1..];
                     swapped += 1;
                 }
@@ -2295,7 +2303,7 @@ mod tests {
         let body_gate = Arc::clone(&gate);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -2465,7 +2473,7 @@ mod tests {
         let body_second = Arc::clone(&second_gate);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),

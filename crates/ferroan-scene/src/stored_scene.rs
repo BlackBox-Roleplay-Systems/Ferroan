@@ -222,6 +222,7 @@ fn gate_item_facts(items: &[InventoryItem], item_id: Uuid) -> Option<ItemFacts> 
             creator_id: crate::object_properties::creator_uuid(&item.creator_id),
             group_id: item.group_id,
             current_permissions: item.current_permissions,
+            experience_id: item.experience_id,
         })
 }
 
