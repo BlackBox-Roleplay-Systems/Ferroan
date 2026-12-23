@@ -73,7 +73,7 @@ const int SwapClaim = 1700000000;
 
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
     return 2;
 }
 
@@ -116,6 +116,15 @@ try
             return 0;
         case "postgres-load" when args.Length == 4:
             LoadPostgres(args[1], args[2], args[3]);
+            return 0;
+        case "postgres-object-store" when args.Length == 3:
+            StoreObjectPostgres(args[1], args[2]);
+            return 0;
+        case "postgres-object-remove" when args.Length == 3:
+            RemoveObjectPostgres(args[1], args[2]);
+            return 0;
+        case "postgres-raw-dump" when args.Length == 4:
+            RawDumpPostgres(args[1], args[2], args[3]);
             return 0;
         case "parcels" when args.Length == 5:
             LoadParcels(args[1], args[2], args[3], args[4]);
@@ -234,7 +243,7 @@ try
             RotationCrossCheck.Run(args[1]);
             return 0;
         default:
-            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
             return 2;
     }
 }
@@ -1844,6 +1853,107 @@ static string EscapeCell(string text) => text
     .Replace("\n", "\\n")
     .Replace("\r", "\\r")
     .Replace("\t", "\\t");
+
+// The Q75b object-write swap (P2.9b), PostgreSQL: the same fixture region, the
+// same three pin calls and the same raw dump as the four MySQL commands above,
+// through PGSQLSimulationData. The dump's SQL quotes every identifier and
+// passes the region and the two part ids as Guids, because the PostgreSQL
+// RegionStore keys prims, primshapes, land and landaccesslist on uuid columns
+// where MySQL stores varchar(36) cells; the child tables are scoped by the
+// fixture's literal part ids for the reason the MySQL dump's comment gives.
+static void StoreObjectPostgres(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID region))
+        throw new ArgumentException("region id is not a UUID");
+    PGSQLSimulationData store = new PGSQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        SceneObjectGroup group = SwapGroup();
+        store.StoreObject(group, region);
+        SceneObjectPart child = null;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            if (part.UUID == new UUID(SwapChild))
+                child = part;
+        }
+        if (child == null)
+            throw new InvalidDataException("swap linkset has no child");
+        var inventory = (SceneObjectPartInventory)child.Inventory;
+        store.StorePrimInventory(child.UUID, inventory.GetInventoryItems());
+        store.StoreLandObject(SwapParcelLand(region));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RemoveObjectPostgres(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    PGSQLSimulationData store = new PGSQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        store.RemoveObject(new UUID(SwapRoot), new UUID(regionText));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RawDumpPostgres(string ado, string regionText, string pin)
+{
+    if (!UUID.TryParse(regionText, out UUID region))
+        throw new ArgumentException("region id is not a UUID");
+    Guid regionId = region.Guid;
+    Guid root = new UUID(SwapRoot).Guid;
+    Guid child = new UUID(SwapChild).Guid;
+    Guid parcel = new UUID(SwapParcel).Guid;
+    Console.WriteLine("# pin " + pin);
+    using NpgsqlConnection db = new NpgsqlConnection(ado);
+    db.Open();
+    DumpTableDb(db, "prims", "SELECT * FROM prims WHERE \"RegionUUID\" = :region ORDER BY \"UUID\"", ("region", (object)regionId));
+    DumpTableDb(db, "primshapes", "SELECT * FROM primshapes WHERE \"UUID\" IN (:root, :child) ORDER BY \"UUID\"", ("root", (object)root), ("child", (object)child));
+    DumpTableDb(db, "primitems", "SELECT * FROM primitems WHERE \"primID\" IN (:root, :child) ORDER BY \"itemID\"", ("root", (object)root), ("child", (object)child));
+    DumpTableDb(db, "land", "SELECT * FROM land WHERE \"RegionUUID\" = :region ORDER BY \"UUID\"", ("region", (object)regionId));
+    DumpTableDb(db, "landaccesslist", "SELECT * FROM landaccesslist WHERE \"LandUUID\" = :parcel ORDER BY \"AccessUUID\", \"Flags\"", ("parcel", (object)parcel));
+}
+
+// The same dump as DumpTable over any backend's connection: the cells go
+// through Cell and EscapeCell unchanged, so the two backends' dumps differ only
+// in the columns their own schema holds.
+static void DumpTableDb(DbConnection db, string table, string sql, params (string Name, object Value)[] parameters)
+{
+    using DbCommand command = db.CreateCommand();
+    command.CommandText = sql;
+    foreach ((string name, object value) in parameters)
+    {
+        DbParameter parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
+    }
+    using DbDataReader reader = command.ExecuteReader();
+    string[] columns = new string[reader.FieldCount];
+    for (int index = 0; index < columns.Length; index++)
+        columns[index] = reader.GetName(index);
+    List<string> rows = new List<string>();
+    while (reader.Read())
+    {
+        string[] cells = new string[reader.FieldCount];
+        for (int index = 0; index < cells.Length; index++)
+            cells[index] = Cell(reader.GetValue(index));
+        rows.Add(string.Join("|", cells));
+    }
+    Console.WriteLine("# {0} columns: {1}", table, string.Join(", ", columns));
+    Console.WriteLine("# {0} rows: {1}", table, rows.Count);
+    foreach (string row in rows)
+        Console.WriteLine(row);
+}
 
 static Dictionary<string, RawPrim> ReadPrimRaw(string path)
 {

@@ -76,8 +76,12 @@ const PATCH_DIFFS: &[&str] = &[
     "state-import.patch",
 ];
 
-/// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "23ee725835de0900da1f11c0708420345902b96c3982d6109e20dfcc2bb0061c";
+/// SHA-256 of [`PATCH_FILES`]. Changing any file changes this. The value below
+/// is over the merged patch files: `ll-builtins.txt` carries Q474's
+/// `llSetHealth` and Q482's `llGetAgentRot` beside the declarations
+/// origin/main added (Q472's `llGetVehicleFlags` and Q458's ground-texture
+/// pair among them).
+const PATCH_FINGERPRINT: &str = "9957f61ec4574fc90f2bc76c484605407ce1652a1aeadcbb9418313f8f413e33";
 
 /// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
 /// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.

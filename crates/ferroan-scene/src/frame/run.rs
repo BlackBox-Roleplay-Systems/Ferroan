@@ -223,6 +223,20 @@ pub(super) fn run(
                     "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
                 );
             }
+            // Q474's two `RunAsync` damage calls (P4.G8.11): the frame's
+            // factory builds `llDamage`'s and `llSetHealth`'s bodies per
+            // session over the same request channel, because each carries the
+            // host the script runs on and the frame thread owns the scene state
+            // (D39). Installed before the first request, as the two above are.
+            // A thread that never gets one registers neither, and a script
+            // calling one faults with the lane's own message.
+            if let Err(error) = thread.set_damage_lane_factory(
+                super::scene_damage_health::damage_lane_factory(facts_tx.clone()),
+            ) {
+                log::error!(
+                    "ferroan-scene: the damage lane bodies did not reach the script thread: {error}"
+                );
+            }
             // The `llRequestSimulatorData` service body (Q460): the first
             // production lane body, installed before the first request as
             // the gate and the bridge are. The body runs on a lane worker
@@ -500,11 +514,21 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     consider_children(scene, scene_now_ms());
     // The delayed stop's `AddNewMovement` can change the movement state.
     scene.send_animation_packs();
+    // Q653: the ban and access legs of `CheckForSignificantMovement`
+    // (`ScenePresence.cs` 4736-4756), run before the parcel stamp below so
+    // the entry leg reads the stamp the pin's handler reads before it writes
+    // it (`LandManagementModule.cs` 459-464).
+    scene.ban_enforcement_movement(map.as_deref());
     // `EventManagerOnClientMovement` after the avatar has moved. A teleport
     // only stores the new position; this is the send on the next tick.
     note_parcel_crossings(scene);
     update_presences(scene);
     heartbeat_end(scene);
+    // `OnRegionHeartbeatEnd` (XferModule.cs 79, Q735): the Xfer machine's
+    // resend and expiry sweep, gated at 750 ms inside the module (119). The
+    // pin hands the work to the .NET thread pool (128-138); the frame thread
+    // runs it, as the module's note records.
+    xfer_tick(scene);
     scene.send_animation_packs();
     // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands

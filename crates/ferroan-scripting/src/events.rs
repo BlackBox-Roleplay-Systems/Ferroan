@@ -640,6 +640,59 @@ pub struct LinkMessagePost {
 /// `script.scene-key-bytes`, refused on the same post and reported there.
 pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
 
+/// The three values one posted `linkset_data` event carries: the store's
+/// action code, the entry's name and the entry's value, in the order the
+/// pin's `PostLinksetData` builds them (`LSLSystemAPI.cs` 17147-17154 at
+/// Pin10 `7dbaf74dd6` — `action`, `name ?? string.Empty`,
+/// `value ?? string.Empty`) and the order the handler's own parameters are
+/// in (`SupportedEventList.cs` 329-334's `{Integer, String, String}`, the
+/// engine's declaration the same, `builtins.txt` 1651 at SLua `a02d459a`).
+/// The action codes are the pin's `ScriptBaseClass.LINKSETDATA_*`
+/// (`LSL_Constants.cs` 1147-1150): RESET 0, UPDATE 1, DELETE 2 and
+/// MULTIDELETE 3, the last one Q442's multi-delete's and no body here
+/// posting it. The event's detect array is the empty one the post path
+/// carries: `PostObjectLinksetDataEvent` passes a null `DetectParams`
+/// (`PhloxEngine.cs` 2070-2076 at Pin10) and `ConvertDetectParams` turns
+/// even that into `Array.Empty` (2477-2479), so the payload carries no
+/// array of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksetDataPost {
+    /// The store action: 0 a reset, 1 an update, 2 a delete.
+    pub action: i32,
+    /// The entry's name, empty for a reset. Shared, not owned: the frame's
+    /// fan-out offers one event to every LSL item of the linkset, and a
+    /// `Vec` here would copy the whole text once per item. The cap is
+    /// enforced in front of that fan-out — the frame's handler refuses an
+    /// oversized text before it walks the linkset's items — and again
+    /// inside `ScriptThread::post_linkset_data`, on every post that reaches
+    /// the thread from elsewhere. Cloning this field is a reference count,
+    /// so the walk's cost stays in the items and the bound fixes what one
+    /// fan-out can hold.
+    pub name: Arc<[u8]>,
+    /// The entry's value, empty for a delete and for a reset. Shared, as
+    /// `name` is: a write past the byte quota carries its whole value to
+    /// every script of the linkset, the pin bounding no text it posts.
+    pub value: Arc<[u8]>,
+}
+
+/// The cap on a posted `linkset_data` event's name and value bytes, each.
+/// Ferroan's own bound, not the pin's: `PostLinksetData` builds its
+/// `EventParams` from the write call's own strings and bounds no text
+/// (`LSLSystemAPI.cs` 17147-17154 at Pin10), so the only ceiling the pin
+/// has is the engine's script memory limit — 131072 bytes on both engines
+/// (`MemoryInfo.MAX_MEMORY`, `MemoryInfo.cs` 26 at Pin10; the SLua engine's
+/// `kDefaultMemoryLimit`, `Executor.h` 24), which the pin's own quota write
+/// already answers to. 1,048,576 is the script-chunk buffer bound
+/// (`script.chunk-bytes`, `executor.rs`'s `CHUNK_BYTES`), the number the
+/// other script-supplied-text bounds reuse (`script.json-bytes`,
+/// `script.scene-list-bytes`, `script.link-message-bytes`), and it is above
+/// every text the scene-call bridge can hand a handler: the two text
+/// arguments of `llLinksetDataWrite` crossed it under that bound already
+/// (`pure_string`'s cap, `executor.cpp`), so no post this row's fan-out
+/// makes can be longer. A post past it is refused before the command queues
+/// and reported under `script.linkset-data-bytes`.
+pub const POST_LINKSET_BYTES: usize = 1_048_576;
+
 /// The values one posted `http_response` event carries beside the script
 /// item it belongs to (Q372, P4.F3.8): the request id, the status and the
 /// body, as the pin's HTTP pump posts them to every script of the prim a
@@ -681,6 +734,156 @@ pub struct HttpResponsePost {
 /// configured value named in it.
 pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 
+/// The two damage events one posted damage post carries (Q474): the pin's
+/// `PhloxEngine` raises `on_damage` before the amounts land and
+/// `final_damage` after them, to every script on every worn attachment
+/// (`PhloxEngine.cs` 1871-1897 and 1899-1911 at Pin10 `7dbaf74dd6`), each
+/// with the batch's entry count as its one integer argument
+/// (`new object[] { batch.Count }`, 1882 and 1905).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamageEventKind {
+    /// `on_damage`: the handler may adjust the batch through
+    /// [`DamagePost::hook`] (`PhloxEngine.cs` 1932's adjustable detect
+    /// records), and the region's wait bounds it.
+    OnDamage,
+    /// `final_damage`: what landed, not waited on, and its detect records
+    /// carry no adjust hook (1932's `adjustable: false`).
+    FinalDamage,
+}
+
+impl DamageEventKind {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1 —
+    /// `OnDamage` 42, `FinalDamage` 43). The C boundary refuses an index
+    /// outside the two.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::OnDamage => 42,
+            Self::FinalDamage => 43,
+        }
+    }
+
+    /// The event's name as the settled queue phrase and the trace spell it:
+    /// the pin's `SupportedEventList.Events` members
+    /// (`SupportedEventList.cs` 67-68, `ON_DAMAGE` and `FINAL_DAMAGE`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OnDamage => "ON_DAMAGE",
+            Self::FinalDamage => "FINAL_DAMAGE",
+        }
+    }
+
+    /// Whether the pin's post of this kind carries the adjust hook
+    /// (`PhloxEngine.cs` 1882's `adjustable: true` and 1905's `false`).
+    pub const fn adjustable(self) -> bool {
+        matches!(self, Self::OnDamage)
+    }
+}
+
+/// The write an `llAdjustDamage` inside an `on_damage` handler performs on
+/// the batch (Q474): the pin's `AdjustDamage` hook, `v => entry.Amount = v`
+/// (`PhloxEngine.cs` 1932), which `LSLSystemAPI.llAdjustDamage` invokes
+/// through the running event's detect record (`LSLSystemAPI.cs`
+/// 20143-20155). The scene side implements it over its own damage batch;
+/// the scripting side holds it as the handoff the handler's `llAdjustDamage`
+/// reads, so the adjustment lands before the amounts do.
+///
+/// `Send + Sync`: the post crosses from the frame thread to the script
+/// thread's queue and the handler calls back through it while the frame
+/// thread waits.
+// No `is_empty` beside the `len`: the trait is the two-method seam the pin's
+// own pair is — `DetectVars.Length` for the bound (20149) and the record's
+// `AdjustDamage` callback for the write — and nothing on the scripting side
+// asks whether a batch is empty. The one implementor, the scene's
+// `DamageBatch`, carries an `is_empty` of its own for the door's.
+#[allow(clippy::len_without_is_empty)]
+pub trait DamageAdjust: Send + Sync {
+    /// How many entries the batch holds: the bound `llAdjustDamage`'s
+    /// number is checked against, as the pin's detect array length is
+    /// (20149's `number >= vars.Length`).
+    fn len(&self) -> usize;
+
+    /// Rewrite entry `index`'s amount. An index past the end writes nothing,
+    /// as the pin's null-conditional does.
+    fn adjust(&self, index: usize, amount: f32);
+}
+
+/// One posted damage event (Q474): the kind, the batch's entry count the
+/// handler reads, the adjust hook the `on_damage` kind carries and the
+/// completion the region's bounded wait counts.
+///
+/// The pin posts `on_damage` per worn script item with one detect record per
+/// batch entry and a `Completed` callback that signals the door's
+/// `CountdownEvent` (`PhloxEngine.cs` 1880-1888); `final_damage` goes to the
+/// same items with no callback and no hook (1899-1911). The detect records
+/// themselves stay on the scene side until the `llDetectedDamage` row lands
+/// them (`docs/found/Q493.md` names the getters); what crosses here is the
+/// count the handler reads, the hook the adjust writes through and the
+/// completion the wait bounds.
+///
+/// The manual impls keep the queue's derives: the hook and the completion
+/// are trait objects with no value equality, so `PartialEq` compares the
+/// kind and the count and the presence of the two, and `Debug` names them
+/// without their contents.
+pub struct DamagePost {
+    /// Which of the two events this is.
+    pub kind: DamageEventKind,
+    /// The batch's entry count: the one integer argument the handler reads
+    /// (`new object[] { batch.Count }`, `PhloxEngine.cs` 1882 and 1905).
+    /// The batch is capped upstream at the region's damage bound, so the
+    /// count is a scalar the boundary checks, not a length to bound.
+    pub count: i32,
+    /// The adjust hook, `Some` for `on_damage` and `None` for
+    /// `final_damage` (`PhloxEngine.cs` 1932's adjustable flag).
+    pub hook: Option<Arc<dyn DamageAdjust>>,
+    /// The completion the door's wait counts: the frame's delivery signals
+    /// it once per post that finished or was dropped, as the pin's
+    /// `Completed` callback and its drop signals do (1885-1886 and
+    /// `PhloxExecutionScheduler.cs` 1751-1864). `final_damage` carries none
+    /// (the pin passes no callback, 1906).
+    pub done: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Clone for DamagePost {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind,
+            count: self.count,
+            hook: self.hook.clone(),
+            done: self.done.clone(),
+        }
+    }
+}
+
+impl core::fmt::Debug for DamagePost {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DamagePost")
+            .field("kind", &self.kind)
+            .field("count", &self.count)
+            .field("hook", &self.hook.as_ref().map(|_| ".."))
+            .field("done", &self.done.as_ref().map(|_| ".."))
+            .finish()
+    }
+}
+
+impl PartialEq for DamagePost {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.count == other.count
+            && self.hook.is_some() == other.hook.is_some()
+            && self.done.is_some() == other.done.is_some()
+    }
+}
+
+impl DamagePost {
+    /// Takes the completion out, leaving the post without one: the queue's
+    /// admission drop and the session's teardown paths signal it there, as
+    /// the pin signals a post that was not made (`PhloxEngine.cs` 1886).
+    pub(crate) fn take_done(&mut self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.done.take()
+    }
+}
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
@@ -688,8 +891,10 @@ pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
 /// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
-/// event with the request id, status and body (Q372) or an `object_rez`
-/// event with the rezzed root's key (Q450c).
+/// event with the request id, status and body (Q372), a `linkset_data`
+/// event with the store's three (Q440), an `object_rez` event with the
+/// rezzed root's key (Q450c) or a damage event with the batch's count and
+/// the adjust handoff (Q474).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -736,6 +941,16 @@ pub enum SessionPost {
     /// detect array is the empty one the pin passes
     /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event, with the three values its `linkset_data()`
+    /// handler reads and the empty detect array the post path carries (Q440):
+    /// the frame posts one to every script of the linkset when a
+    /// `llLinksetData*` body changes the store, as the pin's
+    /// `PostObjectLinksetDataEvent` fans out to every prim of the group and
+    /// `DrainPrimLane` posts to every `LSLText` item in it
+    /// (`PhloxEngine.cs` 2070-2088 at Pin10). A script whose state has no
+    /// `linkset_data()` drops it at delivery, as the pin's `FindEventHandler`
+    /// does.
+    LinksetData(LinksetDataPost),
     /// An `http_response` event, with the values its `http_response()`
     /// handler reads (Q372): the module's pump posts every completed request
     /// to the prim it belongs to, the request id, the status and the body,
@@ -753,19 +968,27 @@ pub enum SessionPost {
     /// takes from `Uuid::as_bytes()`; the detect array is the empty one the call builds
     /// (`new DetectParams[0]`, 6420), which [`PostedEvent::new`] carries.
     ObjectRez([u8; 16]),
+    /// A damage event, with the batch's count and the adjust handoff (Q474):
+    /// the region's damage delivery posts one to every script on every worn
+    /// attachment, as `PhloxEngine.OnAvatarDamage` and
+    /// `OnAvatarDamageApplied` post them (`PhloxEngine.cs` 1871-1911). The
+    /// detect array is the empty one the delivery carries until the
+    /// `llDetectedDamage` row lands the records.
+    Damage(DamagePost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
-    /// a `link_message`, an `email` and an `object_rez` event ordinary ones —
-    /// the pin keeps past the depth limit only `ON_REZ`, `STATE_ENTRY`,
-    /// `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
-    /// `PhloxExecutionScheduler.cs` 1995-1997, whose four names carry no
-    /// `OBJECT_REZ`) — and a `dataserver` copy marked as another script's
-    /// answer the other-answer kind the half-depth pre-check drops
-    /// (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// a `link_message`, an `email`, an `object_rez` and a `linkset_data`
+    /// event ordinary ones — the pin keeps past the depth limit only
+    /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
+    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
+    /// four names carry no `OBJECT_REZ` or `LINKSET_DATA`) — and a
+    /// `dataserver` copy marked as another script's answer the other-answer
+    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs`
+    /// 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
@@ -777,7 +1000,9 @@ impl SessionPost {
             | Self::LinkMessage(_)
             | Self::Email(_)
             | Self::HttpResponse(_)
-            | Self::ObjectRez(_) => Posted::Ordinary,
+            | Self::LinksetData(_)
+            | Self::ObjectRez(_)
+            | Self::Damage(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -809,11 +1034,15 @@ enum PostPayload {
     Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event's three values (Q440).
+    LinksetData(LinksetDataPost),
     /// An `http_response` event's three values (Q372); the metadata list is
     /// the empty table the push writes, and the payload carries no slot.
     Http(HttpResponsePost),
     /// An `object_rez` event's rezzed root key (Q450c).
     ObjectRez([u8; 16]),
+    /// A damage event's kind, count and handoff (Q474).
+    Damage(DamagePost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -838,10 +1067,14 @@ pub enum PostRef<'a> {
     Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
+    /// A `linkset_data` event, with its three values (Q440).
+    LinksetData(&'a LinksetDataPost),
     /// An `http_response` event, with its three values (Q372).
     HttpResponse(&'a HttpResponsePost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
     ObjectRez(&'a [u8; 16]),
+    /// A damage event, with its kind, count and handoff (Q474).
+    Damage(&'a DamagePost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -855,8 +1088,8 @@ pub enum PostRef<'a> {
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
 /// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
-/// id, status and body (Q372) and an `ObjectRez` kind's the rezzed root's key
-/// (Q450c).
+/// id, status and body (Q372), a `LinksetData` kind's the store's three
+/// (Q440) and an `ObjectRez` kind's the rezzed root's key (Q450c).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -864,8 +1097,8 @@ pub enum PostRef<'a> {
 /// collision event waits in while its script sleeps or runs (Q272), the queue
 /// a `dataserver` answer waits in while its script sleeps on the reader's own
 /// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
-/// and the queue an `email` event waits in (Q273a). Delivery takes the front,
-/// as that queue runs.
+/// the queue an `email` event waits in (Q273a) and the queue a `linkset_data`
+/// event waits in (Q440). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -903,8 +1136,10 @@ impl PostedQueue {
             Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
             Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
+            Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
+            Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
             None => None,
         }
     }
@@ -941,8 +1176,10 @@ impl PostedQueue {
             SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
             SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
+            SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
+            SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
         };
         self.payloads.push_back(payload);
         true
@@ -962,8 +1199,42 @@ impl PostedQueue {
             Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
             Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
+            Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
+            Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
+        }
+    }
+
+    /// Queue a damage post, answering the post back when the admission rules
+    /// drop it (Q474): the pin's damage delivery signals the door's
+    /// completion for every post that was not made
+    /// (`PhloxEngine.cs` 1884-1886, `AddCount` then `Signal` on a false
+    /// answer), so the drop must reach the caller's callback instead of
+    /// dying inside the push. The kind queues ordinary, as
+    /// [`SessionPost::posted`] rules it.
+    pub fn push_damage(&mut self, post: DamagePost) -> Result<(), DamagePost> {
+        if !self.kinds.push(PostedEvent::new(Posted::Ordinary)) {
+            return Err(post);
+        }
+        self.payloads.push_back(Some(PostPayload::Damage(post)));
+        Ok(())
+    }
+
+    /// Signal every queued damage post's completion and leave the posts
+    /// queued (Q474): the session teardown paths run this where the pin's
+    /// delivery sweep signals every event of a script that is not here
+    /// (`PhloxExecutionScheduler.cs` 1751-1752, "A waiter must not wait for
+    /// a script that is not here"), so the door's waiter is never left
+    /// counting a handler that cannot finish. A post whose handler already
+    /// ran or dropped is no longer queued, so each completion signals once.
+    pub fn take_damage_dones(&mut self) {
+        for payload in self.payloads.iter_mut() {
+            if let Some(PostPayload::Damage(post)) = payload
+                && let Some(done) = post.take_done()
+            {
+                done();
+            }
         }
     }
 
@@ -1009,7 +1280,9 @@ impl PostedQueue {
     /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
     /// `DATASERVER`), `CHANGED` for a changed event, `CONTROL` for a control
     /// event (Q432d), `LINK_MESSAGE` for a link message (Q243), `EMAIL` for
-    /// an email event (Q273a) and `OBJECT_REZ` for an `object_rez` event
+    /// an email event (Q273a), `LINKSET_DATA` for a linkset-data event (Q440,
+    /// the pin's enum member at 60 in `SupportedEventList.cs`'s
+    /// `LINKSET_DATA`) and `OBJECT_REZ` for an `object_rez` event
     /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
     /// at 47, whose value is 24), as the harness's `QueueText` spells the event
     /// types.
@@ -1024,8 +1297,10 @@ impl PostedQueue {
             Some(PostPayload::Changed(_)) => "CHANGED",
             Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
+            Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
+            Some(PostPayload::Damage(damage)) => damage.kind.name(),
         })
     }
 }
@@ -1798,6 +2073,7 @@ mod tests {
             .map(|arg| match arg {
                 LaneArg::String(bytes) | LaneArg::Key(bytes) => bytes.clone(),
                 LaneArg::Int(value) => value.to_le_bytes().to_vec(),
+                LaneArg::Float(value) => value.to_le_bytes().to_vec(),
             })
             .unwrap_or_default()
     }

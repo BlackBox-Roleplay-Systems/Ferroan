@@ -1,0 +1,5 @@
+# `xfer.name-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `xfer.name-bytes` | 255 bytes per registered name | `crates/ferroan-scene/src/xfer.rs` | hard | no | The wire's `Filename` field is `Variable 1`, so a requested name is already at most 255 bytes and `Util.FieldToString` (`LLClientView.cs` 10351, `Util.cs` 1680-1740) answers a string of it; the bound is on the names producers register, which the pin does not check. Every name the pin's callers build is shorter: 36 bytes for a terrain save (`EstateManagementModule.cs` 1886), 41 for a mute list (`MuteListModule.cs` 193) and 50 for a task inventory (`SceneObjectPartInventory.cs` 1671). A not-found warning carries the requested name cut to the bound on a character boundary, so a long name cannot flood the log. |
