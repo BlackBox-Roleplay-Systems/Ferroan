@@ -1,0 +1,8 @@
+# Gate evidence, texture row, C# side. Measured 22 December 2026 at
+# e38b5dd576bcdb222fee7912cf3b338b872017f6 by the commands in
+# fixtures/gate/README.md and recorded in docs/found/Q28g.md.
+scenario: texture
+side: csharp
+member: texture
+outcome: pass
+literal: texture: pass (upload 1127 bytes, library 45583 bytes)

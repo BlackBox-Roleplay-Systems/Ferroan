@@ -320,7 +320,17 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             request_type,
             return_ids,
         } => queued(frame.parcel_select_objects(agent, local_id, request_type, return_ids)),
+        SceneCall::ParcelRelease { local_id } => queued(frame.parcel_release(agent, local_id)),
+        SceneCall::ParcelReclaim { local_id } => queued(frame.parcel_reclaim(agent, local_id)),
+        SceneCall::ParcelDeedToGroup { local_id, group_id } => {
+            queued(frame.parcel_deed_to_group(agent, local_id, group_id))
+        }
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
+        // `ObjectDrop` (114, Q571d): the dropped local id and the circuit's
+        // own agent, which the frame reads as the wearer. One post, no answer,
+        // as `Client_OnObjectDrop` (`AttachmentsModule.cs` 1537–1546) returns
+        // nothing.
+        SceneCall::ObjectDrop(local_id) => queued(frame.object_drop(agent, local_id)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
             client_session,
