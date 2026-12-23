@@ -1671,7 +1671,7 @@ fn the_mask_write_offers_nothing_which_is_the_recorded_divergence() {
     );
     assert!(
         edits_drain_fulls(&feed).is_empty(),
-        "the mask write offers nothing, and slot 1 is the slot the pin schedules: docs/found/Q448.md records the divergence"
+        "the mask write offers nothing, and slot 1 is the slot the pin schedules: docs/decisions/D-Q448-inventory-perm-mask-schedule.md is the record, with docs/found/Q448.md beside it"
     );
 }
 
