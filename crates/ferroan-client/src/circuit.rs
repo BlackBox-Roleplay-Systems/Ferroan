@@ -111,14 +111,14 @@ use ferroan_protocol::msgs::{
     ObjectDeselect, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
     ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
     ObjectShape, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
-    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
-    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer, RezObject,
-    SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
-    start_ping_check,
+    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestXfer, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -129,7 +129,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
@@ -556,6 +556,21 @@ pub enum SceneCall {
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
     },
+    /// `ParcelRelease` (Q746): the parcel's abandon. One post, no answer.
+    /// The pin's `HandleParcelRelease` (`LLClientView.cs` 10963-10967) reads
+    /// only `Data.LocalID` and checks no AgentData id itself; the general
+    /// `NeedValidateIDs` check already dropped a mismatched packet.
+    ParcelRelease { local_id: i32 },
+    /// `ParcelReclaim` (Q746): the parcel's reclaim. One post, no answer.
+    /// `HandleParcelReclaim` (`LLClientView.cs` 10969-10973) reads only
+    /// `Data.LocalID`, as the release handler does.
+    ParcelReclaim { local_id: i32 },
+    /// `ParcelDeedToGroup` (Q746): the parcel's local id and the group it
+    /// deeds to. One post, no answer. `HandleParcelDeedToGroup`
+    /// (`LLClientView.cs` 12126-12133) returns before decoding while no
+    /// groups module is registered (12128-12129), so the arm below checks
+    /// the circuit's installed flag and drops the packet without it.
+    ParcelDeedToGroup { local_id: i32, group_id: Uuid },
     /// `ParcelAccessListRequest` (Q651). The frame queues the two
     /// `ParcelAccessListReply` packets to this viewer, then answers. The pin's
     /// handler passes the packet's agent, session, flags and sequence to
@@ -1429,6 +1444,11 @@ struct State {
     return_slot: Option<crate::return_hop::ReturnSlot>,
     /// Login pose owner. Absent in tests and on a circuit the region has not armed.
     login_scene: Option<LoginScene>,
+    /// Whether the region has a groups module registered: the 207 deed packet
+    /// is dropped without one (`LLClientView.cs` 12126-12133). False on a
+    /// circuit the region has not armed, as the shipped unregistered module
+    /// is.
+    groups_module: bool,
     /// The circuit's 386 bridges: the channel a finished answer returns on
     /// and the in-flight count. Created with the login scene in the serve
     /// loop; absent in unit tests that do not drive the bridge.
@@ -1575,6 +1595,7 @@ impl State {
             hop_rx,
             return_slot,
             login_scene: None,
+            groups_module: false,
             group: None,
             always_run: None,
             pending_update: None,
@@ -3258,6 +3279,48 @@ impl State {
                             .iter()
                             .map(|block| block.task_id)
                             .collect(),
+                    },
+                );
+            }
+        } else if packet.id == ParcelRelease::ID {
+            // HandleParcelRelease reads only `Data.LocalID`
+            // (LLClientView.cs 10963-10967); NeedValidateIDs already covered
+            // the agent and the session, so the arm checks no id itself.
+            if let Ok(request) = packet.decode::<ParcelRelease>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelRelease {
+                        local_id: request.data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelReclaim::ID {
+            // HandleParcelReclaim reads only `Data.LocalID`
+            // (LLClientView.cs 10969-10973); NeedValidateIDs already covered
+            // the agent and the session.
+            if let Ok(request) = packet.decode::<ParcelReclaim>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelReclaim {
+                        local_id: request.data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelDeedToGroup::ID {
+            // HandleParcelDeedToGroup (LLClientView.cs 12126-12133) returns
+            // before decoding while `m_GroupsModule is null` (12128-12129):
+            // with no groups module registered the packet is dropped and
+            // nothing posts. The region installs the flag from
+            // `GroupsClient::registered`; a circuit the region has not armed
+            // drops it too, as the shipped unregistered module does.
+            if self.groups_module
+                && let Ok(request) = packet.decode::<ParcelDeedToGroup>()
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelDeedToGroup {
+                        local_id: request.data.local_id,
+                        group_id: request.data.group_id,
                     },
                 );
             }
@@ -5804,6 +5867,10 @@ struct CircuitInner {
     names: Mutex<Option<RegionNames>>,
     /// World-map blocks for `MapBlockRequest`. Empty until the region installs it.
     world_map: Mutex<Option<WorldMap>>,
+    /// Whether the region has a groups module registered: the 207 deed packet
+    /// is dropped without one. The region installs it at startup; false until
+    /// then, as an unregistered module is.
+    groups_module: AtomicBool,
     /// Seats for server-initiated teleports (Q482c), one per served agent.
     /// Empty until the region installs its hub together with the home source.
     teleport_hub: Mutex<Option<ServerTeleportHub>>,
@@ -6135,6 +6202,7 @@ impl CircuitServer {
                 login_scene: Mutex::new(None),
                 names: Mutex::new(None),
                 world_map: Mutex::new(None),
+                groups_module: AtomicBool::new(false),
                 teleport_hub: Mutex::new(None),
                 home_source: Mutex::new(None),
                 name_source: Mutex::new(None),
@@ -6149,6 +6217,26 @@ impl CircuitServer {
             .login_scene
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(scene);
+    }
+
+    /// Whether the region has a groups module registered.
+    /// `HandleParcelDeedToGroup` (`LLClientView.cs` 12126-12133) returns
+    /// before decoding while `m_GroupsModule is null` (12128-12129), so every
+    /// later serve drops the 207 deed packet unless the region installed
+    /// this. The region installs it from `GroupsClient::registered` at
+    /// startup; a circuit the region has not armed drops it too, as the
+    /// shipped unregistered module does.
+    pub fn set_groups_module(&self, registered: bool) {
+        self.inner
+            .groups_module
+            .store(registered, Ordering::Release);
+    }
+
+    /// Read the armed flag back. The region's startup test reads it from the
+    /// very server `dispatch_circuits` armed from the parsed config; the read
+    /// is the same `Acquire` the serve path takes and changes nothing.
+    pub fn groups_module(&self) -> bool {
+        self.inner.groups_module.load(Ordering::Acquire)
     }
 
     /// Record inbound and outbound datagrams. The region keeps running when this fails.
@@ -6629,6 +6717,7 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let groups_module = self.inner.groups_module.load(Ordering::Acquire);
         let teleport_hub = self
             .inner
             .teleport_hub
@@ -6665,6 +6754,7 @@ impl CircuitServer {
                 login_scene,
                 names,
                 world_map,
+                groups_module,
                 teleport_hub,
                 home,
                 name,
@@ -6687,6 +6777,9 @@ struct ServeExtra<'a> {
     login_scene: Option<LoginScene>,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
     world_map: Option<WorldMap>,
+    /// Whether the region has a groups module registered: the 207 deed
+    /// packet is dropped without one.
+    groups_module: bool,
     /// The region's server-teleport hub and home read (Q482c). The serve seats
     /// the agent on the hub when the viewer opens, the way it takes the chat
     /// seat. Absent in tests and on a circuit the region has not armed.
@@ -6732,6 +6825,7 @@ async fn serve_socket(
             login_scene: None,
             names: None,
             world_map: None,
+            groups_module: false,
             teleport_hub: None,
             home: None,
             name: None,
@@ -6781,6 +6875,7 @@ async fn serve_socket_reporting(
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;
     state.login_scene = extra.login_scene;
+    state.groups_module = extra.groups_module;
     // The 386 bridges answer off this loop, as C#'s async packet registration
     // does; the channel carries finished answers back to the select loop.
     let mut group_rx = None;
@@ -7397,6 +7492,7 @@ impl SeatedSend {
                     login_scene: None,
                     names: None,
                     world_map: None,
+                    groups_module: false,
                     teleport_hub: None,
                     home: None,
                     name: None,
@@ -7721,6 +7817,9 @@ mod tests {
                 | SceneCall::ParcelJoin { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
+                | SceneCall::ParcelRelease { .. }
+                | SceneCall::ParcelReclaim { .. }
+                | SceneCall::ParcelDeedToGroup { .. }
                 | SceneCall::ParcelAccessRequest { .. }
                 | SceneCall::ParcelAccessUpdate { .. }
                 | SceneCall::ParcelBuyPass { .. }
@@ -8083,6 +8182,164 @@ mod tests {
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
         send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The three ownership packets post as scene calls once the region armed
+    /// the groups module (Q746): the release (212) and reclaim (208) always,
+    /// and the deed (207) with the flag on. The recorder names each call in
+    /// the order the circuit processed them, so the packet order on the wire
+    /// is the order the frame is told.
+    #[tokio::test]
+    async fn the_three_parcel_ownership_packets_post_with_the_groups_module() {
+        use ferroan_protocol::msgs::{ParcelDeedToGroup, ParcelReclaim, ParcelRelease};
+        let server = CircuitServer::bind().await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            match call {
+                SceneCall::ParcelRelease { local_id } => {
+                    recorder.lock().unwrap().push(format!("release:{local_id}"));
+                }
+                SceneCall::ParcelReclaim { local_id } => {
+                    recorder.lock().unwrap().push(format!("reclaim:{local_id}"));
+                }
+                SceneCall::ParcelDeedToGroup { local_id, group_id } => {
+                    recorder
+                        .lock()
+                        .unwrap()
+                        .push(format!("deed:{local_id}:{group_id}"));
+                }
+                _ => {}
+            }
+            let result: crate::circuit::SceneResult = Ok(SceneReply::Missing);
+            result.into()
+        }));
+        server.set_groups_module(true);
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let group = Uuid::from_u128(0x0c);
+        let mut release = ParcelRelease::default();
+        release.agent_data.agent_id = agent.agent_id;
+        release.agent_data.session_id = agent.session_id;
+        release.data.local_id = 7;
+        send(&sock, addr, 2, &release, true).await;
+        let mut reclaim = ParcelReclaim::default();
+        reclaim.agent_data.agent_id = agent.agent_id;
+        reclaim.agent_data.session_id = agent.session_id;
+        reclaim.data.local_id = 8;
+        send(&sock, addr, 3, &reclaim, true).await;
+        let mut deed = ParcelDeedToGroup::default();
+        deed.agent_data.agent_id = agent.agent_id;
+        deed.agent_data.session_id = agent.session_id;
+        deed.data.local_id = 9;
+        deed.data.group_id = group;
+        send(&sock, addr, 4, &deed, true).await;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut calls = seen.lock().unwrap().clone();
+        while calls.len() < 3 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            calls = seen.lock().unwrap().clone();
+        }
+        assert_eq!(
+            calls,
+            vec![
+                "release:7".to_string(),
+                "reclaim:8".to_string(),
+                format!("deed:9:{group}"),
+            ],
+            "all three posted, in the order the wire carried them"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The shipped configuration leaves the groups module unregistered:
+    /// `HandleParcelDeedToGroup` (`LLClientView.cs` 12126-12133) returns
+    /// before decoding while `m_GroupsModule is null`, so the 207 deed packet
+    /// posts nothing — while the release (212) and reclaim (208) packets,
+    /// whose handlers check no module (10963-10973), still post. The deed is
+    /// sent between the other two, so once the reclaim is recorded the deed's
+    /// absence is past proof: the circuit already processed its slot.
+    #[tokio::test]
+    async fn a_parcel_deed_packet_is_dropped_without_the_groups_module() {
+        use ferroan_protocol::msgs::{ParcelDeedToGroup, ParcelReclaim, ParcelRelease};
+        let server = CircuitServer::bind().await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            match call {
+                SceneCall::ParcelRelease { .. } => {
+                    recorder.lock().unwrap().push("release".to_string());
+                }
+                SceneCall::ParcelReclaim { .. } => {
+                    recorder.lock().unwrap().push("reclaim".to_string());
+                }
+                SceneCall::ParcelDeedToGroup { .. } => {
+                    recorder.lock().unwrap().push("deed".to_string());
+                }
+                _ => {}
+            }
+            let result: crate::circuit::SceneResult = Ok(SceneReply::Missing);
+            result.into()
+        }));
+        // No `set_groups_module`: the shipped default, false.
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut release = ParcelRelease::default();
+        release.agent_data.agent_id = agent.agent_id;
+        release.agent_data.session_id = agent.session_id;
+        release.data.local_id = 7;
+        send(&sock, addr, 2, &release, true).await;
+        let mut deed = ParcelDeedToGroup::default();
+        deed.agent_data.agent_id = agent.agent_id;
+        deed.agent_data.session_id = agent.session_id;
+        deed.data.local_id = 9;
+        deed.data.group_id = Uuid::from_u128(0x0c);
+        send(&sock, addr, 3, &deed, true).await;
+        let mut reclaim = ParcelReclaim::default();
+        reclaim.agent_data.agent_id = agent.agent_id;
+        reclaim.agent_data.session_id = agent.session_id;
+        reclaim.data.local_id = 8;
+        send(&sock, addr, 4, &reclaim, true).await;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut calls = seen.lock().unwrap().clone();
+        while !calls.iter().any(|call| call == "reclaim") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            calls = seen.lock().unwrap().clone();
+        }
+        assert_eq!(
+            calls,
+            vec!["release".to_string(), "reclaim".to_string()],
+            "the deed posted nothing without the groups module"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
     }
