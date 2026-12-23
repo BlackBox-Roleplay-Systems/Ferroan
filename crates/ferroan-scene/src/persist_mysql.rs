@@ -286,10 +286,9 @@ pub(crate) async fn store_default_parcel_if_absent(
 /// The pin runs the three outside any transaction, each on its own
 /// `ExecuteNonQuery` under one opened connection (783-834); Ferroan wraps them
 /// as D72's write rule wraps `StoreObject`, so a failure halfway leaves the
-/// parcel as it was instead of stored-without-its-access-list. The difference is
-/// recorded in [docs/found/Q224.md](../../../docs/found/Q224.md): the pin's
-/// intermediate state is one this backend's own load reads back correctly, so
-/// nothing observable is lost by not reproducing it.
+/// parcel as it was instead of stored-without-its-access-list. The divergence
+/// from the pin and its reason are
+/// [D-Q224-the-parcel-write-is-one-transaction](../../../docs/decisions/D-Q224-the-parcel-write-is-one-transaction.md).
 ///
 /// The 44 binds pair with `MYSQL_REPLACE_LAND`'s positional placeholders in the
 /// statement's column order, not in `FillLandCommand`'s add order: the two differ

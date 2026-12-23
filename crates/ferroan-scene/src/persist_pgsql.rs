@@ -846,14 +846,9 @@ async fn insert_default_parcel(
 /// The pin runs those on **three separate connections**, opening and closing one
 /// per statement (841-847, 851-862) and `RemoveLandObject`'s two deletes on two
 /// more (872-886), with no transaction anywhere. Ferroan wraps the whole store in
-/// one, as Q75b already wrapped `RemoveObject` and as
-/// [`store_default_parcel_if_absent`] below wraps this same pair. A crash
-/// between the pin's steps therefore leaves a state the pin can produce and this
-/// cannot: a `land` row gone with its access rows standing, or a `land` row
-/// written with none of its access rows. Both are loadable — `LoadLandObjects`
-/// (771-813) reads the region's `land` rows and then access rows only for a
-/// parcel that is there — so nothing the reference can read back is lost, and
-/// [docs/found/Q224.md](../../../docs/found/Q224.md) records the divergence.
+/// one, as [`store_default_parcel_if_absent`] below wraps this same pair; the
+/// divergence from the pin and its reason are
+/// [D-Q224-the-parcel-write-is-one-transaction](../../../docs/decisions/D-Q224-the-parcel-write-is-one-transaction.md).
 pub(crate) async fn store_land_object(
     pool: &Pool,
     region: Uuid,

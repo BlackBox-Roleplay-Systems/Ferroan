@@ -44,11 +44,10 @@ float on the two servers and rounds in Rust on SQLite, which reproduces each.
 
 Ferroan wraps each backend's land writes in one transaction, where the pin runs
 SQLite's two adapter updates, MySQL's three statements and PostgreSQL's three
-connections without one. A crash between the pin's steps leaves the orphan state
-above, which every backend's load reads back correctly, so the transaction
-removes a window whose only observable is a state the reference can load; the
-divergence is recorded in [docs/found/Q224.md](../../../docs/found/Q224.md) rather
-than reproduced. The frame's pending removal list is bounded at
+connections without one; the divergence and its reason are
+[D-Q224-the-parcel-write-is-one-transaction](../../../docs/decisions/D-Q224-the-parcel-write-is-one-transaction.md),
+and the measurements it decided on are in
+[docs/found/Q224.md](../../../docs/found/Q224.md). The frame's pending removal list is bounded at
 [`region.land-removals`](../../../docs/limits/region.land-removals.md) and the
 excess is refused with the observed count; the pin's list
 (`LandManagementModule.cs` 876-895) is unbounded, so that bound is Ferroan's own.

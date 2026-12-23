@@ -797,11 +797,9 @@ pub async fn store_land_object(
 /// `MySQLSimulationData.cs` 1008-1053, `PGSQLSimulationData.cs` 771-813), so a
 /// standing access row is never read and the next `StoreLandObject` for that
 /// parcel deletes it. Ferroan still wraps each backend's deletes in one
-/// transaction, as Q75b already did for `RemoveObject`: the pin's two deletes
-/// are not atomic on SQLite or PostgreSQL, and a crash between them leaves the
-/// orphan above, which C# loads — so the transaction removes a window whose
-/// only observable is a state the reference can read back, and the divergence
-/// is recorded rather than reproduced.
+/// transaction, where the pin's are atomic on none of the three; the divergence
+/// and the reason for it are
+/// [D-Q224-the-parcel-write-is-one-transaction](../../../docs/decisions/D-Q224-the-parcel-write-is-one-transaction.md).
 pub async fn remove_land_object(pool: &Pool, parcel: Uuid) -> Result<(), ObjectError> {
     if pool.mysql().is_some() {
         return crate::persist_mysql::remove_land_object(pool, parcel).await;
