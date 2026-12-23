@@ -475,6 +475,7 @@ mod inventory_replay;
 mod inventory_service;
 mod inventory_tree;
 mod jolt;
+mod jolt_native;
 mod licence;
 mod limit_ids;
 mod limits_probe;
@@ -719,6 +720,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-props-cap generate|verify
        cargo xtask parcel-media generate|verify
        cargo xtask prim-count generate|verify
+       cargo xtask parcel-ownership generate|verify
        cargo xtask return generate|verify
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
@@ -959,6 +961,12 @@ fn main() -> ExitCode {
         }
         ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
         ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
+        ["parcel-ownership", "generate"] => {
+            access_oracle::run("parcel-ownership", "ParcelOwnershipOracle", true)
+        }
+        ["parcel-ownership", "verify"] => {
+            access_oracle::run("parcel-ownership", "ParcelOwnershipOracle", false)
+        }
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
         ["access-list", "generate"] => access_oracle::run("access-list", "AccessListOracle", true),
