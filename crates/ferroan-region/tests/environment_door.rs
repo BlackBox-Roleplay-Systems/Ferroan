@@ -772,11 +772,18 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
 /// move runs and the row write does not — which is the finding the review round
 /// raised against it and the measurement that closed it.
 ///
-/// The first save's value is read before the covenant job and again after it,
-/// because `save_covenant_row` writes `apply_row`'s twelve fields and
-/// `use_estate_sun` is not one of them: a covenant save that moved the sun
-/// column would redden the second of those reads rather than leave it to the
-/// last assertion, three jobs later.
+/// The sun column is read after the covenant job and before either save, and
+/// that order is what makes the read mean anything. `save_covenant_row` writes
+/// `apply_row`'s twelve fields and `use_estate_sun` is not one of them, so the
+/// column the C# store wrote survives the job — but the frame's model is the
+/// default and its `use_estate_sun` is `true` (`region_info.rs` 288, the pin's
+/// field initializer at `RegionSettings.cs` 363), while the seed row's is
+/// `false`. Reading after a save of `true` would put the same `true` on both
+/// sides and the read would pass whatever `apply_row` did; reading while the
+/// row still holds the seed's `false` makes a thirteenth field store `true` over
+/// it and redden. The self-review's seventh draw found the first shape, and the
+/// mutation that proves the second is `apply_row` gaining
+/// `row.use_estate_sun = self.use_estate_sun`.
 #[tokio::test]
 async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
     let (_dir, connection) = copied_settings_db("ferroan-q803-mixed");
@@ -794,16 +801,6 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
         STORED_REGION,
     );
 
-    let (done_tx, done) = oneshot::channel();
-    frame
-        .save_region_settings(true, Some(done_tx))
-        .expect("the post");
-    assert!(done.await.expect("the save answers").is_ok());
-    assert!(
-        stored_use_estate_sun(&connection).await,
-        "the first save's value is in the row"
-    );
-
     // An id the C#-written row does not carry, so the poll below cannot pass on
     // the row it started from.
     let seeded = match open_region_settings(&connection, STORED_REGION, ObjectStoreKind::Sqlite)
@@ -817,6 +814,12 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
     let at = 1_700_000_456i32;
     assert_ne!(seeded, covenant, "the poll below is not vacuous");
 
+    // The covenant job runs first, while the row still carries the column the
+    // C# store wrote and before any save of this test moves it. The order is
+    // the whole of the read below observing something: the model's
+    // `use_estate_sun` is `true` and the seed row's is `false`, so a covenant
+    // save that copied the model onto the row reddens it, and a save of `true`
+    // first would put the same value on both sides and prove nothing.
     jobs.send(RegionWriteJob::Covenant(
         ferroan_region::region_info_write::CovenantWriteJob {
             ids: vec![covenant],
@@ -850,21 +853,32 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
     );
 
     // The covenant save writes the model's twelve fields through `apply_row`,
-    // and `use_estate_sun` is not one of them, so the first save's column
-    // survives it and the second save is what moves it.
+    // and `use_estate_sun` is not one of them, so the column the C# store wrote
+    // survives it.
+    assert!(
+        !stored_use_estate_sun(&connection).await,
+        "the covenant save moves `apply_row`'s twelve fields and leaves the \
+         sun column the C# store wrote, which is not the model's default"
+    );
+
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(done_tx))
+        .expect("the post");
+    assert!(
+        done.await.expect("the first save answers").is_ok(),
+        "the worker went back to the settings leg after a viewer-driven job"
+    );
     assert!(
         stored_use_estate_sun(&connection).await,
-        "the covenant save moves `apply_row`'s twelve fields and leaves the \
-         sun column the first save put there"
+        "the save's value is in the row, which the seed did not carry"
     );
+
     let (done_tx, done) = oneshot::channel();
     frame
         .save_region_settings(false, Some(done_tx))
         .expect("the post");
-    assert!(
-        done.await.expect("the second save answers").is_ok(),
-        "the worker went back to the settings leg after a viewer-driven job"
-    );
+    assert!(done.await.expect("the second save answers").is_ok());
     assert!(!stored_use_estate_sun(&connection).await);
 
     drop(jobs);
