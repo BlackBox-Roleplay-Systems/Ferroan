@@ -18,13 +18,14 @@ use super::{
     hand_to_physics, object_scene, step_avatars, sync_prim_bodies, take_physics_heartbeat, tick,
 };
 use crate::frame::character::{
-    CharacterSeat, PoseOwner, apply, arrival_centre, forget_unplaced, region_extent,
-    state_is_usable, work_for,
+    CharacterSeat, PoseOwner, apply, arrival_centre, forget_unplaced, heartbeat_work,
+    region_extent, state_is_usable, work_for, work_is_idle,
 };
 use ferroan_config::Config;
 use ferroan_physics::{
     AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
-    JoltConfig, Physics, SceneCharacterState, desired_velocity, stand_half_for,
+    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, desired_velocity,
+    stand_half_for,
 };
 
 /// The worker's own tuning, as the region hands it over: `JoltConfig::default`'s
@@ -227,6 +228,38 @@ fn arrival_centre_lifts_only_what_would_be_under_the_terrain() {
     );
 }
 
+/// The owner's other half, and the one D38's default rests on: a region the
+/// stand-in owns posts no character work, so its heartbeat takes the idle door
+/// — the door the frame posts through today — and the reconcile does not run for
+/// it at all. `the_owner_is_the_regions_ini_and_only_the_regions_ini` proves the
+/// owner is resolved from the ini; this proves the resolved owner is what
+/// [`heartbeat_work`] asks, so a stand-in region neither reaches the character
+/// post nor pays for a second tuning parse.
+#[test]
+fn a_stand_in_region_posts_no_character_work() {
+    let agent = Uuid::from_u128(21);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::StandIn;
+    arrive_in(&mut scene, agent, [10.0, 20.0, 30.0]);
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "the presence is a walker the stand-in owns, so the reconcile would have something to do"
+    );
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    let work = heartbeat_work(&physics, &mut scene, None);
+
+    assert!(
+        work_is_idle(&work),
+        "a stand-in region's post carries no character work"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "the reconcile did not run for a stand-in region"
+    );
+}
+
 /// A presence the worker could not step is not written: a NaN position would
 /// reach the terse block and the wire, which assume a finite pose.
 #[test]
@@ -244,6 +277,84 @@ fn a_state_that_is_not_finite_is_not_usable() {
         [0.0, f32::INFINITY, 0.0],
         true
     )));
+}
+
+/// The predicate above is not the claim; asking it is. Two characters drain on
+/// one heartbeat and the unusable state is skipped without taking the answer
+/// with it: the finite state beside it still writes its pose, its velocity and
+/// its ground contact. The same drain also proves the two characters did not
+/// draw one local id from the region's space, which is what keys an answer back
+/// to a presence at all.
+#[test]
+fn a_state_that_is_not_finite_does_not_reach_the_pose() {
+    let first = Uuid::from_u128(17);
+    let second = Uuid::from_u128(18);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::Characters;
+    arrive_in(&mut scene, first, [10.0, 20.0, 30.0]);
+    arrive_in(&mut scene, second, [12.0, 22.0, 30.0]);
+
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 2, "both arrivals are created");
+    let seats: Vec<(Uuid, u32)> = scene
+        .characters
+        .iter()
+        .map(|(agent, seat)| (*agent, seat.local_id))
+        .collect();
+    assert_ne!(
+        seats[0].1, seats[1].1,
+        "the two characters drew one local id from the region's space"
+    );
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: seats
+                .iter()
+                .enumerate()
+                .map(|(index, (_, local_id))| (*local_id, index as u32 + 1))
+                .collect(),
+            refused: Vec::new(),
+            states: Vec::new(),
+        },
+    );
+
+    let (bad_agent, bad_id) = seats[0];
+    let (good_agent, good_id) = seats[1];
+    let held_position = scene.presences[&bad_agent].pose.position;
+    let held_velocity = scene.presences[&bad_agent].pose.velocity;
+    let held_colliding = scene.presences[&bad_agent].body.is_colliding();
+
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![
+                state(bad_id, [f32::NAN, 0.0, 0.0], [1.0, 2.0, 3.0], true),
+                state(good_id, [40.0, 50.0, 60.0], [0.0, 0.0, 0.0], true),
+            ],
+        },
+    );
+
+    let bad = &scene.presences[&bad_agent];
+    assert_eq!(
+        bad.pose.position, held_position,
+        "the unusable state's position was written onto the pose"
+    );
+    assert_eq!(
+        bad.pose.velocity, held_velocity,
+        "the unusable state's velocity was written onto the pose"
+    );
+    assert_eq!(
+        bad.body.is_colliding(),
+        held_colliding,
+        "the unusable state wrote the ground contact the animator reads"
+    );
+    assert_eq!(
+        scene.presences[&good_agent].pose.position,
+        [40.0, 50.0, 60.0],
+        "the guard skipped one state and not the whole answer"
+    );
 }
 
 /// The first seam: an arrival is a stepping presence, so it gets a character.
@@ -343,6 +454,50 @@ fn a_seated_presence_loses_its_character() {
         .unwrap()
         .body
         .set_object_seat(false);
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "the stand is created again");
+}
+
+/// The sit seam the object-seat leg above does not reach. `Body::set_sit` sets
+/// `seated` and leaves the actor alone — the pin takes the presence out of the
+/// physical scene at 3817 and Ferroan's sit write does not clear the actor on
+/// this side — so `Body::steps`' `!seated` clause is the whole of the removal
+/// here, and a leg that dropped it would leave a sitter's character in the
+/// worker's scene being stepped under them.
+#[test]
+fn a_sit_pose_loses_its_character() {
+    let agent = Uuid::from_u128(15);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 7);
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "the arrival is a walker before the sit"
+    );
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(629),
+            group_local_id: 117,
+            offset: [0.0, 0.0, 0.0],
+        });
+    assert!(
+        !scene.presences[&agent].body.steps(),
+        "the sit takes the body out of the walkers"
+    );
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.remove, vec![7], "the sit removes the character");
+    assert!(scene.characters.is_empty(), "and the seat goes with it");
+    // `StandUp` gives the sitter back, so the seam is not permanent.
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .stand_up();
     let work = work_for(tuning(), &mut scene, None);
     assert_eq!(work.create.len(), 1, "the stand is created again");
 }
@@ -551,6 +706,48 @@ fn a_refused_post_asks_again_on_the_next_frame() {
     answer_created(&mut scene, agent, local_id, 7);
     forget_unplaced(&mut scene);
     assert_eq!(scene.characters.len(), 1, "a placed seat is kept");
+}
+
+/// The same rule through the real path rather than the unit's: the line that
+/// forgets the unplaced seats lives in `take_physics_heartbeat`'s refusal arm,
+/// and a test that calls [`forget_unplaced`] itself cannot see it. The queue is
+/// the door — more held rays than the worker takes, so `heartbeat_held` refuses
+/// with [`Refusal::Full`] and returns the held work instead of answering it,
+/// which is the one failure that answers nothing. The post carries the
+/// character work the reconcile made inside it, so the refusal arm is reached
+/// through the character door and not the idle one.
+#[test]
+fn a_refused_post_forgets_the_seats_it_never_placed() {
+    let agent = Uuid::from_u128(22);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::Characters;
+    arrive_in(&mut scene, agent, [10.0, 20.0, 30.0]);
+    assert!(scene.characters.is_empty(), "no seat before the post");
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    for _ in 0..REQUEST_QUEUE.saturating_add(1) {
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        scene.held_rays.push(sender);
+    }
+
+    let refused = take_physics_heartbeat(&physics, &mut scene, None);
+    assert!(
+        matches!(refused, Err(Refusal::Full)),
+        "the post was refused and answered nothing: {refused:?}"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "the seat the refused post asked for is unplaced, so the refusal arm \
+         forgets it and the next frame asks again"
+    );
+    assert_eq!(
+        scene.held_rays.len(),
+        REQUEST_QUEUE.saturating_add(1),
+        "and the held work came back rather than being dropped on the floor"
+    );
+    let again = work_for(tuning(), &mut scene, None);
+    assert_eq!(again.create.len(), 1, "the next frame does ask again");
 }
 
 /// The extent one source feeds: `KeepInRegion`'s clamp, the stand-in's border
