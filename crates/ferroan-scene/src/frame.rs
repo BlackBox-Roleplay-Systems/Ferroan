@@ -78,12 +78,12 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
-    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
+    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -183,6 +183,7 @@ use crate::instant_message::{
 };
 use crate::inventory_rez;
 use crate::inventory_transfer;
+use crate::item_delete::ItemDelete;
 use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
@@ -327,6 +328,12 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
+// appearance attachment model and the two ground-detach forms live here, and
+// this file carries the declaration, the `Inbound::ObjectDrop` post's apply
+// arm and the two viewer packets' sends. The inventory form, its two helpers
+// and the deferred tail are the row's second part.
+mod scene_detach;
 // Q482's (P4.G9.8) own module, not a Q795 move: the row adds no banner group
 // to this file, so `llSetAgentRot` and `llGetAgentRot` and the immediate terse
 // send they share live in their own `impl Scene` from the start, and this file
@@ -361,6 +368,11 @@ mod scene_position;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
+// Q480a's own module, not a Q795 move: the row adds no banner group to this
+// file, so the two constant-getter relays (ids 48002-48003) live in their own
+// `impl Scene` from the start and this file carries only the declaration and
+// the two dispatch arms, the shape Q528's and Q456's rows set.
+mod scene_camera_constants;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2005,6 +2017,17 @@ fn appearance_channel() -> (
 ) {
     // The guard for the one save worker, sized by [`APPEARANCE_SAVE_JOBS`].
     tokio::sync::mpsc::channel(APPEARANCE_SAVE_JOBS)
+}
+
+fn item_delete_channel() -> (
+    tokio::sync::mpsc::Sender<ItemDelete>,
+    tokio::sync::mpsc::Receiver<ItemDelete>,
+) {
+    // The guard for the one delete worker, sized by
+    // [`crate::item_delete::ITEM_DELETE_JOBS`], whose full-queue drop reports
+    // `ferroan_diag::REGION_ITEM_DELETE_JOBS`
+    // (docs/limits/region.item-delete-jobs.md).
+    tokio::sync::mpsc::channel(crate::item_delete::ITEM_DELETE_JOBS)
 }
 
 fn terrain_channel() -> (
@@ -4042,6 +4065,11 @@ pub struct TerrainFrame {
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
+    /// Inventory item deletes the frame has accepted and the region's delete
+    /// worker has not taken (Q571d), bounded by
+    /// [`crate::item_delete::ITEM_DELETE_JOBS`]. Handed out once by
+    /// [`Self::item_delete_inbox`].
+    item_delete_rx: Mutex<Option<tokio::sync::mpsc::Receiver<ItemDelete>>>,
     /// Heightmaps the frame's terrain tick and bakes have handed off and
     /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
@@ -6321,6 +6349,14 @@ impl TerrainFrame {
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
+    }
+
+    /// `ObjectDrop` (114, Q571d): the local id the viewer dropped, with the
+    /// circuit's own agent as the wearer. One inbound slot, no answer, as
+    /// `Client_OnObjectDrop` (`AttachmentsModule.cs` 1537–1546) invokes the
+    /// module and returns nothing.
+    pub fn object_drop(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDrop { agent, local_id })
     }
 
     /// `ParcelSelectObjects` (Q705). One inbound slot, no answer. The owner
@@ -15551,16 +15587,36 @@ impl Scene {
     /// `FlushAppearanceSaveOnClose` (144) skips a child on removal as well. Both
     /// of those paths reach this function, so the guard is here.
     fn queue_save(&self, agent: Uuid) {
-        let Some(viewer) = self.viewers.get(&agent) else {
+        // `SaveAppearance`'s null-presence leg (`AvatarFactoryModule.cs`
+        // 893–899): the presence went away between queueing and firing, so
+        // the change can no longer be read and is lost. The pin's comment
+        // above it names `FlushAppearanceSaveOnClose` as what makes the leg
+        // unreachable on a normal close, and Q571d's row makes the drop a
+        // reported one and not a silent one — a `tracing::warn!` carrying the
+        // agent id and the reason, with no limit id, the decision the row
+        // gives both of its drops (docs/found/Q571d.md). The pin resolves the
+        // presence and reads the outfit from it; Ferroan's job carries the
+        // look the viewer link holds, so the presence test comes first and
+        // the viewer read stays where the payload needs it.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: dropping queued appearance save for {agent}: no presence when the save fired. The change is lost."
+            );
             return;
-        };
+        }
         if self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.body.is_child())
         {
+            // The authoritative write barrier (902–912), which the pin logs at
+            // debug level and Ferroan stays quiet about, as it does the
+            // queue-time child guard in [`Self::set_appearance`].
             return;
         }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
         let Some(tx) = &self.save_tx else {
             return;
         };
@@ -15603,9 +15659,33 @@ impl Scene {
             .appearance
             .get_mut(&agent)
             .is_some_and(|timing| timing.save.take().is_some());
-        if pending {
-            self.queue_save(agent);
+        // The `take` above is the pin's `TryRemove` (132), which takes the
+        // agent out of `m_savequeue` — a dictionary of its own, `m_sendqueue`
+        // being the other (56–57). Ferroan holds both deadlines in one entry,
+        // so the entry leaves only when the send half is not pending either:
+        // the condition [`Self::appearance_due`]'s retain (14541–14542) already
+        // applies, and nothing is kept for a later close.
+        if !self
+            .appearance
+            .get(&agent)
+            .is_some_and(|timing| timing.send.is_some() || timing.save.is_some())
+        {
+            self.appearance.remove(&agent);
         }
+        if !pending {
+            return;
+        }
+        // `FlushAppearanceSaveOnClose`'s null-presence leg (135–141): the
+        // entry was pending and the presence is already gone, so the change
+        // cannot be read and is lost. The pin's own warning, which Q571d's
+        // row decides reports as a logged loss with no limit id.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: pending appearance change for {agent} could not be flushed on close - no presence. The change is lost."
+            );
+            return;
+        }
+        self.queue_save(agent);
     }
 
     /// `CopyBundleToInventory` 623–640's reply: the deleter's own client when
@@ -19592,6 +19672,15 @@ impl Scene {
             SCENE_MODIFY_LAND => self.scene_modify_land(call),
             SCENE_SET_GROUND_TEXTURE => self.scene_set_ground_texture(call),
             SCENE_GET_GROUND_TEXTURE => self.scene_get_ground_texture(call),
+            // Q480a's two constant getters: the pin's bodies are the two
+            // literals the scripting crate's camera bodies carry, relayed
+            // over the bridge the way the wallclock's is (D181: a float
+            // answer exists only on a scene marker). The two handlers live
+            // in their own module, `frame/scene_camera_constants.rs`, as
+            // Q528's and Q456's rows' do; this file carries the declaration
+            // and the arms.
+            SCENE_GET_CAMERA_ASPECT => self.scene_get_camera_aspect(),
+            SCENE_GET_CAMERA_FOV => self.scene_get_camera_fov(),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -33447,6 +33536,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
@@ -33458,6 +33548,7 @@ mod tests {
 
     mod creation_replay;
     mod damage_health_replay;
+    mod detach;
     mod detected_identity_replay;
     mod detected_pose_replay;
     mod dialog_replay;
@@ -33704,6 +33795,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
@@ -55513,11 +55605,19 @@ mod tests {
                 // own `llTakeControls`, never on an arrival, and reports no
                 // agent id: the packet's one DataBlock names the controls
                 // word and the two flags, which the controls tests read
-                // straight off the feed. The light-share push (Q569d) falls
-                // on an environment refresh and names the method, not an
-                // agent id, in the packet's own `MethodData`.
+                // straight off the feed.
+                // The two ground-detach replies (Q571d) fall on the viewer's
+                // own `ObjectDrop`, never on an arrival, and report no agent
+                // id: 270's DataBlock names the item that left the inventory
+                // and 160's names the object whose scripted camera was
+                // cleared, which the detach tests read straight off the feed.
+                // The light-share push (Q569d) falls on an environment
+                // refresh and names the method, not an agent id, in the
+                // packet's own `MethodData`.
                 | AvatarPacket::ScriptControlChange(_)
-                | AvatarPacket::GenericMessage(_) => None,
+                | AvatarPacket::GenericMessage(_)
+                | AvatarPacket::RemoveInventoryItem(_)
+                | AvatarPacket::ClearFollowCamProperties(_) => None,
             })
             .collect()
     }
@@ -57494,6 +57594,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
