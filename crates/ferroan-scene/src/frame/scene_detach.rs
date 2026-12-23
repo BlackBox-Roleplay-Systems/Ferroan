@@ -457,7 +457,7 @@ impl Scene {
     /// queue-time guard does. The deadline is the same entry the appearance
     /// setter writes, so an agent holds one pending row write and a re-queue
     /// replaces it (404), which is the shape the row inherits.
-    fn queue_appearance_save(&mut self, agent: Uuid, now: Instant) {
+    pub(super) fn queue_appearance_save(&mut self, agent: Uuid, now: Instant) {
         if self
             .presences
             .get(&agent)

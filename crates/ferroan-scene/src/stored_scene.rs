@@ -1335,6 +1335,30 @@ fn ground_root_writes(part: &mut ObjectPart, point: u8, pos: [f32; 3]) {
     part.flags &= !TEMPORARY_ON_REZ;
 }
 
+/// [`StoredScene::attach_to_agent`]'s four root writes, the mirror of
+/// [`ground_root_writes`] with the parent added and `last_attach_point`
+/// dropped. The source shows why: the wear writes `AttachmentPoint` at 710 and
+/// 1146, and that property is `Shape.State` alone (`SceneObjectGroup.cs`
+/// 450–457), while `LastAttachPoint`'s writers on this path are the detach's
+/// 863 and the two rez loops (`Scene.Inventory.cs` 3440 and 3524, both guarded
+/// by `IsAttachment == false`). The pin's 1144 gives the root the wearer's
+/// local id as its parent, which a root's own `parent_id` of 0 does not carry.
+///
+/// What the pin's *recording* says about the field is a separate question and
+/// this part does not settle it by reading: `fixtures/attachments/detach.txt`
+/// carries `last-attach-point 1` on every worn case and `0` on the temp one,
+/// and no writer above runs on either (`docs/found/Q571d.md` records the same
+/// reading and hands the state byte to this row). The attach round therefore
+/// records the field before and after its own call, and Ferroan's port writes
+/// neither byte here; if the two disagree the replay says so and the writer is
+/// found there rather than guessed at here. (Q571c)
+fn attach_root_writes(part: &mut ObjectPart, pos: [f32; 3], parent: u32) {
+    part.parent_id = parent;
+    part.group_position = pos;
+    part.attached_pos = pos;
+    part.flags &= !TEMPORARY_ON_REZ;
+}
+
 fn link_of(part: &ObjectPart) -> LinkPart {
     LinkPart {
         local_id: part.local_id,
@@ -8240,6 +8264,17 @@ impl StoredScene {
         if self.hidden(root) {
             return Vec::new();
         }
+        // A worn group has no `PhysActor` to simulate: `AttachToAgent` removes
+        // one from every part that has it (`AttachmentsModule.cs` 1138–1142 at
+        // Pin10 `7dbaf74dd6`) and the detach puts it back with `ApplyPhysics`
+        // (882), which is the mark `detach_to_ground` leaves after
+        // `clear_attachment` lifted the registry entry this reads. So the sync's
+        // next pass over a rooted mark finds no prims here and removes the
+        // bodies the group had, which is what 1138–1142 asks for and what a
+        // frame that kept simulating a HUD would not do (Q571c).
+        if self.is_attachment(root) {
+            return Vec::new();
+        }
         let collidable = self.collidable_prims;
         {
             // The runtime set is the authority for the ids it holds: a runtime
@@ -8736,6 +8771,48 @@ impl StoredScene {
                     for part in parts.iter_mut() {
                         part.shape.state = 0;
                     }
+                }
+            }
+        }
+        self.store_edit(back);
+        self.runtime().physics_dirty.insert(root);
+        true
+    }
+
+    /// `AttachToAgent`'s writes on the root, in one pass
+    /// (`AttachmentsModule.cs` 1144–1150 and 1180 at Pin10 `7dbaf74dd6`)
+    /// (Q571c): the parent the wearer's local id takes (1144), the group
+    /// position the offset lands in (1148), `AttachedPos` (1147, and again at
+    /// 711 before the lock) and the `TemporaryOnRez` clear (1180, the bit
+    /// `ground_root_writes` clears for the detach). The pin spreads these over
+    /// 711, 1144, 1147, 1148 and 1180 with reads between two of them; this
+    /// makes them one pass, as [`Self::detach_to_ground`] does for the detach's
+    /// five, because all of them land with no read of the root between and the
+    /// point byte the chain resolved is already past 671's test.
+    ///
+    /// 1145's `so.AttachedAvatar = sp.UUID` and 1150's
+    /// `so.AttachedExperienceID = experience` have no field to write: the group
+    /// side carries no wearer (`docs/found/Q571a.md`) and the experience id is
+    /// the zero the only caller passes (`Client_OnObjectAttach` 1489 hands
+    /// `UUID.Zero`), so neither write would change a byte. The physics removal
+    /// 1138–1142 asks for is [`Self::physics_prims`]'s attachment refusal, not
+    /// a mark here: a worn group has no `PhysActor` at the pin, so the sync's
+    /// next pass finds it with no prims and removes the bodies it had.
+    /// `false` is a hidden or unknown root. (Q571c)
+    pub(crate) fn attach_to_agent(&self, root: u32, pos: [f32; 3], parent: u32) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let Some((_links, mut back)) = self.gather_edit(root) else {
+            return false;
+        };
+        match &mut back {
+            EditBack::Runtime { part, .. } => {
+                attach_root_writes(part, pos, parent);
+            }
+            EditBack::Stored { parts, .. } | EditBack::Linkset { parts, .. } => {
+                if let Some(part) = parts.first_mut() {
+                    attach_root_writes(part, pos, parent);
                 }
             }
         }

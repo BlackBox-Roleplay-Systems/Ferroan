@@ -107,7 +107,8 @@ use ferroan_protocol::msgs::{
     ConfirmXferPacket, DeRezObject, DisableSimulator, EconomyDataRequest, EstateCovenantRequest,
     EstateOwnerMessage, ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData,
     LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
+    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDelink,
+    ObjectDescription,
     ObjectDeselect, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
     ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
     ObjectShape, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
@@ -619,6 +620,16 @@ pub enum SceneCall {
     /// session, which the packet's `AgentData` carries at the two offsets the
     /// template marks.
     ParcelObjectOwners { local_id: i32 },
+    /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
+    /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
+    /// circuit's own agent, which the frame reads as the wearer. One post, no
+    /// answer, and one per packet and not per block: `HandleObjectAttach`
+    /// (`LLClientView.cs` 9414–9422) reads `ObjectData[0]` and no later block,
+    /// unlike `HandleObjectDrop` (9437–9448), which loops. The pin's
+    /// `Client_OnObjectAttach` (`AttachmentsModule.cs` 1454–1503) invokes the
+    /// module and sends nothing itself; its one packet is the `CanTakeObject`
+    /// alert the frame writes.
+    ObjectAttach { local_id: u32, point: u8 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `ObjectDrop` (114, Q571d): the local id the viewer dropped, and the
@@ -3658,6 +3669,29 @@ impl State {
                     .map(|block| block.object_local_id)
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
+            }
+        } else if packet.id == ObjectAttach::ID {
+            // `HandleObjectAttach` (LLClientView.cs 9414–9422) invokes
+            // `OnObjectAttach` once per packet with `ObjectData[0]` and no
+            // later block, so a packet carrying two asks for one object and not
+            // two — the opposite of `HandleObjectDrop`'s loop below, and the
+            // template's own count is a `Variable` either way
+            // (`message_template.msg` 2393–2407). Its `is null` guard (9416–
+            // 9417) is the module's subscription, and Ferroan's circuit decodes
+            // and posts either way with the frame body's own enabled gate
+            // refusing, as the drop arm records. NeedValidateIDs already checked
+            // the packet's agent and session: 112 is `NotTrusted` and carries
+            // both (`message_template.msg` 2395–2401).
+            if let Ok(request) = packet.decode::<ObjectAttach>() {
+                if let Some(block) = request.object_data.first() {
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::ObjectAttach {
+                            local_id: block.object_local_id,
+                            point: request.agent_data.attachment_point,
+                        },
+                    );
+                }
             }
         } else if packet.id == ObjectDrop::ID {
             // `HandleObjectDrop` (LLClientView.cs 9437–9448) invokes
@@ -7681,6 +7715,7 @@ mod tests {
                 | SceneCall::ParcelGodForceOwner { .. }
                 | SceneCall::ParcelGodMark { .. }
                 | SceneCall::ParcelObjectOwners { .. }
+                | SceneCall::ObjectAttach { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::ObjectDrop(_)
                 | SceneCall::MultipleObjectUpdate(_)

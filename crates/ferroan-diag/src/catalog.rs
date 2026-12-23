@@ -688,6 +688,18 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Attachments one presence wears (`region.attachments`, Q571c). The count is
+/// the pin's `Constants.MaxAgentAttachments` (38,
+/// `Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the
+/// test is `AttachmentsModule.AttachObjectInternal` 703, which refuses when
+/// what would remain already reaches it, so 38 are held and the 39th is
+/// refused. The pin reads the count before it takes `sp.AttachmentsSyncLock`
+/// (677 against 714) and its frame is single-threaded, so the window cannot
+/// open there; Ferroan re-reads the presence list and re-tests inside the
+/// list's lock at the append, because P2.13f's crossing receiver calls the
+/// same writer off the frame loop. A second attach arriving in that window is
+/// refused and reported here, which the pin's pre-lock snapshot would admit.
+pub const REGION_ATTACHMENTS: &str = "region.attachments";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick

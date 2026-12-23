@@ -1036,6 +1036,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelGodForceOwner { .. }
             | SceneCall::ParcelGodMark { .. }
             | SceneCall::ParcelObjectOwners { .. }
+            | SceneCall::ObjectAttach { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::ObjectDrop(_)
             | SceneCall::MultipleObjectUpdate(_)
@@ -16352,6 +16353,99 @@ async fn the_object_drop_packet_posts_one_call_per_block() {
         })
         .collect();
     assert_eq!(posted, vec![5, 6], "the blocks travel in packet order");
+}
+
+/// `ObjectAttach` (112, Q571c) posts one `SceneCall::ObjectAttach` per packet
+/// and not per block, because `HandleObjectAttach` (LLClientView.cs 9414–9422)
+/// reads `ObjectData[0]` and no later block — the opposite of the drop test
+/// above, whose packet carries two blocks and posts two. Two blocks are the
+/// point here: a circuit that looped would post both and this one would fail.
+/// The point travels with its `0x80` append bit still on, because the split is
+/// the module's at `AttachmentsModule.cs` 1485–1486 and not the circuit's.
+#[tokio::test]
+async fn the_object_attach_packet_posts_one_call_for_the_first_block_only() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut attach = ferroan_protocol::msgs::ObjectAttach::default();
+    attach.agent_data.agent_id = expect.agent_id;
+    attach.agent_data.session_id = expect.session_id;
+    attach.agent_data.attachment_point = 4 | 0x80;
+    for local_id in [7u32, 8] {
+        attach.object_data.push(ferroan_protocol::msgs::object_attach::ObjectData {
+            object_local_id: local_id,
+            rotation: glam::Quat::from_array([0.0, 0.0, 0.0, 1.0]),
+        });
+    }
+    let bytes = wire(&attach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "one post per packet, as the pin's handler reads");
+    let posted = calls
+        .iter()
+        .map(|call| match call {
+            SceneCall::ObjectAttach { local_id, point } => (*local_id, *point),
+            other => panic!("expected an attach post, got {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        posted,
+        vec![(7, 4 | 0x80)],
+        "the first block's id and the point with its append bit"
+    );
+}
+
+/// A packet whose `ObjectData` block is empty posts nothing, which is the pin's
+/// `att.ObjectData.Length > 0` guard (LLClientView.cs 9419) and not a decode
+/// failure: the template's `ObjectData` is a `Variable` block, so the count is
+/// zero and the packet is well formed.
+#[tokio::test]
+async fn an_object_attach_packet_with_no_block_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut attach = ferroan_protocol::msgs::ObjectAttach::default();
+    attach.agent_data.agent_id = expect.agent_id;
+    attach.agent_data.session_id = expect.session_id;
+    attach.agent_data.attachment_point = 1;
+    let bytes = wire(&attach, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(calls.is_empty(), "no block, no post");
 }
 
 /// `SendRemoveInventoryItem` (270, Q571d) writes `Header.Zerocoded` on a packet
