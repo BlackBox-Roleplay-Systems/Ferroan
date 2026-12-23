@@ -2577,7 +2577,7 @@ impl Share {
             characters,
         };
         if let Err((refusal, job)) = self.post_heartbeat(job) {
-            let held = match job {
+            let held = match *job {
                 Job::Heartbeat { reply, .. } => reply.reclaim(),
                 _ => Vec::new(),
             };
@@ -2591,13 +2591,19 @@ impl Share {
 
     /// The one-deep heartbeat path. A second heartbeat waits until the thread
     /// takes the one already waiting. It is not [`Refusal::Full`].
-    fn post_heartbeat(&self, job: Job) -> Result<(), (Refusal, Job)> {
+    ///
+    /// The refused job comes back boxed. `Job::Heartbeat` has carried a frame's
+    /// character work since Q153c, and an unboxed `Result` holding that job is
+    /// past the size a `Result` may carry, so the box is what keeps this
+    /// signature inside it. The allocation is on the path only a worker that
+    /// has already stopped reaches; a frame that posts pays nothing.
+    fn post_heartbeat(&self, job: Job) -> Result<(), (Refusal, Box<Job>)> {
         match self.heartbeats.send(job) {
             Ok(()) => {
                 self.poke();
                 Ok(())
             }
-            Err(mpsc::SendError(job)) => Err((Refusal::Stopped, job)),
+            Err(mpsc::SendError(job)) => Err((Refusal::Stopped, Box::new(job))),
         }
     }
 
