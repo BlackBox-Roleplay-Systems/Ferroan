@@ -454,14 +454,15 @@ static class Oracle
         Require(fetched.Type.ToString(CultureInfo.InvariantCulture) == cells[11], $"{what} answered Type {fetched.Type}");
         Require(fetched.Time.ToString(CultureInfo.InvariantCulture) == cells[12], $"{what} answered Time {fetched.Time}");
         // The pin does not read `secure`. This overload `SELECT *` at 1469 and
-        // then names sixteen columns at 1478–1496, and `secure` is not one of
-        // them, so `TransactionData.SecureCode` is left at the `string.Empty` of
-        // TransactionData.cs 48 while the row's cell holds the code
-        // `ValidateTransfer` 1436 compares a caller's against. The Rust port does
-        // read the column (`crates/ferroan-money/src/transactions.rs` 412), so
-        // this is a divergence between the two readers and not a difference in
-        // the row: the row's cell is compared by `FamilyLines` above, and here
-        // the pin's answer is measured rather than matched against it.
+        // then names fourteen of the table's sixteen columns at 1479–1496, and
+        // `secure` is not one of them, so `TransactionData.SecureCode` is left at
+        // the `string.Empty` of TransactionData.cs 48 while the row's cell holds
+        // the code `ValidateTransfer` 1436 compares a caller's against. The Rust
+        // port does read the column (`crates/ferroan-money/src/transactions.rs`
+        // 442), so this is a divergence between the two readers and not a
+        // difference in the row: the row's cell is compared by `FamilyLines`
+        // above, and here the pin's answer is measured rather than matched
+        // against it.
         Require(fetched.SecureCode == string.Empty,
             $"{what} answered a SecureCode, so the pin reads `secure` after all and TransactionData.cs 48 is no longer its default");
         Require(cells[13].Length > 0,

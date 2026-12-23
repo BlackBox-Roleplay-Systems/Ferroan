@@ -11,8 +11,8 @@
 //! `TransactionData.cs` 161–167: `SUCCESS_STATUS` 0, `PENDING_STATUS` 1,
 //! `FAILED_STATUS` 2 and `ERROR_STATUS` 9. The column has no constraint and
 //! every method here takes a plain `int`, so a value outside those four is
-//! storable and reads back; [`Status::from_i32`] returns `None` for one rather
-//! than guessing, and [`TransactionData::status`] is that lookup.
+//! storable and reads back; [`crate::types::Status::from_i32`] returns `None`
+//! for one rather than guessing, and [`TransactionData::status`] is that lookup.
 //!
 //! `addTransaction` binds whatever status the caller's [`TransactionData`]
 //! holds, and [`TransactionData::default`] holds 0, which is `SUCCESS_STATUS`:
@@ -252,11 +252,29 @@ pub async fn validate_transfer(
 ///   which reads as `SUCCESS_STATUS` and as an empty sender, receiver and
 ///   object, and which `MoneyDBService.DoTransfer` 481 rejects by testing for
 ///   `PENDING_STATUS`;
-/// - a cell could not be decoded, `Ok(None)` — the pin's `catch` at
-///   1498–1504 closes the reader and returns `null`.
+/// - a cell could not be decoded, an `Err` and not a `None`. The pin's `catch`
+///   at 1498–1504 logs, closes the reader and returns `null`, and six callers
+///   fetch the answer: five test it for `null` and do nothing (`MoneyDBService`
+///   481 and 550, `MoneyTransactionsXmlRpcController.cs` 400, 513 and 647), and
+///   the sixth reads it unguarded at 856. This reports the row instead, as
+///   `fetch_transactions` does for the same `decode_row`, because an `Err` names
+///   the cell and a `null` names nothing, and AGENTS.md §6 asks for structured
+///   errors on database rows. The path needs a table the schema did not make:
+///   `amount`, `senderBalance`, `receiverBalance`, `type` and `time` are `int`
+///   and `status` is `tinyint(1)` (361–371, and no `bigint` anywhere in
+///   `OpenSim.Data.MySQL.MoneyData`), so the narrowing cannot fail against one,
+///   and an absent column is a table never brought to Rev.12, which
+///   [`crate::MoneyStore::open`] does before it hands back a store.
 ///
 /// A statement the pool cannot run is [`StoreError::Db`], escaping the pin's
 /// `try` as an exception there.
+///
+/// Nothing above answers `None`, so the `Option` in this signature is a branch
+/// no caller can reach: [`crate::MoneyStore::fetch_transaction`] passes it
+/// through and the two `mysql_tests.rs` call sites turn it into an error message
+/// that cannot print. Narrowing it to `Result<TransactionData, StoreError>` is
+/// the change this wants, and Q38a reports it to the manager rather than making
+/// it, the item's gates having been run on the signature as it stands.
 pub async fn fetch_transaction(
     pool: &MySqlPool,
     trans_uuid: Uuid,
@@ -385,9 +403,10 @@ pub async fn get_transaction_num(
 /// does not throw and leaves `UUID.Empty` on a cell that is not a UUID, so an
 /// unparseable id reads as the nil UUID.
 ///
-/// `secure` is the one difference. Neither overload names it among the sixteen
-/// columns it reads (`MySQLMoneyManager.cs` 1479–1496), so a fetched pin
-/// `TransactionData` keeps the `""` its field starts with at `TransactionData.cs`
+/// `secure` is the one difference. The table has sixteen columns and neither
+/// `SELECT *` overload reads `secure`: `FetchTransaction(UUID)` names fourteen
+/// of them at 1479–1496 and the five-argument form fifteen at 1539–1561, so a
+/// fetched pin `TransactionData` keeps the `""` its field starts with at `TransactionData.cs`
 /// 48, while this reads the stored cell. Nothing at the pin can observe the
 /// difference: every `SecureCode` occurrence under `Source/` writes it —
 /// `MoneyDBService.cs` 288, `MoneyTransactionsXmlRpcController.cs` 122, 249,
