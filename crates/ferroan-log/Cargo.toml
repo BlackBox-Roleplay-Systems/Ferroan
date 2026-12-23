@@ -20,6 +20,11 @@ uuid = { version = "1.27.0", features = ["v4"] }
 
 [dev-dependencies]
 ferroan-testkit = { path = "../ferroan-testkit" }
+# The end-to-end console test posts the four forms to a real listener, the way
+# `crates/ferroan-region/tests/estate_console_dispatch.rs` does. Same version and
+# the same optional features as the crates that already carry it; this crate needs
+# plain HTTP over loopback only.
+reqwest = { version = "0.12", default-features = false }
 
 [lints]
 workspace = true

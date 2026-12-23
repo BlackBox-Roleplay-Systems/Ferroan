@@ -628,6 +628,7 @@ dependencies = [
  "ferroan-config",
  "ferroan-diag",
  "ferroan-testkit",
+ "reqwest",
  "serde_json",
  "thiserror",
  "tokio",
@@ -708,6 +709,7 @@ dependencies = [
  "ferroan-config",
  "ferroan-db",
  "ferroan-diag",
+ "ferroan-format",
  "ferroan-http",
  "ferroan-llsd",
  "ferroan-log",
@@ -719,6 +721,8 @@ dependencies = [
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
+ "futures-core",
+ "http-body-util",
  "hyper",
  "reqwest",
  "serde",
@@ -743,9 +747,11 @@ dependencies = [
  "ferroan-log",
  "ferroan-services",
  "flate2",
+ "reqwest",
  "serde_json",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -296,6 +296,7 @@ impl TerrainFrame {
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
@@ -313,6 +314,7 @@ impl TerrainFrame {
             region_info: crate::region_info::RegionInfoModel::default(),
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -326,6 +328,8 @@ impl TerrainFrame {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            attachments: crate::attachments::AttachmentsModule::default(),
+            extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             default_landing: DEFAULT_NPC_LANDING,
@@ -389,6 +393,7 @@ impl TerrainFrame {
             backup_tx: backup_tx.clone(),
             _backup_hold: None,
             backup_stopped: false,
+            land_queue: crate::persist::LandQueue::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -437,6 +442,7 @@ impl TerrainFrame {
             sale_seam: None,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
+            return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -642,10 +648,15 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `Backup(true)` after circuits have drained. The returned batch is what
-    /// the region task writes. Dirty groups are cleared as C# clears
+    /// `Backup(true)` after circuits have drained. The returned answer is what
+    /// the region task writes: the collected batch, plus the pending
+    /// default-parcel store write when the shutdown flush found the writer's
+    /// channel full (Q648 — the region's blocking sends put it on the channel
+    /// before the finish message). Dirty groups are cleared as C# clears
     /// `HasGroupChanged` before `StoreObject`.
-    pub fn force_backup(&self) -> Result<Pending<crate::persist::BackupBatch>, TerrainError> {
+    pub fn force_backup(
+        &self,
+    ) -> Result<Pending<crate::persist::ForcedBackupAnswer>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ForcedBackup { reply })?;
         Ok(answer)

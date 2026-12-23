@@ -1060,6 +1060,13 @@ pub fn blank_part() -> ObjectPart {
         pass_collisions: false,
         pass_touches: false,
         rotation_axis_locks: 0,
+        // The status words and the collision filter the pin keeps at runtime
+        // only (Q469): a blank part carries none of them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: None,
         shape: blank_shape(),
         raw: combine_blank_raw(),
@@ -1076,6 +1083,9 @@ pub fn blank_part() -> ObjectPart {
         // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
         sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
+        // `m_damage` is runtime-only as the pin's is: -1.0 for "none", and no
+        // column or XML element carries one (Q474).
+        damage: -1.0,
     }
 }
 

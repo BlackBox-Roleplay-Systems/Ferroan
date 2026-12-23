@@ -663,6 +663,11 @@ mod tests {
             pass_collisions: false,
             pass_touches: false,
             rotation_axis_locks: 0,
+            block_grab: false,
+            return_at_edge: false,
+            status_sandbox: false,
+            collision_filter_type: 0,
+            collision_filter_name: String::new(),
             pseudo_crc: None,
             shape: blank.shape,
             raw: blank.raw,
@@ -678,6 +683,8 @@ mod tests {
             scripted_sit_only: false,
             sit_flags_stored: 0,
             from_user_inventory_item_id: Uuid::nil(),
+            // Runtime-only, as the pin's `m_damage` is (Q474).
+            damage: -1.0,
         }
     }
 

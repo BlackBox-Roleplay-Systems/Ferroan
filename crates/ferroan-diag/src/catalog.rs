@@ -79,6 +79,15 @@ pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
 /// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
 /// and has no matching cap.
 pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen region-by-name reads in flight (Q511). The same
+/// argument as the home reads one step further along the pin's path:
+/// `Scene.RequestTeleportLocation`'s name overload runs
+/// `GridService.GetRegionByName` synchronously (`Scene.cs` 5402-5409 at Pin10
+/// `7dbaf74dd6`), and the `os*` region-name bodies reach it from
+/// `Util.FireAndForget`'s thread, so Ferroan's circuit runs it off its own
+/// loop and the seat queue's bound does not bound it either.
+pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -187,6 +196,15 @@ pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
 pub const CONSOLE_SESSIONS: &str = "console.sessions";
+/// One answer kept for an open question (`RemoteConsole.cs` `m_InputData`, line
+/// 116, holds whatever `/SessionCommand` posts with no bound).
+pub const CONSOLE_ANSWER_BYTES: &str = "console.answer-bytes";
+/// One question open at a time, the admission the pin's single console thread
+/// gives for free (`RegionConsoleRunnerService.cs` 74–88).
+pub const CONSOLE_PROMPT_OPEN: &str = "console.prompt-open";
+/// How long one question waits for an answer. `RemoteConsole.cs` 281 waits on
+/// `m_DataEvent` with no deadline.
+pub const CONSOLE_PROMPT_WAIT: &str = "console.prompt-wait";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
@@ -364,6 +382,12 @@ pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
+/// The seed and event-queue poll request body (`SEED_BODY_LIMIT`,
+/// `crates/ferroan-client/src/caps.rs`), charged under the routes `seed` and
+/// `poll` (Q569d). `region.cap-body-bytes` covers every capability POST other
+/// than the seed; the two environment cap names the light-share push reads
+/// arrive in this body.
+pub const REGION_SEED_BODY_BYTES: &str = "region.seed-body-bytes";
 pub const REGION_AGENT_CAPS: &str = "region.agent-caps";
 pub const OBJECT_MEDIA_LLSD: &str = "region.object-media-llsd";
 pub const OBJECT_MEDIA_UPDATE_BYTES: &str = "region.object-media-update-bytes";
@@ -430,6 +454,25 @@ pub const REGION_PARCELS: &str = "region.parcels";
 /// observed value; every parcel is still cleared — the budget bounds the
 /// sends, not the map replacement.
 pub const REGION_ESTATE_CLEAR_WALKS: &str = "region.estate-clear-walks";
+/// The direction rule the ban-enforcement nearest-point march runs under
+/// (Q653): after the pin's `Normalize` (`LandObject.cs` 199), the march's
+/// direction must be finite in both components and not the zero pair. The
+/// pin marches on whatever the normalisation leaves — a non-finite
+/// direction spins the loop or throws on the bitmap index, and an
+/// underflowed one steps nowhere (TB402) — while Ferroan refuses the march,
+/// which falls to the centre leg the pin's own `nearestPoint ??=`
+/// (`Scene.cs` 6176-6177) provides. The refusal reports one direction
+/// measured and the one that broke the rule, the rule convention.
+pub const REGION_BAN_MARCH_DIRECTION: &str = "region.ban-march-direction";
+/// The iteration cap the ban-enforcement march runs under (Q653): twice the
+/// parcel's box cell count plus eight steps. The pin's loop
+/// (`LandObject.cs` 252-263) carries no cap of its own. A unit-normalised
+/// direction cannot reach the cap — its dominant component moves at least
+/// 1/√2 per step, so the walk leaves the box within √2·min(W,H)+2 steps,
+/// under twice the box's cells plus eight — so the cap bounds a direction
+/// some future caller slips past the direction guard's id, and past it the
+/// march refuses, reporting the cap and the step count.
+pub const REGION_BAN_MARCH_STEPS: &str = "region.ban-march-steps";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
 pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
@@ -493,6 +536,7 @@ pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
@@ -577,6 +621,13 @@ pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
 pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
+/// The joined text one `iwMakeNotecard` body may carry
+/// (`object.notecard-text-units`, Q561): the pin's own `MAX_LENGTH` cap in
+/// UTF-16 units. The pin refuses past it without a word and its own memory
+/// wall keeps a pin script from reaching the boundary; on Ferroan a source
+/// literal carries the over-cap text inside the engine's accounting, so the
+/// refusal answers the pin's five seconds and reports here.
+pub const OBJECT_NOTECARD_TEXT_UNITS: &str = "object.notecard-text-units";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 /// The bulk-update packet's text fields, cut the way
@@ -717,6 +768,7 @@ pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
+pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 pub const GATE_MANIFEST: &str = "gate.manifest";
@@ -1013,6 +1065,24 @@ pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 /// the script-supplied text another boundary copies. Ferroan's own bound —
 /// the pin's `llMessageLinked` caps no text — refused before the copy.
 pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
+/// The bytes a posted `linkset_data` event's name and value may carry, each
+/// (Q440): the script-chunk buffer bound, the number the other
+/// script-supplied-text bounds reuse. Ferroan's own bound — the pin's
+/// `PostLinksetData` caps no text (`LSLSystemAPI.cs` 17147-17154 at Pin10) —
+/// refused before the post; the cap is above every text the scene-call
+/// bridge can hand a handler, so the guard cannot fire on the row's own
+/// fan-out.
+pub const SCRIPT_LINKSET_DATA_POST: &str = "script.linkset-data-bytes";
+/// The items one posted `linkset_data` event may reach (Q440): the fan-out's
+/// own count bound beside those two text bounds' bytes — the region's
+/// held-script capacity times the events one held script queues, the largest
+/// number of posts one fan-out can leave the region holding at one instant.
+/// Ferroan's own bound: the pin walks `group.Parts` and posts to every LSL
+/// item of each, capping no count (`LSLSystemAPI.cs` 17147-17154 and
+/// `PhloxEngine.cs` 2070-2088 at Pin10). Refused before the first post and
+/// before the texts are copied, so one write cannot walk a linkset wider than
+/// the region can serve, and the event is dropped rather than cut.
+pub const SCRIPT_LINKSET_DATA_FANOUT: &str = "script.linkset-data-fanout";
 /// The bytes a posted `http_response` event may carry (Q372): the request id
 /// under the scene-call key cap's number and the body under the module's own
 /// default `HTTP_BODY_MAXLENGTH` cap (16,384, `HttpRequestModule.cs` 72 at
@@ -1132,6 +1202,8 @@ pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
 pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
 /// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
 pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
+/// Bytes an `iwStringCodec` gzip decode's stream may inflate per call.
+pub const SCRIPT_CODEC_INFLATE_BYTES: &str = "script.codec-inflate-bytes";
 /// Bytes the shout a killed `iwStringCodec` call parks may hold before the shim's
 /// fixed buffer for it cuts it; the cut reports with the observed length.
 pub const SCRIPT_CODEC_PARKED_SHOUT_BYTES: &str = "script.codec-parked-shout-bytes";
@@ -1333,8 +1405,47 @@ pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
 /// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 
+/// Bytes one of the login's three reply-carrying lists may hold — the
+/// inventory skeleton (`LLLoginService.cs` 539 at Pin10), the friends fetch
+/// (660) and the gestures read (670). Each list is bounded on its own and
+/// the three are not summed, measured over the rows as Ferroan's own types
+/// hold them. The pin's services answer every row the store holds at any
+/// size; a list past the bound is refused into the pin's catch at 691-696
+/// and answers `InternalError`. [D-Q36g1](../../../docs/decisions/D-Q36g1-the-login-list-reads-share-one-bound.md).
+pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// Registered Xfer files one region may hold (`XferModule.NewFiles`,
+/// `XferModule.cs` 42). The pin's dictionary grows with whatever producers
+/// register and has no cap.
+pub const XFER_FILES: &str = "xfer.files";
+
+/// Bytes one registered Xfer file may hold (`XferModule.FileData.Data`,
+/// `XferModule.cs` 61).
+pub const XFER_FILE_BYTES: &str = "xfer.file-bytes";
+
+/// Bytes every registered Xfer file may hold together.
+pub const XFER_FILES_BYTES: &str = "xfer.files-bytes";
+
+/// Concurrent Xfer transfers one region may hold (`XferModule.Transfers`,
+/// `XferModule.cs` 43). `RequestXfer` (258) starts one per id the table does
+/// not already hold, and the pin caps neither the count nor the bytes.
+pub const XFER_TRANSFERS: &str = "xfer.transfers";
+
+/// Bytes the live Xfer transfers may hold together
+/// (`xfer.transfers-bytes`, Q735). A request spends its registered file at
+/// refs 1 — `RemoveOrDecrementFile` (`XferModule.cs` 213-224, called at
+/// 281) — so the buffer a transfer holds leaves the total
+/// `xfer.files-bytes` measures while the transfer still owns it, and the
+/// count bound alone leaves `xfer.transfers` times `xfer.file-bytes` held.
+pub const XFER_TRANSFERS_BYTES: &str = "xfer.transfers-bytes";
+
+/// Bytes one Xfer file name may carry. The wire's `Filename` field is
+/// `Variable 1`, so a requested name is already at most 255 bytes; this is on
+/// the names producers register, which the pin does not check.
+pub const XFER_NAME_BYTES: &str = "xfer.name-bytes";
 
 /// The LSL script seeds one agent-inventory rez may start
 /// (`region.rez-script-seeds`, Q450b). The pin's door starts every LSL item
@@ -1377,6 +1488,19 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// a ceiling over the caller's figure; the bytes an upload assembles are
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
+/// pair (`script.memory-status-bytes`, Q545). The pin's
+/// `Util.GetPhysicalMemUse` (`Util.cs` 3669-3673 at Pin10) asks the process
+/// for its own `WorkingSet64`; Ferroan's Linux reader asks the kernel for the
+/// same figure through the `VmRSS` line of the process's own status file —
+/// the file `xtask/src/memory.rs`'s sampler reads — and the bound keeps a
+/// kernel file that stopped being one from filling memory the working set
+/// itself is measuring. The read stops one byte past the bound, so a longer
+/// file is refused whole under this id and the call answers no reading, as
+/// a host with no reader does. Linux writes about 1.5 KiB; the bound is
+/// Ferroan's guard, not the pin's.
+pub const SCRIPT_MEMORY_STATUS_BYTES: &str = "script.memory-status-bytes";
 
 /// The largest codestream `cargo xtask sculpt-j2k` reads
 /// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000

@@ -55,6 +55,56 @@
 // a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
 
 // SceneObjectPart.PhysicsCost at Tranquillity 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+//
+// Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1–7 and 9–37 and
+// Source/Phlox.ScriptEngine/PhloxEngine.cs 1–29 carry (c) 2015, InWorldz
+// Halcyon Developers under the BSD-3-Clause:
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Source/Phlox.ScriptEngine/LinksetDataPhloxExtensions.cs 1–6 carries
+// (c) 2026 Legion Builds under the Mozilla Public License, v. 2.0:
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// The Q440 block ports the five `llLinksetData*` bodies and the
+// `linkset_data` post from LSLSystemAPI.cs (17110–17131, 17147–17183,
+// 17244–17255) and PhloxEngine.cs (`DrainPrimLane` 2022-2058,
+// `PostObjectLinksetDataEvent` 2070–2088), and the Phlox extensions' SL
+// code maps from LinksetDataPhloxExtensions.cs (35–66), at
+// OpenSim-NGC/OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// The full Halcyon terms are also in licenses/Halcyon.txt and the full MPL
+// terms in licenses/MPL-2.0.txt.
 
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
@@ -70,6 +120,7 @@ use ferroan_types::TextureEntry;
 use crate::PhysicsInertia;
 use crate::collision_sounds::PartSoundState;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+use crate::linkset_store::{self, LinksetStore};
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
@@ -128,6 +179,23 @@ fn script_item_name(items: &[InventoryItem], item_id: Uuid) -> Option<String> {
         .iter()
         .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
         .map(|item| item.name.clone())
+}
+
+/// The ids of one inventory's `AssetType.LSLText` rows, in the inventory's own
+/// order — the filter the pin's `DrainPrimLane` posts under (Q440's fan-out
+/// walk): `kvp.Value.Type == (int)AssetType.LSLText`, with the redundant
+/// `|| kvp.Value.Type == 10` disjunct the same figure spelled twice
+/// (`PhloxEngine.cs` 2036-2044 at Pin10, the clone-and-walk the row's limit
+/// line cites). The read takes the id and nothing else: where the pin's lane
+/// clones the part's whole task inventory per prim before filtering it, this
+/// helper copies no row, so the walk's per-event figure is the ids it holds
+/// and not the inventory it reads.
+fn lsl_item_ids(items: &[InventoryItem]) -> Vec<Uuid> {
+    items
+        .iter()
+        .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+        .map(|item| item.item_id)
+        .collect()
 }
 
 /// The OSSL gate's item facts off the row the given item id names (Q533's
@@ -788,6 +856,27 @@ struct RuntimeObjects {
     /// [docs/found/Q611.md](../../../docs/found/Q611.md). Retired at every
     /// `remove_group` branch beside `collision_parts`.
     collision_groups: HashMap<u32, f64>,
+    /// The linkset data store a group's scripts have written (Q440): the
+    /// pin's `SceneObjectPart.LinksetData`, which
+    /// `SceneObjectGroup.LinksetData` (556-559 at Pin10) re-reads off the
+    /// root part and every `llLinksetData*` call addresses through
+    /// `ParentGroup`. Keyed by the root's local id, as `sale` is — a child's
+    /// address lands on the root. Absent means the pin's null store: the LLS
+    /// bodies answer their null figures, and a non-empty write creates the
+    /// store the way `??= new LinksetData()` (17175) does. The parsed
+    /// payload `ObjectPart.linkset` is a different figure — the store the
+    /// object XML read carried and the link plan's collection merged
+    /// (`payloads::merge_linkset_data`, `link.rs` 452) — and bridging the
+    /// two, reading a stored store live and routing a live store into the
+    /// `prims.linksetdata` cell, is the column work
+    /// [Q667's note](../../../docs/found/Q667.md) records; the stage-2 plan
+    /// defers the save-and-reopen check to P5.50. The entry retires with its owner at
+    /// `commit_link`, where the pin's `LinkPartsToGroup` 4335-4350 merge
+    /// runs on it, and at every site that drops a group's runtime state.
+    /// `commit_solo` keeps it: the pin's delink path touches no store —
+    /// `LinkPartsToGroup` is its only site — so a part carries its own
+    /// store across a delink untouched.
+    linkset: HashMap<u32, LinksetStore>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` in `DateTime` ticks (Q707): stamped when the region
@@ -821,6 +910,18 @@ struct RuntimeObjects {
     /// over the stored blob; a runtime part carries its motion on its own live
     /// part and has no entry. Retired with its owner, beside `text` and `sale`.
     keyframe: HashMap<u32, Option<KeyframeMotion>>,
+    /// `SceneObjectGroup.Damage` written onto an admitted root by `llSetDamage`
+    /// (Q474, P4.G8.11). The admitted group stays immutable, so the value a
+    /// script sets rides here and [`StoredScene::part_damage`] reads it over the
+    /// stored snapshot, whose `m_damage` is the `-1.0` the field initializer
+    /// leaves (`SceneObjectPart.cs` 359 at Pin10); a runtime part carries its
+    /// damage on its own live part and has no entry. No column and no XML
+    /// element carries it, so a restored part reads `-1.0` again. Keyed by the
+    /// root's local id, because the pin writes the root and reads it back
+    /// through the root (`SceneObjectGroup.cs` 2069-2074). Retired with its
+    /// owner, beside `keyframe` and `sound_radius`, because local ids come from
+    /// one region-wide allocator.
+    damage: HashMap<u32, f32>,
     /// A part's vehicle parameter store, written by its own script (Q472): the
     /// pin's `SceneObjectPart.m_vehicleParams`, an `SOPVehicle` that exists
     /// only once `SetVehicleType` runs a type other than `TYPE_NONE`
@@ -1951,6 +2052,79 @@ pub(crate) enum ScriptFieldEdit {
         flags: u8,
         radius: Option<f64>,
     },
+    /// `llSetStatus`'s `STATUS_CAST_SHADOWS` bit (Q469): the host part's own
+    /// `AddFlag`/`RemFlag` (`SceneObjectPart.cs` 2158-2168 and 3207-3210),
+    /// which stores the bit and runs nothing else - no group mark and no
+    /// schedule, so the bit reaches a viewer with the next full update the
+    /// object gets for another reason.
+    CastShadows { on: bool },
+    /// `llSetStatus`'s two grab bits (Q469): the host part's `BlockGrab`
+    /// (`SceneObjectPart.cs` 226, a plain property), which either bit writes
+    /// and both reads (`LSLSystemAPI.cs` 2477-2478 and 2529-2531).
+    BlockGrab { on: bool },
+    /// `llSetStatus`'s `STATUS_DIE_AT_EDGE` bit (Q469), as `SetDieAtEdge`
+    /// (`SceneObjectPart.cs` 3781-3789) writes it: the ROOT part's field, and
+    /// the group's `DieAtVoidEdge` cleared when the bit goes off (3787-3788).
+    /// Ferroan's group carries no `DieAtVoidEdge` - the region's edge machinery
+    /// is not this row's - so neither half of the pair is carried: the write
+    /// clears nothing, and the read (`GetDieAtEdge`, 2595-2602, whose answer at
+    /// 2601 ORs the group's flag with the root's) answers the root's field
+    /// alone. [D-Q469-the-group-void-edge-flag-is-not-carried](../../../docs/decisions/D-Q469-the-group-void-edge-flag-is-not-carried.md)
+    /// records it; Q450b's row met the same missing field from the rez side.
+    DieAtEdge { on: bool },
+    /// `llSetStatus`'s `STATUS_RETURN_AT_EDGE` bit (Q469), as
+    /// `SetReturnAtEdge` (`SceneObjectPart.cs` 2612-2618) writes the ROOT
+    /// part's field.
+    ReturnAtEdge { on: bool },
+    /// `llSetStatus`'s `STATUS_SANDBOX` bit (Q469), as `SetStatusSandbox`
+    /// (`SceneObjectPart.cs` 2620-2626) writes the ROOT part's field and
+    /// snapshots `StatusSandboxPos` from the root's position (2624). The
+    /// snapshot is the sandbox module's 10 m leash anchor and no store carries
+    /// it, so this row keeps the flag alone and
+    /// [D-Q469-the-sandbox-position-snapshot-is-not-taken](../../../docs/decisions/D-Q469-the-sandbox-position-snapshot-is-not-taken.md)
+    /// records it, with the pin's three readers of the anchor.
+    StatusSandbox { on: bool },
+    /// `llSetStatus`'s three axis bits (Q469), as
+    /// `SceneObjectGroup.SetAxisRotation` (`SceneObjectGroup.cs` 6212-6247)
+    /// leaves the ROOT part's `RotationAxisLocks` byte: the bits the word
+    /// named set when the axes lock and cleared when they are free
+    /// (`rotate10 == 0` is the lock), the other bits standing.
+    AxisLocks { axes: u8, locked: bool },
+    /// `llCollisionFilter` (Q469): the host part's packed filter, as
+    /// `SetCollisionFilter` (`SceneObjectPart.cs` 2787-2815) writes it through
+    /// [`crate::collision_filter::pack`]. The name arrives folded and the id
+    /// as the text the LSL body resolved, both as `LSLSystemAPI.cs`
+    /// 11338-11347 hands them over. The name is stored uncut, as the pin stores
+    /// it, and is the one script text in this match with no field limit:
+    /// [D-Q469-the-collision-filter-name-is-not-cut](../../../docs/decisions/D-Q469-the-collision-filter-name-is-not-cut.md)
+    /// records why, and where the two bounds that do apply to it live.
+    CollisionFilter {
+        access: bool,
+        name: String,
+        id: String,
+    },
+    /// `llPassCollisions` (Q469): the host part's `PassCollisions`
+    /// (`SceneObjectPart.cs` 737-750), whose setter marks the group changed on
+    /// a real change and schedules nothing. The collision door reads it
+    /// (`SendCollisionEvent`, 2937-2961).
+    PassCollisions { on: bool },
+    /// `llSetPhysicsMaterial` (Q469): the host part's four material fields, as
+    /// `PrimSetPhysicsMaterial` (`LSLSystemAPI.cs` 2656-2669) and
+    /// `UpdateExtraPhysics` (`SceneObjectPart.cs` 4902-4922) leave them - the
+    /// mask's bits pick the values, the shape holds, and each setter ignores a
+    /// value outside its own range without storing it (1978-2068). Every field
+    /// that changes marks the group and schedules one full update. Each setter
+    /// pushes the value it stored to the part's `PhysActor` when the part has
+    /// one, and an admitted part has none, so nothing is pushed here;
+    /// [D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried](../../../docs/decisions/D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried.md)
+    /// records that and the `PhySleep` the pin runs after an accepted write.
+    PhysicsMaterial {
+        mask: i32,
+        gravity: f32,
+        restitution: f32,
+        friction: f32,
+        density: f32,
+    },
 }
 
 /// What one script field write did: the `ScheduleFullUpdate` counts as CRC
@@ -2016,6 +2190,81 @@ pub(crate) struct PartLookAtState {
     pub rotation: [f32; 4],
     pub angular_velocity: [f32; 3],
     pub look_at: LookAtArm,
+}
+
+/// The status, volume-detect, material, collision-filter and pass-collisions
+/// state Q469's replay test reads back through the frame: the fields the
+/// recording's `flags`, `status`, `filter`, `pass` and `material` lines
+/// compare, read off the live part the way the pin's own reads answer them.
+/// Tests only.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartStatusState {
+    /// The stored flag word, as the recording's `flags` line's bits are read
+    /// from it.
+    pub flags: u32,
+    pub physics: bool,
+    pub phantom: bool,
+    pub volume_detect: bool,
+    pub cast_shadows: bool,
+    pub block_grab: bool,
+    pub die_at_edge: bool,
+    pub return_at_edge: bool,
+    pub status_sandbox: bool,
+    pub axis_locks: u8,
+    pub pass_collisions: bool,
+    pub collision_filter_type: i32,
+    pub collision_filter_name: String,
+    pub gravity_modifier: f32,
+    pub restitution: f32,
+    pub friction: f32,
+    pub density: f32,
+}
+
+// The Q440 linkset data figures: the pin's answer codes and event actions,
+// and the two answers the frame's handlers read. They sit at module scope
+// because an `impl` block holds no types; the five methods that produce
+// them are `StoredScene`'s Q440 block below.
+
+/// The pin's `ScriptBaseClass.LINKSETDATA_*` answer codes
+/// (`LSL_Constants.cs` 1152-1157), which the Phlox extensions map the
+/// store's native answers onto (`LinksetDataPhloxExtensions.cs` 40-66).
+const LINKSETDATA_OK: i32 = 0;
+const LINKSETDATA_EMEMORY: i32 = 1;
+const LINKSETDATA_ENOKEY: i32 = 2;
+const LINKSETDATA_EPROTECTED: i32 = 3;
+const LINKSETDATA_NOTFOUND: i32 = 4;
+const LINKSETDATA_NOUPDATE: i32 = 5;
+
+/// The pin's `LINKSETDATA_RESET`/`UPDATE`/`DELETE` event actions
+/// (`LSL_Constants.cs` 1147-1149). The fourth, `MULTIDELETE` (3), is
+/// Q442's and no body here posts it.
+const LINKSETDATA_EVENT_RESET: i32 = 0;
+const LINKSETDATA_EVENT_UPDATE: i32 = 1;
+const LINKSETDATA_EVENT_DELETE: i32 = 2;
+
+/// The `linkset_data` post a successful write or reset leaves for the
+/// frame's fan-out (Q440): the group's root the event walks from, and
+/// the action the pin's `PostLinksetData` (17147-17154) carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LinksetPost {
+    /// The group's root local id, the address the fan-out walks from.
+    pub root: u32,
+    /// The store action: 0 a reset, 1 an update, 2 a delete.
+    pub action: i32,
+}
+
+/// The answer of one `llLinksetDataWrite` (17156-17183 at Pin10): the
+/// code the LSL call answers and the post the pin made when that code
+/// was 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LinksetWriteAnswer {
+    /// The code the call answers, one of the pin's `LINKSETDATA_*`.
+    pub code: i32,
+    /// [`None`] unless the answer was `LINKSETDATA_OK`, in which case
+    /// the post carries the action the pin posted with it: 1 an update
+    /// with the written value, 2 a delete with the empty value.
+    pub posted: Option<LinksetPost>,
 }
 
 impl StoredScene {
@@ -2627,7 +2876,10 @@ impl StoredScene {
     /// `ParentGroup.Parts` (`ScenePresence.cs` 3451–3480) and
     /// `ScriptedSitOnlyRefusesManualSit` the same array (3636–3647), so a
     /// group is enumerated per sit rather than per viewer update.
-    fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
+    pub(crate) fn group_parts(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
         }
@@ -2671,6 +2923,36 @@ impl StoredScene {
             return Some((root, parts));
         }
         None
+    }
+
+    /// Every LSL script item id on every part of the group `local_id` sits in,
+    /// in the order the pin's `AttachmentScripts` walks them (Q474,
+    /// P4.G8.11): `foreach (SceneObjectGroup attachment in
+    /// presence.GetAttachments())` skipping a deleted group, then `foreach
+    /// (SceneObjectPart part in attachment.Parts)` — the group's parts with the
+    /// root first, as [`Self::group_parts`] resolves them — and inside each, the
+    /// `TaskInventory` rows whose `Type` is `AssetType.LSLText` or 10
+    /// (`PhloxEngine.cs` 1938-1956 at Pin10 7dbaf74dd6), in the inventory's
+    /// enumeration order, which Ferroan's stored order is.
+    ///
+    /// The pin's `IsDeleted` skip needs no branch here: a deleted group's parts
+    /// are in [`StoredScene::hidden`], and [`Self::group_parts`] answers none
+    /// for one, so the walk finds nothing and returns empty — the same answer
+    /// the skip gives. An unknown or removed address is empty for the same
+    /// reason, and the two the pin cannot tell apart.
+    pub(crate) fn group_script_items(&self, local_id: u32) -> Vec<Uuid> {
+        let mut items = Vec::new();
+        let Some((_root, parts)) = self.group_parts(local_id) else {
+            return items;
+        };
+        for part in parts {
+            for item in &part.items {
+                if item.asset_type == ASSET_TYPE_LSL_TEXT {
+                    items.push(item.item_id);
+                }
+            }
+        }
+        items
     }
 
     /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571).
@@ -3243,6 +3525,76 @@ impl StoredScene {
         true
     }
 
+    /// `SceneObjectGroup.Damage` for the group the addressed part sits in
+    /// (Q474): the root part's `m_damage`, which is the one the group property
+    /// reads (`SceneObjectGroup.cs` 2069-2074 at Pin10) and the one
+    /// `PrimDamage` answers through `Math.Max(0f, part.ParentGroup?.Damage ??
+    /// 0f)` (`LSLSystemAPI.cs` 6716). The pin keeps `-1.0` for "none" and deals
+    /// only damage above 0, so this answers the held value and not the clamped
+    /// one; the clamp is the write's, in [`Self::set_part_damage`]. A hidden or
+    /// unknown part is absent, as every live-state read is, and a part whose
+    /// group is gone is absent with it.
+    ///
+    /// No production caller yet. The pin reads the value back through
+    /// `PrimDamage` (`LSLSystemAPI.cs` 6716), which serves two rows that are not
+    /// merged: the `PRIM_DAMAGE` prim-params rule (set 8273-8275, get
+    /// 9162-9164), which is Q504's, and `llDetectedDamage`'s detect record,
+    /// which is Q493's. The scene's collision damage reads `ParentGroup.Damage`
+    /// too, and Ferroan's collision batch takes its contacts from a caller
+    /// callback, so the read has no seat there either. This row's replay reads
+    /// it to compare the clamp `llSetDamage` wrote — the same shape
+    /// `add_attachment`'s allow is.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn part_damage(&self, local_id: u32) -> Option<f32> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&root) {
+                return Some(prim.part.damage);
+            }
+            if let Some(&value) = runtime.damage.get(&root) {
+                return Some(value);
+            }
+        }
+        let &index = self.by_local_id.get(&root)?;
+        Some(self.parts[index].snapshot.damage)
+    }
+
+    /// `group.Damage = Math.Clamp(damage, 0f, 100f)` as `PrimSetDamage` writes
+    /// it (`LSLSystemAPI.cs` 6708-6714 at Pin10, through `llSetDamage`'s
+    /// `if (m_host == null) return;` at 6696-6700), the clamp the caller has
+    /// already run — this stores what it is handed, on the root, as the pin's
+    /// group property does. The pin marks no group changed and keeps no column,
+    /// so this stamps nothing either and the write reaches a backup with the
+    /// next edit that does dirty the root, as in C#. A runtime part takes the
+    /// value on its live part; an admitted part takes it on the runtime overlay
+    /// [`Self::part_damage`] reads back, the admitted group staying immutable. A
+    /// hidden or unknown part changes nothing and answers false, the pin's null
+    /// host; so does a part whose group is gone, because the pin's
+    /// `part.ParentGroup` null check returns before the write.
+    pub(crate) fn set_part_damage(&self, local_id: u32, damage: f32) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        let stored = self.by_local_id.contains_key(&root);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&root) {
+            prim.part.damage = damage;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.damage.insert(root, damage);
+        true
+    }
+
     // ── The Q467 look-at and spin writes ─────────────────────────────────
     //
     // The pin's bodies these run: `SceneObjectPart.RotLookAt` (3329-3359 at
@@ -3428,6 +3780,38 @@ impl StoredScene {
         })
     }
 
+    /// The status state Q469's replay reads back after the script's calls
+    /// landed: the part through [`Self::script_part`]'s resolution, the flag
+    /// bits read the way the recording's lines carry them — `physics`,
+    /// `phantom` and `cast_shadows` off the stored word, `volume_detect`
+    /// through [`crate::prim_flags::volume_on`], the pin's
+    /// `VolumeDetectActive` bit (`SceneObjectPart.cs` 310-312), and the four
+    /// material floats as stored. A hidden or unknown part is absent, as every
+    /// live-state read is.
+    #[cfg(test)]
+    pub(crate) fn part_status_state(&self, local_id: u32) -> Option<PartStatusState> {
+        let part = self.script_part(local_id)?;
+        Some(PartStatusState {
+            flags: part.flags,
+            physics: part.flags & crate::prim_flags::PHYSICS != 0,
+            phantom: part.flags & crate::prim_flags::PHANTOM != 0,
+            volume_detect: crate::prim_flags::volume_on(&part),
+            cast_shadows: part.flags & crate::prim_flags::CAST_SHADOWS != 0,
+            block_grab: part.block_grab,
+            die_at_edge: part.die_at_edge,
+            return_at_edge: part.return_at_edge,
+            status_sandbox: part.status_sandbox,
+            axis_locks: part.rotation_axis_locks,
+            pass_collisions: part.pass_collisions,
+            collision_filter_type: part.collision_filter_type,
+            collision_filter_name: part.collision_filter_name.clone(),
+            gravity_modifier: part.gravity_modifier,
+            restitution: part.restitution,
+            friction: part.friction,
+            density: part.density,
+        })
+    }
+
     /// The vehicle parameter store the addressed part carries right now (Q472's
     /// `llGetVehicleFlags`). The pin holds it on `SceneObjectPart.VehicleParams`
     /// (`SceneObjectPart.cs` 3847-3859, a plain property over `m_vehicleParams`),
@@ -3508,6 +3892,43 @@ impl StoredScene {
             .map(|posed| Arc::clone(&posed.part))
             .unwrap_or_else(|| Arc::clone(&entry.snapshot));
         Some((*part).clone())
+    }
+
+    /// The ids of the addressed part's script items, in the inventory's own
+    /// order (Q440's fan-out walk): the rows the pin's `DrainPrimLane` posts
+    /// to, its `AssetType.LSLText` filter (`PhloxEngine.cs` 2036-2044 at
+    /// Pin10, the clone-and-walk the row's limit line cites). The read
+    /// resolves with [`Self::script_part`]'s order — runtime first, then the
+    /// posed overlay over the admitted snapshot, then the snapshot — and
+    /// clones neither the part nor its inventory: the walk runs on the frame
+    /// thread once per `linkset_data` post over a group of up to
+    /// `region.linkset-prims` parts, and where the pin's own lane clones the
+    /// part's whole task inventory per prim, this read takes only the id of
+    /// each row it offers, so the per-event work stays inside the group's
+    /// stored inventory the two factor bounds name — `region.linkset-prims`
+    /// parts and `object.task-items` items per part — with the ids the event
+    /// holds bounded by the fan-out's own count. `None` when the part is
+    /// hidden or unknown, as [`Self::script_part`] answers for it; `Some`
+    /// empty when the part holds no script row.
+    pub(crate) fn script_item_ids(&self, local_id: u32) -> Option<Vec<Uuid>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(lsl_item_ids(&prim.part.items));
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return Some(lsl_item_ids(&posed.part.items));
+            }
+        }
+        Some(lsl_item_ids(&entry.snapshot.items))
     }
 
     /// The grant one script item of the addressed part carries (Q476): the
@@ -4030,6 +4451,35 @@ impl StoredScene {
         for id in &ids {
             runtime.dissolve(*id);
         }
+        // The pin's `LinkPartsToGroup` 4335-4350 merge, on the overlay
+        // (Q440): the root keeps its own store, and an absorbed member's
+        // store merges into it — moved in when the root holds none,
+        // `LinksetStore::merge` when it does, this store's own key winning
+        // — and the member's then clears. `payloads::merge_linkset_data`
+        // already ran on the parsed payload fields in the plan's collection
+        // (`link.rs` 452); this is the live store's mirror of the same
+        // block, and the pin's guard on the incoming store (not null and
+        // `Count() > 0`) runs here too. The pin leaves the cleared store
+        // non-null and empty; removing the entry is the observationally
+        // equal figure — through every `llLinksetData*` call a null store
+        // and an empty store answer the same: the limit and 0 and the empty
+        // text on the three reads, `NOTFOUND` on the empty-value delete,
+        // silence on the reset.
+        for id in ids.iter().skip(1) {
+            let Some(mut child) = runtime.linkset.remove(id) else {
+                continue;
+            };
+            if child.count() > 0 {
+                match runtime.linkset.get_mut(&root) {
+                    None => {
+                        runtime.linkset.insert(root, child);
+                    }
+                    Some(store) => {
+                        store.merge(&mut child);
+                    }
+                }
+            }
+        }
         let mut overrides = self.actor_overrides();
         for (id, member) in ids.iter().zip(members) {
             if *id != root {
@@ -4051,6 +4501,12 @@ impl StoredScene {
             runtime.keyframe.remove(id);
             runtime.vehicle.remove(id);
             runtime.sound_radius.remove(id);
+            // Q474: the damage overlay retires with the rest, as `keyframe`
+            // and `sound_radius` do. A part absorbed into a runtime linkset
+            // takes the live part's own `m_damage`, which is the snapshot's
+            // -1.0 — the same loss the two overlays beside it take, and the
+            // pin's own `LinkToGroup` rebuilds the part around.
+            runtime.damage.remove(id);
             runtime.sound_flags.remove(id);
             runtime.sound_queueing.remove(id);
             runtime.selected.remove(id);
@@ -4111,12 +4567,19 @@ impl StoredScene {
         runtime.keyframe.remove(&id);
         runtime.vehicle.remove(&id);
         runtime.sound_radius.remove(&id);
+        // Q474: retired with the rest, as in `commit_link` above.
+        runtime.damage.remove(&id);
         runtime.sound_flags.remove(&id);
         runtime.sound_queueing.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         runtime.anims.remove(&id);
         runtime.look_at.remove(&id);
+        // The linkset store is not retired here (Q440): the pin's delink
+        // path touches no store — `LinkPartsToGroup` 4335-4350 is its only
+        // site in `SceneObjectGroup.cs`, and it ran at `commit_link` — so a
+        // part carries its own `LinksetData` field across a delink
+        // untouched, and a solo root keeps the store its scripts wrote.
         self.actor_overrides().forget(id);
         runtime.parts.insert(
             id,
@@ -4524,6 +4987,275 @@ impl StoredScene {
         runtime.sale.insert(root, (sale_type, sale_price));
         self.stamp_changed(&mut runtime, root, window);
         true
+    }
+
+    /// `SceneObjectGroup.HasGroupChanged = true` (SceneObjectGroup.cs
+    /// 232–269) for the group that contains `local_id`: stamps
+    /// `timeLastChanged`, the first-change and backup windows and the dirty
+    /// marks the way the other edits do, and changes no data. The pin's
+    /// setter also fires `FireChangeBackup` while `Backup` is on (238–239);
+    /// the backup policy's fan-out is Ferroan's persist row's, and a stamp
+    /// here joins the windows the other edits stamp. A hidden or unknown
+    /// address answers false and changes nothing. (Q571b)
+    pub(crate) fn mark_changed(&self, local_id: u32) -> bool {
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        if self.hidden(root) {
+            return false;
+        }
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// The root's `AttachedPos` on its live part —
+    /// `SceneObjectGroup.UpdateGroupPosition`'s attachment branch
+    /// (SceneObjectGroup.cs 5861–5863). A hidden, unknown or admitted-only
+    /// root answers false: an admitted root has no attached-position overlay,
+    /// and attachments are runtime rezzes at this part (Q571a), so the
+    /// branch's write has a live part to take. (Q571b)
+    pub(crate) fn set_attached_pos(&self, root: u32, pos: [f32; 3]) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let mut runtime = self.runtime();
+        let Some(prim) = runtime.parts.get_mut(&root) else {
+            return false;
+        };
+        prim.part.attached_pos = pos;
+        true
+    }
+
+    // ── The Q440 linkset data writes and reads ───────────────────────────
+    //
+    // The pin's bodies are the Phlox shim's `LSLSystemAPI.cs` 17112-17117
+    // (`llLinksetDataAvailable`), 17119-17124 (`llLinksetDataCountKeys`),
+    // 17126-17131 (`llLinksetDataRead`), 17156-17183
+    // (`llLinksetDataWrite`) and 17244-17255 (`llLinksetDataReset`) at Pin10
+    // 7dbaf74dd6, over `SceneObjectGroup.LinksetData` (556-559) — the root
+    // part's store — with the Phlox extensions' SL code maps
+    // (`LinksetDataPhloxExtensions.cs` 35-66). Every body reads
+    // `m_host?.ParentGroup?.LinksetData`: a null host answers the null
+    // figures, and the write's lazy `??= new LinksetData()` (17175) creates
+    // the overlay entry a non-empty value lands in. The success stamps are
+    // the pin's `HasGroupChanged = true` (17169, 17180 and 17253), which
+    // here is [`Self::stamp_changed`]. The event the pin posts on a 0
+    // (`PostLinksetData` 17147-17154) comes back as the [`LinksetPost`]
+    // at module scope above; the frame's handler fans it out.
+
+    /// The root a call addresses: [`Self::root_local`] for the calling part,
+    /// and [`None`] for the pin's null host — a part the frame no longer
+    /// holds, or one [`Self::hidden`] marks removed, whose group is gone the
+    /// way a deleted part's is. The five bodies all read
+    /// `m_host?.ParentGroup?.LinksetData` through this figure.
+    fn linkset_root(&self, calling: Option<u32>) -> Option<u32> {
+        calling
+            .and_then(|id| self.root_local(id))
+            .filter(|root| !self.hidden(*root))
+    }
+
+    /// `llLinksetDataAvailable` (17112-17117): a null host or a null store
+    /// answers `LinksetDataLimit` (17110), which is
+    /// `LinksetData.LINKSETDATA_MAX` (`LinksetData.cs` 15), and a live store
+    /// answers the Phlox `Free` extension (`LinksetDataPhloxExtensions.cs`
+    /// 35) over `BytesFree`, clamped at 0 by the account
+    /// (`LinksetDataAccountingDelta` 385-392).
+    pub(crate) fn linkset_available(&self, calling: Option<u32>) -> i32 {
+        match self.linkset_root(calling) {
+            None => linkset_store::LINKSETDATA_MAX,
+            Some(root) => self
+                .runtime()
+                .linkset
+                .get(&root)
+                .map_or(linkset_store::LINKSETDATA_MAX, |store| store.bytes_free()),
+        }
+    }
+
+    /// `llLinksetDataCountKeys` (17119-17124): a null host or a null store
+    /// answers 0, and a live store the Phlox `Count` over `Data.Count`
+    /// (52-58), which here is [`LinksetStore::count`].
+    pub(crate) fn linkset_count_keys(&self, calling: Option<u32>) -> i32 {
+        self.linkset_root(calling)
+            .and_then(|root| self.runtime().linkset.get(&root).map(|store| store.count()))
+            .unwrap_or(0)
+    }
+
+    /// `llLinksetDataRead` (17126-17131): a null host, a null store or a
+    /// null/empty name answers the empty text, and a live store the Phlox
+    /// `Get` extension (37-38) over `ReadLinksetData` (364-378), which
+    /// answers the empty text for a key it does not hold — so a missing key
+    /// reads back empty either way. The unprotected read supplies the empty
+    /// pass; an entry whose stored password is not empty answers the empty
+    /// text until Q441's protected read carries a pass that matches.
+    pub(crate) fn linkset_read(&self, calling: Option<u32>, name: &str) -> String {
+        if name.is_empty() {
+            return String::new();
+        }
+        match self.linkset_root(calling) {
+            None => String::new(),
+            Some(root) => self
+                .runtime()
+                .linkset
+                .get(&root)
+                .map_or_else(String::new, |store| store.read_key(name, "").to_owned()),
+        }
+    }
+
+    /// `llLinksetDataWrite` (17156-17183) over the root's overlay store:
+    ///
+    /// - an empty name answers `LINKSETDATA_ENOKEY` (2) and touches nothing
+    ///   (17158-17159);
+    /// - an empty value is a delete (17161-17172): a null store answers
+    ///   `LINKSETDATA_NOTFOUND` (4), else the store's
+    ///   `DeleteLinksetDataKey` (170-195) runs with the empty pass and the
+    ///   Phlox `Remove` extension (55-66) maps its {0, 1, -1} to SL {0, 3,
+    ///   4}; a 0 posts DELETE (2) with the empty value and stamps
+    ///   `HasGroupChanged` (17169);
+    /// - a non-empty value (17174-17182): a null group answers
+    ///   `LINKSETDATA_EMEMORY` (1), else the store is created the way
+    ///   `??=` does — before the add runs, so a blank-key or over-limit
+    ///   answer leaves the entry behind, as the pin leaves its created
+    ///   store — and the store's `AddOrUpdateLinksetDataKey` (127-158) runs
+    ///   with the empty pass and the Phlox `AddOrUpdate` extension (40-52)
+    ///   maps its {0, 1, 2, -1} to SL {0, 1, 5, 3}; a 0 posts UPDATE (1)
+    ///   with the written value and stamps `HasGroupChanged` (17180).
+    ///
+    /// A native -1 maps to `LINKSETDATA_EPROTECTED` (3) on both paths, and
+    /// neither is reachable with the empty pass this row's unprotected calls
+    /// supply — a stored password is only ever set by Q441's protected
+    /// write, and `CheckPassword` (417-422) accepts any pass against an
+    /// empty stored one — and the maps carry it anyway, so the codes a
+    /// later row's entry can produce are already here. A blank-but-not-empty
+    /// name (`" "`) is not `IsNullOrEmpty`: it runs the store's blank-key
+    /// test and answers `LINKSETDATA_NOUPDATE` (5), posting nothing.
+    pub(crate) fn linkset_write(
+        &self,
+        calling: Option<u32>,
+        name: &str,
+        value: &str,
+    ) -> LinksetWriteAnswer {
+        // 17158-17159: the empty name runs before any host figure.
+        if name.is_empty() {
+            return LinksetWriteAnswer {
+                code: LINKSETDATA_ENOKEY,
+                posted: None,
+            };
+        }
+        let Some(root) = self.linkset_root(calling) else {
+            // 17163-17165: the empty value against a null store answers
+            // NOTFOUND; 17174: a non-empty value against a null group
+            // answers EMEMORY. Neither creates anything.
+            return LinksetWriteAnswer {
+                code: if value.is_empty() {
+                    LINKSETDATA_NOTFOUND
+                } else {
+                    LINKSETDATA_EMEMORY
+                },
+                posted: None,
+            };
+        };
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if value.is_empty() {
+            // 17163-17171: the delete. The store's own answer is the native
+            // one; the extension's map is SL.
+            let Some(store) = runtime.linkset.get_mut(&root) else {
+                return LinksetWriteAnswer {
+                    code: LINKSETDATA_NOTFOUND,
+                    posted: None,
+                };
+            };
+            match store.delete_key(name, "") {
+                linkset_store::delete::REMOVED => {
+                    self.stamp_changed(&mut runtime, root, window);
+                    LinksetWriteAnswer {
+                        code: LINKSETDATA_OK,
+                        posted: Some(LinksetPost {
+                            root,
+                            action: LINKSETDATA_EVENT_DELETE,
+                        }),
+                    }
+                }
+                linkset_store::delete::PROTECTED => LinksetWriteAnswer {
+                    code: LINKSETDATA_EPROTECTED,
+                    posted: None,
+                },
+                _ => LinksetWriteAnswer {
+                    code: LINKSETDATA_NOTFOUND,
+                    posted: None,
+                },
+            }
+        } else {
+            // 17175-17182: the write, with the pin's `??=` creating the
+            // entry before the add runs.
+            let store = runtime.linkset.entry(root).or_default();
+            match store.add_or_update_key(name, value, "") {
+                linkset_store::code::OK => {
+                    self.stamp_changed(&mut runtime, root, window);
+                    LinksetWriteAnswer {
+                        code: LINKSETDATA_OK,
+                        posted: Some(LinksetPost {
+                            root,
+                            action: LINKSETDATA_EVENT_UPDATE,
+                        }),
+                    }
+                }
+                linkset_store::code::NO_MEMORY => LinksetWriteAnswer {
+                    code: LINKSETDATA_EMEMORY,
+                    posted: None,
+                },
+                linkset_store::code::NO_UPDATE => LinksetWriteAnswer {
+                    code: LINKSETDATA_NOUPDATE,
+                    posted: None,
+                },
+                _ => LinksetWriteAnswer {
+                    code: LINKSETDATA_EPROTECTED,
+                    posted: None,
+                },
+            }
+        }
+    }
+
+    /// `llLinksetDataReset` (17244-17255): a null store returns without
+    /// posting and without changing the group; else `changed` is the
+    /// store's `Count` (52-58) above 0, the store reference is nulled — the
+    /// entry's removal is the equal figure, null and empty answering the
+    /// same through every call — and a store that held keys posts RESET (0)
+    /// with both texts empty and stamps `HasGroupChanged` (17253). An empty
+    /// store's reset is silent.
+    pub(crate) fn linkset_reset(&self, calling: Option<u32>) -> Option<LinksetPost> {
+        let root = self.linkset_root(calling)?;
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        let changed = runtime
+            .linkset
+            .get(&root)
+            .is_some_and(|store| store.count() > 0);
+        // The pin nulls the reference whether or not keys were held.
+        runtime.linkset.remove(&root);
+        if !changed {
+            return None;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        Some(LinksetPost {
+            root,
+            action: LINKSETDATA_EVENT_RESET,
+        })
+    }
+
+    /// The linkset store a part's root carries, for the Q440 replay's
+    /// `store` line: the entry count and both account figures, or [`None`]
+    /// where the pin's part carries no store. Test-only — the production
+    /// readers are the five LLS bodies above, and the replay is the only
+    /// reader of the store from outside them.
+    #[cfg(test)]
+    pub(crate) fn linkset_account_for_test(&self, local_id: u32) -> Option<(i32, i32, i32)> {
+        let root = self.root_local(local_id)?;
+        let runtime = self.runtime();
+        let store = runtime.linkset.get(&root)?;
+        Some((store.count(), store.bytes_used(), store.bytes_free()))
     }
 
     /// The names the part plays, for `llGetObjectAnimationNames` (Q477;
@@ -5144,6 +5876,70 @@ impl StoredScene {
         self.stamp_changed(&mut runtime, root, window);
     }
 
+    /// Drop one task-inventory item from a part's inventory: the half of
+    /// `SceneObjectPartInventory.RemoveInventoryItem`
+    /// (`SceneObjectPartInventory.cs` 1472-1502 at Pin10) that a script's
+    /// OSSL remove writes (Q536, `osRemoveLinkInventory`). The removal rides
+    /// the same edit path a move, rotation or scale rides — `gather_edit`
+    /// collects the part, `store_edit` writes it back with its block
+    /// revised, which is also where the pin's `HasGroupChanged` stamp and
+    /// its `ScheduleFullUpdate` revision step come from
+    /// (`SceneObjectPart.cs` 3399-3412) — so the part every read returns,
+    /// the runtime part, the posed part or the snapshot, carries the
+    /// removal. The inventory serial steps with the removal, as the pin's
+    /// `m_inventorySerial++` does.
+    ///
+    /// `false` leaves the part alone: a gone or hidden part, or one holding
+    /// no item with this id — the pin answers -1 and changes nothing then.
+    ///
+    /// The pin's script bookkeeping is not here: the `m_scripts` removal,
+    /// the `Scripted` flag, `TriggerRemoveScript` and the changed event all
+    /// hang on the removed item being a script. What the row's *recording*
+    /// removes is notecards — the remove section's `child-items` after the
+    /// removal is `cfg,gesture1,script1`, the script surviving it — but the
+    /// reachable input is not, because the same child holds `script1` at
+    /// `type 10` (recording line 12) and a script can name it. What happens
+    /// then is the registered divergence and not a measurement: the item is
+    /// removed, the serial steps and no script session is stopped, because
+    /// the stored scene models none and the path from this edit into the
+    /// scripting thread is outside this row's eight functions and its id
+    /// block. Refusing a script item instead would be a divergence the pin
+    /// does not have: `osRemoveLinkInventory` (`LSLSystemAPI.cs`
+    /// 12177-12185) has no script branch, resolving the part, finding the
+    /// item by name and calling `RemoveInventoryItem(item.ItemID)` whatever
+    /// it is (docs/found/Q536.md).
+    pub(crate) fn remove_inventory_item(&self, local_id: u32, item_id: Uuid) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some((links, mut back)) = self.gather_edit(local_id) else {
+            return false;
+        };
+        // An inventory change paints no geometry: the gathered link views
+        // stay as the gather found them.
+        let _ = links;
+        let Some(target) = back.part_mut(local_id) else {
+            return false;
+        };
+        let before = target.items.len();
+        target.items.retain(|item| item.item_id != item_id);
+        if target.items.len() == before {
+            // No such item on this part: nothing removed, nothing stored.
+            return false;
+        }
+        // The pin's `m_inventorySerial++`, inside the branch that removed an
+        // item and unconditional within it (`SceneObjectPartInventory.cs`
+        // 1477-1490), so an emptied part still steps. The step is the one the
+        // link and owner paths take — the field's own value, 0 when the store
+        // load left it unset, wrapping at the type's maximum as the pin's
+        // unchecked `uint` `++` does (Q71, `crates/ferroan-scene/src/link.rs`)
+        // — and not the object XML writer's spelled default, which is what
+        // goes on the wire when the field is unset and not a counter.
+        target.inventory_serial = Some(target.inventory_serial.unwrap_or(0).wrapping_add(1));
+        self.store_edit(back);
+        true
+    }
+
     /// Texture, shape, extra parameters, click action or material.
     /// A denied size and a texture that did not change leave the part alone.
     /// A child shape edit stamps the root rez clock.
@@ -5658,17 +6454,58 @@ impl StoredScene {
     const SIT_FLAG_NO_COLLIDE: i32 = 16;
     const SIT_FLAG_NO_DAMAGE: i32 = 32;
 
-    /// One script field write on one part. Every edit marks the group changed
-    /// — the pin's `HasGroupChanged = true` runs unconditionally on every
-    /// path that reaches a part — and the schedule counts are the pin's: the
-    /// floating text only when its color or bytes changed
-    /// (`SceneObjectPart.cs` 4321/4330), the touch label and the click action
-    /// and the particle blob always (`LSLSystemAPI.cs` 4151, 4181, 10093 —
-    /// the particle schedule runs on both the empty and the rules branch),
-    /// and the sit label and the sit flags never (`4128-4138` schedules
-    /// nothing; `PartSetSitFlags`'s property setters mark the group without
-    /// scheduling). The sit and touch labels also push the part's object
-    /// properties, which carry both names (`object_properties.rs`).
+    /// `llSetPhysicsMaterial`'s mask bits (`SlConst.cs` 61-64): each names one
+    /// of the four fields the call may write, and a bit it does not name keeps
+    /// the part's current value.
+    const MATERIAL_DENSITY: i32 = 1;
+    const MATERIAL_FRICTION: i32 = 2;
+    const MATERIAL_RESTITUTION: i32 = 4;
+    const MATERIAL_GRAVITY: i32 = 8;
+
+    /// One script field write on one part. Each arm answers the schedule
+    /// counts, the properties to push and whether the write marks the group
+    /// changed, and the mark follows the pin's own path for that edit: there
+    /// is no one rule over the arms, so the flag is answered per arm and not
+    /// assumed from the write reaching a part.
+    ///
+    /// The Q506 field writes all mark it, each through the pin's own
+    /// `HasGroupChanged = true` — the floating text through `PrimSetText`
+    /// (`LSLSystemAPI.cs` 7572), which marks whether or not `SetText`'s own
+    /// conditional mark fired (`SceneObjectPart.cs` 4323 and 4332, each behind
+    /// the colour-or-bytes compare at 4321/4330), the touch label and the
+    /// click action through `llSetTouchText` (4150) and `PrimSetClickAction`
+    /// (4180), the particle blob through `PrimParticleSystem`'s two branches
+    /// (9966 and 10091), the sit label through `llSetSitText` (4136), and the
+    /// sit flags through `PartSetSitFlags`'s (17048-17053) `AllowUnsit` and
+    /// `ScriptedSitOnly` setters (`SceneObjectPart.cs` 1443 and 1465 —
+    /// `SitFlagsStored`, 1454, is a plain property and marks nothing).
+    ///
+    /// The Q469 status writes mark it only where the pin's own setter or flag
+    /// call does: `PassCollisions` on a real change (`737-750`, the mark at
+    /// 746-747) and each material setter per changed field (`1978-2068`, the
+    /// marks at 1990, 2013, 2036 and 2059). `AddFlag` and `RemFlag`
+    /// (`2158-2168` and `3207-3210`), the plain `BlockGrab` property (`226`),
+    /// the edge and sandbox fields (`SetDieAtEdge` `3781-3789`,
+    /// `SetReturnAtEdge` `2612-2618`, `SetStatusSandbox` `2620-2626`), the
+    /// axis-lock byte (`SceneObjectGroup.SetAxisRotation` `6212-6247`, over
+    /// the plain `RotationAxisLocks` field at `307`, and its
+    /// `SetPhysicsAxisRotation` at `4246-4249`, which reaches the physics
+    /// actor and no group) and the filter's two fields (`SetCollisionFilter`
+    /// `2787-2815`) mark nothing.
+    ///
+    /// The sound write is the one arm whose mark is not the pin's: `LoopSound`
+    /// (`SoundModule.cs` `338-345`) writes four plain fields, schedules and
+    /// sends, and sets no `HasGroupChanged`, so that arm keeps the stamp every
+    /// edit carried before this flag existed.
+    ///
+    /// The schedule counts are the pin's: the floating text only when its
+    /// color or bytes changed (`SceneObjectPart.cs` 4321/4330), the touch
+    /// label and the click action and the particle blob always
+    /// (`LSLSystemAPI.cs` 4151, 4181, 10093 — the particle schedule runs on
+    /// both the empty and the rules branch), and the sit label and the sit
+    /// flags never (`4128-4138` schedules nothing). The sit and touch labels
+    /// also push the part's object properties, which carry both names
+    /// (`object_properties.rs`).
     pub(crate) fn apply_script_field(
         &self,
         local_id: u32,
@@ -5682,7 +6519,17 @@ impl StoredScene {
             return ScriptWriteEffect::none();
         };
         let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
-        let (steps, properties) = match edit {
+        // Each arm answers the schedule counts and the properties to push, and
+        // whether the write marks the group changed. The mark follows the pin's
+        // own path for that edit and is not one rule over the arms, as the
+        // method's doc cites per family: the Q506 field writes all mark it, and
+        // the Q469 status writes do only where the pin's own setter or flag
+        // call marks it - `PassCollisions` on a real change and the four
+        // material setters per changed field - while `AddFlag`/`RemFlag`, the
+        // plain properties, the edge and sandbox fields, the axis-lock byte and
+        // the filter's two fields mark nothing. The sound write is the arm that
+        // marks where the pin does not.
+        let (steps, properties, stamp) = match edit {
             ScriptFieldEdit::Text { text, color } => {
                 let stored = crate::object_properties::cut_stored_text(
                     "Text",
@@ -5692,7 +6539,7 @@ impl StoredScene {
                 let changed = part.text != stored || part.color != *color;
                 part.text = stored;
                 part.color = *color;
-                (u32::from(changed), false)
+                (u32::from(changed), false, true)
             }
             ScriptFieldEdit::TouchText { text } => {
                 part.touch_name = crate::object_properties::cut_stored_text(
@@ -5700,7 +6547,7 @@ impl StoredScene {
                     text.clone(),
                     crate::object_properties::TOUCH_LIMIT,
                 );
-                (1, true)
+                (1, true, true)
             }
             ScriptFieldEdit::SitText { text } => {
                 part.sit_name = crate::object_properties::cut_stored_text(
@@ -5708,7 +6555,7 @@ impl StoredScene {
                     text.clone(),
                     crate::object_properties::SIT_LIMIT,
                 );
-                (0, true)
+                (0, true, true)
             }
             // Q495's two: `SceneObjectPart.Name`'s setter (`SceneObjectPart.cs`
             // 699-718) and `Description`'s (1152-1158) both schedule nothing,
@@ -5718,9 +6565,14 @@ impl StoredScene {
             // (`LSLSystemAPI.cs` 1803, 1812). The name is stored as the cap
             // left it — the pin's large-name field is uncapped — and the
             // description through the same 127-byte cut its setter applies.
+            // The mark is the third element of the answer, and the pin gives
+            // it for both: each API body sets `ParentGroup.HasGroupChanged`
+            // (`LSLSystemAPI.cs` 1802, 1811) before it pushes the properties,
+            // so both arms stamp the root the way the other property-pushing
+            // writes above do.
             ScriptFieldEdit::Name { name } => {
                 part.name = name.clone();
-                (0, true)
+                (0, true, true)
             }
             ScriptFieldEdit::Description { desc } => {
                 part.description = crate::object_properties::cut_stored_text(
@@ -5728,22 +6580,22 @@ impl StoredScene {
                     desc.clone(),
                     crate::object_properties::DESCRIPTION_LIMIT,
                 );
-                (0, true)
+                (0, true, true)
             }
             ScriptFieldEdit::ClickAction { action } => {
                 part.click_action = *action;
-                (1, false)
+                (1, false, true)
             }
             ScriptFieldEdit::Particles { blob } => {
                 part.particles = blob.clone();
-                (1, false)
+                (1, false, true)
             }
             ScriptFieldEdit::SitFlags { flags } => {
                 part.allow_unsit = flags & Self::SIT_FLAG_ALLOW_UNSIT != 0;
                 part.scripted_sit_only = flags & Self::SIT_FLAG_SCRIPTED_ONLY != 0;
                 part.sit_flags_stored =
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
-                (0, false)
+                (0, false, true)
             }
             ScriptFieldEdit::Sound {
                 sound,
@@ -5768,7 +6620,99 @@ impl StoredScene {
                 // depend on who is logged in; its null-group guard at
                 // 3401–3402 sits before one, and this method never reaches a
                 // part whose group is gone.
-                (2, false)
+                (2, false, true)
+            }
+            ScriptFieldEdit::CastShadows { on } => {
+                // `AddFlag` and `RemFlag` (`SceneObjectPart.cs` 2158-2168 and
+                // 3207-3210): the bit and nothing else.
+                if *on {
+                    part.flags |= crate::prim_flags::CAST_SHADOWS;
+                } else {
+                    part.flags &= !crate::prim_flags::CAST_SHADOWS;
+                }
+                (0, false, false)
+            }
+            ScriptFieldEdit::BlockGrab { on } => {
+                part.block_grab = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::DieAtEdge { on } => {
+                part.die_at_edge = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::ReturnAtEdge { on } => {
+                part.return_at_edge = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::StatusSandbox { on } => {
+                part.status_sandbox = *on;
+                (0, false, false)
+            }
+            ScriptFieldEdit::AxisLocks { axes, locked } => {
+                // `SetAxisRotation` (`SceneObjectGroup.cs` 6212-6247): the
+                // bits the word named, set to lock and cleared to free, the
+                // other bits standing. The pin's three `NOT_STATUS_ROTATE_*`
+                // masks are the complements of 2, 4 and 8 in a byte.
+                let mut locks = part.rotation_axis_locks;
+                for (bit, clear) in [(2u8, 0xFDu8), (4u8, 0xFBu8), (8u8, 0xF7u8)] {
+                    if axes & bit == 0 {
+                        continue;
+                    }
+                    locks = if *locked { locks | bit } else { locks & clear };
+                }
+                part.rotation_axis_locks = locks;
+                (0, false, false)
+            }
+            ScriptFieldEdit::CollisionFilter { access, name, id } => {
+                let (filter_type, filter_name) = crate::collision_filter::pack(*access, name, id);
+                part.collision_filter_type = filter_type;
+                part.collision_filter_name = filter_name;
+                (0, false, false)
+            }
+            ScriptFieldEdit::PassCollisions { on } => {
+                // The setter (`SceneObjectPart.cs` 737-750) marks the group
+                // changed on a real change and schedules nothing.
+                let changed = part.pass_collisions != *on;
+                part.pass_collisions = *on;
+                (0, false, changed)
+            }
+            ScriptFieldEdit::PhysicsMaterial {
+                mask,
+                gravity,
+                restitution,
+                friction,
+                density,
+            } => {
+                // `PrimSetPhysicsMaterial` (`LSLSystemAPI.cs` 2656-2669) hands
+                // `UpdateExtraPhysics` (4902-4922) the mask's values and the
+                // part's current ones for the bits it did not name, so the
+                // shape holds and only the four compares run. Each setter
+                // (`SceneObjectPart.cs` 1978-2068) ignores a value outside its
+                // own range, and each field that changes marks the group and
+                // calls `ScheduleFullUpdate` once.
+                let before = (
+                    part.density,
+                    part.gravity_modifier,
+                    part.friction,
+                    part.restitution,
+                );
+                if mask & Self::MATERIAL_GRAVITY != 0 {
+                    crate::prim_flags::set_gravity(&mut part, *gravity);
+                }
+                if mask & Self::MATERIAL_RESTITUTION != 0 {
+                    crate::prim_flags::set_restitution(&mut part, *restitution);
+                }
+                if mask & Self::MATERIAL_FRICTION != 0 {
+                    crate::prim_flags::set_friction(&mut part, *friction);
+                }
+                if mask & Self::MATERIAL_DENSITY != 0 {
+                    crate::prim_flags::set_density(&mut part, *density);
+                }
+                let steps = u32::from(before.0 != part.density)
+                    + u32::from(before.1 != part.gravity_modifier)
+                    + u32::from(before.2 != part.friction)
+                    + u32::from(before.3 != part.restitution);
+                (steps, false, steps > 0)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);
@@ -5809,7 +6753,9 @@ impl StoredScene {
                 runtime.sound_radius.remove(&local_id);
             }
         }
-        self.stamp_changed(&mut runtime, root, window);
+        if stamp {
+            self.stamp_changed(&mut runtime, root, window);
+        }
         ScriptWriteEffect {
             crc_delta: vec![(local_id, steps)],
             properties: if properties {
@@ -6645,6 +7591,54 @@ impl StoredScene {
         local_id: u32,
         spec: &crate::notecard::NotecardSpec,
     ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        )
+    }
+
+    /// Q561's `iwMakeNotecard` variant of [`Self::add_notecard_item`]: the
+    /// same write — the same scan, the same serial step, the same revised
+    /// blocks and stamp — with the item's three permission fields all at
+    /// `PermissionMask.All` (581632): the pin's initializer sets `Base-
+    /// Permissions`, `CurrentPermissions` and `NextPermissions` alike to
+    /// `All` (`LSLSystemAPI.cs` 5748-5751 at Pin10), Export included in none
+    /// of them, where the os item carries `All|Export` for base and current.
+    /// The description differs the same way — the caller passes the pin's
+    /// capitalized `Script Generated Notecard` (5724, 5743) in the spec — and
+    /// with it every other field, the two bodies sharing no line at the pin
+    /// (`docs/found/Q537.md` records the trap the name similarity is).
+    pub(crate) fn add_iw_notecard_item(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+    ) -> Option<crate::notecard::AddedNotecard> {
+        self.add_notecard_item_with_masks(
+            local_id,
+            spec,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+        )
+    }
+
+    /// The shared item write the two notecard adds run, the three permission
+    /// fields the callers' pins differ on: next, current and base in the
+    /// order the pin's initializer sets them. Everything else — the hidden
+    /// and gone refusals, the views and edit clones, the next-free-name scan,
+    /// the serial step, the revised blocks, the runtime write and the stamp —
+    /// is the two bodies' own and identical between them.
+    fn add_notecard_item_with_masks(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+        next_permissions: u32,
+        current_permissions: u32,
+        base_permissions: u32,
+    ) -> Option<crate::notecard::AddedNotecard> {
         if local_id == 0 || self.hidden(local_id) {
             return None;
         }
@@ -6681,9 +7675,9 @@ impl StoredScene {
             owner_id,
             last_owner_id: Uuid::nil(),
             group_id,
-            next_permissions: ferroan_types::PERM_ALL,
-            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
-            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions,
+            current_permissions,
+            base_permissions,
             everyone_permissions: 0,
             group_permissions: 0,
             flags: 0,
@@ -7043,12 +8037,16 @@ impl StoredScene {
                     runtime.keyframe.remove(id);
                     runtime.vehicle.remove(id);
                     runtime.sound_radius.remove(id);
+                    // Q474: the damage overlay retires with the rest, beside
+                    // the two above it.
+                    runtime.damage.remove(id);
                     runtime.sound_flags.remove(id);
                     runtime.sound_queueing.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.anims.remove(id);
                     runtime.look_at.remove(id);
+                    runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
                     runtime.collision_parts.remove(id);
@@ -7074,6 +8072,7 @@ impl StoredScene {
             runtime.collision_parts.remove(&root_local_id);
             runtime.collision_groups.remove(&root_local_id);
             runtime.look_at.remove(&root_local_id);
+            runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
@@ -7115,7 +8114,14 @@ impl StoredScene {
             runtime.posed.remove(&id);
             runtime.anims.remove(&id);
             runtime.look_at.remove(&id);
+            runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
+            // Q474: this admitted-only path retires the damage overlay too.
+            // The local ids come from one region-wide allocator, so an entry
+            // left here would answer for the next part to take the id; the
+            // four overlays above are retired on the paths that drop a runtime
+            // part, and this one does not drop any, so nothing else rides here.
+            runtime.damage.remove(&id);
             runtime.collision_parts.remove(&id);
         }
         runtime.collision_groups.remove(&root_local_id);
@@ -8022,6 +9028,24 @@ impl StoredScene {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .contains(&local_id)
+    }
+
+    /// `SceneObjectGroup.IsDeleted` (`Scene.cs` 3009, which `UnlinkSceneObject`
+    /// sets when the scene graph takes the group out) for the group that holds
+    /// `local_id`: a group a delete or a return left the region with.
+    /// [`Self::remove_group`] is the only writer, and it marks every part id
+    /// the group held, so a root answers beside its members.
+    ///
+    /// The mark outlives the admitted snapshot. `Scene.groups`
+    /// (`frame/scene_state.rs`) keeps a group after it leaves — a take-over
+    /// included, whose runtime parts [`Self::remove_group`] drops — so a walk
+    /// over that snapshot has to read this rather than the snapshot alone. The
+    /// pin's recount walks `m_scene.Entities` (`LandManagementModule.cs`
+    /// 1202-1208), where a deleted group is absent twice over: gone from the
+    /// graph and marked. [`Self::return_candidates`] reads the same fact for
+    /// Q657's enumeration (Q655).
+    pub(crate) fn is_removed(&self, local_id: u32) -> bool {
+        self.hidden(local_id)
     }
 
     pub(crate) fn set_empty_region(&self, empty: bool) {
@@ -11695,6 +12719,454 @@ mod link_runtime_tests {
             LookAtArm::default(),
             "the runtime root's removal left the arm behind"
         );
+    }
+
+    /// A scene of two solo roots: each part admitted as its own one-part
+    /// group, so each is its own root before a link and each can hold its own
+    /// store — the shape two rezzed prims carry before the region links them.
+    fn two_solos() -> (StoredScene, u32, u32) {
+        let mut first = crate::xml::blank_part();
+        first.uuid = Uuid::from_u128(1);
+        let mut second = crate::xml::blank_part();
+        second.uuid = Uuid::from_u128(2);
+        let mut next = 30u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let first_id = scene.groups[0].parts[0].local_id;
+        let second_id = scene.groups[1].parts[0].local_id;
+        (scene, first_id, second_id)
+    }
+
+    /// Q440's link merge on the overlay: `LinkPartsToGroup` 4335-4350 moves
+    /// the absorbed part's store to the root when the root holds none,
+    /// merges it when it does — the receiving store's own key winning, the
+    /// pin's "If its already present skip it" (`LinksetData.cs` 335-337) —
+    /// and retires the absorbed part's entry as the pin's `incoming.Clear()`
+    /// does. The delink half is what the retirement witnesses: the absorbed
+    /// part comes back as its own root and reads no store, because the pin's
+    /// delink path touches no store and the part's own field was cleared at
+    /// the link — an orphan entry left behind would resurrect the pre-link
+    /// store under the part's new root.
+    #[test]
+    fn a_link_merges_the_absorbed_store_with_the_root_key_winning() {
+        let (scene, first_id, second_id) = two_solos();
+
+        // Each solo holds its own store; the second also holds the first's
+        // key at a different value.
+        assert_eq!(
+            scene.linkset_write(Some(first_id), "alpha", "one").code,
+            LINKSETDATA_OK
+        );
+        assert_eq!(
+            scene.linkset_write(Some(second_id), "beta", "two").code,
+            LINKSETDATA_OK
+        );
+        assert_eq!(
+            scene.linkset_write(Some(second_id), "alpha", "second").code,
+            LINKSETDATA_OK
+        );
+        // The second's own account: beta=two (4 + 3) and alpha=second
+        // (5 + 6), 18 used and the rest free.
+        assert_eq!(
+            scene.linkset_account_for_test(second_id),
+            Some((2, 18, linkset_store::LINKSETDATA_MAX - 18))
+        );
+
+        // The link: the absorbed store merges into the root's, and the
+        // root's own alpha wins — the absorbed part's value for the shared
+        // key is skipped, and its cost goes with the entry.
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, second_id)],
+            (Uuid::nil(), None)
+        ));
+        assert_eq!(scene.linkset_read(Some(second_id), "alpha"), "one");
+        assert_eq!(scene.linkset_read(Some(first_id), "beta"), "two");
+        // The merged account: alpha=one (5 + 3) and beta=two (4 + 3), 15 used.
+        assert_eq!(
+            scene.linkset_account_for_test(first_id),
+            Some((2, 15, linkset_store::LINKSETDATA_MAX - 15))
+        );
+
+        // The delink: the absorbed part takes its own root back and reads no
+        // store — the retired entry does not come back — and the root keeps
+        // the merged store, the delink having touched no store.
+        assert!(scene.commit_solo(member(&scene, second_id), (Uuid::nil(), None)));
+        assert_eq!(scene.linkset_account_for_test(second_id), None);
+        assert_eq!(
+            scene.linkset_account_for_test(first_id),
+            Some((2, 15, linkset_store::LINKSETDATA_MAX - 15))
+        );
+    }
+
+    /// The move half: the root holds no store, so the absorbed part's store
+    /// moves to it whole — the pin's clone at 4337-4339 — and every read of
+    /// the linkset follows it to the root.
+    #[test]
+    fn a_link_moves_the_store_when_the_root_holds_none() {
+        let (scene, first_id, second_id) = two_solos();
+        assert_eq!(
+            scene.linkset_write(Some(second_id), "gamma", "v").code,
+            LINKSETDATA_OK
+        );
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, second_id)],
+            (Uuid::nil(), None)
+        ));
+        // gamma=v: 5 + 1 used, the rest free, one key — read through either
+        // part of the linkset.
+        assert_eq!(
+            scene.linkset_account_for_test(first_id),
+            Some((1, 6, linkset_store::LINKSETDATA_MAX - 6))
+        );
+        assert_eq!(scene.linkset_read(Some(first_id), "gamma"), "v");
+        assert_eq!(scene.linkset_count_keys(Some(second_id)), 1);
+    }
+
+    /// The pin's guard on the incoming store: not null and `Count() > 0`
+    /// (4335). An absorbed part whose store gave its last key back leaves no
+    /// entry behind — the emptied store and the null store answer the same
+    /// through every call, and the root keeps its own absence.
+    #[test]
+    fn a_link_retires_an_emptied_store_without_merging() {
+        let (scene, first_id, second_id) = two_solos();
+        assert_eq!(
+            scene.linkset_write(Some(second_id), "beta", "two").code,
+            LINKSETDATA_OK
+        );
+        // The empty value's write is the delete: the store stands emptied,
+        // nothing used and the full account free.
+        assert_eq!(
+            scene.linkset_write(Some(second_id), "beta", "").code,
+            LINKSETDATA_OK
+        );
+        assert_eq!(
+            scene.linkset_account_for_test(second_id),
+            Some((0, 0, linkset_store::LINKSETDATA_MAX))
+        );
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, second_id)],
+            (Uuid::nil(), None)
+        ));
+        // The root holds no entry: the null store's figures through either
+        // part of the linkset.
+        assert_eq!(scene.linkset_account_for_test(first_id), None);
+        assert_eq!(scene.linkset_count_keys(Some(first_id)), 0);
+        assert_eq!(
+            scene.linkset_available(Some(second_id)),
+            linkset_store::LINKSETDATA_MAX
+        );
+        assert_eq!(scene.linkset_read(Some(first_id), "beta"), "");
+    }
+
+    /// The retention half: `commit_solo` keeps the store. The pin's delink
+    /// path touches no store — `LinkPartsToGroup` 4335-4350 is its only site
+    /// in `SceneObjectGroup.cs` — so a part carries its own `LinksetData`
+    /// field across a delink untouched, and a solo root keeps the store its
+    /// scripts wrote.
+    #[test]
+    fn a_solo_commit_keeps_the_part_s_own_store() {
+        let (scene, first_id, _second_id) = two_solos();
+        assert_eq!(
+            scene.linkset_write(Some(first_id), "alpha", "one").code,
+            LINKSETDATA_OK
+        );
+        assert!(scene.commit_solo(member(&scene, first_id), (Uuid::nil(), None)));
+        assert_eq!(
+            scene.linkset_account_for_test(first_id),
+            Some((1, 8, linkset_store::LINKSETDATA_MAX - 8))
+        );
+        assert_eq!(scene.linkset_read(Some(first_id), "alpha"), "one");
+    }
+
+    /// The removal retires the store beside the rest of a leaving group's
+    /// runtime state: local ids come from one region-wide allocator, so an
+    /// entry left behind would greet whatever root is later handed the id
+    /// with the previous root's keys. The stored-group branch is the admitted
+    /// root's removal; the runtime branch is the committed linkset's removal,
+    /// the one a live root takes. The orphan branch — an id in neither map —
+    /// shares the same retirement line.
+    #[test]
+    fn a_removed_group_retires_its_store() {
+        // The stored-group branch: a stored solo root with a store leaves.
+        let (scene, first_id, _second_id) = two_solos();
+        assert_eq!(
+            scene.linkset_write(Some(first_id), "alpha", "one").code,
+            LINKSETDATA_OK
+        );
+        assert!(scene.remove_group(first_id));
+        assert!(
+            !scene.runtime().linkset.contains_key(&first_id),
+            "the removed root left its store behind"
+        );
+
+        // The runtime branch: a committed linkset leaves at its root, and the
+        // root's entry — the one the merge left keyed by the root — goes with
+        // it through the member loop.
+        let (scene, first_id, second_id) = two_solos();
+        assert_eq!(
+            scene.linkset_write(Some(second_id), "beta", "two").code,
+            LINKSETDATA_OK
+        );
+        assert!(scene.commit_link(
+            vec![member(&scene, first_id), member(&scene, second_id)],
+            (Uuid::nil(), None)
+        ));
+        assert!(scene.remove_group(first_id));
+        assert!(
+            !scene.runtime().linkset.contains_key(&first_id),
+            "the runtime root's removal left its store behind"
+        );
+    }
+
+    /// The pin's null host figures on the three shapes
+    /// [`StoredScene::linkset_root`] answers [`None`] for: no owner at all, an
+    /// owner the frame holds no part for, and a root the hidden set marks
+    /// removed — the pin's `m_host?.ParentGroup?.LinksetData == null`, whose
+    /// figures the five bodies answer at Pin10: the limit on the available
+    /// call (`llLinksetDataAvailable` 17112-17117), 0 on the count
+    /// (17119-17124), the empty text on the read (17126-17131), EMEMORY for a
+    /// non-empty write against the null group (17174) and NOTFOUND for an
+    /// empty one (17163-17165), and the silent reset (17244-17255). The empty
+    /// name's ENOKEY (17158-17159) runs before any host figure, so it holds on
+    /// the null host too. The hidden root is the deleted part's figure, driven
+    /// the way Q477's object-animation test drives it, and the live figures
+    /// bookending the mark prove the hidden filter — not the resolution —
+    /// answered the nulls: the mark lifted, the child reads its store back,
+    /// and the reset attempts behind the mark touched nothing.
+    #[test]
+    fn a_gone_or_hidden_root_answers_the_pins_null_figures() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        // Live figures first, so the nulls cannot pass for them: the child
+        // writes and the root's entry holds it, the solo its own.
+        assert_eq!(
+            scene.linkset_write(Some(child_id), "alpha", "one").code,
+            LINKSETDATA_OK
+        );
+        assert_eq!(scene.linkset_count_keys(Some(child_id)), 1);
+        assert_eq!(scene.linkset_read(Some(child_id), "alpha"), "one");
+        assert!(scene.linkset_available(Some(child_id)) < linkset_store::LINKSETDATA_MAX);
+        assert_eq!(
+            scene.linkset_write(Some(solo_id), "beta", "two").code,
+            LINKSETDATA_OK
+        );
+
+        // No owner, and an id the frame holds no part for: the same null
+        // figures through all five calls, and nothing posted or changed.
+        for calling in [None, Some(9999)] {
+            assert_eq!(
+                scene.linkset_available(calling),
+                linkset_store::LINKSETDATA_MAX,
+                "available on a null host (17112-17117)"
+            );
+            assert_eq!(
+                scene.linkset_count_keys(calling),
+                0,
+                "count_keys on a null host (17119-17124)"
+            );
+            assert_eq!(
+                scene.linkset_read(calling, "alpha"),
+                "",
+                "read on a null host (17126-17131)"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", "one"),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_EMEMORY,
+                    posted: None,
+                },
+                "a non-empty write against a null group (17174)"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", ""),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_NOTFOUND,
+                    posted: None,
+                },
+                "an empty write against a null store (17163-17165)"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "", "one").code,
+                LINKSETDATA_ENOKEY,
+                "the empty name answers before any host figure (17158-17159)"
+            );
+            assert_eq!(
+                scene.linkset_reset(calling),
+                None,
+                "the null store's reset posts nothing (17244-17255)"
+            );
+        }
+
+        // The hidden root: the deleted part's figure. Both the root and its
+        // child resolve to the marked root, and both answer the nulls while
+        // the mark stands.
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(root_id);
+        for calling in [Some(root_id), Some(child_id)] {
+            assert_eq!(
+                scene.linkset_available(calling),
+                linkset_store::LINKSETDATA_MAX,
+                "available on a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_count_keys(calling),
+                0,
+                "count_keys on a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_read(calling, "alpha"),
+                "",
+                "read on a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", "one"),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_EMEMORY,
+                    posted: None,
+                },
+                "a non-empty write against a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_write(calling, "alpha", ""),
+                LinksetWriteAnswer {
+                    code: LINKSETDATA_NOTFOUND,
+                    posted: None,
+                },
+                "an empty write against a hidden root"
+            );
+            assert_eq!(
+                scene.linkset_reset(calling),
+                None,
+                "the hidden root's reset posts nothing"
+            );
+        }
+        // The solo's own group is untouched by the root's mark.
+        assert_eq!(scene.linkset_count_keys(Some(solo_id)), 1);
+        assert_eq!(scene.linkset_read(Some(solo_id), "beta"), "two");
+
+        // The mark lifted, the child reads its store back: the filter, not
+        // the resolution, was what answered the nulls.
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&root_id);
+        assert_eq!(scene.linkset_count_keys(Some(child_id)), 1);
+        assert_eq!(scene.linkset_read(Some(child_id), "alpha"), "one");
+        assert!(scene.linkset_available(Some(child_id)) < linkset_store::LINKSETDATA_MAX);
+    }
+
+    /// The Q440 fan-out walk's read source: [`StoredScene::script_item_ids`]
+    /// answers the ids of the part's `AssetType.LSLText` rows in the
+    /// inventory's own order — the pin's `DrainPrimLane` filter
+    /// (`PhloxEngine.cs` 2036-2044 at Pin10, the clone-and-walk the row's
+    /// limit line cites) — and `None` for the two shapes `script_part` does
+    /// not resolve either, the hidden mark and the unknown id, so the walk
+    /// skips them exactly as the clone it replaced skipped them. The mixed
+    /// inventory is the point of the read: a non-script row is invisible to
+    /// the fan-out, and the walk's per-event figure is the ids the rows cost,
+    /// not the inventory a clone would carry.
+    #[test]
+    fn the_fanout_read_takes_the_script_ids_and_nothing_else() {
+        let script = |id: u128| {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = Uuid::from_u128(id);
+            row.inv_type = crate::region_start::INV_TYPE_LSL;
+            row.asset_type = ASSET_TYPE_LSL_TEXT;
+            row.running = true;
+            row
+        };
+        let filler = |id: u128| {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = Uuid::from_u128(id);
+            // The blank row's asset type stays 0: not a script row, whatever
+            // the inventory-type column beside it holds.
+            row
+        };
+        let mut mixed = crate::xml::blank_part();
+        mixed.uuid = Uuid::from_u128(0x4400_00A0);
+        mixed.items.push(filler(0x4400_00A1));
+        mixed.items.push(script(0x4400_00A2));
+        mixed.items.push(filler(0x4400_00A3));
+        mixed.items.push(script(0x4400_00A4));
+        let mut bare = crate::xml::blank_part();
+        bare.uuid = Uuid::from_u128(0x4400_00A5);
+        bare.items.push(filler(0x4400_00A6));
+        let mut next = 40u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![mixed, bare],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let mixed_id = scene.groups[0].parts[0].local_id;
+        let bare_id = scene.groups[0].parts[1].local_id;
+
+        // The filter and the order: the two script rows' ids in the
+        // inventory's own order, the non-script rows invisible.
+        assert_eq!(
+            scene.script_item_ids(mixed_id),
+            Some(vec![
+                Uuid::from_u128(0x4400_00A2),
+                Uuid::from_u128(0x4400_00A4)
+            ]),
+            "the read is not the part's LSLText rows in inventory order"
+        );
+        // A part that holds no script row answers `Some` and empty, so the
+        // walk visits it and offers nothing from it rather than reading it
+        // as a part the store does not resolve.
+        assert_eq!(
+            scene.script_item_ids(bare_id),
+            Some(Vec::new()),
+            "a script-less part is not the absent part"
+        );
+        // The hidden mark: the `None` `script_part` answers for the part, so
+        // the walk skips it and posts nothing for its rows.
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(mixed_id);
+        assert_eq!(
+            scene.script_item_ids(mixed_id),
+            None,
+            "the hidden part still read its ids"
+        );
+        // An id the store holds no part for: the same `None`.
+        assert_eq!(scene.script_item_ids(9999), None, "an unknown id resolved");
     }
 
     /// The point byte a seated runtime root carries, and the lift that clears

@@ -211,6 +211,12 @@ pub struct StatsReport {
     pub last_reported_sim_fps: f32,
     /// Rounded to 3 decimal places. NaN becomes 0.
     pub time_dilation: f32,
+    /// `StatsIndex.FrameDilation2` (`SimStatsReporter.cs` 396 at Pin10
+    /// `7dbaf74dd6`): the same interval dilation the viewer slot carries,
+    /// rounded to 1 decimal place, and 0.1 for NaN — the pin's own second
+    /// rounding of `timeDilation`, which the beat publishes at internal
+    /// slot 42 of the array `osGetRegionStats` returns (Q545).
+    pub frame_dilation_2: f32,
     /// Rounded to 1 decimal place.
     pub sim_fps: f32,
     /// Rounded to 1 decimal place, and not above [`Self::sim_fps`]'s pre-round value.
@@ -249,6 +255,11 @@ pub fn report_stats(inputs: StatsInputs) -> StatsReport {
             0.0
         } else {
             round_digits(dilation, 3)
+        },
+        frame_dilation_2: if dilation.is_nan() {
+            0.1
+        } else {
+            round_digits(dilation, 1)
         },
         sim_fps: round_digits(reported, 1),
         physics_fps: round_digits(physics, 1),
@@ -311,6 +322,8 @@ mod tests {
         assert!(header.contains("branch SimStatsReporter.cs 312-317\n"));
         assert!(header.contains("clock SimStatsReporter.cs 274-276\n"));
         assert!(header.contains("step SimStatsReporter.cs 390\n"));
+        assert!(header.contains("internal SimStatsReporter.cs 394-401\n"));
+        assert!(header.contains("array SimStats.cs 150-160\n"));
         assert!(header.contains("native not_called\n"));
         assert_eq!(value(header, "healthy_frame_ms "), "1000");
         assert_eq!(value(header, "healthy_update_ms "), "500");
@@ -398,10 +411,41 @@ mod tests {
                 bits(report.time_dilation),
                 value(case_text, "time_dilation ")
             );
+            // The pin's second rounding of the same interval dilation, the
+            // value the beat publishes at internal slot 42
+            // (`SimStatsReporter.cs` 396, Q545): 1 decimal place, and 0.1 for
+            // NaN where the viewer slot's own rounding answers 0.
+            assert_eq!(
+                bits(report.frame_dilation_2),
+                value(case_text, "frame_dilation_2 ")
+            );
             assert_eq!(bits(report.sim_fps), value(case_text, "sim_fps "));
             assert_eq!(bits(report.physics_fps), value(case_text, "physics_fps "));
             assert_eq!(bits(report.physics_step_ms), value(case_text, "step_ms "));
             assert_eq!(report.physics_step_ms, PHYSICS_STEP_MS);
+            // The array the beat republishes (`SimStatsReporter.cs` 258, 403):
+            // `StatsIndex.ArraySize` (48) entries, so `osGetRegionStats`
+            // answers the length `STATS_SCRIPT_NPCS` (47) indexes
+            // (`LSL_Constants.cs` 900, Q545). The bare fixture scene leaves
+            // the internal slots the beat never writes, or writes from
+            // counters it holds none of, at zero — Ferroan's beat fills 42
+            // with `frame_dilation_2` and 47 with the scene's NPC count, and
+            // leaves the rest at these same zeros (`sim_stats::beat_array`).
+            assert_eq!(value(case_text, "array_length "), "48");
+            for name in [
+                "internal_lsl_lines_per_second",
+                "users_logging_in",
+                "total_geo_prim",
+                "total_mesh",
+                "script_engine_threads",
+                "npcs",
+            ] {
+                assert_eq!(
+                    value(case_text, &format!("{name} ")),
+                    bits(0.0),
+                    "the pin's bare-scene beat wrote {name} nonzero"
+                );
+            }
             match name {
                 "normalized-11" | "constructor-frame" => {
                     assert!(report.sim_fps > 50.0 && report.sim_fps < 60.0);

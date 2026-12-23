@@ -2114,12 +2114,13 @@ mod tests {
         // behavior `CarriedStateTests.cs` asserts with its
         // `Assert.NotEqual(item, newItem)`), and the store carries that id,
         // not the source item's, back.
-        let batch = frame
+        let answer = frame
             .force_backup()
             .expect("the frame collects a backup")
             .wait()
             .await
             .expect("the backup collects");
+        let batch = answer.batch;
         assert!(
             !batch.save.is_empty(),
             "the rezzed object is not in the backup"
@@ -2148,6 +2149,7 @@ mod tests {
             .backup_sender()
             .send(QueuedBackup {
                 batch,
+                land: answer.land,
                 done: Some(tx),
                 finish: false,
             })
