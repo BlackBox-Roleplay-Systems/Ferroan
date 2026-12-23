@@ -1035,4 +1035,47 @@ mod tests {
             );
         }
     }
+
+    /// [`PGSQL_INSERT_LAND_ACCESS`] is the one statement in this file no leg
+    /// executes. On PostgreSQL the pin's own `StoreLandObject` throws before it
+    /// writes an access row (TB98), so the swap's source holds none, Ferroan's
+    /// reader loads an empty list, and the loop over `parcel.access` runs zero
+    /// times on every leg. The two tests above check its placeholder count and
+    /// its column count; neither reads a name. This one does, against the column
+    /// list the oracle captured from the pin's own PostgreSQL schema: the
+    /// `# landaccesslist columns:` line of the committed dump, which
+    /// `ParcelLegs.cs`'s `Dump` writes off the live reader at the table's
+    /// `SELECT *`. A column renamed, reordered or dropped reddens here, and that
+    /// is the whole of this statement's coverage until a leg can seed an access
+    /// list the pin itself cannot write.
+    #[test]
+    fn the_access_insert_lists_the_columns_the_pin_schema_records() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/regionstore/parcels-postgres.txt"
+        );
+        let dump = std::fs::read_to_string(fixture)
+            .unwrap_or_else(|error| panic!("could not read {fixture}: {error}"));
+        let recorded = dump
+            .lines()
+            .find_map(|line| line.strip_prefix("# landaccesslist columns: "))
+            .unwrap_or_else(|| panic!("{fixture} records no landaccesslist columns"));
+        let head = PGSQL_INSERT_LAND_ACCESS
+            .split_once('$')
+            .map_or(PGSQL_INSERT_LAND_ACCESS, |(head, _)| head);
+        let (list, _) = head
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .unwrap_or_else(|| panic!("{PGSQL_INSERT_LAND_ACCESS} names no column list"));
+        let listed: Vec<&str> = list
+            .split(',')
+            .map(|column| column.trim().trim_matches('"'))
+            .collect();
+        let want: Vec<&str> = recorded.split(',').map(str::trim).collect();
+        assert_eq!(
+            listed, want,
+            "{PGSQL_INSERT_LAND_ACCESS} does not list the columns the pin's \
+             PostgreSQL schema has"
+        );
+    }
 }
