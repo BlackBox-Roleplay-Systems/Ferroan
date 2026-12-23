@@ -1,0 +1,1287 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q466's (P4.G8.3) target recording against the pin:
+//! `fixtures/script-oracle/targets.txt`, written by `tools/script-oracle` from a
+//! real Phlox engine on the Tranquillity pin at
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, replayed here on the Ferroan
+//! frame through the region-start path — the entry the production region start
+//! runs and the entry the bridge's part owner serves (D39: the frame owns the
+//! scene state, and the script thread blocks for the answer while this frame
+//! thread answers its own request loop).
+//!
+//! The row's four calls are `LSLSystemAPI.cs` 11176-11202 at Pin10 (`llTarget`,
+//! `llTargetRemove`, `llRotTarget`, `llRotTargetRemove`), into
+//! `SceneObjectGroup`'s two waypoint registries and their shared eight-per-script
+//! cap (6264-6367), and the region's per-frame walk reads them: `Scene`'s
+//! `CheckAtTargets` (`Scene.cs` 2060-2082) over one root's
+//! `SceneObjectGroup.CheckAtTargets` (6389-6479). The pin's own oracle harness
+//! never runs `Scene.Update`, and its targets test raises
+//! `group.CheckAtTargets()` by hand (`YEngineTargetsStateChangeTests.cs` 133,
+//! 147 and 179), so this replay holds the frame's automatic walk off —
+//! `Scene.Update`'s call at 1832 has no `Frame % n` gate and would post to the
+//! same queues a hand raise fills — and raises it through
+//! [`TerrainFrame::target_walk`] exactly where the recording's `check` lines put
+//! it.
+//!
+//! Five sections, one frame each, and what each one is for. Two facts run through
+//! all of them and are worth stating first, because every count below depends on
+//! them:
+//!
+//! * The `at` list is a `List<scriptPosTarget>` — **one** event per reached
+//!   waypoint, in registry order (6394, 6403, 6415-6422) — while the `not at`
+//!   set is a `HashSet<UUID>` keyed by the **script** (6395). A reach removes the
+//!   script's entry (6405) and a later miss adds it back (6409-6410), so whether
+//!   `not_at_target` fires depends on the last waypoint the script registered
+//!   that the check judged, not on whether any of them missed.
+//! * The two kinds store their tolerance differently. The position kind stores it
+//!   **squared** (`tolerance = tolerance * tolerance`, 6322) and the rotation kind
+//!   stores its own **raw in radians** (6270). A negative position tolerance is
+//!   therefore its own square and rejects nothing, while a negative rotation
+//!   tolerance rejects every pose. The recording's `extreme` section is that
+//!   asymmetry witnessed: `llTarget(p, -2.0)` answers `at_target` and
+//!   `llRotTarget(p, -2.0)` answers `not_at_rot_target` in the same check.
+//!
+//! * `pos` — four position waypoints of one script and the removal of the last,
+//!   then four checks. The first is a reach with no miss beside it even though
+//!   one waypoint missed on the way (the set's removal at 6405), then a move to
+//!   1.5 m from two of them, a move to 3 m that leaves exactly one reached at its
+//!   **inclusive** squared boundary — 1 m from a 1 m tolerance, the `<=` at 6401 —
+//!   beside a `not_at_target` from the same check, and the move back.
+//! * `rot` — the mirror in rotation: four waypoints, one removed, a turn to a
+//!   half turn about Z and back. The 0.2/−0.98 waypoint is reached through the
+//!   pin's `2π` wrap (6446-6447), which makes this the row's most load-bearing
+//!   arithmetic: `2 * Math.Acos` over a dot product the pin clamps nothing
+//!   (TB410). Its second check is the ordering fact in the other direction — a
+//!   miss, a reach and a miss, so the last miss stands and `not_at_rot_target`
+//!   fires beside the reach.
+//! * `cap` — nine registrations of one script, four position and five rotation,
+//!   against the shared cap of eight. The ninth evicts the oldest handle, which is
+//!   a **position** one, and the eviction tries the rotation registry first and
+//!   falls back to the position registry (6283-6285) — the reverse of `llTarget`'s
+//!   (6335-6336). The evicted handle is the one absent from the check's answers
+//!   and from the state lines.
+//! * `slot` — a registration, a removal and a refill. .NET's `Dictionary` frees a
+//!   slot and the next `Add` reuses it, so the refilled waypoint enumerates
+//!   **before** the older one and the freed slot answers its `at_target` first. An
+//!   append-only registry answers the two in the other order, and this section's
+//!   `state` line names that order outright: `720004 720003`, where the allocator
+//!   handed out `720004` after `720003`.
+//! * `extreme` — the rows a plain literal reaches and no stub can fake: an
+//!   infinite tolerance (reaches everywhere), a NaN target and a NaN tolerance
+//!   (always miss, since `NaN <= x` is false both ways), a negative tolerance of
+//!   each kind, and a zero tolerance (reaches only at a bit-identical pose). Both
+//!   non-finite values are made at run time, `llPow(0.0,-1.0)` and
+//!   `llSqrt(-1.0)`, because the Phlox compiler refuses infinity literals (TB309)
+//!   and dedups its float constant pool by `List.IndexOf`, so every zero literal
+//!   in a script takes the sign of the first one (TB310);
+//!   `fixtures/script-oracle/expr.txt` already records both routes as
+//!   `pow_zero_neg1 Infinity` and `sqrt_neg NaN`. Its first check has no
+//!   `not_at_target` and one `not_at_rot_target`, which is the position kind's
+//!   last reach cancelling its two NaN misses against the rotation kind's two
+//!   negative and NaN misses standing.
+//!
+//! The replay drives each section the way the pin's harness drives its run. The
+//! region start runs the entry — the registrations, the removal and the script's
+//! own exact `F`, `V` and `Q` text — and those says are compared against the
+//! start's answer, which is also what the recording's leading `said` lines are.
+//! The recorded `move`/`rotate` lines then move the stored part through the
+//! production edit path, the `apply_change` the frame's own prim-edit handler
+//! runs, in the shape `keyframed_replay.rs`'s `move_part` runs it; the recorded
+//! `check` lines raise the walk; and the pump delivers the posts the walk made.
+//! Every said line is compared byte for byte in the run's order and in both
+//! directions, so a handle, a pose, an angle rule or a guard one ulp or one call
+//! off fails, and the two `state` lines are read back through
+//! [`StoredScene::targets_of`] and compared in enumeration order.
+//!
+//! The counter is seeded from the recording, not from a literal. The pin's harness
+//! writes `m_lastAllocatedLocalId` back to 720000 (`SceneBase.cs` 104) and then
+//! creates the group, which draws 720001 from the same counter, so the first
+//! handle the scripts answer is 720002 and every section's handles are the
+//! recording's own. [`TerrainFrame::seed_local_ids`] puts the next allocation
+//! there, one below the recorded first handle.
+//!
+//! The rules the recording cannot carry alone are tested beside it, each one a
+//! wrong implementation's fingerprint: the inclusive boundary at exactly the
+//! range, the not-at's once-per-check shape and the check after it, a reach
+//! cancelling the same script's earlier miss, the cap's eviction of the oldest
+//! registration, the two kinds' opposite answers to a negative tolerance, and the
+//! gone part's null host. They run the full path — a started script's own calls
+//! through the bridge, the frame's walk, the pump and the sink — so a handler
+//! that answers but never registers, or registers but never posts, fails them.
+//!
+//! `targets-*.lsl` are the five scripts the recording is of; the recording's
+//! per-section `script` line ties each to its own input file by hash, and
+//! `targets.sha256` covers the recording itself.
+
+use super::*;
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
+use std::sync::mpsc;
+
+/// The pin the recording is of (`REFERENCES.md`, `OpenSim-Tranquillity`), the
+/// engine it names, and the two waits: the longest a drive may take, and the
+/// quiet that ends a batch of says.
+const TARGETS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+const TARGETS_ENGINE: &str = "InWorldz.Phlox";
+const TARGETS_WAIT: Duration = Duration::from_secs(90);
+const TARGETS_SETTLE: Duration = Duration::from_millis(500);
+
+/// The frozen clock reading the pump drives at. The row's scripts never read the
+/// clock; the freeze only makes the drain deterministic, as the time replay's
+/// does.
+const TARGETS_BASE_MS: u64 = 4096;
+
+/// The replay's part and item ids, drawn from the row's number and in no line of
+/// the recording.
+const TARGETS_ROOT_UUID: u128 = 0x4660_0001;
+const TARGETS_ITEM: u128 = 0x4660_0011;
+
+/// Where every section's part starts and the moves it makes between checks
+/// (`Targets.cs`'s `TargetsAt`, `TargetsMoveNear`, `TargetsMoveFar`): round and
+/// binary-exact, so every distance and squared tolerance is an exact float on both
+/// engines and the inclusive boundary at 1 m is a boundary and not an ulp.
+const TARGET_AT: [f32; 3] = [100.0, 100.0, 20.0];
+const MOVE_NEAR: [f32; 3] = [101.5, 100.0, 20.0];
+const MOVE_FAR: [f32; 3] = [103.0, 100.0, 20.0];
+
+/// The rotations the rot section turns the part between checks: exact in binary,
+/// and the edit path's normalize leaves a unit quaternion's bits alone.
+const ROT_IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const ROT_Z180: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
+
+/// The five section scripts, the recording's `Inputs`.
+const POS_SCRIPT: &str = include_str!("../../../../../fixtures/script-oracle/targets-pos.lsl");
+const ROT_SCRIPT: &str = include_str!("../../../../../fixtures/script-oracle/targets-rot.lsl");
+const CAP_SCRIPT: &str = include_str!("../../../../../fixtures/script-oracle/targets-cap.lsl");
+const SLOT_SCRIPT: &str = include_str!("../../../../../fixtures/script-oracle/targets-slot.lsl");
+const EXTREME_SCRIPT: &str =
+    include_str!("../../../../../fixtures/script-oracle/targets-extreme.lsl");
+
+/// The five section scripts beside the names the recording's `section` lines
+/// carry.
+const SCRIPTS: [(&str, &str); 5] = [
+    ("pos", POS_SCRIPT),
+    ("rot", ROT_SCRIPT),
+    ("cap", CAP_SCRIPT),
+    ("slot", SLOT_SCRIPT),
+    ("extreme", EXTREME_SCRIPT),
+];
+
+/// One recorded line the replay acts on: a said line (bytes), a move of the part
+/// to a pose, a turn of it, or a check. The order is the run's order.
+enum Action {
+    Said(Vec<u8>),
+    Move([f32; 3]),
+    Rotate([f32; 4]),
+    Check,
+}
+
+/// The section's state lines: the two registries' handles in enumeration order.
+#[derive(Default)]
+struct TargetsState {
+    pos_handles: Vec<i32>,
+    rot_handles: Vec<i32>,
+}
+
+/// One recorded section: its name, its script, the handles its entry answered,
+/// its lines in run order, the state it ends in, and the queue count it left.
+struct TargetsSection {
+    name: String,
+    script: &'static str,
+    reg_handles: Vec<i32>,
+    actions: Vec<Action>,
+    state: TargetsState,
+    queue: usize,
+}
+
+/// The ten line families the recording is allowed to hold, and the count each
+/// carries over all five sections: one pin, five sections each with an engine
+/// line and a script line, 43 says, 11 checks, 4 moves, 2 turns, the 10 state
+/// lines (two per section) and 5 queue lines — 91 lines in all. A family the
+/// parse does not know fails at the parse; a family renamed or dropped fails the
+/// census; a line added to any family fails its count.
+const TARGETS_FAMILIES: [(&str, usize); 10] = [
+    ("pin", 1),
+    ("section", 5),
+    ("engine", 5),
+    ("script", 5),
+    ("said", 43),
+    ("check", 11),
+    ("move", 4),
+    ("rotate", 2),
+    ("state", 10),
+    ("queue", 5),
+];
+
+/// Each section's shape: the moves it makes, the turns it makes, how many checks
+/// it raises and how many lines those checks answer. A section the recording
+/// dropped a case from fails here by name, before the replay runs.
+static TARGETS_SHAPE: [(&str, &'static [[f32; 3]], &'static [[f32; 4]], usize, usize); 5] = [
+    ("pos", &[MOVE_NEAR, MOVE_FAR, TARGET_AT], &[], 4, 11),
+    ("rot", &[], &[ROT_Z180, ROT_IDENTITY], 3, 8),
+    ("cap", &[], &[], 1, 9),
+    ("slot", &[], &[], 1, 4),
+    ("extreme", &[MOVE_NEAR], &[], 2, 11),
+];
+
+/// The recording, parsed strictly and tied to the row.
+fn targets_recording() -> Vec<TargetsSection> {
+    let text = include_str!("../../../../../fixtures/script-oracle/targets.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/targets.sha256");
+    assert_eq!(
+        targets_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+
+    let mut families: Vec<(&str, usize)> = Vec::new();
+    let mut sections: Vec<TargetsSection> = Vec::new();
+    let mut state: Option<TargetsState> = None;
+    let mut actions: Vec<Action> = Vec::new();
+    let mut reg_handles: Option<Vec<i32>> = None;
+    let mut queue: Option<usize> = None;
+    let mut section_name = String::new();
+
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        let family = words
+            .next()
+            .unwrap_or_else(|| panic!("a blank line in targets.txt"));
+        assert!(
+            TARGETS_FAMILIES.iter().any(|(name, _)| *name == family),
+            "unknown line {family:?} in targets.txt"
+        );
+        match families.iter_mut().find(|(name, _)| *name == family) {
+            Some(slot) => slot.1 += 1,
+            None => families.push((family, 1)),
+        }
+        match family {
+            "pin" => {
+                assert_eq!(
+                    words.next(),
+                    Some(TARGETS_PIN),
+                    "targets.txt is not the recording at the pin"
+                );
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            "section" => {
+                if !section_name.is_empty() {
+                    finish(
+                        &mut sections,
+                        &section_name,
+                        &mut actions,
+                        state.take(),
+                        reg_handles.take(),
+                        queue.take(),
+                    );
+                }
+                section_name = words.next().expect("a section line has no name").to_owned();
+                assert!(words.next().is_none(), "a section line has extra words");
+                state = Some(TargetsState::default());
+            }
+            "engine" => {
+                assert_eq!(
+                    words.next(),
+                    Some(TARGETS_ENGINE),
+                    "targets.txt was not recorded on the pinned Phlox engine"
+                );
+                assert!(words.next().is_none(), "an engine line has extra words");
+            }
+            "script" => {
+                let hash = words.next().expect("a script line has no hash");
+                assert_eq!(
+                    hash,
+                    targets_sha256(script_of(&section_name).as_bytes()),
+                    "the {section_name} section is not the recording of its own script"
+                );
+                assert!(words.next().is_none(), "a script line has extra words");
+            }
+            "said" => {
+                let channel = targets_int(&mut words, "said", "channel");
+                let bytes = targets_hex_decode(words.next().expect("a said line has no hex"));
+                assert!(words.next().is_none(), "a said line has extra words");
+                assert_eq!(channel, 0, "the recording holds a say on channel {channel}");
+                if reg_handles.is_none() {
+                    let entry = String::from_utf8_lossy(&bytes).into_owned();
+                    let mut fields = entry.split(' ');
+                    assert_eq!(
+                        fields.next(),
+                        Some("reg"),
+                        "the {} section's first line is not a reg line: {entry}",
+                        section_name
+                    );
+                    // Every handle the entry answered, in order. The pin's counter
+                    // never recycles, so the run goes up by one and a gap is a
+                    // registration the recording does not show.
+                    let handles: Vec<i32> = fields
+                        .map(|field| {
+                            field.parse().unwrap_or_else(|error| {
+                                panic!("the reg line's handle is not a number: {field}: {error}")
+                            })
+                        })
+                        .collect();
+                    assert!(
+                        !handles.is_empty(),
+                        "the {} section's reg line names no handle",
+                        section_name
+                    );
+                    for pair in handles.windows(2) {
+                        assert_eq!(
+                            pair[1] - pair[0],
+                            1,
+                            "the {} section's handles do not run on: {handles:?}",
+                            section_name
+                        );
+                    }
+                    reg_handles = Some(handles);
+                }
+                actions.push(Action::Said(bytes));
+            }
+            "check" => {
+                assert!(words.next().is_none(), "a check line has extra words");
+                actions.push(Action::Check);
+            }
+            "move" => actions.push(Action::Move(targets_triple(&mut words, "move"))),
+            "rotate" => actions.push(Action::Rotate(targets_quad(&mut words, "rotate"))),
+            "state" => {
+                let state = state.as_mut().expect("a state line before any section");
+                let key = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a state line has no key"));
+                let handles: Vec<i32> = words
+                    .map(|word| {
+                        word.parse().unwrap_or_else(|error| {
+                            panic!("a {key} handle is not a number: {word}: {error}")
+                        })
+                    })
+                    .collect();
+                match key {
+                    "pos-targets" => state.pos_handles = handles,
+                    "rot-targets" => state.rot_handles = handles,
+                    other => panic!("unknown state {other} in targets.txt"),
+                }
+            }
+            "queue" => {
+                let count = targets_int(&mut words, "queue", "count");
+                assert!(words.next().is_none(), "a queue line has extra words");
+                queue = Some(usize::try_from(count).expect("the queue count is not negative"));
+            }
+            other => unreachable!("the census above admitted {other}"),
+        }
+    }
+    assert!(!section_name.is_empty(), "targets.txt holds no sections");
+    finish(
+        &mut sections,
+        &section_name,
+        &mut actions,
+        state.take(),
+        reg_handles.take(),
+        queue.take(),
+    );
+
+    // The family census, both directions.
+    for (name, count) in &TARGETS_FAMILIES {
+        let seen = families
+            .iter()
+            .find(|(family, _)| family == name)
+            .unwrap_or_else(|| panic!("targets.txt holds no {name} line"));
+        assert_eq!(
+            seen.1, *count,
+            "the {name} family carries {} lines, the replay expects {count}",
+            seen.1
+        );
+    }
+    assert_eq!(
+        families.len(),
+        TARGETS_FAMILIES.len(),
+        "targets.txt holds a family the replay does not count: {families:?}"
+    );
+
+    let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["pos", "rot", "cap", "slot", "extreme"],
+        "the recording's sections are not the five the oracle runs"
+    );
+    for section in &sections {
+        // An absent queue line reads as a count that fails this check.
+        assert_eq!(
+            section.queue, 0,
+            "the {} section left events queued",
+            section.name
+        );
+        let moves: Vec<[f32; 3]> = section
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Move(at) => Some(*at),
+                _ => None,
+            })
+            .collect();
+        let rotates: Vec<[f32; 4]> = section
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Rotate(to) => Some(*to),
+                _ => None,
+            })
+            .collect();
+        let said = section
+            .actions
+            .iter()
+            .filter(|action| matches!(action, Action::Said(_)))
+            .count();
+        let checks = section
+            .actions
+            .iter()
+            .filter(|action| matches!(action, Action::Check))
+            .count();
+        let want = TARGETS_SHAPE
+            .iter()
+            .find(|(name, _, _, _, _)| *name == section.name)
+            .unwrap_or_else(|| panic!("the replay has no {} section", section.name));
+        assert_eq!(
+            (moves.as_slice(), rotates.as_slice(), checks, said),
+            (want.1, want.2, want.3, want.4),
+            "the {} section's shape is not the replay's",
+            section.name
+        );
+        // A handle is a position waypoint or a rotation waypoint and never both,
+        // and none of them is below the counter's first answer. The two state
+        // lines are the registries' own contents, so a handle in both lists, or
+        // one the allocator never issued, is a registry that lost its kinds.
+        for (list, kind, other) in [
+            (
+                &section.state.pos_handles,
+                "position",
+                &section.state.rot_handles,
+            ),
+            (
+                &section.state.rot_handles,
+                "rotation",
+                &section.state.pos_handles,
+            ),
+        ] {
+            for handle in list {
+                assert!(
+                    *handle >= section.reg_handles[0],
+                    "the {} section's {kind} registry holds {handle}, below the entry's first handle {}",
+                    section.name,
+                    section.reg_handles[0]
+                );
+                assert!(
+                    !other.contains(handle),
+                    "the {} section holds {handle} as both a position and a rotation waypoint",
+                    section.name
+                );
+            }
+        }
+    }
+    sections
+}
+
+/// The script one section's `script` line hashes.
+fn script_of(name: &str) -> &'static str {
+    SCRIPTS
+        .iter()
+        .find(|(section, _)| *section == name)
+        .unwrap_or_else(|| panic!("the recording holds no {name} script"))
+        .1
+}
+
+/// Close one section off, with the failure that names what the recording owes.
+fn finish(
+    sections: &mut Vec<TargetsSection>,
+    section_name: &str,
+    actions: &mut Vec<Action>,
+    state: Option<TargetsState>,
+    reg_handles: Option<Vec<i32>>,
+    queue: Option<usize>,
+) {
+    let state =
+        state.unwrap_or_else(|| panic!("the {} section records no state lines", section_name));
+    let reg_handles = reg_handles.unwrap_or_else(|| {
+        panic!(
+            "the {} section's first line is not a reg line",
+            section_name
+        )
+    });
+    sections.push(TargetsSection {
+        name: section_name.to_owned(),
+        script: script_of(section_name),
+        reg_handles,
+        actions: std::mem::take(actions),
+        state,
+        queue: queue.unwrap_or(usize::MAX),
+    });
+}
+
+fn targets_int<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str, field: &str) -> i32 {
+    let word = words
+        .next()
+        .unwrap_or_else(|| panic!("a {what} line has no {field}"));
+    word.parse()
+        .unwrap_or_else(|error| panic!("a {what} {field} is not a number: {word}: {error}"))
+}
+
+fn targets_float<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> f32 {
+    let word = words
+        .next()
+        .unwrap_or_else(|| panic!("a {what} line has no value"));
+    // The tool writes its floats with .NET's round-trip `R` format and Rust's
+    // parser is correctly rounded, so every text parses back to the exact float
+    // it names — which is what makes the recorded poses and the recorded
+    // tolerances the same numbers here as they were there.
+    word.parse()
+        .unwrap_or_else(|error| panic!("a {what} value is not a number: {word}: {error}"))
+}
+
+fn targets_triple<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> [f32; 3] {
+    let mut value = [0f32; 3];
+    for slot in value.iter_mut() {
+        *slot = targets_float(words, what);
+    }
+    assert!(words.next().is_none(), "a {what} line has extra words");
+    value
+}
+
+fn targets_quad<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> [f32; 4] {
+    let mut value = [0f32; 4];
+    for slot in value.iter_mut() {
+        *slot = targets_float(words, what);
+    }
+    assert!(words.next().is_none(), "a {what} line has extra words");
+    value
+}
+
+fn targets_hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("the hex is a byte"))
+        .collect()
+}
+
+fn targets_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// ── The frame and its run ─────────────────────────────────────────────────────
+
+/// One stored part at the sections' start pose: a non-physical root — the pin's
+/// oracle harness makes no physics actors, its `BasicScene` hands every part a
+/// `BasicPhysicsPrim` whose position is a settable auto-property — and the running
+/// LSL item the region start rezzes.
+fn targets_part() -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(TARGETS_ROOT_UUID);
+    part.group_position = TARGET_AT;
+    part.rotation = ROT_IDENTITY;
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(TARGETS_ITEM);
+    row.inv_type = INV_TYPE_LSL;
+    row.running = true;
+    part.items.push(row);
+    part
+}
+
+fn targets_frame() -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![targets_part()],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// The root's local id — the id every registration, every pose read and every
+/// state read in this row addresses.
+fn targets_root(frame: &TerrainFrame) -> u32 {
+    frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(TARGETS_ROOT_UUID))
+        .expect("the stored scene holds no root for the uuid")
+}
+
+/// Move or turn the stored root between two checks — the replay's stand-in for the
+/// pin's harness writing `part.GroupPosition` and `part.RotationOffset` by hand.
+/// The write runs the production edit path, `apply_change` with the position and
+/// rotation kinds, in the shape `keyframed_replay.rs`'s `move_part` runs it, so
+/// the pose the walk reads is one the stored scene really holds and not one the
+/// test typed into it. The kind is `0x01 | 0x02`; the two consts are private to
+/// `object_change` and the store's own edit test names the position kind by its
+/// literal too. The decision is a full edit and the scale rides untouched at the
+/// identity.
+///
+/// The write is to the **part** and not the group: `SceneObjectGroup
+/// .AbsolutePosition`'s setter (935-955) starts a crossing and returns without
+/// setting when the pose is outside the region and no attachment check is full,
+/// so a group write is a no-op the part write is not.
+fn targets_move_part(frame: &TerrainFrame, root: u32, position: [f32; 3], rotation: [f32; 4]) {
+    let change = crate::object_change::Change {
+        kind: 0x01 | 0x02,
+        position,
+        rotation,
+        scale: [1.0, 1.0, 1.0],
+    };
+    let decision = crate::object_change::EditDecision {
+        can_edit: true,
+        can_move: true,
+        can_entry: true,
+    };
+    assert!(
+        frame.objects.apply_change(root, change, decision).changed,
+        "the edit did not move the root to {position:?} {rotation:?}"
+    );
+}
+
+/// The region start of the replay item through the frame: the answer's says and
+/// the sink's notes (D39, the production path — the same shape the keyframe and
+/// scale replays' starts run).
+fn start_targets_script(
+    frame: &TerrainFrame,
+    source: &str,
+) -> (Vec<HostSay>, mpsc::Receiver<RegionNote>) {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(TARGETS_ITEM),
+        part_id: Uuid::from_u128(TARGETS_ROOT_UUID),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the start opens")
+        .blocking_wait()
+        .expect("the start answers");
+    let says = match outcome {
+        RegionScriptOutcome::Started {
+            says,
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the region start did not finish");
+            says
+        }
+        other => panic!("the section did not start: {other:?}"),
+    };
+    (says, rx)
+}
+
+/// The pump: freeze at the reading and drain, as the timer and time replays do. A
+/// capped drain would leave a comparison resting on a half-run session, and a
+/// session that is gone is a session the walk posted to nothing.
+fn pump(thread: &ScriptThread, item: Uuid) {
+    let report = thread
+        .set_region_clock(Some(TARGETS_BASE_MS))
+        .expect("the clock is frozen");
+    assert!(
+        !report.capped,
+        "the drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    assert!(
+        thread
+            .session_state(item)
+            .expect("the session reads")
+            .is_some(),
+        "the session is not held at the pump"
+    );
+}
+
+/// The frame's script thread, after the start.
+fn targets_thread(frame: &TerrainFrame) -> Arc<ScriptThread> {
+    frame
+        .script_thread_handle()
+        .expect("the frame takes the request")
+        .blocking_wait()
+        .expect("the frame answers")
+        .expect("the frame's worker started no script thread")
+}
+
+/// Everything the sink carried, in order, as the said bytes: the batch the start
+/// raised and then one batch per drive the checks made. The notes are read to the
+/// quiet, so a run that said nothing more has finished, and every note is
+/// checked — an event-trace note passes over, and a fault or a kill fails the run
+/// by name rather than showing up as a missing say.
+fn drain_says(rx: &mpsc::Receiver<RegionNote>, what: &str) -> Vec<Vec<u8>> {
+    let mut says = Vec::new();
+    let mut wait = TARGETS_WAIT;
+    while let Ok(note) = rx.recv_timeout(wait) {
+        wait = TARGETS_SETTLE;
+        match note {
+            RegionNote::Says(batch) => {
+                for say in batch {
+                    assert_eq!(
+                        say.channel, 0,
+                        "the {what} run said on channel {}",
+                        say.channel
+                    );
+                    says.push(say.message);
+                }
+            }
+            RegionNote::Ran(_) => {}
+            RegionNote::Fault(text) => panic!("the {what} run faulted: {text}"),
+            RegionNote::Killed { message, .. } => panic!("the {what} run was killed: {message}"),
+        }
+    }
+    says
+}
+
+/// One scene call on the frame's request channel — the bridge's own shape — and
+/// the answer the frame's loop gave, for the rules the recording cannot carry
+/// alone.
+fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(TARGETS_WAIT)
+        .expect("the frame did not answer")
+}
+
+fn target_call(func: i32, owner: SceneOwner) -> SceneCall {
+    SceneCall {
+        func,
+        owner,
+        session: SessionId::Item(Uuid::nil()),
+        item: Some(Uuid::from_u128(TARGETS_ITEM)),
+        args: SceneArgs::default(),
+    }
+}
+
+/// One check and its drain.
+fn rule_check(frame: &TerrainFrame, thread: &ScriptThread) {
+    frame
+        .target_walk(true, true)
+        .expect("the frame takes the request")
+        .blocking_wait()
+        .expect("the walk ran");
+    pump(thread, Uuid::from_u128(TARGETS_ITEM));
+}
+
+/// The two registries the root holds, read back through the frame's own state.
+fn rule_registries(frame: &TerrainFrame, root: u32) -> (Vec<i32>, Vec<i32>) {
+    frame
+        .objects
+        .targets_of(root)
+        .expect("the frame holds no registries for the root")
+        .handles()
+}
+
+/// The replay of one section: the frame, the seed from the recording's own first
+/// handle, the held walk, the start, the recorded actions in order, and the state
+/// read-back. Every compare names the section.
+fn replay_section(name: &str) {
+    let sections = targets_recording();
+    let section = sections
+        .iter()
+        .find(|section| section.name == name)
+        .unwrap_or_else(|| panic!("the recording holds no {name} section"));
+    let frame = targets_frame();
+    let root = targets_root(&frame);
+    // The seed is the recording's own first handle less one: the pin's counter was
+    // written back to 720000, the group the harness then created drew 720001 and
+    // every allocation from there is recorded, so the handles this replay's
+    // `llTarget` calls answer are the recording's literals — and every at line,
+    // every state line and the entry's own reg line are compared against them.
+    frame.seed_local_ids(
+        u32::try_from(section.reg_handles[0] - 1).expect("a recorded handle is positive"),
+    );
+    // The automatic walk off before anything registers: `Scene.Update`'s call at
+    // 1832 runs every frame with no rate gate, and a tick between the
+    // registrations and the first hand raise would post events the recording does
+    // not carry.
+    frame
+        .target_walk(true, false)
+        .expect("the frame takes the request")
+        .blocking_wait()
+        .expect("the walk is held");
+    let (says, rx) = start_targets_script(&frame, section.script);
+    let thread = targets_thread(&frame);
+    let item = Uuid::from_u128(TARGETS_ITEM);
+
+    // The entry: the start's own answer against the recording's leading said
+    // lines, and the sink's first batch against that answer.
+    let rest: Vec<&Action> = section.actions.iter().collect();
+    let mut cursor = 0;
+    let mut entry = 0;
+    while let Some(Action::Said(_)) = rest.get(cursor) {
+        entry += 1;
+        cursor += 1;
+    }
+    let recorded: Vec<&Vec<u8>> = section
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Said(bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        says.len(),
+        entry,
+        "the {name} section started with {} says, the recording holds {entry}",
+        says.len()
+    );
+    for (want, say) in recorded.iter().zip(&says) {
+        assert_eq!(
+            &say.message,
+            *want,
+            "the {name} section's entry: Ferroan says {:?}, the pin recorded {:?}",
+            String::from_utf8_lossy(&say.message),
+            String::from_utf8_lossy(want)
+        );
+    }
+    let initial = drain_says(&rx, name);
+    assert_eq!(
+        initial.len(),
+        says.len(),
+        "the {name} section's sink carried {} says, the start's answer {} of them",
+        initial.len(),
+        says.len()
+    );
+    for (a, b) in initial.iter().zip(&says) {
+        assert_eq!(
+            a, &b.message,
+            "the {name} section's sink and answer disagree"
+        );
+    }
+
+    let mut position = TARGET_AT;
+    let mut rotation = ROT_IDENTITY;
+    while cursor < rest.len() {
+        match rest[cursor] {
+            Action::Move(at) => {
+                position = *at;
+                targets_move_part(&frame, root, position, rotation);
+                cursor += 1;
+            }
+            Action::Rotate(to) => {
+                rotation = *to;
+                targets_move_part(&frame, root, position, rotation);
+                cursor += 1;
+            }
+            Action::Check => {
+                // What the recording says this check answers, taken before the
+                // drive so a mismatch names the check and not the whole run.
+                cursor += 1;
+                let mut want: Vec<Vec<u8>> = Vec::new();
+                while let Some(Action::Said(bytes)) = rest.get(cursor) {
+                    want.push(bytes.clone());
+                    cursor += 1;
+                }
+                // The walk the pin's harness raised by hand, held still so the next
+                // tick does not answer it again.
+                frame
+                    .target_walk(true, true)
+                    .expect("the frame takes the request")
+                    .blocking_wait()
+                    .expect("the walk ran");
+                pump(&thread, item);
+                let got = drain_says(&rx, name);
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "one check of the {name} section said {} lines, the recording holds {}",
+                    got.len(),
+                    want.len()
+                );
+                for (a, b) in got.iter().zip(&want) {
+                    assert_eq!(
+                        a,
+                        b,
+                        "the {name} section: Ferroan says {:?}, the pin recorded {:?}",
+                        String::from_utf8_lossy(a),
+                        String::from_utf8_lossy(b)
+                    );
+                }
+            }
+            Action::Said(bytes) => panic!(
+                "the {name} section says {:?} after the run's last check",
+                String::from_utf8_lossy(bytes)
+            ),
+        }
+    }
+
+    // The state read-back: the two registries in the order the check enumerates
+    // them — the pin's `Dictionary` slot order, which a freed slot reuses.
+    let (pos, rot) = rule_registries(&frame, root);
+    assert_eq!(
+        pos, section.state.pos_handles,
+        "the {name} section's position registry"
+    );
+    assert_eq!(
+        rot, section.state.rot_handles,
+        "the {name} section's rotation registry"
+    );
+}
+
+#[test]
+fn the_pos_section_matches_the_phlox_recording() {
+    replay_section("pos");
+}
+
+#[test]
+fn the_rot_section_matches_the_phlox_recording() {
+    replay_section("rot");
+}
+
+#[test]
+fn the_cap_section_matches_the_phlox_recording() {
+    replay_section("cap");
+}
+
+#[test]
+fn the_slot_section_matches_the_phlox_recording() {
+    replay_section("slot");
+}
+
+#[test]
+fn the_extreme_section_matches_the_phlox_recording() {
+    replay_section("extreme");
+}
+
+// ── The rules beside the recording ────────────────────────────────────────────
+//
+// Each of these runs the full path — a started script's own calls through the
+// bridge, the frame's walk, the pump and the sink — and each is a wrong
+// implementation's fingerprint: the compare holds the pin's rule at the exact
+// value, so an implementation one comparison off fails by name where the
+// recording's byte compare would fail somewhere else. The scripts' says carry
+// handles and markers only; the exact float text is the recording's job, and these
+// compares read integers.
+
+/// The handlers every rule script carries: the two `at` says name the handle and
+/// the two `not at` says are the markers. Bare names inside the `default` state,
+/// the way the pin's grammar takes them — `LSL.g4`'s eventDef is `ID LPAREN
+/// paramList? RPAREN funcBlock`, no `event` keyword, and a state block holds only
+/// event definitions, so a handler outside the state or under `event` is a syntax
+/// error and the script never loads.
+const RULE_HANDLERS: &str = "    at_target(integer tnum, vector targetpos, vector ourpos)\n    {\n        llSay(0, \"at \" + (string)tnum);\n    }\n    not_at_target()\n    {\n        llSay(0, \"notat\");\n    }\n    at_rot_target(integer thandle, rotation targetrot, rotation ourrot)\n    {\n        llSay(0, \"atrot \" + (string)thandle);\n    }\n    not_at_rot_target()\n    {\n        llSay(0, \"notatrot\");\n    }\n";
+
+/// One rule script: the `default` state, its four handlers, then the entry the
+/// rule acts on in `state_entry`.
+fn rule_script(entry: &str) -> String {
+    let mut source = String::from("default\n{\n");
+    source.push_str(RULE_HANDLERS);
+    source.push_str("    state_entry()\n    {\n");
+    source.push_str(entry);
+    source.push_str("    }\n}\n");
+    source
+}
+
+/// A rule run's start: the frame with the walk held and the counter seeded at the
+/// pin's own literal, the script started, and the frame's thread handle. The
+/// entry's says come back for the compares.
+fn start_rule(
+    source: &str,
+) -> (
+    TerrainFrame,
+    u32,
+    Vec<HostSay>,
+    mpsc::Receiver<RegionNote>,
+    Arc<ScriptThread>,
+) {
+    let frame = targets_frame();
+    let root = targets_root(&frame);
+    frame.seed_local_ids(720000);
+    frame
+        .target_walk(true, false)
+        .expect("the frame takes the request")
+        .blocking_wait()
+        .expect("the walk is held");
+    let (says, rx) = start_targets_script(&frame, source);
+    let thread = targets_thread(&frame);
+    // The start's own batch rides the sink as well as the outcome, so a run's
+    // first check would read it back as the check's answer. Drained here, and
+    // checked against the outcome, which is the same two-way reading the five
+    // recording sections run.
+    let drained = drain_says(&rx, "the rule's start");
+    assert_eq!(
+        drained.len(),
+        says.len(),
+        "the rule's start said {} lines and its sink carried {}",
+        says.len(),
+        drained.len()
+    );
+    for (want, got) in says.iter().zip(&drained) {
+        assert_eq!(
+            got, &want.message,
+            "the rule's start and its sink disagree on a line"
+        );
+    }
+    (frame, root, says, rx, thread)
+}
+
+/// The handles the entry's `reg` line answered, in order.
+fn rule_handles(says: &[HostSay]) -> Vec<i32> {
+    assert!(
+        !says.is_empty(),
+        "the rule script said nothing at its start"
+    );
+    let text = String::from_utf8_lossy(&says[0].message);
+    let mut fields = text.split(' ');
+    assert_eq!(
+        fields.next(),
+        Some("reg"),
+        "the rule's first line is not a reg line: {text}"
+    );
+    fields
+        .map(|field| {
+            field.parse().unwrap_or_else(|error| {
+                panic!("the reg line's handle is not a number: {field}: {error}")
+            })
+        })
+        .collect()
+}
+
+/// The position target at exactly its range is reached: the part sits one metre
+/// from the target and the registration's range is one metre, so the squared
+/// distance equals the squared tolerance — the pin's comparison is `<=` (6401) and
+/// the event fires. A strict comparison answers nothing and this wait times out.
+#[test]
+fn a_target_at_exactly_its_range_is_reached() {
+    let source = rule_script(
+        "        integer h = llTarget(<101.0,100.0,20.0>, 1.0);\n\
+         llSay(0, \"reg \" + (string)h);\n",
+    );
+    let (frame, _root, says, rx, thread) = start_rule(&source);
+    let handles = rule_handles(&says);
+    assert_eq!(
+        handles,
+        vec![720001],
+        "the seeded counter did not answer 720001"
+    );
+    rule_check(&frame, &thread);
+    let got = drain_says(&rx, "the boundary run");
+    assert_eq!(
+        got,
+        vec![format!("at {}", handles[0]).into_bytes()],
+        "the boundary target did not answer its at_target with its own handle"
+    );
+}
+
+/// The miss says once per check and again the next check: two missed targets of
+/// one script answer one `not_at_target` (the pin's per-check `HashSet`, 6395 and
+/// 6427), and a second check answers another, because the set is local to one
+/// check and there is no memory between them. A per-target mutant says two; a
+/// transition-only mutant says none the second time.
+#[test]
+fn a_miss_says_not_at_once_per_check_and_fires_again() {
+    let source = rule_script(
+        "        integer a = llTarget(<110.0,100.0,20.0>, 1.0);\n\
+         integer b = llTarget(<120.0,100.0,20.0>, 1.0);\n\
+         llSay(0, \"reg \" + (string)a + \" \" + (string)b);\n",
+    );
+    let (frame, _root, says, rx, thread) = start_rule(&source);
+    let handles = rule_handles(&says);
+    assert_eq!(handles.len(), 2, "the entry registered two targets");
+    rule_check(&frame, &thread);
+    let first = drain_says(&rx, "the first miss");
+    assert_eq!(
+        first,
+        vec![b"notat".to_vec()],
+        "two misses of one script said more than one not_at_target"
+    );
+    rule_check(&frame, &thread);
+    let second = drain_says(&rx, "the second miss");
+    assert_eq!(
+        second,
+        vec![b"notat".to_vec()],
+        "the second check's miss said no not_at_target"
+    );
+}
+
+/// A reach cancels the miss the same script made earlier in one check, and the
+/// check still answers every reach: the pin's `notatTargets` is a `HashSet<UUID>`
+/// keyed by the script (6395) and every reach removes the script's entry (6405),
+/// so a miss between two reaches says nothing while the `at` list — a `List`, one
+/// entry per reached waypoint (6394) — answers both. This is the recording's `pos`
+/// first check with the fourth waypoint's removal left out: a miss, a reach at the
+/// inclusive boundary and a reach. A per-target mutant answers the miss too, and a
+/// miss-before-reach mutant answers it in the other order.
+#[test]
+fn a_reach_cancels_the_miss_of_the_same_script_in_one_check() {
+    let source = rule_script(
+        "        integer a = llTarget(<102.0,100.0,20.0>, 1.0);\n\
+         integer b = llTarget(<101.0,100.0,20.0>, 1.0);\n\
+         integer c = llTarget(<100.0,100.0,20.0>, 2.0);\n\
+         llSay(0, \"reg \" + (string)a + \" \" + (string)b + \" \" + (string)c);\n",
+    );
+    let (frame, _root, says, rx, thread) = start_rule(&source);
+    let handles = rule_handles(&says);
+    assert_eq!(handles.len(), 3, "the entry registered three targets");
+    rule_check(&frame, &thread);
+    let got = drain_says(&rx, "the cancelling run");
+    assert_eq!(
+        got,
+        vec![
+            format!("at {}", handles[1]).into_bytes(),
+            format!("at {}", handles[2]).into_bytes(),
+        ],
+        "the miss said a not_at_target, or the two reaches did not both answer"
+    );
+}
+
+/// The cap evicts the oldest registration from the shared handle list: nine
+/// registrations of one script, all at the part's place and all reached, leave
+/// eight. The evicted first one is silent and absent from the registry, and the
+/// at-lines answer the other eight. A no-cap mutant answers nine; a
+/// newest-eviction mutant drops the ninth handle instead of the first.
+///
+/// The at-lines are compared in the order the registry enumerates them, read here
+/// before the check, so this proves the eviction and that the check follows the
+/// registry; the enumeration order itself is the recording's `slot` and `cap`
+/// sections' job.
+#[test]
+fn the_cap_evicts_the_oldest_registration() {
+    let mut entry = String::new();
+    for index in 0..9 {
+        entry.push_str(&format!(
+            "        integer h{index} = llTarget(<100.0,100.0,20.0>, 2.0);\n"
+        ));
+    }
+    entry.push_str("        llSay(0, \"reg \"");
+    for index in 0..9 {
+        if index > 0 {
+            entry.push_str(" + \" \"");
+        }
+        entry.push_str(&format!(" + (string)h{index}"));
+    }
+    entry.push_str(");\n");
+    let (frame, root, says, rx, thread) = start_rule(&rule_script(&entry));
+    let handles = rule_handles(&says);
+    assert_eq!(handles.len(), 9, "the entry registered nine targets");
+    let (before, rot_before) = rule_registries(&frame, root);
+    // The cap is shared by both registries and the ninth registration is what
+    // reaches it, so the registry read here already carries eight: the ninth saw
+    // `handles.Count >= 8` (6331) and evicted the oldest handle out of the list
+    // and out of the registry (6333-6336) before adding itself. Which handle that
+    // is, and that the survivor set is the entry's second through ninth, is
+    // proved below by the sorted compare; here only the count, because a
+    // no-cap mutant holds nine and an eviction mutant holds a different eight.
+    assert_eq!(
+        before.len(),
+        8,
+        "the registry held {} waypoints, not the eight a shared cap of eight leaves",
+        before.len()
+    );
+    assert!(
+        rot_before.is_empty(),
+        "the capped run registered no rotation waypoint"
+    );
+    rule_check(&frame, &thread);
+    let got = drain_says(&rx, "the capped run");
+    // Every survivor answers, in the order the registry enumerates them; the
+    // evicted first handle is silent, which the sorted compare below and the
+    // absence of its line here both witness.
+    let want: Vec<Vec<u8>> = before
+        .iter()
+        .map(|handle| format!("at {handle}").into_bytes())
+        .collect();
+    assert_eq!(
+        got.len(),
+        8,
+        "the capped run said {} lines, not the eight survivors'",
+        got.len()
+    );
+    for (a, b) in got.iter().zip(&want) {
+        assert_eq!(
+            a, b,
+            "the capped run did not answer the survivors in the registry's order"
+        );
+    }
+    let (pos, rot) = rule_registries(&frame, root);
+    assert!(rot.is_empty(), "the capped run left a rotation waypoint");
+    let mut survivors = pos.clone();
+    survivors.sort_unstable();
+    let mut want: Vec<i32> = handles[1..].to_vec();
+    want.sort_unstable();
+    assert_eq!(
+        survivors, want,
+        "the registry after the cap is not the eight survivors of the nine"
+    );
+}
+
+/// The two kinds answer a negative tolerance in opposite directions, and that is
+/// the row's sharpest divergence: the position kind stores its tolerance
+/// **squared** (6322), so `llTarget(p, -2.0)` stores 4.0 and a target one metre
+/// away is reached, while the rotation kind stores its own **raw** in radians
+/// (6270) and `angle <= -2.0` is false at every pose, so a waypoint the part
+/// already faces is missed. An implementation that squared the rotation kind
+/// answers the at-line here; one that left the position kind raw answers the
+/// not-at. The recording's `extreme` section witnesses both in one check.
+#[test]
+fn a_negative_tolerance_reaches_in_one_kind_and_never_in_the_other() {
+    let source = rule_script(
+        "        integer a = llTarget(<101.0,100.0,20.0>, -2.0);\n\
+         integer b = llRotTarget(<0.0,0.0,0.0,1.0>, -2.0);\n\
+         llSay(0, \"reg \" + (string)a + \" \" + (string)b);\n",
+    );
+    let (frame, _root, says, rx, thread) = start_rule(&source);
+    let handles = rule_handles(&says);
+    assert_eq!(handles.len(), 2, "the entry registered both kinds");
+    rule_check(&frame, &thread);
+    let got = drain_says(&rx, "the tolerance run");
+    assert_eq!(
+        got,
+        vec![
+            format!("at {}", handles[0]).into_bytes(),
+            b"notatrot".to_vec(),
+        ],
+        "the two kinds did not answer a negative tolerance in opposite directions"
+    );
+}
+
+/// The gone part answers the pin's null host: `llTarget` and `llRotTarget` return
+/// −1 off a group the bridge cannot resolve (11178, 11192), before any lock, and
+/// the two removes answer void without running — the direct-call shape for the
+/// row's own four guards.
+#[test]
+fn a_gone_part_answers_the_pins_null_host() {
+    let frame = targets_frame();
+    let gone = SceneOwner::Part(Uuid::from_u128(0x4660_DEAD));
+    assert_eq!(
+        scene_call_answer(&frame, target_call(SCENE_TARGET, gone)),
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "the gone part's llTarget is not the pin's -1"
+    );
+    assert_eq!(
+        scene_call_answer(&frame, target_call(SCENE_ROT_TARGET, gone)),
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "the gone part's llRotTarget is not the pin's -1"
+    );
+    for func in [SCENE_TARGET_REMOVE, SCENE_ROT_TARGET_REMOVE] {
+        // Both removes read their handle before they resolve the part, so the
+        // call carries one: the pin's own body takes `number` as a parameter the
+        // VM has already parsed, and a call without it is the shape the
+        // generated arm's count check cannot produce.
+        let call = SceneCall {
+            args: SceneArgs {
+                ints: vec![720001],
+                ..SceneArgs::default()
+            },
+            ..target_call(func, gone)
+        };
+        assert_eq!(
+            scene_call_answer(&frame, call),
+            SceneAnswer::Value(SceneValue::Void),
+            "the gone part's {func} is not the pin's void"
+        );
+    }
+}

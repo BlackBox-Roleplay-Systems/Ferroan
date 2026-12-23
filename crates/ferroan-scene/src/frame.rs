@@ -10770,12 +10770,17 @@ fn answer(
         }
         #[cfg(test)]
         Request::TargetWalk { hold, run, reply } => {
-            // Q466's replay seam: the flag first, so a request that both holds
-            // and raises leaves the walk held for the next tick, and then the
-            // raise itself, whose posts are queued when the reply lands.
+            // Q466's replay seam. The flag gates the tick's own call, read
+            // inside `check_targets` and not at the call site, so a request that
+            // both holds and raises has to clear it for the raise and put it
+            // back: the flag says what the *next* tick does, and the raise is
+            // this request's own walk whatever the flag says. Its posts are
+            // queued when the reply lands.
             scene.targets_walk_held = hold;
             if run {
+                scene.targets_walk_held = false;
                 scene.check_targets();
+                scene.targets_walk_held = hold;
             }
             let _ = reply.send(());
         }
@@ -34165,6 +34170,7 @@ mod tests {
     mod speed_replay;
     mod status_replay;
     mod stored_arrival;
+    mod targets_replay;
     mod teleports;
     mod teleports_replay;
     mod text_replay;
