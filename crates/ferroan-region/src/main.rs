@@ -666,20 +666,17 @@ fn default_parcel_identity(
     frame: &TerrainFrame,
     config: &RegionConfig,
 ) -> ferroan_scene::DefaultParcel {
-    if let Some(map) = frame.parcels() {
-        let parcel = map
-            .parcels()
-            .iter()
-            .find(|parcel| parcel.local_id == 1)
-            .or_else(|| map.parcels().first());
-        if let Some(parcel) = parcel {
-            return ferroan_scene::DefaultParcel {
-                id: parcel.id,
-                owner: parcel.owner,
-                claim_date: parcel.claim_date,
-                local_id: parcel.local_id,
-            };
-        }
+    if let Some(map) = frame.parcels()
+        // Q648: the same rule the frame's store-write gate reads, so the
+        // initial write and an edit's upsert name one parcel.
+        && let Some(parcel) = map.default_parcel()
+    {
+        return ferroan_scene::DefaultParcel {
+            id: parcel.id,
+            owner: parcel.owner,
+            claim_date: parcel.claim_date,
+            local_id: parcel.local_id,
+        };
     }
     ferroan_scene::DefaultParcel {
         id: Uuid::nil(),
@@ -699,17 +696,15 @@ async fn finish_object_backup(
     simulation: &mut SimulationState,
 ) -> Result<(), String> {
     let mut failure: Option<String> = None;
+    // The answer is collected first and both sends made after it, so the
+    // frame's flush and the writer's channel are settled before either send
+    // goes out. `None` is the no-answer shape: no frame, or a flush that was
+    // not collected — the finish message still goes out below.
+    let mut answer = None;
     if let Some(frame) = frame.as_ref() {
         match frame.force_backup() {
             Ok(pending) => match pending.wait().await {
-                Ok(batch) => {
-                    if let Some(live) = backup.as_ref()
-                        && let Err(error) = send_backup(live, batch, false).await
-                    {
-                        tracing::error!("ferroan-region: shutdown backup failed: {error}");
-                        remember(&mut failure, error);
-                    }
-                }
+                Ok(collected) => answer = Some(collected),
                 Err(error) => {
                     let error = error.to_string();
                     tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
@@ -724,9 +719,8 @@ async fn finish_object_backup(
         }
     }
     if let Some(live) = backup.as_ref()
-        && let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), true).await
+        && let Err(error) = send_shutdown_backup(live, answer).await
     {
-        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
         remember(&mut failure, error);
     }
     simulation.release_scene();
@@ -734,6 +728,41 @@ async fn finish_object_backup(
     if let Some(live) = backup.take() {
         drop(live.tx);
         let _ = live.task.await;
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// The shutdown's two sends to the writer, in order (Q648): the `Backup(true)`
+/// answer's batch — carrying the pending default-parcel store write the frame's
+/// flush could not put on a full channel — and then the finish message the
+/// writer exits on. Both are blocking sends on the writer's channel, so the
+/// land write is on the channel ahead of the finish message and the writer
+/// stores it before it exits. `answer` is `None` when the frame produced no
+/// answer, and the finish message still goes out. A first failure does not stop
+/// the second: the pin's `StoreLandObject` and the object backup are separate
+/// calls and one failing never stops the other, so both errors are remembered.
+///
+/// [`finish_object_backup`] and the full-channel shutdown test both call this,
+/// so the send that reads `answer.land` is the one the test drives rather than
+/// a copy of it: the test hands over the answer a full channel produced and
+/// asserts on what the reopened store holds.
+async fn send_shutdown_backup(
+    live: &LiveBackup,
+    answer: Option<ferroan_scene::ForcedBackupAnswer>,
+) -> Result<(), String> {
+    let mut failure = None;
+    if let Some(answer) = answer
+        && let Err(error) = send_backup(live, answer.batch, answer.land, false).await
+    {
+        tracing::error!("ferroan-region: shutdown backup failed: {error}");
+        remember(&mut failure, error);
+    }
+    if let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), None, true).await {
+        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
+        remember(&mut failure, error);
     }
     match failure {
         Some(error) => Err(error),
@@ -751,12 +780,14 @@ fn remember(failure: &mut Option<String>, error: String) {
 async fn send_backup(
     live: &LiveBackup,
     batch: ferroan_scene::BackupBatch,
+    land: Option<ferroan_scene::StoredLand>,
     finish: bool,
 ) -> Result<(), String> {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     live.tx
         .send(ferroan_scene::QueuedBackup {
             batch,
+            land,
             done: Some(done_tx),
             finish,
         })
@@ -2372,6 +2403,17 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // circuit stamps the viewer's ids and forces plain coding.
                 ferroan_scene::AvatarPacket::GenericMessage(message) => {
                     out.push(ferroan_client::AvatarPacket::GenericMessage(message));
+                }
+                // The frame's download machine produced the chunk (Q735); the
+                // circuit frames it into the message `SendXferPacket` writes,
+                // plain and not reliable as the pin's hand-built header is.
+                ferroan_scene::AvatarPacket::Xfer(chunk) => {
+                    out.push(ferroan_client::AvatarPacket::Xfer(
+                        ferroan_scene::xfer::send_xfer_packet(&chunk),
+                    ));
+                }
+                ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
                 }
             }
         }
@@ -6228,6 +6270,411 @@ mod tests {
         }
     }
 
+    /// Q648 direction A, end to end through the real path: a viewer's edits
+    /// of the default parcel go through the frame's doors, the frame queues
+    /// the store write the pin's `UpdateLandObject` event chain reaches (D39:
+    /// the default parcel only; the frame never runs SQL, D6/Q74), the writer
+    /// task runs it, and the file the region reopens holds the edits. The
+    /// store is the same seeded fixture the C# evidence leg drives; its
+    /// bitmap column is the writer's fallback value itself, so this test's
+    /// private copy carries a one-bit-distinct column and the reopened row's
+    /// bitmap assertion tells a retained column from the fallback.
+    #[tokio::test]
+    async fn a_viewer_edit_of_the_default_parcel_is_stored_by_the_writer() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-edit");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        // The fixture's seeded column is the writer's fallback value
+        // itself — 512 bytes of `0xFF`, the `DEFAULT_BITMAP_LEN`
+        // substitution `store_land_object` makes for a missing bitmap — so
+        // an assertion on the reopened row cannot tell a retained column
+        // from the fallback. This copy's column becomes a one-bit-distinct
+        // one: byte 0 keeps bits 1-7 and loses bit 0, which the legacy
+        // 64-stride (`bitmap_cells`) maps to cell 0, the southwest corner —
+        // away from the overlay's centre. The fixture's single seeded
+        // parcel takes the one unclaimed cell back through `fill_unclaimed`
+        // (`parcels.len() == 1`, D80's area recount), so the grid, the
+        // default parcel's identity and the edits' target are unchanged,
+        // and the reopened row must answer these bytes.
+        let mut distinct = vec![0xff_u8; 512];
+        distinct[0] = 0xFE;
+        let hex: String = distinct.iter().map(|byte| format!("{byte:02X}")).collect();
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        let updated = sqlx::query(&format!(
+            "UPDATE land SET Bitmap = x'{hex}' WHERE RegionUUID = ?1"
+        ))
+        .bind(region.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1, "the fixture holds one land row");
+        ferroan_db::close_sqlx_pool(&pool).await;
+
+        // The startup load: this store's parcels, then the frame.
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        assert_eq!(current.name, "Your Parcel", "the seeded default parcel");
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+        // The writer's identity is the parcel the frame's gate reads, which is
+        // the same rule `default_parcel_identity` applies at startup.
+        let mut backup = Some(LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: current.id,
+                    owner: current.owner,
+                    claim_date: current.claim_date,
+                    local_id: current.local_id,
+                },
+            ),
+        });
+
+        // The two doors the row closes on: the UDP property edit and the
+        // clean-time edit, both from the parcel's owner.
+        let mut args = ferroan_scene::parcels::edit::LandUpdateArgs {
+            name: current.name.clone(),
+            desc: current.description.clone(),
+            parcel_flags: current.flags,
+            sale_price: current.sale_price,
+            auth_buyer: current.auth_buyer,
+            group: current.group,
+            category: current.category as u8,
+            user_location: current.location,
+            user_look_at: current.look_at,
+            landing_type: current.landing_type,
+            music_url: current.music_url.to_string(),
+            media_url: current.media_url.clone(),
+            media_id: current.media_id,
+            media_auto_scale: current.media_auto_scale,
+            pass_price: current.pass_price,
+            pass_hours: current.pass_hours,
+            snapshot: current.snapshot,
+            without_media_details: true,
+            ..Default::default()
+        };
+        args.name = "Stored by the writer".into();
+        frame.parcel_properties_update(owner, 1, args).unwrap();
+        frame.parcel_clean_time(owner, 1, 4242).unwrap();
+
+        // The arrival overlay reads the live map after the inbound drain: the
+        // synchronous point that both edits applied.
+        let members = std::collections::BTreeSet::new();
+        let _overlay = frame
+            .arrival_overlay(owner, [128.0, 128.0, 25.0], false, &members)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // A message behind the edits: the writer's queue is FIFO, so its
+        // answer proves both land writes ran before it.
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        backup
+            .as_ref()
+            .unwrap()
+            .tx
+            .try_send(ferroan_scene::QueuedBackup {
+                batch: ferroan_scene::BackupBatch::default(),
+                land: None,
+                done: Some(done_tx),
+                finish: false,
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .expect("the writer answered")
+            .unwrap()
+            .unwrap();
+
+        // Shutdown: the finish message goes out behind the writes and the
+        // writer exits on it. No `Backup(true)` answer is taken here — the
+        // frame's own flush had room for both edits — so the helper skips its
+        // batch send and only the finish message goes out, the arm
+        // `finish_object_backup` takes when the frame produced no answer.
+        let live = backup.take().unwrap();
+        let saved = send_shutdown_backup(&live, None).await;
+        assert!(saved.is_ok(), "{saved:?}");
+        drop(live.tx);
+        live.task.await.unwrap();
+        drop(frame);
+
+        // The file the region reopens holds both edits and the row's own
+        // bitmap.
+        let map = ferroan_scene::parcels::open_stored_parcels_at(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+            1_700_000_000,
+        )
+        .await
+        .unwrap();
+        let stored = map.default_parcel().cloned().unwrap();
+        assert_eq!(stored.name, "Stored by the writer");
+        assert_eq!(stored.other_clean_time, 4242);
+        assert_eq!(stored.flags, current.flags, "the echoed flags are stored");
+        assert_eq!(
+            map.stored_bitmap(1).map(<[u8]>::to_vec),
+            Some(distinct),
+            "the row's own bytes come back, not the writer's whole-region fallback"
+        );
+    }
+
+    /// The shutdown path with a full writer channel (Q648 review round). The
+    /// receiver is held and the writer spawns only after the shutdown answer
+    /// is taken, so the full channel is the state the frame's flush provably
+    /// meets — the state a loaded region reaches at shutdown. The `Backup(true)`
+    /// answer carries the pending write, the region's blocking send puts it on
+    /// the channel before the finish message, and the reopened store holds the
+    /// edit. Both sends are [`send_shutdown_backup`], the helper
+    /// `finish_object_backup` calls, driven on the answer the frame produced:
+    /// the production line that carries the pending write is the line under
+    /// test, not a sequence this test writes out beside it.
+    #[tokio::test]
+    async fn a_full_channel_at_shutdown_still_stores_the_default_parcel_edit() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-shutdown");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+
+        // Four fillers, then the edit: its own flush finds the channel full
+        // and the write stays pending. Nothing drains until the writer spawns
+        // below, so the full channel cannot heal before the shutdown.
+        for _ in 0..4 {
+            frame
+                .backup_sender()
+                .try_send(ferroan_scene::QueuedBackup {
+                    batch: ferroan_scene::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        frame.parcel_clean_time(owner, 1, 4242).unwrap();
+        let members = std::collections::BTreeSet::new();
+        let _overlay = frame
+            .arrival_overlay(owner, [128.0, 128.0, 25.0], false, &members)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // The shutdown answer carries the write the full channel kept.
+        let answer = frame
+            .force_backup()
+            .expect("the frame takes the backup request")
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        let pending = answer
+            .land
+            .as_ref()
+            .expect("the full channel left the write for the answer to carry");
+        assert_eq!(pending.parcel.other_clean_time, 4242);
+
+        // The writer starts now: the fillers, then the batch message carrying
+        // the answer's land write, then the finish message it exits on.
+        let live = LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: current.id,
+                    owner: current.owner,
+                    claim_date: current.claim_date,
+                    local_id: current.local_id,
+                },
+            ),
+        };
+        // The production shutdown sequence on that answer. The helper reads
+        // `answer.land` itself, so dropping the write there — the loss 5338124
+        // fixed — leaves the reopened store below without the edit and reddens
+        // this test.
+        let saved = send_shutdown_backup(&live, Some(answer)).await;
+        assert!(saved.is_ok(), "{saved:?}");
+        drop(live.tx);
+        live.task.await.unwrap();
+        drop(frame);
+
+        // The reopened store holds the edit.
+        let map = ferroan_scene::parcels::open_stored_parcels_at(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+            1_700_000_000,
+        )
+        .await
+        .unwrap();
+        let stored = map.default_parcel().cloned().unwrap();
+        assert_eq!(
+            stored.other_clean_time, 4242,
+            "the shutdown delivered the edit"
+        );
+        assert_eq!(stored.name, current.name, "the unedited fields stay");
+    }
+
+    /// A failed land write must not take the object batch with it (Q648
+    /// review round): the pin's `StoreLandObject` and the object backup are
+    /// separate calls, and the shutdown batch message now carries both. With
+    /// the land table gone the land write fails; the batch's delete still
+    /// runs, and the reopened store holds the consequence. The ack carrying
+    /// the land error alone does not tell the two implementations apart —
+    /// the deleted group does.
+    #[tokio::test]
+    async fn a_failed_land_write_still_lets_the_batch_run() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-failure");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        // The land write's payload and the batch's delete target, both from
+        // this store: the default parcel's row and its one object group.
+        let map = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let parcel = map.default_parcel().cloned().unwrap();
+        let land = ferroan_scene::StoredLand {
+            parcel: parcel.clone(),
+            bitmap: map.stored_bitmap(parcel.local_id).map(<[u8]>::to_vec),
+        };
+        let stored = ferroan_scene::open_objects(
+            &connection,
+            region,
+            ferroan_scene::ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let group = stored
+            .first()
+            .and_then(|g| g.parts.first())
+            .map(|part| part.uuid)
+            .expect("the fixture store holds a group");
+
+        // The land table is gone: every land write fails, the writer's
+        // startup seed included, which it logs and carries on.
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("DROP TABLE land").execute(&pool).await.unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let task = ferroan_region::objects::spawn_backup_writer(
+            rx,
+            ferroan_region::config::ObjectStore {
+                connection: connection.clone(),
+                kind: ferroan_scene::ObjectStoreKind::Sqlite,
+            },
+            region,
+            ferroan_scene::DefaultParcel {
+                id: parcel.id,
+                owner: parcel.owner,
+                claim_date: parcel.claim_date,
+                local_id: parcel.local_id,
+            },
+        );
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        tx.send(ferroan_scene::QueuedBackup {
+            batch: ferroan_scene::BackupBatch {
+                save: vec![],
+                delete: vec![group],
+            },
+            land: Some(land),
+            done: Some(done_tx),
+            finish: false,
+        })
+        .await
+        .unwrap();
+        let ack = tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .expect("the writer answered")
+            .unwrap();
+        assert!(ack.is_err(), "the failed land write is the ack: {ack:?}");
+
+        // The batch ran behind it: the group is gone from the reopened store.
+        let reopened = ferroan_scene::open_objects(
+            &connection,
+            region,
+            ferroan_scene::ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let present: Vec<Uuid> = reopened
+            .iter()
+            .filter_map(|g| g.parts.first())
+            .map(|part| part.uuid)
+            .collect();
+        assert!(
+            !present.contains(&group),
+            "the batch's delete ran behind the failed land write"
+        );
+        drop(tx);
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn mysql_storage_provider_startup_does_not_open_sqlite() {
         let server = ferroan_config::Config::parse(
@@ -6612,6 +7059,66 @@ mod tests {
             config.root_reprioritization_distance,
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
+
+    /// One stage's own text in `startup.rs`, from its signature to the brace at
+    /// column zero that closes it: the slice this file's other source
+    /// assertions read.
+    fn startup_stage<'a>(source: &'a str, name: &str) -> &'a str {
+        let open = source
+            .find(&format!("async fn {name}("))
+            .unwrap_or_else(|| panic!("{name}: the startup does not hold it"));
+        let after = &source[open..];
+        let close = after.find("\n}\n").expect("the stage's close");
+        &after[..close + 3]
+    }
+
+    /// Q646's two wiring changes live in the stages Q795d split `serve` into,
+    /// and no test drives `serve`: the endpoint test builds its own
+    /// `CapsRegistry` over the grant set `caps_policy::cap_grants` builds and
+    /// its own `RegionImage`, so neither line is observed by anything that runs
+    /// the region. Deleting either would leave the suite green while a shipped
+    /// region refused `MapLayer` on every agent and answered 404 for every
+    /// `regionImage`. The source assertion is what reddens on that deletion, in
+    /// the shape this file's other source assertions already use; the compiler
+    /// cannot stand in for it, because a wholesale deletion removes the binding
+    /// with the use.
+    #[test]
+    fn serve_grants_the_map_layer_cap_and_registers_the_region_image_route() {
+        let source = include_str!("startup.rs");
+
+        let caps = startup_stage(source, "stage_caps");
+        let built = caps
+            .find("ferroan_region::world_map::map_layer_service()")
+            .expect(
+                "stage_caps must build the MapLayer service the pin's OnRegisterCaps \
+                 (272) registers",
+            );
+        let registry = caps
+            .find("CapsRegistry::with_grants(")
+            .expect("stage_caps builds the region's cap registry");
+        assert!(
+            built < registry,
+            "the service is built at {built} and the registry opens at {registry}, so \
+             the registry cannot be the one answering with it"
+        );
+        assert!(
+            caps[registry..].contains("map_layer,"),
+            "the service must be composed into the chain the registry answers from and \
+             not only bound beside it"
+        );
+
+        let http = startup_stage(source, "stage_http");
+        assert!(
+            http.contains("ferroan_region::world_map::RegionImage::new("),
+            "stage_http must build the region image the pin's AddHandlers (235) \
+             registers, from the stored settings row's tile id"
+        );
+        assert!(
+            http.contains("app.merge(region_image.routes())"),
+            "stage_http must merge the regionImage route into the region's server; \
+             without it the name the pin registers is not served"
+        );
     }
 
     /// The attachments wiring (Q571b), both halves: `load_terrain` installs
@@ -14080,6 +14587,136 @@ mod tests {
         assert_eq!(
             packets_for(other),
             (vec![(stand.animation, 1), (held.animation, 9)], Vec::new())
+        );
+    }
+
+    /// Q735's region-binary path: `scene_call` hands the circuit's three xfer
+    /// posts to the frame, and the `SceneFeed` turns the chunks the frame's
+    /// machine answers with into the wire message. The circuit-side tests
+    /// walk the same machine through their own feed adapter; this one walks
+    /// the production conversion, so a dropped arm in either match fails
+    /// here rather than at a viewer.
+    #[tokio::test]
+    async fn the_xfer_posts_reach_the_viewer_through_scene_call_and_the_feed() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(99);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+
+        let bytes: Vec<u8> = (0..2_500).map(|i| (i % 251) as u8).collect();
+        frame
+            .xfer_add_file("terrain-ish".to_owned(), bytes.clone())
+            .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+
+        // The request answers applied, and the start packet rides the feed.
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferRequest {
+                xfer_id: 100,
+                file_name: "terrain-ish".to_owned(),
+                task_throttle: 18_500,
+                ping_ms: 20,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the stop-and-wait start burst");
+        let ferroan_client::AvatarPacket::Xfer(message) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(message.xfer_id.id, 100);
+        assert_eq!(message.xfer_id.packet, 0);
+        assert_eq!(
+            message.data_packet.data,
+            [&2_500_u32.to_le_bytes(), &bytes[0..1_000]].concat(),
+            "the first packet carries the total length"
+        );
+
+        // The confirm walks the next packet out the same way.
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferConfirm {
+                xfer_id: 100,
+                packet: 0,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Xfer(message) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(message.xfer_id.id, 100);
+        assert_eq!(message.xfer_id.packet, 1);
+        assert_eq!(message.data_packet.data, bytes[1_000..2_000].to_vec());
+
+        // The abort ends the transfer: the ack that follows finds nothing
+        // and nothing rides the feed.
+        let reply = scene_call(&frame, agent, SceneCall::XferAbort { xfer_id: 100 })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferConfirm {
+                xfer_id: 100,
+                packet: 1,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        assert!(
+            adapter.take_avatar_packets(usize::MAX).is_empty(),
+            "the aborted transfer sends nothing"
         );
     }
 

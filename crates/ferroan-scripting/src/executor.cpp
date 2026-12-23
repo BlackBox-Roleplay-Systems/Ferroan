@@ -306,6 +306,16 @@ enum : int32_t {
     FERROAN_PURE_KILL = 5,
 };
 
+/// The two statuses `ferroan_adjust_damage` answers with (Q474), matching
+/// `ADJUST_DAMAGE_OK` and `ADJUST_DAMAGE_SHOUT` in executor.rs: the pin's
+/// `llAdjustDamage` either returns with no word to the script or shouts
+/// `ShoutError` on DEBUG_CHANNEL, and never both (LSLSystemAPI.cs 20143-20155
+/// at Pin10).
+enum : int32_t {
+    FERROAN_ADJUST_OK = 0,
+    FERROAN_ADJUST_SHOUT = 1,
+};
+
 extern "C" {
 /// One pure function call. The Rust side reads the argument block for the
 /// duration of the call and writes at most one result. A string result is a
@@ -329,6 +339,18 @@ void ferroan_limit_refuse(const char *id, unsigned long long configured,
 /// anything. See `bindings/string_codec.cpp`.
 int32_t ferroan_codec_sleep_take(void);
 void ferroan_codec_sleep_clear(void);
+/// Q474's `llAdjustDamage` body (P4.G8.11). The call is script-local and not a
+/// scene call: it writes the running handler's own batch, which lives in the
+/// per-session handoff the drive published for the session running it, so a
+/// scene call would cross to the frame thread (D39) to reach state the handler
+/// holds — and the frame is the thread that has to be free to answer that
+/// handler's scene calls while the door's wait runs on the lane worker.
+/// `number` is the batch index the script passed
+/// and `new_damage` the amount it asked for; the entry reads the handoff the
+/// drive published for the session running it and answers
+/// `FERROAN_ADJUST_OK` or `FERROAN_ADJUST_SHOUT`. It runs on the script thread
+/// inside a drive and keeps nothing. See `ll_adjust_damage` below.
+int32_t ferroan_adjust_damage(int32_t number, float new_damage);
 /// Q350's codec shout channel. `ferroan_codec_shout_take` writes the shout text
 /// a killed `iwStringCodec` call parked NUL terminated into `buf`, cut at a
 /// character boundary, and answers the bytes written or 0 for none;
@@ -10521,6 +10543,14 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // as it is on `ll` (D181). The frame thread answers them (D39), like the
     // `ll` scene calls registered above.
     register_scene(L, "ossl");
+    // The nine `bot*` scene entries Q549 binds (P4.G26.1) — the create,
+    // remove and identity doors of the `bot` table — replacing the
+    // placeholders `register_ossl` wrote the way the `ossl` ones do. The
+    // other forty-nine names of the table keep their placeholders until
+    // Q550 to Q556 bind them. A `bot*` call passes no gate (none of the
+    // pin's 58 bodies calls `OsslCheck`), and the frame thread answers
+    // these (D39), like the `ll` and `ossl` scene calls above.
+    register_scene(L, "bot");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -11356,6 +11386,13 @@ int ran_code(int event) {
     // state_entry and the arrival changed.
     case Luau::LSLEvent::OnRez: return FERROAN_RAN_ON_REZ;
     case Luau::LSLEvent::LinkMessage: return FERROAN_RAN_LINK_MESSAGE;
+    // Q440: the linkset store change the frame posts to every script of the
+    // linkset when a `llLinksetData*` body changes it.
+    case Luau::LSLEvent::LinksetData: return FERROAN_RAN_LINKSET_DATA;
+    // Q474: the two damage events the region's damage delivery posts to the
+    // worn attachments' scripts (PhloxEngine.cs 1871-1911 at Pin10).
+    case Luau::LSLEvent::OnDamage: return FERROAN_RAN_ON_DAMAGE;
+    case Luau::LSLEvent::FinalDamage: return FERROAN_RAN_FINAL_DAMAGE;
     // Q372: the completed request the module's pump posted to the prim's
     // scripts reports its own code, the shape the dataserver code took.
     case Luau::LSLEvent::HttpResponse: return FERROAN_RAN_HTTP_RESPONSE;
@@ -11424,6 +11461,7 @@ enum LaneArgKind : uint8_t {
     LANE_ARG_STRING = 0,
     LANE_ARG_KEY = 1,
     LANE_ARG_INT = 2,
+    LANE_ARG_FLOAT = 3,
 };
 enum LaneValueKind : uint8_t {
     LANE_VALUE_NONE = 0,
@@ -11452,6 +11490,21 @@ void lane_wire_arg_int(std::vector<uint8_t> *wire, uint8_t kind, int64_t value) 
     uint64_t wide = static_cast<uint64_t>(value);
     for (int i = 0; i < 8; i += 1) {
         (*wire)[at + 1 + i] = static_cast<uint8_t>((wide >> (8 * i)) & 0xff);
+    }
+}
+
+// The float argument's wire form (Q474): the kind byte and the f32's four
+// bits, little endian, so the Rust side reads the VM's own value — the same
+// four bytes the JSON getter's float arm copies out of a narrowed
+// `LST_FLOATINGPOINT`. NaN and the infinities cross as their bit patterns.
+void lane_wire_arg_float(std::vector<uint8_t> *wire, uint8_t kind, float value) {
+    size_t at = wire->size();
+    wire->resize(at + 5);
+    (*wire)[at] = kind;
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    for (int i = 0; i < 4; i += 1) {
+        (*wire)[at + 1 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xff);
     }
 }
 
@@ -11610,6 +11663,18 @@ static int ferroan_lane_call(lua_State *L) {
             lane_wire_arg(&wire, is_key ? LANE_ARG_KEY : LANE_ARG_STRING, text, len);
         } else if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
             lane_wire_arg_int(&wire, LANE_ARG_INT, lua_tointegerx(L, i, nullptr));
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
+            // The VM stores an LSL float as one f32 widened to a lua_Number, so
+            // narrowing back is exact for every value the VM itself produces and
+            // the wire carries those four bits (Q474). The cast is still taken
+            // through `narrow_to_float`, the same helper `ll_adjust_damage`'s
+            // float arm and the bridge's two number readers take: a plain
+            // `static_cast<float>` of a double outside f32 range is undefined,
+            // and a script's number is outside input whatever put it there. For
+            // an in-range value the helper is the cast unchanged, so the bits a
+            // recording carries do not move.
+            double value = lua_tonumberx(L, i, nullptr);
+            lane_wire_arg_float(&wire, LANE_ARG_FLOAT, narrow_to_float(value));
         } else {
             // The declared signature types the argument; a kind the wire does
             // not carry is the wiring's bug, not the script's.
@@ -11633,6 +11698,90 @@ static int ferroan_lane_call(lua_State *L) {
     // drive sees `lane_parked` and stops; the lane owns the session until the
     // answer resumes the continuation.
     return lua_break(L);
+}
+
+// The pin's `llAdjustDamage` refusal text: `ShoutError` says "Script error: "
+// plus the text (LSLSystemAPI.cs 658-662) and the call shouts
+// "llAdjustDamage: only valid inside an on_damage handler" (20146), so the two
+// joined are what the recording's said line carries. The constant sits beside
+// `kTakeControlsDenial`, the same shape of text.
+const char kAdjustDamageDenial[] =
+    "Script error: llAdjustDamage: only valid inside an on_damage handler";
+
+// `llAdjustDamage(integer number, float newDamage)` (Q474, P4.G8.11): the one
+// damage call that is neither a scene call nor a lane call. The pin's body
+// (LSLSystemAPI.cs 20143-20155 at Pin10) reads `m_thisScript.ScriptState`'s
+// `RunningEvent` and, when that event is null or is not the `on_damage` the
+// post is running, shouts and returns; a null detect array, a negative number
+// or one past the batch length returns with no word at all; and only inside
+// the handler does `vars[number].Damage = newDamage` run and the entry's
+// `AdjustDamage` callback fire.
+//
+// It cannot be a scene call. What it writes is the running handler's own batch,
+// which lives in the per-session handoff the drive published, so a scene call
+// here would cross to the frame thread (D39) to reach state the handler holds —
+// and the frame is the thread that has to be free to answer that handler's
+// scene calls while the door's `on_damage` wait runs on the lane worker. The
+// body stays script-local and reaches the batch through `ferroan_adjust_damage`,
+// which reads that same handoff for the session running it.
+//
+// SAFETY: `L` is the script thread the VM called this entry on, and the two
+// arguments are the script's own values at the call's base — a host call runs
+// at the call's base, so they sit at 1 and 2, and their kinds and bytes are
+// the declared signature's (`integer number`, `float new_damage`,
+// builtins.txt 6). The entry copies neither into any heap block and keeps
+// nothing: the number crosses as one `int32_t` and the amount as one `float`,
+// and the Rust side bounds the index against the batch it holds. The record is
+// the session's own, declared before the script that points at it, and lives as
+// long as the session; the off-thread check is the same one every other host
+// entry here makes.
+int ll_adjust_damage(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return 0;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return 0;
+    }
+    // The integer reader's flag decides the number. A value it refuses is the
+    // pin's silent out-of-range path — nothing is written and no word is
+    // spoken — so `-1` crosses, which the Rust side's `number < 0` arm answers
+    // the same way. The shout decision is made before the number is read on
+    // either side, so a refusal outside a handler still shouts.
+    int is_number = 0;
+    int32_t number = lua_tointegerx(L, 1, &is_number);
+    if (is_number == 0) {
+        number = -1;
+    }
+    // The float arm narrows the way the scene readers do, saturating past the
+    // f32 range rather than casting an out-of-range double (the same
+    // `narrow_to_float` the scene argument readers take). A value the reader
+    // refuses is zero, which the pin's own coercion of a non-number to `float`
+    // never reaches a script through.
+    float new_damage = narrow_to_float(lua_tonumberx(L, 2, nullptr));
+    if (ferroan_adjust_damage(number, new_damage) == FERROAN_ADJUST_SHOUT) {
+        say_on_debug_channel(L, kAdjustDamageDenial);
+    }
+    return 0;
+}
+
+// Puts `ll_adjust_damage` on one table under the key the patched compiler
+// imports the declared builtin under — `ll.AdjustDamage`, the `ll` prefix
+// chopped the way `register_lane`'s comment says. Both tables carry it, as
+// Q246's permission functions and Q460's lane calls do, so a compat-mode
+// script reaches the same body.
+void register_adjust_damage(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        pure_set(L, "AdjustDamage", ll_adjust_damage);
+    }
+    lua_pop(L, 1);
 }
 
 // The arguments the dataserver event the lane's answer carries: the query key,
@@ -12254,6 +12403,20 @@ void register_start_reset(lua_State *L, const char *table) {
 // call, registered in the `ll` and `llcompat` tables like the others. Its body
 // is registered per session under the item whose script parked, because the
 // door it reaches is built from that session's host facts.
+//
+// Q474 adds the fifth and sixth (P4.G8.11): `llDamage` and `llSetHealth`, the
+// two damage calls the pin's shim routes through `RunAsync` under the comment
+// "Goes through ApplyDamage, which waits on on_damage - never from the script
+// thread" (`SyscallShim.cs` 7168-7175 and 6820-6826 at Pin10). Both are
+// declared — the engine declares `void llDamage( key target, float damage,
+// integer damage_type )` (`builtins.txt` 44) and `ll-builtins.txt` declares
+// `void llSetHealth( key id, float health )` — and both are registered per
+// session under the item whose script parked, because each body carries the
+// host the script runs on and the region frame's factory builds it over the
+// frame's own request channel. `llAdjustDamage` is not one of them: the pin's
+// shim runs it inline (`SyscallShim.cs` 6812-6818) and the frame thread is the
+// one blocked in that wait, so it is the hand-written entry above and not a
+// lane call.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -12311,6 +12474,13 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // as it is on `ll` (D181). The frame thread answers them (D39), like the
     // `ll` scene calls registered above.
     register_scene(L, "ossl");
+    // The nine `bot*` scene entries Q549 binds (P4.G26.1), replacing the
+    // placeholders `register_ossl` wrote; the other forty-nine names keep
+    // theirs until Q550 to Q556 bind them. A `bot*` call passes no gate
+    // (none of the pin's 58 bodies calls `OsslCheck`), and the frame
+    // thread answers these (D39), like the `ll` and `ossl` scene calls
+    // above.
+    register_scene(L, "bot");
 
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
@@ -12320,6 +12490,28 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
     register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
+    // Q474's two `RunAsync` damage calls, the third and fourth with production
+    // bodies: `llDamage` and `llSetHealth`, registered in the `ll` and
+    // `llcompat` tables like the others. Their bodies are the region frame's
+    // and are registered per session by the factory the frame installs on the
+    // script thread at startup, the same seam `llRequestSimulatorData` and
+    // `llGetNextEmail` sit behind.
+    register_lane(L, "ll", "llDamage", "Damage");
+    register_lane(L, "llcompat", "llDamage", "Damage");
+    register_lane(L, "ll", "llSetHealth", "SetHealth");
+    register_lane(L, "llcompat", "llSetHealth", "SetHealth");
+    // `llAdjustDamage` is the one damage call that is not a lane call: the
+    // engine declares it (`builtins.txt` 6,
+    // `void llAdjustDamage( integer number, float new_damage )`) and the pin's
+    // shim runs it inline, popping the two operands and calling the API with no
+    // `RunAsync` (`SyscallShim.cs` 6812-6818, slot 604 — beside 6820-6826's
+    // `llSetHealth` and 7168-7175's `llDamage`, whose comments say the door's
+    // `on_damage` wait is why those two defer). The frame thread is blocked in
+    // that wait when a legitimate adjust runs, so a scene call would deadlock;
+    // the hand-written entry above reads the per-session handoff the drive
+    // published instead.
+    register_adjust_damage(L, "ll");
+    register_adjust_damage(L, "llcompat");
     // Q370's three calls, from their own binding files under src/bindings/
     // rather than from the hand-written list above: `llEmail` on the async lane
     // as `Shim_llEmail` routes it (SyscallShim.cs 2331-2343), and both
@@ -12518,6 +12710,24 @@ struct HeadEvent {
     // checked again at the boundary, as the str's is.
     const uint8_t *lm_key = nullptr;
     size_t lm_key_len = 0;
+    // The `linkset_data` event's three arguments (Q440): the store's action
+    // code and the entry's name and value. The pin builds them in this order
+    // (`LSLSystemAPI.cs` 17147-17154 at Pin10 — `action`, `name ??
+    // string.Empty`, `value ?? string.Empty`) and the handler's own
+    // parameters are the same three in the same order
+    // (`SupportedEventList.cs` 329-334's `{Integer, String, String}`, the
+    // engine's declaration the same, builtins.txt 1651 at SLua a02d459a).
+    // The event's detect array is the empty one the post path carries
+    // (`PhloxEngine.ConvertDetectParams`, 2477-2479, turns the null
+    // `PostObjectLinksetDataEvent` passes into `Array.Empty`), so the head
+    // carries no array. The entry refuses a null pointer or a length past
+    // FERROAN_EXECUTOR_POST_LINKSET_BYTES for this kind, so the pusher reads
+    // both texts whole.
+    int32_t ld_action = 0;
+    const uint8_t *ld_name = nullptr;
+    size_t ld_name_len = 0;
+    const uint8_t *ld_value = nullptr;
+    size_t ld_value_len = 0;
     // The `http_response` event's values (Q372): the request id's text, the
     // status and the body, as the module's pump posts every completed
     // request to the prim it belongs to (HttpRequest.cs 94-100 at Pin10).
@@ -12796,6 +13006,24 @@ void push_object_rez_args(lua_State *handler, void *ctx) {
     luaSL_pushuuidbytes(handler, head->oz_key);
 }
 
+// The `linkset_data()` handler's three arguments (integer action, string
+// name, string value), pushed from the head the drive was handed (Q440). The
+// order and the types are the pin's: `PostLinksetData` builds the event's
+// params in this order (`LSLSystemAPI.cs` 17147-17154 at Pin10), the handler
+// declares them the same way (`SupportedEventList.cs` 329-334's
+// `{Integer, String, String}`) and the engine's event table agrees
+// (builtins.txt 1651). The action is an integer and the two texts are LSL
+// strings, not keys: the pin passes `name` and `value` as `string.Empty`-
+// defaulted strings, and a name that reads back from the store compares as
+// the string the write carried. The bounds are the caps
+// ferroan_executor_region_continue refuses a longer event at.
+void push_linkset_data_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->ld_action);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->ld_name), head->ld_name_len);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->ld_value), head->ld_value_len);
+}
+
 // The work clock of a drive (Q630a). The engine reads its quanta clock at
 // the window's start (Script.cpp beginRunWindow) and at every safepoint
 // interrupt (Script.cpp interruptHandler — the VM's interrupt points are the
@@ -13037,9 +13265,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // answer's text the region's notecard fan-out posted — or
                 // the part's CHANGED (Q507), the viewer's CONTROL (Q475), the
                 // prim's EMAIL (Q273a), the mail one script took off the queue
-                // every script of the prim shares, or the region's
+                // every script of the prim shares, the region's
                 // LINK_MESSAGE (Q243), which every script of the targeted prim
-                // is posted. A timer request recorded during this drive
+                // is posted, or the linkset's LINKSET_DATA (Q440), which every
+                // script of the linkset is posted when a `llLinksetData*` body
+                // changes the store, or the worn attachments' DAMAGE (Q474),
+                // which every script on every attachment the presence wears is
+                // posted. A timer request recorded during this drive
                 // already removed a TIMER — SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler is
                 // in flight, before this delivery point — and a state without
@@ -13055,7 +13287,7 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     return 0;
                 }
                 // The kind's bit and event in one switch: a kind outside the
-                // eight carries no bit, and the check below drops it there as
+                // ten carries no bit, and the check below drops it there as
                 // a state without the handler does — the entry's whitelist
                 // refuses such a head before the drive, so this is the second
                 // line, not the first.
@@ -13120,6 +13352,25 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     // the engine no event at all.
                     bit = Luau::LSLEventBit::LinkMessage;
                     kind_event = Luau::LSLEvent::LinkMessage;
+                    break;
+                case FERROAN_HEAD_LINKSET_DATA:
+                    // The linkset store change (Q440): the engine's own mask
+                    // bit and event index — `linkset_data` is the 39th event
+                    // the LUAU_LSL_EVENTS list carries and builtins.txt 1651
+                    // declares — and the entry validated the kind at the
+                    // boundary, as the link message's is.
+                    bit = Luau::LSLEventBit::LinksetData;
+                    kind_event = Luau::LSLEvent::LinksetData;
+                    break;
+                case FERROAN_HEAD_DAMAGE:
+                    // The damage events (Q474): the entry validated the index
+                    // (`on_damage` 42, `final_damage` 43) at the boundary, as
+                    // the object case's touch-to-land-collision range is, and
+                    // the mask bit is the engine's own. A state without the
+                    // handler drops the post below, and the drive signals the
+                    // door's completion for the drop (Q474).
+                    bit = Luau::lslEventBit(head.event);
+                    kind_event = head.event;
                     break;
                 case FERROAN_HEAD_HTTP_RESPONSE:
                     // The completed request the module's pump posted to the
@@ -13282,11 +13533,25 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_object_pos_args, &head);
         } else if (event == Luau::LSLEvent::LinkMessage) {
             result = script->callEventHandler(event, push_link_message_args, &head);
+        } else if (event == Luau::LSLEvent::LinksetData) {
+            // The linkset store change (Q440): the action code and the entry's
+            // name and value the head carries, in the order the handler
+            // declares them.
+            result = script->callEventHandler(event, push_linkset_data_args, &head);
         } else if (event == Luau::LSLEvent::Control) {
             // The viewer's control event: the agent's key and the two flag
             // words the head carries (Q475), in the order the handler
             // declares them.
             result = script->callEventHandler(event, push_control_args, &head);
+        } else if (event == Luau::LSLEvent::OnDamage ||
+                   event == Luau::LSLEvent::FinalDamage) {
+            // The damage events (Q474): the handler reads the one count
+            // argument the pin posts with them — the batch's entry count
+            // (`PhloxEngine.cs` 1882 and 1905 at Pin10, `new object[] {
+            // batch.Count }`) — the same push the touch and collision kinds
+            // take. The head carries the count; the detect records stay on
+            // the Rust side until the `llDetectedDamage` row lands them.
+            result = script->callEventHandler(event, push_object_count_args, &head);
         } else if (event == Luau::LSLEvent::ObjectRez) {
             // The rezzed object's key (Q450c): the one argument the head
             // carries, posted by the region to every script of the prim the
@@ -15711,6 +15976,11 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 size_t head_lm_text_len,
                                                 const uint8_t *head_lm_key,
                                                 size_t head_lm_key_len,
+                                                int32_t head_ld_action,
+                                                const uint8_t *head_ld_name,
+                                                size_t head_ld_name_len,
+                                                const uint8_t *head_ld_value,
+                                                size_t head_ld_value_len,
                                                 const uint8_t *head_hr_key,
                                                 size_t head_hr_key_len,
                                                 int32_t head_hr_status,
@@ -15774,8 +16044,9 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // already refused a longer name or message and reported it under
     // script.chat-name / script.chat-bytes, a longer remote_data text under
     // script.remote-data-post-bytes (Q443), a longer link_message text under
-    // script.link-message-bytes (Q243) and a longer link_message key text
-    // under script.scene-key-bytes (Q371's fix); these are the same caps at
+    // script.link-message-bytes (Q243), a longer link_message key text under
+    // script.scene-key-bytes (Q371's fix) and a longer linkset_data name or
+    // value under script.linkset-data-bytes (Q440); these are the same caps at
     // the C boundary.
     HeadEvent head;
     head.kind = head_kind;
@@ -15813,6 +16084,11 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.lm_text_len = head_lm_text_len;
     head.lm_key = head_lm_key;
     head.lm_key_len = head_lm_key_len;
+    head.ld_action = head_ld_action;
+    head.ld_name = head_ld_name;
+    head.ld_name_len = head_ld_name_len;
+    head.ld_value = head_ld_value;
+    head.ld_value_len = head_ld_value_len;
     head.hr_key = head_hr_key;
     head.hr_key_len = head_hr_key_len;
     head.hr_status = head_hr_status;
@@ -15824,7 +16100,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
         head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE &&
-        head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
+        head_kind != FERROAN_HEAD_LINKSET_DATA &&
+        head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_OBJECT_REZ) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
@@ -15835,6 +16112,20 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     if (head_kind == FERROAN_HEAD_OBJECT_EVENT &&
         (head_event < Luau::LSLEvent::TouchStart || head_event > Luau::LSLEvent::LandCollisionEnd)) {
         write_cstr(err, err_cap, "posted object event index is not one the row delivers");
+        return 1;
+    }
+    // The damage head's event index names one of the two the row delivers
+    // (Q474), and its count the batch's entry count, which the frame bounded
+    // upstream where it built the batch at the region's damage bound: a
+    // negative count is a caller fault refused here, as an unknown kind is,
+    // before anything runs.
+    if (head_kind == FERROAN_HEAD_DAMAGE &&
+        (head_event != Luau::LSLEvent::OnDamage && head_event != Luau::LSLEvent::FinalDamage)) {
+        write_cstr(err, err_cap, "posted damage event index is not one the row delivers");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_DAMAGE && head_count < 0) {
+        write_cstr(err, err_cap, "posted damage event count is negative");
         return 1;
     }
     if (head_kind == FERROAN_HEAD_LISTEN &&
@@ -15875,6 +16166,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES ||
          head_lm_key_len > FERROAN_EXECUTOR_POST_KEY_BYTES)) {
         write_cstr(err, err_cap, "posted link_message event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_LINKSET_DATA &&
+        (head_ld_name == nullptr || head_ld_value == nullptr ||
+         head_ld_name_len > FERROAN_EXECUTOR_POST_LINKSET_BYTES ||
+         head_ld_value_len > FERROAN_EXECUTOR_POST_LINKSET_BYTES)) {
+        write_cstr(err, err_cap, "posted linkset_data event is not valid");
         return 1;
     }
     if (head_kind == FERROAN_HEAD_HTTP_RESPONSE &&
@@ -17512,6 +17810,13 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // as it is on `ll` (D181). The frame thread answers them (D39), like the
     // `ll` scene calls registered above.
     register_scene(L, "ossl");
+    // The nine `bot*` scene entries Q549 binds (P4.G26.1), replacing the
+    // placeholders `register_ossl` wrote; the other forty-nine names keep
+    // theirs until Q550 to Q556 bind them. A `bot*` call passes no gate
+    // (none of the pin's 58 bodies calls `OsslCheck`). A quanta script has
+    // no part to answer from, so the scene entries refuse there with the
+    // entry's own text, as the `ll` and `ossl` ones do.
+    register_scene(L, "bot");
 }
 
 std::mutex &quanta_mutex() {

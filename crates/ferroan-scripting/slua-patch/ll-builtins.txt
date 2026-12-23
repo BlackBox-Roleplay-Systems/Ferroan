@@ -12,14 +12,15 @@
 // `llCloseFloater`, so an LSL script calling it does not compile here while
 // the pin compiles it (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1067, the
 // pin's Phlox compiler table Source/InWorldz.Phlox/Types/Defaults.cs 4517).
-// Q481's line restores the pin's compile surface for that one name.
-// `llGetVehicleFlags` is Q472's read and the same shape: the pin declares it
-// at ISystemAPI.cs 1105 and its table at Defaults.cs 4702-4708 (an integer
-// and no parameters), while the engine declares the row's six writes and not
-// the read (its `builtins.txt` 358 and 468-472), so a script calling it does
-// not compile here alone. The fifteen other names `docs/found/Q481.md` lists
-// (`llGetAgentRot`, `llSetHealth` and the rest) stay undeclared until their
-// own rows bind them.
+// Q481's line restores the pin's compile surface for `llCloseFloater`, the one
+// name Q481 binds. Of the fifteen other names `docs/found/Q481.md` lists, three
+// are now declared here — `llGetVehicleFlags` (Q472's read, the pin at
+// ISystemAPI.cs 1105 and its table at Defaults.cs 4702-4708, the engine
+// declaring the row's six writes and not the read), `llGetGroundTexture` (Q458)
+// and `llSetHealth` (Q474, below) — and Q505's three (`llGetLinkGLTFOverrides`,
+// `llGetMaterialOverride`, `llRenderMaterial`) are bound as frame handlers its
+// recording drives through the frame's scene-call channel undeclared, so the
+// nine remaining names stay undeclared until their own rows bind them.
 // Those files are Apache-2.0 (HalcyonGrid/phlox, modified); see NOTICE.md.
 // Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
 void llCloseFloater( string name )
@@ -55,6 +56,19 @@ void llTargetedEmail( integer target_type, string address, string subject, strin
 // src/bindings/map_beacon.cpp tells them apart at run time as the compiler
 // does.
 void llMapBeacon( string agent, string text, vector color )
+// Q474 (P4.G8.11): the pin declares `void llSetHealth(string id, float
+// health)` (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1019, the pin's Phlox
+// compiler table Source/InWorldz.Phlox/Types/Defaults.cs 4264-4270,
+// TableIndex 605) and the pinned engine does not — it is one of the sixteen
+// names `docs/found/Q481.md` lists — so a script calling it does not compile
+// here while the pin compiles it. The declaration restores that name, in the
+// `key` parameter form the engine's damage family already uses (`llGetHealth
+// key id`, builtins.txt 129; `llDamage key target`, line 44) where the pin's
+// table declares `string`: the lane's key reader renders a compressed key and
+// any raw text alike as the UUID text the frame handler parses with the pin's
+// grammar, so both spellings answer observably the same — canonical text
+// parses, anything else does not.
+void llSetHealth( key id, float health )
 // Q458 (P4.G7.6): the ground-texture pair. The pinned engine declares no
 // `llGetGroundTexture` at all, and its `llSetGroundTexture` (line 424) is a
 // declaration-only `integer llSetGroundTexture( list changes )` the engine's

@@ -300,6 +300,15 @@ pub enum AvatarPacket {
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `SendXferPacket` (Q735): one chunk of an Xfer download the frame's
+    /// [`crate::xfer::XferModule`] produced — the request, the ack that
+    /// advances the walk or the resend tick each yield the packets the pin
+    /// would put on the wire (`XferModule.cs` 424). C# hand-builds the
+    /// datagram with the reliable flag clear — "Xfer control must provide
+    /// reliabialty" (`LLClientView.cs` 2991–2996) — and writes it on the
+    /// task category (3037); the circuit carries it with the other avatar
+    /// packets, plain and not reliable, as it does `SimStats`.
+    Xfer(crate::xfer::XferChunk),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// parcel access and ban lists, built by the frame for the requesting
     /// viewer (`LandObject.SendAccessList` 1075-1113,
@@ -400,6 +409,13 @@ pub enum AvatarPacket {
     /// models, so nothing deviates; the `MAXPAYLOAD` split at 1380-1393 is
     /// unreachable for the light-share block's single 249-byte parameter.
     GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
+    /// `SendLandObjectOwners` (Q655): the parcel's object owners for the one
+    /// viewer the permission check admitted, built by
+    /// [`crate::parcels::object_owner_reply`]. `LLClientView.SendLandObjectOwners`
+    /// (`LLClientView.cs` 6975–7007) sets `Header.Zerocoded` and writes the
+    /// packet with `OutPacket` on the task category (7006), so the circuit
+    /// encodes it reliable and zero-coded as the template marks 57.
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

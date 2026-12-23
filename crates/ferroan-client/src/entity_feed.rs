@@ -228,6 +228,13 @@ pub enum AvatarPacket {
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
     /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
     TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+    /// `SendXferPacket` (Q735): one chunk of an Xfer download the frame's
+    /// `XferModule` produced, already framed as the message the circuit
+    /// encodes. C# hand-builds the datagram with the flag byte clear — "Xfer
+    /// control must provide reliabialty" (`LLClientView.cs` 2991–2996) — and
+    /// writes it on the task category (3037), so the circuit carries it plain
+    /// and not reliable, as it does `SimStats`.
+    Xfer(ferroan_protocol::msgs::SendXferPacket),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// access or the ban bucket, built by the frame for the requesting viewer.
     /// C# writes it reliable on the task category (`OutPacket`,
@@ -316,6 +323,12 @@ pub enum AvatarPacket {
     /// `Task`, which the task outbox models, and the parameter cut at 255
     /// (1377-1378) is the `var1` writer's own.
     GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
+    /// `SendLandObjectOwners` (Q655): the admitted viewer's parcel object
+    /// owners. The frame builds the packet
+    /// (`ferroan_scene::parcels::object_owner_reply`); `OutPacket` on the task
+    /// category writes it reliable and zero-coded
+    /// (`LLClientView.cs` 6975–7007, template 57).
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
