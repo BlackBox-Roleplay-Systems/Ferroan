@@ -277,6 +277,12 @@ jobs:
     # share (0.133) of the old oracle step plus setup, with headroom;
     # the scaled estimate lands under the 30-minute floor. The table and
     # the arithmetic are in docs/found/Q591c.md.
+    # Q813a adds `useraccount service-verify` to the step below. Measured
+    # locally on the build host, cold artifacts 57 s and warm 15 s, against
+    # the 16.9 min the arithmetic above estimates for this job, so the
+    # added step leaves the estimate under the 30-minute floor; the figure
+    # is a local measurement on a warm NuGet cache with the pin checkout
+    # already present, not a CI one, and is recorded in docs/found/Q813.md.
     timeout-minutes: 30
     steps:
       - name: Check out source
@@ -314,6 +320,7 @@ jobs:
           cargo xtask friends parse-verify
           cargo xtask xmlrpc verify
           cargo xtask offlineim parsers-verify
+          cargo xtask useraccount service-verify
       - name: Upload live logs and diagnostic dumps
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
