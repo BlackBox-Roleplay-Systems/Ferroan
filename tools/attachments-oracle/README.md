@@ -1,12 +1,14 @@
 # Attachments oracle
 
 Runs the pin's own types over the Q571b rows, and over a real test scene for the
-Q571d detach rows, and writes the evidence under `fixtures/attachments`: which
+Q571d detach rows and the Q571c attach rows, and writes the evidence under
+`fixtures/attachments`: which
 `[Attachments]` section enables the module and what the gate's input reads, the
 report formats `GetAttachmentsReport` (`AttachmentsModule.cs` 223–251) writes,
-every verdict the four console commands give over a fixture scene, and the
+every verdict the four console commands give over a fixture scene, the
 detach outcomes and save-queue close outcomes the pinned `AttachmentsModule`
-and `AvatarFactoryModule` write. The stack is .NET 10 (no patch recorded,
+and `AvatarFactoryModule` write, and the attach outcomes the pinned module's own
+private handler writes. The stack is .NET 10 (no patch recorded,
 see below), Nini 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every
 file record the pin, the packages, the recording host's culture and the cited
 sources. See [the fixture README](../../fixtures/attachments/README.md).
@@ -21,9 +23,10 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask attachments-oracle generate
 
 `generate` rewrites `fixtures/attachments/config.txt` and its `config-digest.txt`,
 `fixtures/attachments/report.txt` and its `report-digest.txt`,
-`fixtures/attachments/commands.txt` and its `commands-digest.txt`, and
-`fixtures/attachments/detach.txt` and its `detach-digest.txt`; `verify`
-regenerates all four into memory, compares each byte for byte, names the
+`fixtures/attachments/commands.txt` and its `commands-digest.txt`,
+`fixtures/attachments/detach.txt` and its `detach-digest.txt`, and
+`fixtures/attachments/attach.txt` and its `attach-digest.txt`; `verify`
+regenerates all five into memory, compares each byte for byte, names the
 first differing line, and then checks each digest. The run is reproducible:
 two runs over the same pin write identical bytes. The first three fixtures
 record the recording host's culture — the report's float rows are the culture's
@@ -34,9 +37,11 @@ reasoning [the npc oracle's](../npc-oracle/README.md) fixtures carry. The
 detach round does consult a clock — the save queue's deadline and the
 `Rezzed` stamp — and records neither as an absolute time: the deadline as a
 whole number of seconds from the instant before the call, and `Rezzed` against
-a fixed past instant the harness writes before the call. Its floats are
+a fixed past instant the harness writes before the call. The attach round
+consults no clock at all: the save queue is read as present or absent and not
+as a deadline. Both rounds' floats are
 invariant `R` rather than the host culture's, so the `env culture` line
-documents the other three rounds and not this one.
+documents the other three rounds and not these two.
 
 ## The reference root and what the project compiles from it
 
@@ -235,6 +240,59 @@ over comments as well as literals: `SaveAppearance`'s body holds "THIS region's
 inventory view", and an apostrophe read as the start of a character literal that
 never closes is exactly the failure that scan exists to avoid.
 
+The **attach round** (Q571c) runs the same stack and records what the pin's own
+private `Client_OnObjectAttach` (1454–1503) leaves behind when a viewer asks to
+wear an object. The handler is reached by reflection because the module keeps it
+private, so the point chain (628–675), the duplicate refusal (684–691), the
+append split (1485–1486), the wear-replace lift (716–723), the bound (703) and
+the save queue (1496) are the pin's and not a transcription of them. Everything
+else is the detach round's: the rig holds a `DetachRig` for the scene, the three
+modules, the two presences and the disarmed update timer, and adds the pre-worn
+groups, the call and the attach side's own reads. The pre-worn groups are worn by
+`AttachObject` (594–601) with `append` true so nothing replaces anything, at the
+point the case names, and with or without an inventory item, which is what 720's
+`IsNotZero` guard tests. The recording proxies are the detach round's two plus an
+`AttachClientProxy` over each presence's client, which adds the kill
+(1164–1168, whose argument is the local id list) and the alert (1481, whose
+argument is the text) beside the two the detach tail makes and still forwards
+everything to the pin's own client. The wearer's save deadline is removed before
+the call, because the pre-worn groups each queue one through 1421 and only a
+drained queue makes an entry present afterwards evidence of the call's own
+re-queue at 1496.
+
+Three things this stack cannot record, and the fixture's own `harness` lines say
+so. The take refusal and its alert never run: `m_scene.Permissions` is a
+`ScenePermissions` whose `CanTakeObject` (`Scene.Permissions.cs` 323–340) is an
+event fan-out that answers true with no handler subscribed, `SetupSceneModules`
+installs no permissions module, and `PermissionsModule`'s own `CanTakeObject`
+(1963–2003) with its `IsAttachment` arm at 1973–1975 is therefore never reached,
+so an already-worn group meets 684 instead — which is what
+`attach-refusal-duplicate-worn-group` records, and what
+`attach-actor-other-wears-the-group` records from the other side. The
+private-HUD kill is not witnessed either: `ForEachClient` is
+`m_clientManager.ForEach` (`Scene.cs` 5957–5960) and the manager holds the
+client `IntroduceClientToScene` registered during the emulated login, while the
+rig wraps its proxy onto `presence.ControllingClient` afterwards, so the loop
+yields the pin's original test client; a case at `HUDCenter2` recorded zero kills
+and was dropped, and the kill is carried by the Rust side's own test over every
+viewer the scene holds. And the offset the chain resolves is not observable,
+because `before attached-pos` is `0 0 0` in every case — nothing on the rig's
+path leaves a non-zero `AttachedPos` before the call — so 628, 637–640 and
+644–647 are indistinguishable in the recording.
+
+No local id reaches the file, for the reason the detach round's own header gives:
+the allocation counter is seeded from `Random.Shared` (`Scene.cs` 870), so
+`asked-local-id` is `own` or `miss`, the parent 1144 writes is `zero`, `own` or
+`other`, and the `kill` lines are ordinals. One case records the reference
+exceeding its own bound — `attach-bound-temp-at-point-exceeds-38`, whose
+thirty-eight temp groups at the asked point are counted as removed by 703 and
+lifted by nobody because 720 requires an item id, leaving the wearer at 39
+against `Constants.MaxAgentAttachments` of 38 — and its counterpart
+`attach-bound-wear-replace-frees-a-slot`, whose thirty-eight all carry one, ends
+at 1 from the same start.
+[TB407](../../docs/tranquillity-bugs/tb407-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
+names the bug.
+
 ## Variants and cases
 
 Sixteen config blocks: fourteen synthetic variants and the two shipped runs.
@@ -287,3 +345,25 @@ their arguments and the delete's agent and item count — each on a `before` and
 an `after` side, read off the pin's own objects around the call. The three
 save-queue cases carry the group's identity lines but no group state, their
 subject being the queue.
+
+Sixteen attach cases, one fresh scene each, over the same stack. Eight wear
+shapes: the plain Chest wear and the asked-zero one that falls back to the left
+hand (664–669); the two the ground detach prepares, asked zero (657–661, the
+saved point) and asked the saved point again (644–647, the stored offset); the
+asked point that is neither (637–640); the append bit over a pre-worn group at
+the point (679, two at one point); and the wear-replace pair, on and off, whose
+two pre-worn groups carry an item id so 720 lifts one or both and the count
+reads 1 or 2. Four refusals, one of which this stack cannot produce: the module's
+gate (1456), an id the scene holds no part for (1473–1475), the duplicate (684)
+over a group the wear already put on, and the stranger's presence, whose case
+records the admission 1479 should have refused. Four over the bound: 37 worn at
+another point admitting the 38th (703), 38 worn at another point refusing the
+39th, 38 worn at the asked point all carrying an item id and freeing the slot,
+and 38 temp ones at the asked point, which the reference wears to 39.
+
+Each attach case records the group's `IsAttachment`, `Shape.State`,
+`LastAttachPoint`, `AttachedPos`, `ParentID` by role, `GroupPosition` and
+`FromItemID`, the wearer's `GetAttachmentsCount`, the appearance record's entries
+and whether the save queue holds the wearer — each on a `before` and an `after`
+side read off the pin's own objects around the call — and then the alerts and
+their texts, the kills and their ordinals, and the deletes the lift's tail made.
