@@ -5524,6 +5524,479 @@ mod step_oracle {
         )
     }
 
+    // =====================================================================
+    // Q168 (P3.23b): the driver's camera (mouselook)
+    // =====================================================================
+
+    /// A driver's camera this channel moves between steps, the mirror of
+    /// `VehicleStepOracle.cs`'s `MovingDriverCamera`. The hook the controller reads on
+    /// every step (`VehicleController.cs` 3490 and 3540) is `Send + Sync` because a
+    /// vehicle's step force provider runs `step_once` inside the engine's collision
+    /// steps (Q161), so the camera stands in an `Arc<Mutex<_>>` and the hook copies it
+    /// out under the lock.
+    struct MovingDriverCamera(Arc<Mutex<DriverView>>);
+
+    impl MovingDriverCamera {
+        fn new(at: Vec3, in_mouselook: bool) -> Self {
+            Self(Arc::new(Mutex::new(DriverView { at, in_mouselook })))
+        }
+
+        fn hook(&self) -> Box<dyn Fn() -> Option<DriverView> + Send + Sync> {
+            let camera = Arc::clone(&self.0);
+            Box::new(move || {
+                Some(
+                    *camera
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
+            })
+        }
+
+        fn set(&self, at: Vec3, in_mouselook: bool) {
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                DriverView { at, in_mouselook };
+        }
+    }
+
+    /// The camera directions the channel uses, as literals and not as angles: a
+    /// transcendental evaluated on each side would put a ULP between the recording and
+    /// the replay on a channel that compares every word exactly, and a literal decimal
+    /// is the same float on both. The rig's orientation is the identity, so the
+    /// vehicle's frame is the world's and the literal is the direction the controller
+    /// reads; it normalises at `VehicleController.cs` 3501, so none has to be unit. The
+    /// y component is the one `MouselookShare` reads (3502), so these are the positions
+    /// the row's "above the dead zone and below it" needs: along the heading, inside
+    /// the zone, just outside it, wide, saturated at the clamp, and the bank side.
+    fn camera_heading() -> Vec3 {
+        [1.0, 0.0, 0.0]
+    }
+    fn camera_inside_zone() -> Vec3 {
+        [1.0, 0.03, 0.0]
+    }
+    fn camera_outside_zone() -> Vec3 {
+        [1.0, 0.06, 0.0]
+    }
+    fn camera_wide() -> Vec3 {
+        [1.0, 0.35, 0.0]
+    }
+    fn camera_saturated() -> Vec3 {
+        [0.0, 1.0, 0.0]
+    }
+    fn camera_bank() -> Vec3 {
+        [1.0, -2.0, 0.0]
+    }
+
+    /// The settings the row's mode is: InWorldz behaviour with the legacy preset
+    /// values the shipped `[Jolt]` section effective-selects under it, the mirror of
+    /// the C# channel's `InWorldzLegacy`.
+    fn inworldz_legacy() -> VehicleSettings {
+        VehicleSettings {
+            presets: VehiclePresetSet::Legacy,
+            behaviour: VehicleBehaviour::InWorldz,
+            ..Default::default()
+        }
+    }
+
+    /// Q168 case 49: **below** the dead zone. The camera is hooked before the script's
+    /// motor set, so `ScriptMotorIgnored` (`VehicleController.cs` 3535-3540, guarded at
+    /// 617 and 676) is already true when the set goes in and the direction is stored
+    /// without moving the motor; both shares are 0 at 3502 and 3507, so nothing is set
+    /// and the car holds straight while the motor's grip runs down.
+    fn mouselook_hold_below_inworldz() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_heading(), true);
+        let mut rig = Rig::new(inworldz_legacy(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.5], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "mouselook_azimuth".to_string(),
+                    fx(rig.car.get_float_param(params::F_MOUSE_AZ)),
+                ),
+                (
+                    "mouselook_altitude".to_string(),
+                    fx(rig.car.get_float_param(params::F_MOUSE_ALT)),
+                ),
+                (
+                    "mouselook_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                (
+                    "mouselook_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
+                ("mouselook_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 50: **above** the dead zone, just outside it, so the exponential at
+    /// 3532 shapes the share and the clamp at 3528 does not hold it.
+    fn mouselook_steer_mid_inworldz() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_outside_zone(), true);
+        let mut rig = Rig::new(inworldz_legacy(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.5], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "mouselook_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                (
+                    "mouselook_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
+                ("mouselook_angular_z".to_string(), fx(rig.body.angular[2])),
+                ("mouselook_angular_y".to_string(), fx(rig.body.angular[1])),
+            ],
+        )
+    }
+
+    /// Q168 case 51: **above** the dead zone, saturated - the camera 90 degrees left,
+    /// whose raw share is 2 and whose clamp holds it to 1, so the shaped share is the
+    /// whole (e - 1)/(e - 1) and the motor takes the script's whole z.
+    fn mouselook_steer_above_inworldz() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_saturated(), true);
+        let mut rig = Rig::new(inworldz_legacy(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.5], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "mouselook_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                (
+                    "mouselook_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
+                ("mouselook_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 52: **banking** above the dead zone. Steering is false, so 3509's set
+    /// is skipped and only the bank branch at 3511-3512 stands: the yaw share's
+    /// negation times the script's x.
+    fn mouselook_bank_above_inworldz() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_bank(), true);
+        let mut rig = Rig::new(inworldz_legacy(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_BANK, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.5, 0.0, 0.0], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "mouselook_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                (
+                    "mouselook_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
+                ("mouselook_angular_x".to_string(), fx(rig.body.angular[0])),
+                ("mouselook_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 53: the **transition** into mouselook steering. One rig, one camera
+    /// vector, and the driver's mouselook state flipped between the two halves: out of
+    /// mouselook the steer flag gates the law off at 3495 and the script's own set
+    /// stands as the motor, while in mouselook the camera's share replaces it.
+    fn mouselook_transition_inworldz() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_outside_zone(), false);
+        let mut rig = Rig::new(inworldz_legacy(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.5], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        let outside_direction = rig.car.dynamics.angular_direction;
+        let outside_decay = rig.car.dynamics.angular_decay_index;
+        cam.set(camera_outside_zone(), true);
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "outside_direction_in_effect".to_string(),
+                    fx3(outside_direction),
+                ),
+                ("outside_decay_index".to_string(), fx(outside_decay)),
+                (
+                    "inside_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                (
+                    "inside_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 54: the **release**. The camera starts outside the dead zone, so the
+    /// motor is set from the share and its grip restarts (`MoveAngular`, 1550-1574);
+    /// then it moves inside the zone and nothing is set again, so the direction stays
+    /// what the last set left it and only the grip runs down (3472-3474).
+    fn mouselook_release_inworldz() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_outside_zone(), true);
+        let mut rig = Rig::new(inworldz_legacy(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.5], &mut rig.body);
+        rig.body.angular = [0.0, 0.0, 0.4];
+        rig.body.log_on = true;
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        let set_direction = rig.car.dynamics.angular_direction;
+        let set_decay = rig.car.dynamics.angular_decay_index;
+        let set_target_z = rig.car.dynamics.angular_target_velocity[2];
+        cam.set(camera_heading(), true);
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("set_direction_in_effect".to_string(), fx3(set_direction)),
+                ("set_decay_index".to_string(), fx(set_decay)),
+                ("set_target_z".to_string(), fx(set_target_z)),
+                (
+                    "released_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                (
+                    "released_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
+                ("released_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 55: the zone crossed out and back **inside one sequence**, so the
+    /// transition in and the transition out are one run and not two rigs compared.
+    fn mouselook_sweep_inworldz() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_heading(), true);
+        let mut rig = Rig::new(inworldz_legacy(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.5], &mut rig.body);
+        let sweep = [
+            camera_heading(),
+            camera_inside_zone(),
+            camera_outside_zone(),
+            camera_wide(),
+            camera_saturated(),
+            camera_wide(),
+            camera_outside_zone(),
+            camera_inside_zone(),
+        ];
+        let mut far: Option<(Vec3, f32)> = None;
+        rig.body.log_on = true;
+        for (i, at) in sweep.iter().enumerate() {
+            cam.set(*at, true);
+            rig.step_update(f64::from(UPDATE), 1);
+            if i == 4 {
+                far = Some((
+                    rig.car.dynamics.angular_direction,
+                    rig.car.dynamics.angular_decay_index,
+                ));
+            }
+        }
+        rig.body.log_on = false;
+        let (far_direction, far_decay) = far.unwrap_or(([0.0; 3], 0.0));
+        logging_result(
+            &rig.body,
+            vec![
+                ("far_direction_in_effect".to_string(), fx3(far_direction)),
+                ("far_decay_index".to_string(), fx(far_decay)),
+                (
+                    "end_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                (
+                    "end_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
+                ("end_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 56: Second Life's aim on the bank branch, the row's secondary case.
+    /// `MouselookMotor` (3438-3460) aims the pitch axis as steering does and, with the
+    /// bank flag, the roll instead of the yaw (3455-3459), each through `Aim`
+    /// (3542-3546).
+    fn mouselook_sl_bank() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_bank(), true);
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_MOUSELOOK_BANK, false);
+        rig.car.driver_camera = Some(cam.hook());
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.5, 0.4, 0.2], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "sl_direction_in_effect".to_string(),
+                    fx3(rig.car.dynamics.angular_direction),
+                ),
+                ("sl_angular_x".to_string(), fx(rig.body.angular[0])),
+                ("sl_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 57: Second Life's gate. A driver out of mouselook changes nothing, so
+    /// the flags leave the vehicle as if they were clear (3434-3436, the guard at
+    /// 3444), and the two rigs differ only in the flag.
+    fn mouselook_sl_gate() -> CaseResult {
+        let cam = MovingDriverCamera::new(camera_outside_zone(), false);
+        let mut gated = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        gated.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        gated.car.driver_camera = Some(cam.hook());
+        gated
+            .car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.6, 0.4, 0.2], &mut gated.body);
+        gated.body.log_on = true;
+        for _ in 0..8 {
+            gated.step_update(f64::from(UPDATE), 1);
+        }
+        gated.body.log_on = false;
+        let mut plain = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        plain
+            .car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.6, 0.4, 0.2], &mut plain.body);
+        plain.body.log_on = true;
+        for _ in 0..8 {
+            plain.step_update(f64::from(UPDATE), 1);
+        }
+        plain.body.log_on = false;
+        logging_result(
+            &gated.body,
+            vec![
+                (
+                    "gated_direction_in_effect".to_string(),
+                    fx3(gated.car.dynamics.angular_direction),
+                ),
+                (
+                    "plain_direction_in_effect".to_string(),
+                    fx3(plain.car.dynamics.angular_direction),
+                ),
+                ("gated_angular_z".to_string(), fx(gated.body.angular[2])),
+                ("plain_angular_z".to_string(), fx(plain.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Q168 case 58: the sleep rule the two flags buy. A vehicle with a mouselook steer
+    /// or bank flag is never idle under either behaviour - the clause at 1358 does not
+    /// test `InWorldz` - because a sleeping vehicle reads no camera (1351-1355). The
+    /// plain rig of each behaviour is the control.
+    fn mouselook_never_idle() -> CaseResult {
+        let mut documented_plain = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+        documented_plain.body.contact_mu = 0.8;
+        let documented_plain_idle = documented_plain.car.is_idle(&mut documented_plain.body);
+        let mut documented_flagged = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+        documented_flagged.body.contact_mu = 0.8;
+        documented_flagged
+            .car
+            .process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        let documented_flagged_idle = documented_flagged.car.is_idle(&mut documented_flagged.body);
+
+        let mut inworldz_plain = Rig::new(inworldz_legacy(), TYPE_CAR, true);
+        inworldz_plain.body.contact_mu = 0.8;
+        let inworldz_plain_idle = inworldz_plain.car.is_idle(&mut inworldz_plain.body);
+        let mut inworldz_flagged = Rig::new(inworldz_legacy(), TYPE_CAR, true);
+        inworldz_flagged.body.contact_mu = 0.8;
+        inworldz_flagged
+            .car
+            .process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
+        let inworldz_flagged_idle = inworldz_flagged.car.is_idle(&mut inworldz_flagged.body);
+
+        let mut banked = Rig::new(inworldz_legacy(), TYPE_CAR, true);
+        banked.body.contact_mu = 0.8;
+        banked.car.process_vehicle_flags(FLAG_MOUSELOOK_BANK, false);
+        let banked_idle = banked.car.is_idle(&mut banked.body);
+
+        logging_result(
+            &inworldz_flagged.body,
+            vec![
+                (
+                    "documented_plain_is_idle".to_string(),
+                    bit1(documented_plain_idle),
+                ),
+                (
+                    "documented_flagged_is_idle".to_string(),
+                    bit1(documented_flagged_idle),
+                ),
+                (
+                    "inworldz_plain_is_idle".to_string(),
+                    bit1(inworldz_plain_idle),
+                ),
+                (
+                    "inworldz_flagged_is_idle".to_string(),
+                    bit1(inworldz_flagged_idle),
+                ),
+                ("inworldz_banked_is_idle".to_string(), bit1(banked_idle)),
+            ],
+        )
+    }
+
     /// The rest rule: a car resting on the ground is idle and held at rest; one in
     /// the air is not held; one with its motor pulling is not idle. Hold zeroes the
     /// velocities and keeps the gravity share on the body; Rest only runs the
@@ -7085,6 +7558,21 @@ mod step_oracle {
         results.push(ground_share(TYPE_CAR, true, 0.2));
         results.push(ground_share(TYPE_CAR, false, 0.2));
         results.push(ground_share(TYPE_BOAT, true, 0.2));
+        // Q168 (P3.23b): the driver's camera, in the order the pin's channel runs it -
+        // below the dead zone, then above it just outside and saturated, then banking;
+        // then the transition into mouselook steering, the release out of it, and the
+        // zone crossed both ways in one sequence; then Second Life's aim and its gate,
+        // the row's secondary case; and the sleep rule the two flags buy.
+        results.push(mouselook_hold_below_inworldz());
+        results.push(mouselook_steer_mid_inworldz());
+        results.push(mouselook_steer_above_inworldz());
+        results.push(mouselook_bank_above_inworldz());
+        results.push(mouselook_transition_inworldz());
+        results.push(mouselook_release_inworldz());
+        results.push(mouselook_sweep_inworldz());
+        results.push(mouselook_sl_bank());
+        results.push(mouselook_sl_gate());
+        results.push(mouselook_never_idle());
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();
