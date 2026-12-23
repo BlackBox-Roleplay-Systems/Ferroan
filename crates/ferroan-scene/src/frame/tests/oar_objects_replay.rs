@@ -843,3 +843,278 @@ fn an_attachment_shaped_root_keeps_its_position() {
         "the clamp ran, so the position came back inside the east edge"
     );
 }
+/// One limit's refuse count out of a `ferroan_diag::metrics()` snapshot. The
+/// reading is `ferroan-region`'s give drive's, at `give_drive.rs` 1605, and the
+/// reason a frame test takes it at all is that the two OAR budgets report once
+/// per load and not once per tick: the count moving by exactly one is the only
+/// witness that the readout did not fire on every frame.
+fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    snapshot
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// One archive of `count` copies of a recorded document, each copy's own
+/// identity replaced (Q219b).
+///
+/// A load past either frame bound has to be assembled and not recorded, and
+/// that is a measurement rather than a convenience. The pin's archives hold one
+/// document per object; `fixtures/oar-objects/load.json` holds six, and the
+/// largest of its thirteen cases walks six members, so no case in the recording
+/// reaches 64 placements — and the recording's `archived` view names only those
+/// same six objects, so no case's `seedLive` reaches 256 deletions either.
+///
+/// The recorded document still carries the weight here. Its shape, its position,
+/// its permissions and its owner are the pin's; the only thing this changes is
+/// the two elements that name the object itself — `SceneObjectPart/FolderID/UUID`
+/// and `SceneObjectPart/UUID/UUID`, which hold the same uuid in the recording
+/// and which is what `archived.<name>.parts[0].uuid` reads — and the count the
+/// substitution matches is asserted before it runs, so a recording that stops
+/// carrying the field reddens here the way the attachment test's two do. The
+/// creator, the owner and the group keep the recorded ids, so `Known` answers
+/// every lookup and the estate's flags apply as they do to the recorded
+/// document. The fresh ids run up from `0x8000` in the last twelve hex digits,
+/// clear of every uuid the recording carries.
+fn bulk_archive(fixture: &Value, named: &str, count: usize) -> Vec<u8> {
+    let recorded = fixture["objects"][named]
+        .as_str()
+        .unwrap_or_else(|| panic!("the fixture has no document for {named}"));
+    let identity = fixture["archived"][named]["parts"][0]["uuid"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the fixture has no archived view for {named}"));
+    assert_eq!(
+        recorded.matches(identity).count(),
+        2,
+        "{named}: the recording carries the object's own uuid in FolderID and in UUID, and the substitution below needs both"
+    );
+    let members: Vec<(String, Vec<u8>)> = (0..count)
+        .map(|index| {
+            let fresh = format!("00000000-0000-4000-8000-{:012x}", 0x8000 + index);
+            (
+                format!("objects/{index}.xml"),
+                recorded.replace(identity, &fresh).into_bytes(),
+            )
+        })
+        .collect();
+    archive(&members)
+}
+
+/// Start a load whose archive this test assembled, and wait for its admission,
+/// which is not its outcome. The job's options, owner lookups and live state are
+/// the recorded case's; only the bytes are this test's.
+fn admit_bytes(
+    fixture: &Value,
+    frame: &TerrainFrame,
+    case: &Value,
+    bytes: Vec<u8>,
+) -> Result<(), OarObjectsRefusal> {
+    let mut job = case_job(fixture, case);
+    job.bytes = Arc::from(bytes.into_boxed_slice());
+    frame
+        .oar_objects_start(job)
+        .expect("a running frame answers")
+        .blocking_wait()
+        .expect("the frame answered the admission")
+}
+
+/// The clear's bound, crossed: one root more than a frame deletes, so the drain
+/// spans two frames and the readout fires once for the load (Q219b).
+///
+/// `oar.objects-clear-per-frame` is a Ferroan bound with no C# counterpart — the
+/// pin's `DeleteAllSceneObjects` runs to completion inside one thread
+/// (`Scene.cs` 2885-2913, called at `ArchiveReadRequest.cs` 556) and so has
+/// neither a budget nor anything to report — and no recorded case can reach it,
+/// for the reason `bulk_archive` gives. The expectation is therefore the bound's
+/// own contract beside the pin's rule that the clear takes every runtime root the
+/// scene holds: 257 roots give 257 deletions across two frames, the placement
+/// budget is untouched, and the id reports once rather than once per tick.
+///
+/// The 257 roots are placed by a merge load and not handed to the frame as
+/// stored objects, and that is a measurement rather than a preference. A group
+/// passed to `link_test_frame` goes to `StoredScene::admit`, which builds the
+/// runtime layer empty (`stored_scene.rs` 2465) and then fills from the stored
+/// layer only the linkset overlay (2497-2510), so a stored group is not a
+/// runtime root and the clear — which reads `runtime_roots()` — never sees one:
+/// seeding 257 of them left `applied.cleared` at 0. A merge load is what puts
+/// roots there, because `oar/objects.rs` 444 pushes `ObjectEvent::Clear` only
+/// under `!options.merge`. The recorded `merge-duplicate-archived-id` case
+/// supplies those options and its own live state — `merge`, no replace, an empty
+/// `seedLive` — so neither of the pin's merge outcomes, skipping a collision
+/// (`ArchiveReadRequest.cs` 698-702) or replacing it (703-707), can fire against
+/// the fresh ids `bulk_archive` derives, and no flag here is invented. The case
+/// differs from `plain` in that one field and in nothing else, so the seeding
+/// load places exactly what the placement bound's load places.
+#[test]
+fn a_clear_past_its_bound_deletes_across_frames_and_reports_once() {
+    use crate::frame::oar_objects::OAR_OBJECTS_CLEARED_PER_TICK;
+
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let over = OAR_OBJECTS_CLEARED_PER_TICK + 1;
+
+    // No viewer: this test reads the clear's count and the two readouts, and a
+    // feed would only interleave 257 kills with them.
+    let frame = link_test_frame(link_parcels(OWNER), vec![]);
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
+    let inbox = frame
+        .oar_object_inbox()
+        .expect("the region holds the OAR job queue");
+    runtime.spawn(drive::run(inbox.jobs, inbox.events, || Known));
+
+    assert_eq!(
+        admit_bytes(
+            &fixture,
+            &frame,
+            &fixture_case(&fixture, "merge-duplicate-archived-id"),
+            bulk_archive(&fixture, "north", over)
+        ),
+        Ok(()),
+        "a merge load of {over} copies is admitted"
+    );
+    let seeded = drained(&frame);
+    assert_eq!(
+        seeded.applied.placed, over,
+        "the merge load placed every copy"
+    );
+    assert_eq!(
+        seeded.applied.refused, 0,
+        "and refused nothing, so all of them are roots the clear can reach"
+    );
+    assert_eq!(
+        seeded.applied.cleared, 0,
+        "a merge load clears nothing, which is what leaves them standing"
+    );
+    assert_eq!(
+        frame.objects.runtime_roots().len(),
+        over,
+        "the scene holds one root more than one frame's clear budget"
+    );
+
+    // Both readouts are taken after the seeding load and not before it: that
+    // load crosses the placement bound in its own right, and what this test
+    // claims is about the load that follows.
+    let clear_before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::OAR_OBJECTS_CLEAR_PER_FRAME,
+    );
+    let per_before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::OAR_OBJECTS_PER_FRAME,
+    );
+
+    assert_eq!(
+        admit(&frame, &fixture, &fixture_case(&fixture, "plain")),
+        Ok(())
+    );
+    let after = drained(&frame);
+    assert_eq!(
+        after.applied.cleared, over,
+        "every seeded root went, which is more than one frame can delete"
+    );
+    assert_eq!(
+        after.applied.placed, 6,
+        "and the load then placed the six its own archive holds"
+    );
+    assert_eq!(
+        frame.objects.runtime_roots().len(),
+        6,
+        "the seeded roots are gone rather than merely counted"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::OAR_OBJECTS_CLEAR_PER_FRAME
+        ) - clear_before,
+        1,
+        "the clear's bound reported once for the load and not once per tick"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::OAR_OBJECTS_PER_FRAME
+        ) - per_before,
+        0,
+        "the clear owning the frame left the placement budget alone"
+    );
+}
+
+/// The placement bound, crossed: one event more than a frame places, so the
+/// drain spans two frames and the readout fires once for the load (Q219b).
+///
+/// As with the clear, `oar.objects-per-frame` is a Ferroan bound and not the
+/// pin's — `LoadObjects` places every object inside the calling thread's single
+/// run (`ArchiveReadRequest.cs` 549-577) — so no recording carries an
+/// expectation for it and the archive is assembled by `bulk_archive`. What the
+/// assembled archive cannot prove is the placement: all `over` groups are the
+/// recorded `north` document with a fresh identity, so what this test witnesses
+/// is the drain and the readout, and the placement decisions themselves are the
+/// recorded cases' and `oar/objects/tests.rs`'s.
+#[test]
+fn a_load_past_the_placement_bound_places_across_frames_and_reports_once() {
+    use crate::frame::oar_objects::OAR_OBJECTS_PER_TICK;
+
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let case = fixture_case(&fixture, "plain");
+    let over = OAR_OBJECTS_PER_TICK + 1;
+
+    let frame = link_test_frame(link_parcels(OWNER), vec![]);
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
+    let inbox = frame
+        .oar_object_inbox()
+        .expect("the region holds the OAR job queue");
+    runtime.spawn(drive::run(inbox.jobs, inbox.events, || Known));
+
+    let per_before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::OAR_OBJECTS_PER_FRAME,
+    );
+    let clear_before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::OAR_OBJECTS_CLEAR_PER_FRAME,
+    );
+
+    assert_eq!(
+        admit_bytes(
+            &fixture,
+            &frame,
+            &case,
+            bulk_archive(&fixture, "north", over)
+        ),
+        Ok(()),
+        "an archive past the placement budget is admitted like any other"
+    );
+    let after = drained(&frame);
+    assert_eq!(
+        after.tail.expect("the tail arrived").loaded,
+        over,
+        "the walk placed every copy"
+    );
+    assert_eq!(
+        after.applied.placed, over,
+        "and the frame committed all of them, which is more than one frame's budget"
+    );
+    assert_eq!(
+        frame.objects.runtime_roots().len(),
+        over,
+        "the scene holds every one"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::OAR_OBJECTS_PER_FRAME
+        ) - per_before,
+        1,
+        "the placement budget reported once for the load and not once per tick"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::OAR_OBJECTS_CLEAR_PER_FRAME
+        ) - clear_before,
+        0,
+        "an empty scene's clear has no roots and reports nothing"
+    );
+}
