@@ -169,8 +169,12 @@ static partial class RecordOracle
     static readonly Vector3 MotorcycleMotor = new(8f, 0f, 0f);
     static readonly Vector3 MotorcycleTurn = new(0f, 0f, 1f);
 
-    /// <summary>The run's length in seconds. At 11 Hz that is 264 heartbeats,
-    /// and the two phases below leave the other 148 of them with no key down.</summary>
+    /// <summary>The run's length in seconds. At 11 Hz that is 264 heartbeats.
+    /// `Drive` sends the zero pair at `ToBeat`, so a phase's keys are down over
+    /// `FromBeat` up to but not including `ToBeat`: beats 0-65 and 110-197, 154
+    /// of them, and the other 110 of the 264 carry no key down. The recording's
+    /// `motor_zeroes` and `motor_releases` are 66 and 198, and its 140 presses
+    /// are those 154 beats less the 14 the re-send cadence skips.</summary>
     const double MotorcycleDuration = 24.0;
 
     /// <summary>The time the pin's summary measures its release figures from:
