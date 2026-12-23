@@ -30,17 +30,17 @@
 //!   `AddXmlRPCHandler` writes it with an indexer (410–418), so **the last
 //!   registration wins** and the call always answers `true`.
 //!   [`RootTable::insert`] is that indexer. `LLLoginServiceInConnector.cs`
-//!   110–111 registers `login_to_simulator` and `set_login_level`, both with
+//!   111–112 registers `login_to_simulator` and `set_login_level`, both with
 //!   `keepAlive: false`; `GridInfoServerInConnector.cs` 51 registers
 //!   `get_grid_info`, also `false`. The `false` is why the grid-info capture
-//!   records `Connection: close` on the 200 and not only on the 404s: the
-//!   reply builders below carry it on every answer, as
-//!   `OSHttpServer/HttpResponse.cs` 286–288 and the registration's own flag
-//!   together put it on the wire.
+//!   records `Connection: close` on the 200 and not only on the 404s: the flag
+//!   is stored at `BaseHttpServer.cs` 415, read at 1213 and set at 1285, and
+//!   `OSHttpServer/HttpResponse.cs` writes `close` at 280 for `OK` — the arm at
+//!   266–284 — and at 287 for every other status. The builders carry it on all.
 //! - **LLSD**, the `application/llsd+xml` arm. The pin's `HandleLLSDLogin`
 //!   answers the 404 it was handed as the default when no handler is
 //!   registered (1497–1505), and only `SetDefaultLLSDHandler` fills it —
-//!   `LLLoginServiceInConnector.cs` 112 — so [`RootDispatch::with_llsd`] is
+//!   `LLLoginServiceInConnector.cs` 113 — so [`RootDispatch::with_llsd`] is
 //!   the one registration and `None` is the pin's null handler.
 //! - **JSON-RPC**, the `application/json-rpc` arm, whose table is
 //!   `JsonRpcRegistry` and whose dispatch is
@@ -167,7 +167,7 @@ pub type RootXmlRpcMethod = Arc<
 
 /// The LLSD arm's handler: `m_LLSDLoginHandler`, which
 /// `SetDefaultLLSDHandler` fills and only the login connector fills
-/// (`LLLoginServiceInConnector.cs` 112). `Err` is the exception text
+/// (`LLLoginServiceInConnector.cs` 113). `Err` is the exception text
 /// `HandleLLSDLogin`'s catch answers the 400 for (1507–1521).
 pub type RootLlsdMethod = Arc<
     dyn for<'a> Fn(
@@ -214,18 +214,12 @@ impl RootTable {
         self.handlers.is_empty()
     }
 
-    /// How many names the table answers. A diagnostic, and the count the
-    /// merge's own test reads to tell a dropped registration from an absent
-    /// connector.
+    /// How many names the table answers. One per name however many connectors
+    /// registered it, which is the pin's one dictionary and not a log of its
+    /// writes: [`tests::the_last_registration_wins_on_a_repeated_method`]
+    /// extends two tables that both registered one name and reads this.
     pub fn len(&self) -> usize {
         self.handlers.len()
-    }
-
-    /// The names, in no particular order.
-    pub fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.handlers.keys().cloned().collect();
-        names.sort();
-        names
     }
 }
 
@@ -695,6 +689,19 @@ mod tests {
         })
     }
 
+    /// A chunk stream whose first chunk fails: the transport error a client that
+    /// went away mid-request produces, and not a breach of the bound. `Send`
+    /// because [`Body::from_stream`] asks for it, which is what lets the test
+    /// below drive a real body and not a bare stream.
+    fn failing() -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        futures_util::stream::once(async {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "the client went away mid-body",
+            ))
+        })
+    }
+
     /// One request through the merged router, with the peer the connect-info
     /// layer supplies in production.
     async fn call(
@@ -909,6 +916,20 @@ mod tests {
         let mut second = RootTable::new();
         second.insert("login_to_simulator", echo(XmlValue::Text("second".into())));
 
+        // The representation the indexer rule depends on, and the one part the
+        // answer below cannot show: one entry per name however many connectors
+        // wrote it. A table that appended rather than overwrote would still
+        // answer "second" and would be a log of registrations, not the pin's
+        // one dictionary.
+        let mut merged = RootTable::new();
+        merged.extend(first.clone());
+        merged.extend(second.clone());
+        assert_eq!(
+            merged.len(),
+            1,
+            "two registrations of one name leave one entry"
+        );
+
         let dispatch = RootDispatch::new().with_xml_rpc(first).with_xml_rpc(second);
         let text = call(
             dispatch,
@@ -1054,14 +1075,19 @@ mod tests {
         assert_eq!(answer.connection.as_deref(), Some("close"));
         assert_eq!(refuse_hits(), before + 1, "the breach is counted once");
 
-        let failure = read_root_body(futures_util::stream::once(std::future::ready(Err(
-            std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "the client went away mid-body",
-            ),
-        ))))
-        .await
-        .expect_err("the stream failed");
+        // Driven through a real `axum::body::Body` and not a bare stream, so
+        // what is proved is the router's own path and not this function's:
+        // axum's router boxes hyper's request body with `Body::new`, whose
+        // `B::Error: Into<BoxError>` bound keeps the error, `Body`'s error type
+        // is `axum_core::Error` and not `Infall`, and the data stream's
+        // `poll_next` propagates a frame error with a `?`. A transport failure
+        // therefore reaches `read_root_body` as an `Err` and not as a clean
+        // close, and a close would answer the 404 the empty stream answers and
+        // not the 500 — an answer no assertion below could tell apart if the
+        // drive stopped at the bare stream.
+        let failure = read_root_body(Body::from_stream(failing()).into_data_stream())
+            .await
+            .expect_err("the stream failed");
         assert!(matches!(failure, BodyFailure::Failed), "{failure:?}");
         assert_eq!(
             body_answer(failure).status(),

@@ -37,7 +37,7 @@
 //! hands its three registrations to the server it was built with —
 //! `AddXmlRPCHandler("login_to_simulator", HandleXMLRPCLogin, false)` and
 //! `AddXmlRPCHandler("set_login_level", HandleXMLRPCSetLoginLevel, false)` at
-//! 110–111, and `SetDefaultLLSDHandler(HandleLLSDLogin)` at 112 — and
+//! 111–112, and `SetDefaultLLSDHandler(HandleLLSDLogin)` at 113 — and
 //! `BaseHttpServer` dispatches `UriPath == "/"` by content type over one table
 //! shared with every other connector on the listener
 //! (`BaseHttpServer.cs` 659–693 at Pin10
@@ -64,11 +64,11 @@
 //! What the merge does change on this connector's wire is two headers on its
 //! error answers, both the pin's and both recorded by
 //! `fixtures/grid/gridinfo.json`: `Connection: close`, from the two
-//! registrations' `keepAlive: false` (`OSHttpServer/HttpResponse.cs`
-//! 286–288), on the 200 and not only on the 404s; and the default
-//! `Content-Type: text/html;charset=UTF-8` (262), which the capture's "an
-//! empty body" step records on the XML-RPC 404 and which the deleted builders
-//! set on none of their answers. No recorded login reply names either header.
+//! registrations' `keepAlive: false` — stored at `BaseHttpServer.cs` 415, read at
+//! 1213, set at 1285, written by `OSHttpServer/HttpResponse.cs` 280 for the 200
+//! and 287 for every other; and `Content-Type: text/html;charset=UTF-8` (262),
+//! which the capture's "an empty body" step records on the XML-RPC 404 and which
+//! the deleted builders set on none. No recorded login reply names either.
 //!
 //! Before the dispatch the pin appends three params — the caller endpoint,
 //! `request.Url` and the `X-Forwarded-For` header (1218–1233) — and the
@@ -140,7 +140,7 @@ impl LoginHttp {
             .with_llsd(self.root_llsd())
     }
 
-    /// The two `AddXmlRPCHandler` calls (110–111), each into the pin's one
+    /// The two `AddXmlRPCHandler` calls (111–112), each into the pin's one
     /// dictionary. Both pass `keepAlive: false`, which is the
     /// `Connection: close` [`crate::root`] puts on every answer.
     pub fn root_table(&self) -> RootTable {

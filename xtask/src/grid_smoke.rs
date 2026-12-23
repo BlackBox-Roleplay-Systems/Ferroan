@@ -396,6 +396,25 @@ fn grid_info_is_served(status: u16, body: &str) -> bool {
     status == 200 && body.contains("<gridinfo>") && body.contains("<platform>OpenSim</platform>")
 }
 
+/// Q816: whether a grid-info body advertises the login URL at the address this
+/// fetch went to. Both surfaces serve the pin's `<gridinfo>` root and
+/// `<platform>` element, so the `<login>` entry is the only part of the reply
+/// that tells them apart, and it can: with `[GridInfoService]` present
+/// `GridInfoHandlers.cs` 124-127 at Pin10 `7dbaf74dd6` copies **every key of the
+/// section** into the reply, so `login` is the section's own templated value and
+/// `assets::services_ini` templates it with ferroan-robust's own port.
+///
+/// Pure and beside the probe that reads it, for the reason `grid_info_is_served`
+/// is, and one level sharper: the live check witnesses the arm end to end but
+/// cannot tell a guard that names the fetched port from one that names any port,
+/// because a forward to C# Robust answers with the public port's own entry and
+/// from outside a correctly configured run both guards accept it. The `</login>`
+/// terminator is what stops an address the right one extends from passing.
+#[cfg(any(target_os = "linux", test))]
+fn advertises_login_at(body: &str, http: &str) -> bool {
+    body.contains(&format!("<login>http://{http}/</login>"))
+}
+
 /// Q815: the report this check parsed must be the report the form it asked for
 /// produces. `run_linux` hands `rust_login` to the argv and the log directory and
 /// to nothing else, so without a tie here a `live up grid --region ferroan --rust
@@ -470,15 +489,16 @@ fn probe_grid_info(report: &Report) -> Result<(), String> {
             }
             // The advertised login URL is the one thing that tells this
             // process's surface from C# Robust's, so it names the port the
-            // fetch went to and not the public one.
-            let advertised = format!("<login>http://{http}/</login>");
-            if !body.contains(&advertised) {
+            // fetch went to and not the public one. The two messages spell the
+            // entry out rather than sharing a variable with the predicate, so
+            // what the run printed stays the text this row's witness recorded.
+            if !advertises_login_at(&body, &http.to_string()) {
                 return Err(format!(
-                    "the grid info fetched from {http} does not advertise {advertised}, so it is not this process's surface: {body:?}"
+                    "the grid info fetched from {http} does not advertise <login>http://{http}/</login>, so it is not this process's surface: {body:?}"
                 ));
             }
             println!(
-                "persistent grid: /get_grid_info answered by ferroan-robust on {http} with the pin's body, advertising {advertised}"
+                "persistent grid: /get_grid_info answered by ferroan-robust on {http} with the pin's body, advertising <login>http://{http}/</login>"
             );
         }
     }
@@ -746,6 +766,37 @@ mod tests {
         assert!(!grid_info_is_served(200, "<platform>OpenSim</platform>"));
         // A fallback handler's plain-text body at a success status.
         assert!(!grid_info_is_served(200, "Not Found"));
+    }
+
+    /// Q816: the `<login>`-port tie the turned-round arm needs, and the reason
+    /// the guard is a function and not the inline `if` it was. The bodies are the
+    /// shape the pin writes with `[GridInfoService]` present, where
+    /// `GridInfoHandlers.cs` 124-127 at Pin10 `7dbaf74dd6` copies the section's
+    /// own `login` key into the reply, so the entry names what was templated.
+    #[test]
+    fn the_login_entry_must_name_the_port_the_fetch_went_to() {
+        let served = "<gridinfo><platform>OpenSim</platform><login>http://127.0.0.1:41083/</login></gridinfo>";
+        // The arm's own case: the entry names the address this fetch went to.
+        assert!(advertises_login_at(served, "127.0.0.1:41083"));
+        // No `<login>` entry at all, which is what a section-less pin answers
+        // and what a body carrying only the two elements `grid_info_is_served`
+        // already accepts looks like.
+        assert!(!advertises_login_at(
+            "<gridinfo><platform>OpenSim</platform></gridinfo>",
+            "127.0.0.1:41083"
+        ));
+        // C# Robust's public port serving the same document: the right shape at
+        // the wrong address, and the case neither live arm can see.
+        assert!(!advertises_login_at(
+            "<gridinfo><platform>OpenSim</platform><login>http://127.0.0.1:9000/</login></gridinfo>",
+            "127.0.0.1:41083"
+        ));
+        // An address the right one extends. Only the `</login>` terminator
+        // stops it, so a predicate narrowed to the bare port would pass it.
+        assert!(!advertises_login_at(
+            "<gridinfo><login>http://127.0.0.1:410830/</login></gridinfo>",
+            "127.0.0.1:41083"
+        ));
     }
 
     /// Q815: the tie between the form `run_linux` was asked for and the report it
