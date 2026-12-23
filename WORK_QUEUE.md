@@ -246,7 +246,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q382 | P2.0e4.4b: wire the terrain check and tick into the frame loop | READY after Q217 |
 | Q218 | P2.0e4.5a: OAR owner and group resolution | DONE (#355) |
 | Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | DONE (#399) |
-| Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75 and Q225 |
+| Q219 | P2.0e4.5b: OAR place and persist objects | SPLIT into Q219a and Q219b |
 | Q220 | P2.0e4.6a: OAR parcels in memory | DONE (#359) |
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
 | Q222 | P2.0e4.7: OAR region, environment and estate settings | DONE (#598) |
