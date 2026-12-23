@@ -411,6 +411,14 @@ mod scene_key_value;
 // names the arms match on arrive by the glob above, as every row's do.
 mod scene_part_camera;
 
+// Q199a (P3.79a)'s own module, not a Q795 move: the physics sit host — the
+// `[Jolt] PhysicsSit` gate read, the off-thread dispatch behind its bounded
+// in-flight record, and the `PhysicsSitResponse` completion pass — lives in
+// this file's own `impl Scene` block and free function, and this file carries
+// the declaration, the one call in `send_sit_response`'s engine branch, the
+// three fields `scene_state` declares and the loop's hand-off in `run.rs`.
+mod physics_sit;
+
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
 // block for the methods its banner groups, and every method a move took
@@ -15172,12 +15180,19 @@ impl Scene {
             return;
         }
         // The explicit branch (3503-3507) takes the part's sit target when it is
-        // set and free. Otherwise the engine branch (3508-3517), whose
-        // `PhysicsSit` has no Ferroan host (reserved P3.78/P3.79) and answers
-        // false — as the pin's BasicPhysics run does, the base
-        // `PhysicsScene.SitAvatar` returning 0 (380-383) — leaving the 10 m
-        // check (3513) and the height fallback (3516).
+        // set and free. Otherwise the engine branch (3508-3517) asks the physics
+        // host first. `PhysicsSit` (3673-3701) refuses a part with no actor
+        // whose `PhysicsShapeType` is `none` with the modal alert, and dispatches
+        // one that has an actor when `[Jolt] PhysicsSit` is on — Q199a's host,
+        // whose answer seats the avatar on a later turn through the completion
+        // pass. True ends the sit here; false leaves the 10 m check (3513) and
+        // the height fallback (3516), which is also what the gate off gives, as
+        // the base `PhysicsScene.SitAvatar` returns 0 (380-383) — the answer the
+        // pin's BasicPhysics run gives too.
         let explicit = part.sit_target_active && !self.sit_claim_active(part.uuid);
+        if !explicit && self.physics_sit_seat(agent, part, root, offset) {
+            return;
+        }
         let engine_world = if explicit {
             None
         } else {
@@ -34103,7 +34118,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
     // once and wrote it to `posLastMove` *ahead of* the trigger that may force
     // the avatar, so an enforcement's own move never becomes the anchor. The
-    // ban pass runs before this one (`run.rs` 507, then 510) and the loop above
+    // ban pass runs before this one (`run.rs` 662, then 665) and the loop above
     // wrote the post-force pose in, which would close the next frame's 0.5 m
     // test on an avatar standing still where the pin's opens and re-enters
     // `EnforceBans` — the forced set would stay taken, the next entry's alert
@@ -34225,6 +34240,7 @@ mod tests {
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;
     mod part_camera_replay;
+    mod physics_sit_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
@@ -34417,6 +34433,9 @@ mod tests {
             camera_supported: false,
             camera_out: Vec::new(),
             camera_waiting: Vec::new(),
+            sit_out: Vec::new(),
+            sit_waiting: Vec::new(),
+            physics_sit_gate: false,
             physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
@@ -58235,6 +58254,9 @@ mod tests {
             camera_supported: false,
             camera_out: Vec::new(),
             camera_waiting: Vec::new(),
+            sit_out: Vec::new(),
+            sit_waiting: Vec::new(),
+            physics_sit_gate: false,
             physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,

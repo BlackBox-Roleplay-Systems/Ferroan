@@ -780,7 +780,12 @@ impl ParcelMap {
     /// Exemptions are `TaxFree`, the installed administrator rule, the estate
     /// owner, every estate manager and the parcel owner. The first `Ban`
     /// entry for the agent decides expiry. A later entry is not read.
-    fn is_banned(&self, parcel: &Parcel, agent: Uuid, now: i32) -> bool {
+    ///
+    /// Two readers: this crate's properties request, and the sit host's
+    /// `CanEnterLandPosition` (`ScenePresence.cs` 3703–3713, whose own
+    /// exemptions have already returned true by the time it calls, so the
+    /// answer here is `IsBannedFromLand_inner`'s — 890–902).
+    pub(crate) fn is_banned(&self, parcel: &Parcel, agent: Uuid, now: i32) -> bool {
         if self.exempts(agent, parcel.owner) {
             return false;
         }

@@ -559,6 +559,11 @@ pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 /// same way.
 pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
+/// Sit queries the frame holds at once, queued for the physics worker or
+/// unanswered (Q199a). `JoltScene.SitAvatar`'s `Util.FireAndForget` dispatch
+/// caps nothing; a query past this bound is refused and answered the way a
+/// missed sit ray is, so no viewer waits on a seat that was never posted.
+pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
