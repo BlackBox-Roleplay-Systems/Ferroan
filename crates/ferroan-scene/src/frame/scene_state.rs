@@ -240,6 +240,13 @@ pub(super) struct Scene {
     /// started, read at the top of the run loop. `region_start_time` answers
     /// it and `region_up_time` the difference from now (Q460).
     pub(super) unix_start: i64,
+    /// The region's frame health (Q805): the same [`Arc`] the frame's handle
+    /// holds, so the run loop writes `Scene.m_lastFrameTick` and
+    /// `m_firstHeartbeat` (`Scene.cs` 1964, 1971–1972) and the root arrival
+    /// writes `m_LastLogin` (3476) on state a query outside the frame thread
+    /// reads. The two packet stamps are written by the circuit's counting
+    /// socket, not from here.
+    pub(super) health: Arc<crate::frame_health::FrameHealth>,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and
