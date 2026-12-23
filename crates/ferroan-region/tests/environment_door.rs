@@ -766,9 +766,17 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
 /// difference between a job that is observed and one that is not:
 /// `write_covenant_job` loops over `ids`, so an empty vector runs no body at
 /// all, the (260) covenant path has no answer channel, and a worker that
-/// discarded everything on the inbox queue would still pass this test on the
-/// strength of the settings leg alone. That is the finding the review round
-/// raised against this test, and the id is the remedy it asked for.
+/// discarded everything on the inbox queue would answer none of it. Both shapes
+/// redden this test at the poll's own 20 s timeout — the empty `ids` put back,
+/// and the covenant arm's save handed `None` for the store so the frame's model
+/// move runs and the row write does not — which is the finding the review round
+/// raised against it and the measurement that closed it.
+///
+/// The first save's value is read before the covenant job and again after it,
+/// because `save_covenant_row` writes `apply_row`'s twelve fields and
+/// `use_estate_sun` is not one of them: a covenant save that moved the sun
+/// column would redden the second of those reads rather than leave it to the
+/// last assertion, three jobs later.
 #[tokio::test]
 async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
     let (_dir, connection) = copied_settings_db("ferroan-q803-mixed");
@@ -791,6 +799,10 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
         .save_region_settings(true, Some(done_tx))
         .expect("the post");
     assert!(done.await.expect("the save answers").is_ok());
+    assert!(
+        stored_use_estate_sun(&connection).await,
+        "the first save's value is in the row"
+    );
 
     // An id the C#-written row does not carry, so the poll below cannot pass on
     // the row it started from.
@@ -837,9 +849,14 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
         "the row carries the stamp the job took, so the job ran and not merely closed"
     );
 
-    // The covenant save writes the model's twelve fields over the row, so the
-    // first save's column does not survive it; the second save's does, and that
-    // is what the last assertion reads.
+    // The covenant save writes the model's twelve fields through `apply_row`,
+    // and `use_estate_sun` is not one of them, so the first save's column
+    // survives it and the second save is what moves it.
+    assert!(
+        stored_use_estate_sun(&connection).await,
+        "the covenant save moves `apply_row`'s twelve fields and leaves the \
+         sun column the first save put there"
+    );
     let (done_tx, done) = oneshot::channel();
     frame
         .save_region_settings(false, Some(done_tx))
