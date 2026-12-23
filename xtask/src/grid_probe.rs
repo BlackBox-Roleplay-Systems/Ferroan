@@ -2270,7 +2270,9 @@ mod tests {
         };
         // Login order, so the newest-first walk meets the ghost before the row
         // behind it.
-        context.ledger.record_at(owner(), older, std::time::UNIX_EPOCH);
+        context
+            .ledger
+            .record_at(owner(), older, std::time::UNIX_EPOCH);
         context.ledger.record_at(
             owner(),
             ghost,
@@ -2288,8 +2290,14 @@ mod tests {
             .collect();
         // The refused clear is posted and then the one behind it, newest first.
         assert_eq!(logouts.len(), 2, "{seen:?}");
-        assert!(logouts[0].contains(&format!("SessionID={ghost}")), "{seen:?}");
-        assert!(logouts[1].contains(&format!("SessionID={older}")), "{seen:?}");
+        assert!(
+            logouts[0].contains(&format!("SessionID={ghost}")),
+            "{seen:?}"
+        );
+        assert!(
+            logouts[1].contains(&format!("SessionID={older}")),
+            "{seen:?}"
+        );
         assert_eq!(
             context.ledger.drain_cleared(),
             vec![ferroan_bot::session_ledger::ClearedPresence {
@@ -2336,11 +2344,17 @@ mod tests {
         assert!(error.contains("refused"), "{error}");
         // Both rows the service reported, each in full.
         assert!(
-            error.contains(&format!("session {first} region {REGION} user {}", crate::live::ESTATE_OWNER)),
+            error.contains(&format!(
+                "session {first} region {REGION} user {}",
+                crate::live::ESTATE_OWNER
+            )),
             "{error}"
         );
         assert!(
-            error.contains(&format!("session {last} region {REGION} user {}", crate::live::ESTATE_OWNER)),
+            error.contains(&format!(
+                "session {last} region {REGION} user {}",
+                crate::live::ESTATE_OWNER
+            )),
             "{error}"
         );
         // Both sessions this run logged in, each with its instant, in login order.
@@ -2404,22 +2418,37 @@ mod tests {
             .iter()
             .filter(|body| body.contains("METHOD=getagent"))
             .count();
+        // The documented value is asserted literally, not read back from the
+        // constant under test: a bound loosened or tightened reddens here and
+        // has to be re-recorded in `docs/limits/grid.recovery-candidates.md`
+        // in the same change.
         assert_eq!(
-            probes,
-            RECOVERY_CANDIDATES,
+            probes, 64,
             "the recovery probed {} of {} sessions in the ledger",
-            probes,
-            total
+            probes, total
         );
         assert!(
-            seen.iter()
-                .all(|body| !body.contains("METHOD=logout")),
+            probes < total,
+            "the bound did not bind: {probes} of {total}"
+        );
+        assert!(
+            seen.iter().all(|body| !body.contains("METHOD=logout")),
             "{seen:?}"
         );
+        // The report's own fields rather than a substring of the whole render:
+        // the id, the kind, the action, the bound, the count that crossed it
+        // and the route, which is what `ferroan_diag` logs for the id.
+        let rendered = ferroan_diag::render();
         assert!(
-            ferroan_diag::render().contains("grid.recovery-candidates"),
-            "{}",
-            ferroan_diag::render()
+            rendered.contains(&format!(
+                "limit grid.recovery-candidates hard drop configured=64 observed={total} route=presence"
+            )),
+            "{rendered}"
+        );
+        let metrics = ferroan_diag::metrics();
+        assert!(
+            metrics.contains("limit=\"grid.recovery-candidates\",action=\"drop\""),
+            "{metrics}"
         );
         stub.abort();
         let _ = stub.await;

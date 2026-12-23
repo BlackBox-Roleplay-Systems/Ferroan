@@ -208,6 +208,10 @@ mod tests {
         assert_ne!(issues[0].issued_at, issues[1].issued_at);
         // The id view the recovery used before Q812 keeps the same order.
         assert_eq!(ledger.sessions_for(principal), vec![first, second]);
-        assert!(ledger.sessions_with_times_for(Uuid::from_u128(9)).is_empty());
+        assert!(
+            ledger
+                .sessions_with_times_for(Uuid::from_u128(9))
+                .is_empty()
+        );
     }
 }
