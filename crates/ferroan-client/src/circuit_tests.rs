@@ -1035,7 +1035,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ParcelGodForceOwner { .. }
             | SceneCall::ParcelGodMark { .. }
+            | SceneCall::ParcelObjectOwners { .. }
             | SceneCall::ObjectDeselect(_)
+            | SceneCall::ObjectDrop(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
             | SceneCall::PrimFlags(_)
@@ -5550,6 +5552,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 world_map: None,
                 teleport_hub: None,
                 home: None,
+                name: None,
                 throttles: None,
                 seated: None,
             },
@@ -11938,6 +11941,190 @@ fn the_force_object_select_header_is_reliable_like_the_pins() {
     }
 }
 
+/// Q655's owners request: the packet's only field beyond the two ids is the
+/// parcel's local id, and `HandleParcelObjectOwnersRequest`
+/// (`LLClientView.cs` 10951-10955) reads nothing else from it, so the arm
+/// posts that id and no reply. A mismatched session drops at the generic id
+/// check, as the pin's registration table does before the handler runs (8630).
+/// An arm that posted a different local id, posted for the wrong agent or
+/// answered on its own fails here.
+#[tokio::test]
+async fn the_object_owners_request_posts_the_local_id_and_nothing_else() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut request = ferroan_protocol::msgs::ParcelObjectOwnersRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.parcel_data.local_id = 3;
+    let bytes = wire(&request, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelObjectOwners { local_id } => {
+                assert_eq!(*local_id, 3, "the parcel's local id");
+            }
+            other => panic!("expected an owners post, got {other:?}"),
+        }
+    }
+
+    // A foreign session drops at the generic check before the arm runs.
+    let mut foreign = ferroan_protocol::msgs::ParcelObjectOwnersRequest::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.parcel_data.local_id = 4;
+    let bytes = wire(&foreign, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+    }
+}
+
+/// Q655's owners reply on the wire. `SendLandObjectOwners`
+/// (`LLClientView.cs` 6975-7007) sets `Header.Zerocoded` at 7005 and writes
+/// the packet with `OutPacket(pack, ThrottleOutPacketType.Task)` at 7006, and
+/// the template marks 57 `Trusted Zerocoded`, so the payload is reliable,
+/// zero-coded and on the task outbox. Every block goes out as the scene
+/// stored it — owner, `IsGroupOwned`, `Count`, `OnlineStatus` — in order, and
+/// an empty parcel still sends the packet with no blocks (7001-7003), which
+/// encodes as the one zero count byte. An arm that dropped or reordered a
+/// block, flipped a bit, lost the count, or queued the reply on the land
+/// outbox fails here.
+#[tokio::test]
+async fn the_object_owners_reply_leaves_the_task_outbox_whole() {
+    use ferroan_protocol::Msg;
+
+    let mut full = ferroan_protocol::msgs::ParcelObjectOwnersReply::default();
+    full.data
+        .push(ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+            owner_id: Uuid::from_u128(0xa11ce),
+            is_group_owned: false,
+            count: 3,
+            online_status: true,
+        });
+    full.data
+        .push(ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+            owner_id: Uuid::from_u128(0xb11ce),
+            is_group_owned: true,
+            count: -1,
+            online_status: true,
+        });
+    // The empty parcel: the pin sends `Array.Empty<DataBlock>()` at 7003.
+    let empty = ferroan_protocol::msgs::ParcelObjectOwnersReply::default();
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ParcelObjectOwners(full));
+        packets.push(crate::AvatarPacket::ParcelObjectOwners(empty));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // Exhaust the task bucket so both replies stay in the outbox for
+    // inspection, the way the overlay test holds its two chunks.
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ferroan_protocol::msgs::ParcelObjectOwnersReply::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both replies left the outbox");
+    for payload in &queued {
+        assert!(payload.reliable, "OutPacket writes it reliable");
+        assert!(
+            payload.coding == Coding::Zero,
+            "SendLandObjectOwners sets Header.Zerocoded"
+        );
+        let wire = ferroan_protocol::packet::raw_len(&payload.bytes, true);
+        assert!(
+            wire <= ferroan_protocol::packet::MAX_DATAGRAM,
+            "the reply's datagram is {wire} bytes"
+        );
+    }
+
+    let (id, id_len) = ferroan_protocol::MsgId::decode(&queued[0].bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::ParcelObjectOwnersReply::ID);
+    assert_eq!(
+        id,
+        ferroan_protocol::MsgId::Low(57),
+        "the template's number"
+    );
+    let message =
+        ferroan_protocol::msgs::ParcelObjectOwnersReply::decode(&queued[0].bytes[id_len..])
+            .unwrap();
+    assert_eq!(message.data.len(), 2, "both blocks, in order");
+    assert_eq!(
+        message.data,
+        vec![
+            ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+                owner_id: Uuid::from_u128(0xa11ce),
+                is_group_owned: false,
+                count: 3,
+                online_status: true,
+            },
+            ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+                owner_id: Uuid::from_u128(0xb11ce),
+                is_group_owned: true,
+                count: -1,
+                online_status: true,
+            },
+        ],
+        "every field the pin stores, in the order it stored them"
+    );
+
+    // The empty parcel's reply: one zero count byte after the header and no
+    // blocks, the shape the pin's `Array.Empty` branch writes.
+    let (id, id_len) = ferroan_protocol::MsgId::decode(&queued[1].bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::ParcelObjectOwnersReply::ID);
+    let message =
+        ferroan_protocol::msgs::ParcelObjectOwnersReply::decode(&queued[1].bytes[id_len..])
+            .unwrap();
+    assert!(message.data.is_empty(), "no blocks");
+    assert_eq!(
+        &queued[1].bytes[id_len..id_len + 1],
+        &[0u8],
+        "the count byte the empty array encodes as"
+    );
+}
+
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
 /// queued payload to `Coding::Zero` or `reliable: false` fails this test.
 #[tokio::test]
@@ -15309,6 +15496,410 @@ async fn a_fed_sit_response_is_the_captured_datagram() {
     );
 }
 
+// ---- Q511: the name door, the region-by-name read behind `RegionName` ----
+
+/// A name source that answers with whatever the test queued, in order, and
+/// counts every read: the count is how a read that should never spawn is
+/// observed, as [`CountingHome`] is for the home leg.
+#[derive(Clone)]
+struct StubName {
+    outcomes: Arc<Mutex<VecDeque<TeleportNameOutcome>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl StubName {
+    fn new(outcomes: Vec<TeleportNameOutcome>) -> Self {
+        Self {
+            outcomes: Arc::new(Mutex::new(outcomes.into())),
+            calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl TeleportNameSource for StubName {
+    fn region_handle_by_name<'a>(
+        &'a self,
+        _scope: Uuid,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TeleportNameOutcome> + Send + 'a>> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let outcome = self
+            .outcomes
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop_front()
+            .unwrap_or(TeleportNameOutcome::Failed);
+        Box::pin(std::future::ready(outcome))
+    }
+}
+
+/// A name source whose reads stay in flight until the test releases the gate,
+/// as [`HeldHome`] is for the home leg. A closed gate ends the wait the way a
+/// finished serve ends the read.
+struct HeldName {
+    calls: Arc<AtomicUsize>,
+    gate: tokio::sync::broadcast::Sender<()>,
+}
+
+impl TeleportNameSource for HeldName {
+    fn region_handle_by_name<'a>(
+        &'a self,
+        _scope: Uuid,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TeleportNameOutcome> + Send + 'a>> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let mut gate = self.gate.subscribe();
+        Box::pin(async move {
+            let _ = gate.recv().await;
+            TeleportNameOutcome::Failed
+        })
+    }
+}
+
+/// The destination the row's own sections carry: `<30, 40, 25>`, `<1, 0, 0>`
+/// and `TeleportFlags.ViaLocation`, the pair and the flag every one of the six
+/// `os` bodies passes (`LSLSystemAPI.cs` 4531, 4557, 4566, 4587 at Pin10). The
+/// read resolves only the handle, so these three ride back on the seat with
+/// the answer and the resolved teleport is the one the frame queued.
+const NAME_POSITION: [f32; 3] = [30.0, 40.0, 25.0];
+const NAME_LOOK: [f32; 3] = [1.0, 0.0, 0.0];
+const NAME_FLAGS: u32 = 1 << 4;
+
+/// One `ServerTeleport::RegionName` command through the door, the way the
+/// serve loop's seat arm delivers it.
+fn name_command(name: &str) -> ServerTeleportCommand {
+    ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::RegionName {
+        name: name.into(),
+        scope: Uuid::from_u128(9),
+        position: NAME_POSITION,
+        look_at: NAME_LOOK,
+        flags: NAME_FLAGS,
+    })
+}
+
+async fn send_name_command(state: &mut State, io: &FakeIo, expect: &CircuitExpect, name: &str) {
+    state
+        .server_teleport_command(io, peer(), expect, name_command(name))
+        .await
+        .unwrap();
+}
+
+/// The spawned read's answer, off the seat's own queue.
+async fn name_answer(state: &mut State) -> ServerTeleportCommand {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        state
+            .teleport_seat
+            .as_mut()
+            .expect("the seat")
+            .rx
+            .recv()
+            .await
+    })
+    .await
+    .expect("the spawned read answered")
+    .expect("the seat is open")
+}
+
+/// The `client.server-teleport-name-reads` drops the process-wide metrics
+/// carry, read the way [`queue_drop_count`] reads its own.
+fn name_read_drop_count(metrics: &str) -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+        ferroan_diag::CLIENT_SERVER_TELEPORT_NAME_READS
+    );
+    metrics
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The name door's found answer: the handle the read answered, and the
+/// destination the spec carried beside it, ride `teleport_to` whole — the
+/// position, the look and the flags are the frame's own and not the read's,
+/// and a second frame call for the same agent cannot substitute its own
+/// destination between the command and the answer.
+///
+/// The handle is this region's, the shape the home leg's own found test uses:
+/// `teleport_to`'s local path is the one it proves, and a far handle answers
+/// `begin_hop_for`'s hop instead, which the home leg does not exercise either.
+#[tokio::test]
+async fn the_name_door_lands_its_found_with_the_destination_the_spec_carried() {
+    use ferroan_protocol::msgs::{TeleportLocal, TeleportStart};
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region);
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let source = StubName::new(vec![TeleportNameOutcome::Found(0)]);
+    let calls = Arc::clone(&source.calls);
+    state.name_source = Some(Arc::new(source));
+
+    send_name_command(&mut state, &io, &expect, "Neighbour Region").await;
+    let command = name_answer(&mut state).await;
+    match &command {
+        ServerTeleportCommand::NameResolved {
+            name,
+            destination,
+            outcome,
+        } => {
+            assert_eq!(name.as_ref(), "Neighbour Region");
+            assert_eq!(*outcome, TeleportNameOutcome::Found(0));
+            assert_eq!(destination.position, NAME_POSITION);
+            assert_eq!(destination.look_at, NAME_LOOK);
+            assert_eq!(destination.flags, NAME_FLAGS);
+        }
+        other => panic!("the seat carries the read's answer: {other:?}"),
+    }
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportStart::ID, TeleportLocal::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let local = parse_packet(&bytes)
+        .unwrap()
+        .decode::<TeleportLocal>()
+        .unwrap();
+    assert_eq!(local.info.position.to_array(), NAME_POSITION);
+    assert_eq!(local.info.look_at.to_array(), NAME_LOOK);
+    assert_eq!(local.info.teleport_flags, NAME_FLAGS);
+    assert_eq!(state.arrival.position, NAME_POSITION);
+    assert_eq!(
+        *places.lock().unwrap(),
+        HashMap::from([(expect.agent_id, NAME_POSITION)])
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 1, "one read, one answer");
+}
+
+/// The name door's other two answers, and the one packet each of them may
+/// send: the grid's no-such-region answers the pin's own sentence with the
+/// script's name interpolated in it (`Scene.cs` 5414 at Pin10), and a failed
+/// read sends nothing at all, as C#'s exception out of the connector
+/// (`GridServicesConnector.cs` 320-323, which logs and answers null, reaching
+/// a fire-and-forget thread with no catch around `RequestTeleportLocation`)
+/// does.
+#[tokio::test]
+async fn the_name_door_sends_the_pins_sentence_and_is_silent_when_the_read_fails() {
+    use ferroan_protocol::msgs::TeleportFailed;
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let cases: Vec<(TeleportNameOutcome, Option<&str>)> = vec![
+        (
+            TeleportNameOutcome::NotFound,
+            Some("The region 'NoSuchRegion' could not be found."),
+        ),
+        (TeleportNameOutcome::Failed, None),
+    ];
+    for (outcome, reason) in cases {
+        let (mut state, expect, io) = seated_teleport(region.clone());
+        let hub = ServerTeleportHub::new();
+        state.teleport_seat = Some(hub.seat(expect.agent_id));
+        let source = StubName::new(vec![outcome]);
+        let calls = Arc::clone(&source.calls);
+        state.name_source = Some(Arc::new(source));
+        send_name_command(&mut state, &io, &expect, "NoSuchRegion").await;
+        let command = name_answer(&mut state).await;
+        assert!(
+            matches!(command, ServerTeleportCommand::NameResolved { outcome: seen, .. } if seen == outcome),
+            "the seat carries the read's answer: {command:?}"
+        );
+        state
+            .server_teleport_command(&io, peer(), &expect, command)
+            .await
+            .unwrap();
+        release_throttled(&mut state, &io).await;
+        match reason {
+            Some(reason) => {
+                assert_eq!(message_ids(&io), vec![TeleportFailed::ID]);
+                let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+                let failed = parse_packet(&bytes)
+                    .unwrap()
+                    .decode::<TeleportFailed>()
+                    .unwrap();
+                assert_eq!(failed.info.agent_id, expect.agent_id);
+                // A literal, so the sentence the production sends is checked
+                // against the pin's own interpolation and not assumed by it.
+                assert_eq!(ferroan_protocol::field_str(&failed.info.reason), reason);
+            }
+            None => assert!(message_ids(&io).is_empty(), "the failed read is silent"),
+        }
+        assert_eq!(calls.load(Ordering::Acquire), 1, "one read per command");
+    }
+}
+
+/// The name door's concurrent-read bound (`client.server-teleport-name-reads`):
+/// a command drained into a read has left the seat queue, so the queue's own
+/// bound does not bound the reads — the circuit counts its in-flight reads and
+/// drops the command past the cap with a readout and no packet. Sixteen reads
+/// hold on the gate; the seventeenth command spawns none.
+#[tokio::test]
+async fn the_name_door_bounds_its_concurrent_reads() {
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region);
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let (gate, _receiver) = tokio::sync::broadcast::channel::<()>(16);
+    let name = Arc::new(HeldName {
+        calls: Arc::new(AtomicUsize::new(0)),
+        gate: gate.clone(),
+    });
+    let calls = Arc::clone(&name.calls);
+    state.name_source = Some(name);
+
+    for _ in 0..MAX_NAME_READS {
+        send_name_command(&mut state, &io, &expect, "Neighbour Region").await;
+    }
+    let before = name_read_drop_count(&ferroan_diag::metrics());
+    // The seventeenth is past the cap: dropped with a readout, no packet, and
+    // no read spawned for it.
+    send_name_command(&mut state, &io, &expect, "Neighbour Region").await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "the dropped command sends no packet"
+    );
+    for _ in 0..1000 {
+        if name_read_drop_count(&ferroan_diag::metrics()) > before {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        name_read_drop_count(&ferroan_diag::metrics()),
+        before + 1,
+        "the dropped read reports its own limit id"
+    );
+    // Every spawned read arrives and waits on the gate...
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) >= MAX_NAME_READS {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        MAX_NAME_READS,
+        "the cap holds: no read spawned past it"
+    );
+    // ...and the gate releases them: every read frees its slot.
+    gate.send(()).unwrap();
+    for _ in 0..MAX_NAME_READS {
+        let command = name_answer(&mut state).await;
+        assert!(matches!(
+            command,
+            ServerTeleportCommand::NameResolved {
+                outcome: TeleportNameOutcome::Failed,
+                ..
+            }
+        ));
+    }
+    for _ in 0..1000 {
+        if state.name_reads.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.name_reads.load(Ordering::Acquire),
+        0,
+        "every read freed its slot"
+    );
+}
+
+/// The two legs that answer before any read: the child refusal `Teleport`
+/// carries and `RequestTeleportLocation` does not (a child agent is a copy and
+/// the module tells its own client, 619-627), and the call with neither a name
+/// source nor a seat, which has nowhere to resolve. Both are silent, and the
+/// seat and the source are installed in the second case on purpose so that a
+/// wiring which dropped the guard would fall through to a read that counts and
+/// reddens the assertion.
+#[tokio::test]
+async fn the_name_door_refuses_a_child_and_a_missing_source_before_the_read() {
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+
+    // No source and no seat: the command has nowhere to resolve.
+    let (mut state, expect, io) = seated_teleport(region.clone());
+    send_name_command(&mut state, &io, &expect, "Neighbour Region").await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "an unresolvable call is silent"
+    );
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.name_reads.load(Ordering::Acquire),
+        0,
+        "an unresolvable call takes no slot"
+    );
+
+    // A child, with the seat and a counting source installed beside it.
+    let slot = crate::return_hop::ReturnSlot::new(true);
+    let config = ArrivalConfig {
+        teleport: Some(region),
+        return_slot: Some(slot),
+        ..ArrivalConfig::default()
+    };
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let calls = Arc::new(AtomicUsize::new(0));
+    state.name_source = Some(Arc::new(CountingName {
+        calls: Arc::clone(&calls),
+    }));
+    let io = FakeIo::default();
+    send_name_command(&mut state, &io, &expect, "Neighbour Region").await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "a child agent is told nothing by this leg"
+    );
+    // The read leaves on a spawned task, so the count is only a proof after
+    // the runtime has had the chance to run it: a guard that were dropped
+    // would spawn, take the circuit's slot and count here, and a test that
+    // asserted the zero straight after the command would pass either way.
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) > 0 || state.name_reads.load(Ordering::Acquire) > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "the child guard runs before the read"
+    );
+    assert_eq!(
+        state.name_reads.load(Ordering::Acquire),
+        0,
+        "the child guard takes no slot"
+    );
+}
+
+/// A name source that counts its reads and answers `Failed` at once, the shape
+/// [`CountingHome`] has for the home leg.
+struct CountingName {
+    calls: Arc<AtomicUsize>,
+}
+
+impl TeleportNameSource for CountingName {
+    fn region_handle_by_name<'a>(
+        &'a self,
+        _scope: Uuid,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TeleportNameOutcome> + Send + 'a>> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        Box::pin(std::future::ready(TeleportNameOutcome::Failed))
+    }
+}
+
 // The Q735 Xfer decode arms: the three viewer messages the circuit posts to
 // the frame, and the walk they start end to end. The pin's handlers read
 // only what these tests put on the wire and no more: `HandleRequestXfer`
@@ -15711,5 +16302,202 @@ async fn an_xfer_download_walks_out_through_the_circuit_and_back() {
             "confirm 100 0x80000002".to_owned(),
         ],
         "the walk the frame ran, in order"
+    );
+}
+
+/// `ObjectDrop` (114, Q571d) posts one `SceneCall::ObjectDrop` per block, the
+/// way `HandleObjectDrop` (LLClientView.cs 9437–9448) invokes `OnObjectDrop`
+/// once per block with the client itself. Two blocks are the point: a post that
+/// collapsed them into one would still pass a single-block packet.
+#[tokio::test]
+async fn the_object_drop_packet_posts_one_call_per_block() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut drop = ferroan_protocol::msgs::ObjectDrop::default();
+    drop.agent_data.agent_id = expect.agent_id;
+    drop.agent_data.session_id = expect.session_id;
+    for local_id in [5u32, 6] {
+        drop.object_data
+            .push(ferroan_protocol::msgs::object_drop::ObjectData {
+                object_local_id: local_id,
+            });
+    }
+    let bytes = wire(&drop, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "one post per block");
+    let posted: Vec<u32> = calls
+        .iter()
+        .map(|call| match call {
+            SceneCall::ObjectDrop(local_id) => *local_id,
+            other => panic!("expected a drop post, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(posted, vec![5, 6], "the blocks travel in packet order");
+}
+
+/// `SendRemoveInventoryItem` (270, Q571d) writes `Header.Zerocoded` on a packet
+/// class whose constructor leaves it off, and `LLClientView.cs` 6639–6640's
+/// `AgentData.SessionID = SessionId` is what the frame leaves nil because
+/// `ViewerLink` holds no session. The circuit's arm is what puts it back and
+/// codes the packet, as the `RegionInfo` arm does for 142.
+#[tokio::test]
+async fn the_remove_inventory_item_packet_is_zero_coded_and_carries_the_session() {
+    use ferroan_protocol::msgs::{RemoveInventoryItem, remove_inventory_item};
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x71));
+    let session = expect.session_id;
+    assert_ne!(session, Uuid::nil(), "the fixture's session is not nil");
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    let mut message = RemoveInventoryItem::default();
+    // Two nested writes rather than one whole-field assignment: the frame
+    // builds the message the same way, and a direct field assignment on a
+    // `Default` instance is the shape `field_reassign_with_default` refuses.
+    message.agent_data.agent_id = Uuid::from_u128(0x71);
+    // What the frame leaves: the scene holds no session.
+    message.agent_data.session_id = Uuid::nil();
+    message.inventory_data = vec![remove_inventory_item::InventoryData {
+        item_id: Uuid::from_u128(0x72),
+    }];
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::RemoveInventoryItem(Box::new(message)));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == RemoveInventoryItem::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one 270 on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(270));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the pin's sender sets Header.Zerocoded"
+    );
+    let decoded = RemoveInventoryItem::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.agent_data.session_id, session,
+        "the seated session, not the nil the frame stamped"
+    );
+    assert_eq!(
+        decoded.inventory_data[0].item_id,
+        Uuid::from_u128(0x72),
+        "the item the detach dropped survives the trip"
+    );
+}
+
+/// `SendClearFollowCamProperties` (160, Q571d) carries no `AgentData`, so there
+/// is no session to stamp, and the packet class sets no header field: the
+/// template's `Trusted Unencoded` and the circuit's reliable default are the
+/// wire's. Asserted against 270 above, which is zero-coded, so the two arms are
+/// not merely both present.
+#[tokio::test]
+async fn the_clear_follow_cam_properties_packet_leaves_the_template_defaults() {
+    use ferroan_protocol::msgs::ClearFollowCamProperties;
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x81));
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    io.sent.lock().unwrap().clear();
+    let mut message = ClearFollowCamProperties::default();
+    message.object_data.object_id = Uuid::from_u128(0x82);
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::ClearFollowCamProperties(Box::new(
+            message,
+        )));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == ClearFollowCamProperties::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one 160 on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(160));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "the pin sends it on a reliable channel"
+    );
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 160 Unencoded and the packet class sets no header field"
+    );
+    let decoded = ClearFollowCamProperties::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.object_data.object_id,
+        Uuid::from_u128(0x82),
+        "the object whose scripted camera was cleared"
     );
 }

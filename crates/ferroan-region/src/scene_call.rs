@@ -275,6 +275,9 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelObjectOwners { local_id } => {
+            queued(frame.parcel_object_owners(agent, local_id))
+        }
         SceneCall::ParcelDwellRequest { local_id } => {
             queued(frame.parcel_dwell_request(agent, local_id))
         }
@@ -318,6 +321,11 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             return_ids,
         } => queued(frame.parcel_select_objects(agent, local_id, request_type, return_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
+        // `ObjectDrop` (114, Q571d): the dropped local id and the circuit's
+        // own agent, which the frame reads as the wearer. One post, no answer,
+        // as `Client_OnObjectDrop` (`AttachmentsModule.cs` 1537–1546) returns
+        // nothing.
+        SceneCall::ObjectDrop(local_id) => queued(frame.object_drop(agent, local_id)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
             client_session,

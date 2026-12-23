@@ -53,11 +53,11 @@
 //! What does apply is the build's own HTTP-only rule: `https_main` refuses,
 //! as it does for the estate connector.
 //!
-//! The native login service — `LLLoginService` itself — is the next part of
-//! the row (P1.13b, Q36b). [`LoginSetup::open`] validates every read and
-//! hands the process what the section names; the refusal of a module this
-//! build cannot serve yet is the process's, so the validation here stays
-//! unchanged when the service lands.
+//! The native login service — `LLLoginService` itself — landed with Q36g1.
+//! [`LoginSetup::open`] validates every read and hands the process what the
+//! section names; the refusal of a module this build cannot serve is the
+//! process's, and the validation here stayed unchanged when the service
+//! landed.
 
 use ferroan_config::Config;
 
@@ -155,8 +155,9 @@ impl LoginSetup {
     }
 
     /// The refusal the process answers when the section names a module this
-    /// build does not serve yet: the native login service is the next part
-    /// of the row (P1.13b, Q36b). The pin's Robust survives a connector
+    /// build does not serve: the native login service landed with Q36g1 and
+    /// this build serves [`PIN_MODULE`], so the refusal is for any other
+    /// module the section could name. The pin's Robust survives a connector
     /// whose module will not load, but not by the surface going missing:
     /// `ServerUtils.LoadPlugin` logs and returns null (ServerUtils.cs 270,
     /// 278, 284 and 289), the connector's constructor still calls
@@ -167,11 +168,13 @@ impl LoginSetup {
     /// answers as usual. The connector is never built only when the section
     /// or `LocalServiceModule` is absent, where
     /// `ReadLocalServiceFromConfig` throws (84 and 88). This build refuses
-    /// the startup instead, so a grid that enables the login connector
-    /// cannot half-start. `docs/found/Q36a.md` records the difference.
+    /// the startup instead, so a grid that enables a login connector this
+    /// build cannot serve cannot half-start. `docs/found/Q36a.md` records
+    /// the difference the refusal carried before the service landed, and
+    /// `docs/found/Q36g1.md` records the landing.
     pub fn refusal(&self) -> String {
         format!(
-            "the login section names {}; this build does not serve a login service yet",
+            "the login section names {}; this build serves only {PIN_MODULE}",
             self.module
         )
     }
@@ -381,11 +384,11 @@ mod tests {
     #[test]
     fn the_refusal_names_the_module() {
         let mut config = Config::default();
-        config.set(SECTION, "LocalServiceModule", PIN_MODULE);
+        config.set(SECTION, "LocalServiceModule", "Some.Other.dll:OtherService");
         let setup = LoginSetup::open(&config).unwrap();
         assert_eq!(
             setup.refusal(),
-            "the login section names OpenSim.Services.LLLoginService.dll:LLLoginService; this build does not serve a login service yet"
+            "the login section names Some.Other.dll:OtherService; this build serves only OpenSim.Services.LLLoginService.dll:LLLoginService"
         );
     }
 

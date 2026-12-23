@@ -90,6 +90,10 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+// The four bindable camera calls of Q480 (P4.G9.6): the two deprecated
+// take-and-release stubs and the two constant getters the frame relays, the
+// row's other eight still blocked on scene state (docs/found/Q480.md).
+mod camera;
 mod collation_tables;
 mod dotnet_sort;
 mod dotnet_tables;
@@ -116,6 +120,11 @@ mod ossl_pen_color;
 // font, pen-size, pen-colour and pen-cap calls, beside Q432d's three
 // `osSetPenColor` forms — the row's remaining twelve-command family.
 mod ossl_pen_font_transforms;
+// The three pure bodies of P4.G22.2 (Q545): the two simulator-memory
+// getters over the process's own working set and the console command behind
+// its Severe gate line. The stats and version bodies of the same row are
+// scene bindings and live in the frame's handler, not here.
+mod ossl_simulator;
 // The twelve plain string helpers of P4.F1.12 (Q346), and the collation
 // tables their culture-aware `StartsWith` and `EndsWith` read.
 mod ossl_strings;
@@ -144,6 +153,11 @@ mod strings;
 // float (D181).
 mod wallclock;
 
+// The two constant getters, re-exported at the crate root for the frame's
+// relay as the wallclock bodies are; the two deprecated stubs answer through
+// the generated pure dispatch, as every binding row's body does.
+pub use camera::{camera_aspect, camera_fov};
+pub(crate) use camera::{release_camera, take_camera};
 /// The walk's throttle sleep, re-exported for the binding's unit test (the
 /// port's own tests name it directly).
 #[cfg(test)]
@@ -184,6 +198,11 @@ pub(crate) use ossl_pen_font_transforms::{
     os_draw_reset_transform, os_draw_rotation_transform, os_draw_scale_transform,
     os_draw_translation_transform, os_set_font_name, os_set_font_size, os_set_pen_cap,
     os_set_pen_colour, os_set_pen_size,
+};
+// The three Q545 bodies, re-exported for the generated dispatch as every
+// binding row's body is.
+pub(crate) use ossl_simulator::{
+    os_console_command, os_get_simulator_memory, os_get_simulator_memory_kb,
 };
 // The twelve plain string bodies of P4.F1.12 (Q346), re-exported for the
 // generated dispatch as every binding row's body is: the ten `*_entry` names

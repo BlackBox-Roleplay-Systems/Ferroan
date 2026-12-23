@@ -79,6 +79,15 @@ pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
 /// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
 /// and has no matching cap.
 pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen region-by-name reads in flight (Q511). The same
+/// argument as the home reads one step further along the pin's path:
+/// `Scene.RequestTeleportLocation`'s name overload runs
+/// `GridService.GetRegionByName` synchronously (`Scene.cs` 5402-5409 at Pin10
+/// `7dbaf74dd6`), and the `os*` region-name bodies reach it from
+/// `Util.FireAndForget`'s thread, so Ferroan's circuit runs it off its own
+/// loop and the seat queue's bound does not bound it either.
+pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -665,6 +674,20 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// Inventory item delete jobs the frame has accepted and the region's delete
+/// worker has not taken yet (`region.item-delete-jobs`, Q571d). One job is one
+/// agent's item list and one ground detach posts one: the worn object's
+/// `FromItemID`, which `AttachmentsModule.DetachSingleAttachmentToGround`
+/// deletes through `InventoryService.DeleteItems` (`AttachmentsModule.cs` 891
+/// at Pin10) once the object is rezzed on the ground. The pin's call is
+/// synchronous into the service connector on the module's own thread and
+/// Ferroan's frame thread does not block on HTTP (D6), so the hand-off is this
+/// queue and its depth is the bound. A viewer's `ObjectDrop` (packet 114) fills
+/// it, one job per detach the wearer asked for, so the depth is outside input.
+/// A job past the bound is dropped and reported here. The detach has already
+/// rezzed the group on the ground by then, so what the dropped job leaves behind
+/// is the store's inventory row, for its own sweep, and not a lost object.
+pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -1396,6 +1419,15 @@ pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
 /// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 
+/// Bytes one of the login's three reply-carrying lists may hold — the
+/// inventory skeleton (`LLLoginService.cs` 539 at Pin10), the friends fetch
+/// (660) and the gestures read (670). Each list is bounded on its own and
+/// the three are not summed, measured over the rows as Ferroan's own types
+/// hold them. The pin's services answer every row the store holds at any
+/// size; a list past the bound is refused into the pin's catch at 691-696
+/// and answers `InternalError`. [D-Q36g1](../../../docs/decisions/D-Q36g1-the-login-list-reads-share-one-bound.md).
+pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
@@ -1470,6 +1502,19 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// a ceiling over the caller's figure; the bytes an upload assembles are
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
+/// pair (`script.memory-status-bytes`, Q545). The pin's
+/// `Util.GetPhysicalMemUse` (`Util.cs` 3669-3673 at Pin10) asks the process
+/// for its own `WorkingSet64`; Ferroan's Linux reader asks the kernel for the
+/// same figure through the `VmRSS` line of the process's own status file —
+/// the file `xtask/src/memory.rs`'s sampler reads — and the bound keeps a
+/// kernel file that stopped being one from filling memory the working set
+/// itself is measuring. The read stops one byte past the bound, so a longer
+/// file is refused whole under this id and the call answers no reading, as
+/// a host with no reader does. Linux writes about 1.5 KiB; the bound is
+/// Ferroan's guard, not the pin's.
+pub const SCRIPT_MEMORY_STATUS_BYTES: &str = "script.memory-status-bytes";
 
 /// The largest codestream `cargo xtask sculpt-j2k` reads
 /// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000

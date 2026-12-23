@@ -1,0 +1,2892 @@
+[
+  {
+    "name": "owner-admitted",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        },
+        {
+          "name": "b",
+          "owner": "outsider",
+          "group": null,
+          "parts": 2,
+          "at": [
+            32,
+            96
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 2
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        },
+        {
+          "owner": "65500000-0000-4000-8000-0000000000b1",
+          "is_group_owned": false,
+          "count": 2,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "visitor-refused",
+    "caller": "resident",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": false,
+      "packets": [],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "estate-manager-refused",
+    "caller": "estate_manager",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": false,
+      "packets": [],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "estate-owner-admitted-as-administrator",
+    "caller": "estate_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "group-member-on-ungrouped-parcel-refused",
+    "caller": "group_member",
+    "requested_local_id": 4,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "outsider",
+          "group": null,
+          "parts": 1,
+          "at": [
+            160,
+            160
+          ]
+        }
+      ],
+      "members": [
+        {
+          "group": "group",
+          "member": "group_member",
+          "powers": "4194304"
+        }
+      ]
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": false,
+      "packets": [],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "group-member-admitted",
+    "caller": "group_member",
+    "requested_local_id": 3,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "outsider",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            192
+          ]
+        }
+      ],
+      "members": [
+        {
+          "group": "group",
+          "member": "group_member",
+          "powers": "4194304"
+        }
+      ]
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000b1",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "group-member-without-power-refused",
+    "caller": "weak_member",
+    "requested_local_id": 3,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "outsider",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            192
+          ]
+        }
+      ],
+      "members": [
+        {
+          "group": "group",
+          "member": "weak_member",
+          "powers": "0"
+        }
+      ]
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": false,
+      "packets": [],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "group-outsider-refused",
+    "caller": "outsider",
+    "requested_local_id": 3,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "outsider",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            192
+          ]
+        }
+      ],
+      "members": [
+        {
+          "group": "group",
+          "member": "group_member",
+          "powers": "4194304"
+        }
+      ]
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": false,
+      "packets": [],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "unknown-local-id",
+    "caller": "parcel_owner",
+    "requested_local_id": 999,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": false,
+      "packets": [],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "empty-parcel-replies-with-no-blocks",
+    "caller": "resident",
+    "requested_local_id": 2,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "outsider",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 0
+        }
+      ],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "only-the-asked-parcel",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        },
+        {
+          "name": "b",
+          "owner": "outsider",
+          "group": null,
+          "parts": 3,
+          "at": [
+            192,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "linkset-counts-its-parts",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 3,
+          "at": [
+            64,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 3,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "one-owner-summed",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        },
+        {
+          "name": "b",
+          "owner": "resident",
+          "group": null,
+          "parts": 4,
+          "at": [
+            32,
+            32
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 5,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "temporary-on-rez-counted",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ],
+          "temporary": true
+        },
+        {
+          "name": "b",
+          "owner": "outsider",
+          "group": null,
+          "parts": 1,
+          "at": [
+            32,
+            96
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 2
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        },
+        {
+          "owner": "65500000-0000-4000-8000-0000000000b1",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "attachment-excluded",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ],
+          "attachment": true
+        },
+        {
+          "name": "b",
+          "owner": "outsider",
+          "group": null,
+          "parts": 2,
+          "at": [
+            32,
+            96
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000b1",
+          "is_group_owned": false,
+          "count": 2,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "off-region-excluded",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        },
+        {
+          "name": "b",
+          "owner": "outsider",
+          "group": null,
+          "parts": 5,
+          "at": [
+            300,
+            64
+          ]
+        },
+        {
+          "name": "c",
+          "owner": "outsider",
+          "group": null,
+          "parts": 3,
+          "at": [
+            -1,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "deleted-object-leaves-the-tally",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "parcel_owner",
+          "group": null,
+          "parts": 2,
+          "at": [
+            64,
+            64
+          ],
+          "deleted": true
+        },
+        {
+          "name": "b",
+          "owner": "parcel_owner",
+          "group": null,
+          "parts": 1,
+          "at": [
+            32,
+            96
+          ]
+        },
+        {
+          "name": "c",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            96,
+            32
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 2
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        },
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "deleted-object-leaves-an-empty-parcel",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "parcel_owner",
+          "group": null,
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ],
+          "deleted": true
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 0
+        }
+      ],
+      "blocks": [],
+      "stray": []
+    }
+  },
+  {
+    "name": "deeded-object-sets-the-group-bit",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "group",
+          "group": "group",
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        },
+        {
+          "name": "b",
+          "owner": "resident",
+          "group": null,
+          "parts": 1,
+          "at": [
+            32,
+            96
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 2
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "is_group_owned": true,
+          "count": 1,
+          "online_status": true
+        },
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "ordinary-object-leaves-the-group-bit-false",
+    "caller": "parcel_owner",
+    "requested_local_id": 1,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "resident",
+          "group": "group",
+          "parts": 1,
+          "at": [
+            64,
+            64
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 1
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 1,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  },
+  {
+    "name": "group-owned-parcel-sets-the-group-bit",
+    "caller": "group",
+    "requested_local_id": 3,
+    "world": {
+      "agents": {
+        "parcel_owner": "65500000-0000-4000-8000-0000000000aa",
+        "resident": "65500000-0000-4000-8000-0000000000ab",
+        "estate_owner": "65500000-0000-4000-8000-0000000000ac",
+        "estate_manager": "65500000-0000-4000-8000-0000000000ad",
+        "group": "65500000-0000-4000-8000-0000000000ae",
+        "group_member": "65500000-0000-4000-8000-0000000000af",
+        "weak_member": "65500000-0000-4000-8000-0000000000b0",
+        "outsider": "65500000-0000-4000-8000-0000000000b1"
+      },
+      "settings": {
+        "serverside_object_permissions": true,
+        "region_owner_is_god": true,
+        "region_manager_is_god": false
+      },
+      "parcels": [
+        {
+          "name": "west",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            0,
+            0,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "east",
+          "owner": "resident",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            0,
+            256,
+            128
+          ]
+        },
+        {
+          "name": "club",
+          "owner": "group",
+          "group": "group",
+          "group_owned": true,
+          "rect": [
+            0,
+            128,
+            128,
+            256
+          ]
+        },
+        {
+          "name": "plain",
+          "owner": "parcel_owner",
+          "group": null,
+          "group_owned": false,
+          "rect": [
+            128,
+            128,
+            256,
+            192
+          ]
+        }
+      ],
+      "objects": [
+        {
+          "name": "a",
+          "owner": "group",
+          "group": "group",
+          "parts": 1,
+          "at": [
+            64,
+            192
+          ]
+        },
+        {
+          "name": "b",
+          "owner": "resident",
+          "group": null,
+          "parts": 2,
+          "at": [
+            32,
+            224
+          ]
+        }
+      ],
+      "members": []
+    },
+    "observed": {
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "west",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 2,
+          "name": "east",
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "group": null,
+          "group_owned": false
+        },
+        {
+          "local_id": 3,
+          "name": "club",
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "group": "65500000-0000-4000-8000-0000000000ae",
+          "group_owned": true
+        },
+        {
+          "local_id": 4,
+          "name": "plain",
+          "owner": "65500000-0000-4000-8000-0000000000aa",
+          "group": null,
+          "group_owned": false
+        }
+      ],
+      "sent": true,
+      "packets": [
+        {
+          "kind": "ParcelObjectOwnersReply",
+          "category": "Task",
+          "count": 2
+        }
+      ],
+      "blocks": [
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ae",
+          "is_group_owned": true,
+          "count": 1,
+          "online_status": true
+        },
+        {
+          "owner": "65500000-0000-4000-8000-0000000000ab",
+          "is_group_owned": false,
+          "count": 2,
+          "online_status": true
+        }
+      ],
+      "stray": []
+    }
+  }
+]

@@ -149,6 +149,13 @@ pub(super) enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. The gate, the
+    /// recount and the reply all run on the frame thread
+    /// (`LandManagementModule.cs` 1711-1727).
+    ParcelObjectOwners {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ParcelDwellRequest` (Q654): the `ParcelDwellReply` for the addressed
     /// parcel, or silence when the parcel is missing, its `LandData` is null
     /// or the `[Dwell]` module is off (`DwellModule.cs` 92-106).
@@ -283,6 +290,14 @@ pub(super) enum Inbound {
     /// `ObjectDeselect`. A still prim sends no terse update.
     ObjectDeselect {
         local_ids: Vec<u32>,
+    },
+    /// `ObjectDrop` (114, Q571d): the dropped local id and the circuit's own
+    /// agent as the wearer. The frame runs
+    /// `AttachmentsModule.Client_OnObjectDrop` (1537–1546) into
+    /// `DetachSingleAttachmentToGround`'s no-position form (818–824).
+    ObjectDrop {
+        agent: Uuid,
+        local_id: u32,
     },
     /// `MultipleObjectUpdate`. One block is one edit.
     ObjectChange {
@@ -722,6 +737,20 @@ pub(super) struct Avatar {
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
     pub(super) attachments: AttachmentList,
+    /// `ScenePresence.Appearance`'s attachment half — `AvatarAppearance
+    /// .m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs`
+    /// 566–773 at Pin10 `7dbaf74dd6`), the item/asset records this presence
+    /// wears by point (Q571d). It is the half the pin's `AvatarAppearance`
+    /// carries beside the look, and Ferroan's look (`AvatarLook`, which the
+    /// viewer link holds) carries no attachment: the two lists are separate
+    /// at the pin too, `m_attachments` on the appearance and `m_attachments`
+    /// on the presence (ScenePresence.cs 300), and this field is the first.
+    /// P2.13c's attach form and the login replay are its writers; this part's
+    /// is the ground detach's `DetachAttachment` (`AttachmentsModule.cs`
+    /// 859), so nothing fills it yet and the gate keeps a non-test build
+    /// quiet (docs/found/Q571d.md).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -934,6 +963,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelObjectOwners { agent, local_id } => {
+            scene.apply_parcel_object_owners(agent, local_id)
+        }
         Inbound::ParcelDwellRequest { agent, local_id } => {
             scene.answer_parcel_dwell(agent, local_id)
         }
@@ -990,6 +1022,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             group_exists,
         } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
+        Inbound::ObjectDrop { agent, local_id } => {
+            scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())
+        }
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
         Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
@@ -1194,6 +1229,7 @@ impl Avatar {
             owner: Uuid::nil(),
             seat: None,
             attachments: AttachmentList::default(),
+            appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,
         }
     }

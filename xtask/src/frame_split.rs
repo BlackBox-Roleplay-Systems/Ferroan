@@ -3231,6 +3231,8 @@ const BANNER_AREAS: [BannerArea; 10] = [
             "scene_get_region_flags",
             "scene_script_danger",
             "scene_get_sim_stats",
+            "scene_get_region_stats",
+            "scene_get_simulator_version",
             "root_agent_count",
         ],
         whole_run: true,

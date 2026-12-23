@@ -294,6 +294,24 @@ pub enum AvatarPacket {
     /// (`message_template.msg` 4266), so reliable and not zero-coded; the
     /// packet carries no `AgentData`, so there is no session to stamp.
     ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `SendRemoveInventoryItem` (270, Q571d): the worn item a ground detach
+    /// dropped leaves the viewer's inventory
+    /// (`AttachmentsModule.cs` 892 at Pin10). The pin's sender sets
+    /// `Header.Zerocoded` on a packet class whose constructor leaves it off
+    /// and writes it on the `Asset` category, which this circuit does not
+    /// model, so the task outbox carries it as it carries `CreateUpdate`
+    /// above (Q213, Q683). The frame builds the message and leaves
+    /// `AgentData.SessionID` nil; this side stamps the circuit's own session,
+    /// which is what `SessionId` is.
+    RemoveInventoryItem(Box<ferroan_protocol::msgs::RemoveInventoryItem>),
+    /// `SendClearFollowCamProperties` (160, Q571d): the scripted camera a
+    /// detached object set is cleared, `AttachmentsModule.ClearScriptedCamera`
+    /// (911–914) through `sp.ControllingClient?.` — an absent client sends
+    /// nothing. The pin writes it on the `Task` category and the template
+    /// marks 160 `Trusted Unencoded`, and the packet class sets no header
+    /// field, so the circuit's reliable and plain defaults are the wire's.
+    /// The packet carries no `AgentData`, so there is no session to stamp.
+    ClearFollowCamProperties(Box<ferroan_protocol::msgs::ClearFollowCamProperties>),
     /// `SendGenericMessage` (Q569d, `LLClientView.cs` 1335-1408): one
     /// viewer's `GenericMessage` (261) — the light-share push's `Windlight`
     /// and `WindlightReset` ride it (`EnvironmentModule.SendLightShare`
@@ -305,6 +323,12 @@ pub enum AvatarPacket {
     /// `Task`, which the task outbox models, and the parameter cut at 255
     /// (1377-1378) is the `var1` writer's own.
     GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
+    /// `SendLandObjectOwners` (Q655): the admitted viewer's parcel object
+    /// owners. The frame builds the packet
+    /// (`ferroan_scene::parcels::object_owner_reply`); `OutPacket` on the task
+    /// category writes it reliable and zero-coded
+    /// (`LLClientView.cs` 6975–7007, template 57).
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
