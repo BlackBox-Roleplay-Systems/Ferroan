@@ -334,6 +334,13 @@ mod scene_attachments;
 // arm and the two viewer packets' sends. The inventory form, its two helpers
 // and the deferred tail are the row's second part.
 mod scene_detach;
+// Q484a's own module, not a Q795 move and not a Q495 extension: the three
+// names the frame can answer — `llKey2Name`, `llGetUsername` and
+// `llGetDisplayName` — read the frame's own name facts, so their bodies live
+// in their own `impl Scene` and this file carries only the declaration and
+// the one dispatch arm below that reaches them. The scene ids come from the
+// glob at the top of this file (Q806), so the declaration adds no name list.
+mod scene_name_facts;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -372,6 +379,11 @@ mod scene_render_material;
 // `impl Scene` from the start and this file carries only the declaration and
 // the two dispatch arms, the shape Q528's and Q456's rows set.
 mod scene_camera_constants;
+// Q483's agent-information row: the six scene handlers of P4.G9.9 and their
+// constants. New methods of this row land there and not in this file, which is
+// busy; the declarations and the dispatch arms below are the only edits it
+// carries, as the Q795c split asks and Q490's and Q495's rows did.
+mod scene_agent_information;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -19763,6 +19775,16 @@ impl Scene {
             | SCENE_GET_SCRIPT_NAME
             | SCENE_SET_OBJECT_DESC
             | SCENE_SET_OBJECT_NAME => self.scene_identity_getters(call),
+            // Q484a's names row — the three scene bindings of P4.G9.10a the
+            // frame's own name facts answer, `llKey2Name`, `llGetUsername` and
+            // `llGetDisplayName` at ids 48400-48402. One arm and one call, as
+            // the identity row above: the bodies are the `impl Scene` methods
+            // in `frame/scene_name_facts.rs`, and the three ids arrive through
+            // the glob at the top of this file (Q806), so this arm adds no name
+            // list to it.
+            SCENE_KEY2NAME | SCENE_GET_USERNAME | SCENE_GET_DISPLAY_NAME => {
+                self.scene_name_facts(call)
+            }
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -19777,6 +19799,12 @@ impl Scene {
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
             SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
+            SCENE_GET_AGENT_INFO => self.scene_get_agent_info(call),
+            SCENE_GET_AGENT_SIZE => self.scene_get_agent_size(call),
+            SCENE_GET_AGENT_LANGUAGE => self.scene_get_agent_language(call),
+            SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
+            SCENE_IS_FRIEND => self.scene_is_friend(call),
+            SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -33530,6 +33558,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_info_replay;
     mod animation_replay;
     mod attachments;
     mod ban_enforcement;
@@ -33561,6 +33590,7 @@ mod tests {
     mod email_part_facts;
     mod estate_bans;
     mod estate_flag_write;
+    mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_edits_replay;
