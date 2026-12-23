@@ -1183,9 +1183,13 @@ impl RemoteAdmin {
     /// rows silently.
     ///
     /// The wait is the frame's own: [`TerrainFrame::presence_rows`] posts onto
-    /// the frame's bounded request channel and answers a `Pending` whose wait
-    /// ends when the frame answers or stops, so no caller waits on the frame
-    /// thread without a bound, and no task or thread is started per call.
+    /// the frame's request channel and answers a `Pending` whose wait ends when
+    /// the frame answers or stops, so no caller blocks on the frame thread
+    /// itself and no task or thread is started per call. The channel is the
+    /// frame's unbounded one, `mpsc::channel()` in `frame/scene_open.rs` with
+    /// every request type riding it, so neither its depth nor the wait carries a
+    /// deadline; `docs/found/Q665.md` records why a bound on it is the frame's
+    /// story rather than any one row's, and leaves it to a frame-capacity round.
     async fn presence_rows(
         &self,
         frame: Option<&Arc<TerrainFrame>>,
@@ -4021,6 +4025,51 @@ mod p576_rules {
             parse_float(&integer, "pos_x", 1.0),
             Err("Unable to cast object of type 'System.Int32' to type 'System.String'.".to_owned())
         );
+    }
+
+    /// The four signed symbol texts the teleport's floats and the pin disagree
+    /// on, pinned where the code is so a change on the parser's side turns this
+    /// red rather than moving silently — the shape `D177`'s two tests use for the
+    /// same divergence at the frames' scalar float slots. The divergence itself
+    /// is recorded in
+    /// `docs/decisions/D-Q693-the-teleport-floats-keep-the-en-us-symbol-words.md`
+    /// rather than only here.
+    ///
+    /// Measured, not read. The pin's `ParseFloat` 2413–2429 calls the
+    /// one-argument `float.TryParse`, which takes the culture's symbols, and
+    /// `agents.json` names the culture `""`. On the .NET 10.0.15 runtime every
+    /// oracle under `tools/` builds against, `""` resolves to the invariant
+    /// culture, whose `PositiveInfinitySymbol` is the ASCII word and whose
+    /// `NegativeInfinitySymbol` is `-Infinity`: `float.TryParse` answers
+    /// `Infinity`, `infinity`, `INFInity`, `+Infinity` and `-Infinity` as
+    /// infinities, and refuses U+221E and `-U+221E`. Under `de-DE`, whose two
+    /// symbols are U+221E and `-U+221E`, it refuses every ASCII word and takes
+    /// both symbols. `parse_float` routes through `parse_double_en_us`, which
+    /// measures en-US off `fixtures/region-write/cases/coerce.txt` and so takes
+    /// the symbols and refuses the words — the reverse of the recording's culture
+    /// in both directions at once.
+    #[test]
+    fn the_two_symbol_faces_diverge_and_this_pins_what_ships() {
+        // The pin teleports to an infinity for the ASCII words; Ferroan refuses.
+        for text in ["Infinity", "-Infinity"] {
+            let given = members(&[("pos_x", Value::String(text.to_owned()))]);
+            assert!(
+                parse_float(&given, "pos_x", 1.0).is_err(),
+                "the pin reads {text:?} as an infinity and Ferroan refuses it"
+            );
+        }
+        // The pin throws for the culture's U+221E symbols; Ferroan reads them.
+        for (text, want) in [
+            ("\u{221E}", f32::INFINITY),
+            ("-\u{221E}", f32::NEG_INFINITY),
+        ] {
+            let given = members(&[("pos_x", Value::String(text.to_owned()))]);
+            assert_eq!(
+                parse_float(&given, "pos_x", 1.0),
+                Ok(want),
+                "the pin refuses {text:?} and Ferroan reads it as an infinity"
+            );
+        }
     }
 
     /// `object.ToString()` at 2222–2223, which renders a value in its own
