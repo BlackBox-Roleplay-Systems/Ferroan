@@ -9932,6 +9932,18 @@ fn answer(
             // entries (D203). The read side still treats a departed owner as
             // free for any path that removes a presence without evicting.
             scene.sit_claims.retain(|_, owner| owner != &agent);
+            // A granter's departure ends their open permission question, as the
+            // pin's `handleConnectionClosed` does (`LSLSystemAPI.cs` 3296-3299
+            // at Pin10 `7dbaf74dd6`, subscribed at 3396 beside the wait, through
+            // `ClearWaitingForScriptAnswer` 3288-3294): the wait is cleared and
+            // the item's grant is left standing, so this retains the questions
+            // keyed to this agent and writes no grant. Without it a granter who
+            // disconnected and came back could still answer the dialog the pin
+            // has unsubscribed, because the only other drop is the
+            // request-time sweep, which runs when some script next asks. That
+            // sweep stays as the backstop for a presence removed through one of
+            // the other sites.
+            scene.perms_questions.retain(|_, question| question.granter != agent);
             let presences = &mut scene.presences;
             let leaving = presences.remove(&agent).map(|avatar| Leaving {
                 position: avatar.pose.position,

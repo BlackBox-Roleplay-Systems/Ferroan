@@ -766,6 +766,48 @@ fn a_departed_granters_questions_are_swept_before_the_cap_bites() {
     );
 }
 
+/// A granter who leaves and comes back cannot answer the question their
+/// departure cleared. The pin ends the wait when the granter's viewer
+/// disconnects — `handleConnectionClosed` (`LSLSystemAPI.cs` 3296-3299 at Pin10
+/// `7dbaf74dd6`, subscribed at 3396 beside the wait) through
+/// `ClearWaitingForScriptAnswer` (3288-3294) — and leaves the item grant
+/// standing, so `Request::Remove` retains this agent's questions and writes no
+/// grant. This is the departure seam the sweep case does not cover: the same
+/// granter back, answering the dialog the pin has already unsubscribed. Without
+/// the retain the answer still matches the open question and writes the granted
+/// mask over the seed.
+#[test]
+fn a_granter_who_departs_and_returns_cannot_answer_the_question_they_left() {
+    let frame = perm_frame(granter_uuid(), PERM_TRIGGER);
+    let _feed = rooted(&frame, granter_uuid());
+    let opened = perm_answer(
+        &frame,
+        perm_call(
+            SCENE_REQUEST_PERMISSIONS,
+            request_args(granter_uuid(), PERM_TAKE),
+        ),
+    );
+    assert_eq!(opened, SceneAnswer::Value(SceneValue::Void));
+    assert!(
+        frame
+            .remove(granter_uuid())
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the removal answered")
+            .is_some(),
+        "the granter was a presence for the removal to take"
+    );
+    // The same granter comes back and answers the dialog the pin has already
+    // unsubscribed.
+    let _returned = rooted(&frame, granter_uuid());
+    answer(&frame, granter_uuid(), PERM_TAKE);
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TRIGGER),
+        "the departure cleared the question, so the returned granter's answer writes no grant and the seed grant stands"
+    );
+}
+
 /// Every note the sink has already handed over — the read
 /// `controls_state.rs` 535-547 makes, which is private to that module: a
 /// synchronous drive leaves its notes in the channel before its reply.
