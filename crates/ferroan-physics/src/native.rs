@@ -56361,6 +56361,105 @@ mod tests {
         );
         assert_eq!(samples.len(), run.samples.len());
 
+        // The summariser against the pin's own figures, over the pin's own
+        // samples. Every channel's `summary` and `turn` words are the pin's
+        // `Summarise` (`Harness.cs` 2097-2160) taken over the whole recording,
+        // and this is the one compare in the channel that reads both of its
+        // sides off the same fixture, so it does not depend on the replay at
+        // all. It has to run before the cut below, which replaces the
+        // recording's figures with the pin's over the shorter span.
+        //
+        // The bank run is the reason. Its `have_release` branch is the only one
+        // the other three never reach - they all set a `ReleaseAt` - so without
+        // this the no-release arm of `mouselook_trace` would be exercised only
+        // against figures the test derived itself, and the pin's own words for
+        // it would go unasserted: the three NaNs a run with no `ReleaseAt`
+        // leaves, the start-to-end span standing in for the release's, and the
+        // steady window the whole run fills where the airborne span holds none.
+        //
+        // The compares are exact rather than banded because both sides read the
+        // same fixture: `mouselook_trace` is a deterministic function of the
+        // recording's own samples, and every figure but the tilt is built from
+        // IEEE-exact operations on them (add, subtract, multiply, divide,
+        // `sqrt`, `max`, `min`), so the same bits come out on every host. The
+        // tilt goes through `f32::acos`, which is libm, and takes the family's
+        // tilt band below instead - the same band the per-sample compare uses,
+        // so a libm that differs by an ulp moves the witness and not the gate.
+        let whole = mouselook_trace(&run, &run.samples);
+        let whole_figures = [
+            ("the top speed", whole.top_speed, run.top_speed),
+            ("the steady speed", whole.steady_speed, run.steady_speed),
+            (
+                "the steady horizontal speed",
+                whole.steady_horizontal,
+                run.steady_horizontal,
+            ),
+            (
+                "the distance before the release",
+                whole.distance_before_release,
+                run.distance_before_release,
+            ),
+            (
+                "the speed at the release",
+                whole.release_speed,
+                run.release_speed,
+            ),
+            (
+                "the distance after the release",
+                whole.distance_after_release,
+                run.distance_after_release,
+            ),
+            ("the peak height", whole.peak_height, run.turn_peak_height),
+        ];
+        for (what, got, want) in whole_figures {
+            assert!(
+                mouselook_fig_eq(got, want),
+                "{what}: the summariser over the recording's own samples is the recording's \
+                 word, bit for bit (got {:08X}, recorded {:08X})",
+                got.to_bits(),
+                want.to_bits()
+            );
+        }
+        let whole_doubles = [
+            ("the time to rest", whole.time_to_rest, run.time_to_rest),
+            ("the sleep time", whole.sleep_after, run.sleep_after),
+        ];
+        for (what, got, want) in whole_doubles {
+            assert!(
+                mouselook_fig_eq64(got, want),
+                "{what}: the summariser over the recording's own samples is the recording's \
+                 word, bit for bit (got {got}, recorded {want})"
+            );
+        }
+        assert!(
+            (whole.max_tilt - run.turn_max_tilt).abs() <= 0.02 * run.turn_max_tilt + 0.02,
+            "the largest tilt: got {} recorded {}",
+            whole.max_tilt,
+            run.turn_max_tilt
+        );
+        assert_eq!(
+            whole.end.map(f32::to_bits),
+            run.end.map(f32::to_bits),
+            "the end position is the recording's own last sample"
+        );
+        assert_eq!(
+            whole.active_at_end, run.active_at_end,
+            "the recording's word for the body's state at the end"
+        );
+        // The bank run's steady window is the last two seconds of its fifteen, so
+        // the whole run fills it and the mean above is a real one; across the cut
+        // below the airborne span holds none and both sides are NaN, which is what
+        // the empty-window compare below is for. The count is not asserted against
+        // the filter that produces it, which would be a compare of a value with
+        // itself: the recording carries no `steady_samples` word, so the claim the
+        // fixture supports is that the window is filled and the figure is finite.
+        assert!(
+            whole.steady_samples > 0 && whole.steady_speed.is_finite(),
+            "the whole run's steady window is filled: {} samples at a mean speed of {}",
+            whole.steady_samples,
+            whole.steady_speed
+        );
+
         // The envelope, against the pin's own summary figures - over the span the
         // replay and the pin agree, which for three of the four channels is the
         // whole run.
@@ -56386,6 +56485,13 @@ mod tests {
         // definition, so a figure the pin measured over its whole run is never
         // set beside one the replay measured over a shorter one. The other three
         // channels' runs never land inside their window and take all of it.
+        //
+        // What the cut writes over the recording's figures is therefore not a
+        // second reading of them: the compare above asserted every word the
+        // recording carries over the whole run first, and what follows replaces
+        // them with the pin's own summariser run over the pin's own samples
+        // across the cut, so the two sides of the envelope below measure the
+        // same span under the same definition.
         let first_contact = run.samples.iter().position(|sample| sample.touching);
         let (run, samples, trace) = match (channel, first_contact) {
             ("mouselook-bank", Some(first)) => {
@@ -56735,24 +56841,187 @@ mod tests {
         mouselook_channel_case("mouselook-bank");
     }
 
-    /// The row's transition, as the two recordings show it without running
-    /// anything: `mouselook-hold` and `mouselook-hold-out` are the same harness
-    /// scenario with the same fixed camera vector, and the one word that differs is
-    /// the mouselook state. The camera is byte-identical, the flag word is
-    /// byte-identical, the motor the script holds is byte-identical, and what
-    /// differs is what the camera's share left on the motor - the zero of the dead
-    /// zone against the script's own direction. That difference is the transition
-    /// into mouselook steering, and it is the reason the row says one fixed vector
-    /// proves neither the transition nor the release.
+    /// Q168's transition, as the two recordings show it. `mouselook-hold` and
+    /// `mouselook-hold-out` are one harness scenario with the driver's mouselook
+    /// state turned off, and this compares **every one of the 354 lines** the two
+    /// fixtures carry rather than the subset a struct happens to hold, so the claim
+    /// it makes is the claim the files support and not the claim its name used to
+    /// make on its own.
+    ///
+    /// 281 lines differ and 73 are byte-identical. The 73 are the eight `box_*`
+    /// words, the three `terrain_*` words and their digest, the five `native_*`
+    /// words, the eleven mode and preset words, the twelve rate, hold and count
+    /// words, the nine camera, float, vector, flag and motor words, and all 25 of
+    /// the recording's `source` lines - the two runs citing the same spans of the
+    /// pin. The 281 are the 275 sample lines, every one of them, and six header
+    /// lines: the recording's own label, `driver_in_mouselook`, the two motor
+    /// words the controller derives from that state, and the `summary` and `turn`
+    /// lines whose figures the trajectory then produces. Inside those two, eight of
+    /// the sixteen `key=value` pairs move and eight do not.
+    ///
+    /// The structured half reads the same words back through the parser and says
+    /// what the difference means: inside the dead zone the law sets nothing and the
+    /// motor keeps the preset's zero, and out of it the gate at
+    /// `VehicleController.cs` 3495-3498 returns without setting anything while
+    /// `ScriptMotorIgnored` (3538-3540) lets the script's own set move the motor.
+    /// That is the transition into mouselook steering, and it is the reason the row
+    /// says one fixed vector proves neither the transition nor the release.
     #[test]
-    fn the_mouselook_pair_differs_only_in_the_mouselook_state() {
-        let read = |channel: &str| {
-            let text = std::fs::read_to_string(fixture(&format!("jolt-record/{channel}.txt")))
-                .unwrap_or_else(|error| panic!("the {channel} recording: {error}"));
-            parse_mouselook(&text)
+    fn the_mouselook_pair_differs_only_where_the_law_reaches() {
+        let recording = |channel: &str| {
+            std::fs::read_to_string(fixture(&format!("jolt-record/{channel}.txt")))
+                .unwrap_or_else(|error| panic!("the {channel} recording: {error}"))
         };
-        let held = read("mouselook-hold");
-        let out = read("mouselook-hold-out");
+        let held_text = recording("mouselook-hold");
+        let out_text = recording("mouselook-hold-out");
+        fn nonempty(text: &str) -> Vec<&str> {
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect()
+        }
+        let held_lines = nonempty(&held_text);
+        let out_lines = nonempty(&out_text);
+        assert_eq!(
+            held_lines.len(),
+            out_lines.len(),
+            "the two recordings carry the same number of lines"
+        );
+
+        // Every line, in place. A sample line is keyed by its own index, so the
+        // two recordings' samples line up by construction and a shift shows up here
+        // as a key mismatch rather than as a pose compare three assertions later.
+        let mut differing: Vec<&str> = Vec::new();
+        let mut samples = 0usize;
+        let mut agreed_samples: Vec<usize> = Vec::new();
+        for (index, (one, other)) in held_lines.iter().zip(&out_lines).enumerate() {
+            let key = one.split_whitespace().next().expect("a recorded line");
+            assert_eq!(
+                key,
+                other.split_whitespace().next().expect("a recorded line"),
+                "line {index}: the two recordings carry different keys"
+            );
+            if one == other {
+                if key.starts_with("i=") {
+                    agreed_samples.push(index);
+                }
+                continue;
+            }
+            if key.starts_with("i=") {
+                samples += 1;
+            } else {
+                differing.push(key);
+            }
+        }
+        assert!(
+            agreed_samples.is_empty(),
+            "the two runs are not the same run, and these sample lines agree: {:?}",
+            &agreed_samples[..agreed_samples.len().min(8)]
+        );
+        let count = |lines: &[&str], key: &str| -> usize {
+            lines
+                .iter()
+                .find(|line| line.starts_with(&format!("{key} ")))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or_else(|| panic!("the recording carries no {key}"))
+                .parse()
+                .unwrap_or_else(|error| panic!("the recording's {key}: {error}"))
+        };
+        assert_eq!(
+            count(&held_lines, "sample_count"),
+            samples,
+            "the sample lines that differ are the recording's own sample count"
+        );
+        assert_eq!(
+            count(&held_lines, "sample_count"),
+            count(&out_lines, "sample_count"),
+            "both recordings carry the same number of samples"
+        );
+        assert_eq!(
+            differing,
+            vec![
+                "scenario",
+                "driver_in_mouselook",
+                "angular_motor_held",
+                "angular_motor_in_effect",
+                "summary",
+                "turn",
+            ],
+            "the header lines that differ, in the recording's own order: the run's label, the \
+             driver's mouselook state, the two motor words the controller derives from it, and \
+             the two figure lines the trajectory then produces. Every other header line is \
+             byte-identical, so a change to anything the scenario sets fails here."
+        );
+
+        // Inside the two figure lines, which pairs moved and which held. `end` is
+        // the one pair whose value runs over three words, so a word carrying no `=`
+        // belongs to the pair before it.
+        let figures = |lines: &[&str], key: &str| -> Vec<(String, String)> {
+            lines
+                .iter()
+                .find(|line| line.starts_with(&format!("{key} ")))
+                .unwrap_or_else(|| panic!("the recording carries no {key} line"))
+                .split_whitespace()
+                .skip(1)
+                .fold(Vec::new(), |mut out: Vec<(String, String)>, word| {
+                    match word.split_once('=') {
+                        Some((name, value)) => out.push((name.to_string(), value.to_string())),
+                        None => {
+                            let last = out.last_mut().expect("a figure line opens with a pair");
+                            last.1.push(' ');
+                            last.1.push_str(word);
+                        }
+                    }
+                    out
+                })
+        };
+        for (key, pairs, moved) in [
+            (
+                "summary",
+                13usize,
+                vec![
+                    "top_speed",
+                    "release_speed",
+                    "steady_speed",
+                    "steady_horizontal",
+                    "distance_before_release",
+                    "end",
+                ],
+            ),
+            ("turn", 3usize, vec!["max_tilt", "peak_height"]),
+        ] {
+            let (one, other) = (figures(&held_lines, key), figures(&out_lines, key));
+            assert_eq!(
+                one.iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+                other
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+                "the {key} line carries the same pairs in the same order in both recordings"
+            );
+            assert_eq!(
+                one.len(),
+                pairs,
+                "the {key} line's pair count, so the eight that hold are counted and not \
+                 assumed"
+            );
+            let got: Vec<&str> = one
+                .iter()
+                .zip(&other)
+                .filter(|((_, x), (_, y))| x != y)
+                .map(|((name, _), _)| name.as_str())
+                .collect();
+            assert_eq!(
+                got, moved,
+                "the {key} line's pairs that moved; the ones that hold are release_t, \
+                 distance_after_release, time_to_rest, sleep_after, active_at_end, steps, \
+                 non_finite and left_region_t"
+            );
+        }
+
+        let held = parse_mouselook(&held_text);
+        let out = parse_mouselook(&out_text);
         assert_eq!(held.harness_scenario, out.harness_scenario, "one scenario");
         assert_eq!(held.harness_scenario, "mouselook-hold");
         assert_eq!(
