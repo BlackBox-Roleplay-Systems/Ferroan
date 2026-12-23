@@ -1162,6 +1162,11 @@ pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
 pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
 /// The bytes one scene-call key argument may carry (Q432c).
 pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
+/// The camera parameter pairs one granted `llSetCameraParams` may put on the
+/// wire (Q480c): the template's `Variable` block spells its count in one byte
+/// and the generated encoder takes `.len().min(255)`, so a walk that would
+/// carry the packet past that count is refused rather than truncated.
+pub const SCRIPT_SCENE_CAMERA_PARAMS: &str = "script.scene-camera-params";
 /// What one key-value key may measure (Q445): the pin's
 /// `MAX_EXPERIENCE_KEY_LENGTH` (`LSLSystemAPI.cs` 20401 at Pin10 — "was 255"),
 /// which two tests read against the same number and not the same unit. The

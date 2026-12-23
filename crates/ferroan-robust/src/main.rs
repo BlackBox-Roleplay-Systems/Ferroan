@@ -12,10 +12,17 @@
 //!
 //! The login connector gates the same way — listed in `[ServiceList]` or
 //! `[Startup] ServiceConnectors`, or, with no list, when `[LoginService]` is
-//! present — and the process refuses it: the native login service is the
-//! next part of the row (P1.13b), and the pin's Robust survives a connector
-//! whose module will not load where this build refuses the startup, a
-//! difference `docs/found/Q36a.md` records.
+//! present — and the process mounts the native login service there (P1.13g1,
+//! Q36g1) over the seven services the seam requires: account, auth, grid
+//! user, grid, presence, avatar and inventory. It refuses the startup rather
+//! than serve half a login when the ini names a module other than the pin's,
+//! omits any of the seven sections, names a `FriendsService` or
+//! `LibraryService` key the grid cannot serve, or carries a root-path
+//! neighbour (`UserProfilesService` or `GridInfoService`) the login router
+//! cannot merge with; the pin's Robust survives each of those and starts with
+//! login absent or faulting, a difference `docs/found/Q36a.md` records.
+//! `docs/found/Q36g2.md` records the harness wiring a run with the Rust login
+//! needs around the mount.
 //!
 //! Configuration is loaded the way `GridServerConfigSource` loads it.
 //! `--inimaster` defaults to `OpenSim.Server.GridServer.ini` in the working
