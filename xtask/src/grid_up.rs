@@ -462,17 +462,21 @@ fn up_linux(bind: Ipv4Addr, rust_login: bool) -> Result<String, String> {
 /// names. The report's eight names are not the union's seven field names —
 /// the union's presence field is `login_presence` — so this list cannot be
 /// read out of the union; what ties the two together is
-/// `the_service_table_names_the_login_listener_and_keeps_grid_info_in_csharp`,
+/// `the_service_table_names_the_login_listener_and_moves_grid_info_with_it`,
 /// which destructures the union and asserts the server this function names
 /// for every service the union moves. Destructuring is also what makes an
 /// eighth service in the union a compile error there, as it already is in
 /// `up_linux`, instead of a service this line silently leaves behind. The
-/// other five are the services neither persistent form moves. `gridinfo` is
+/// other four are the services neither persistent form moves. `gridinfo` is
 /// the family `status.rs::service_label` names, served at the pin by
 /// `GridInfoServerInConnector.cs` 47-55 on the server its connector is built
-/// with — C# Robust in both forms, because `robust_ini` templates that
-/// connector unconditionally and `ferroan-robust` refuses a `[LoginService]`
-/// beside a `[GridInfoService]` (`crates/ferroan-robust/src/main.rs` 238-251).
+/// with. Q816 moved it with the login in the Rust form: `assets.rs`'s
+/// `services_ini` now templates `[GridInfoService]` for `ferroan-robust` with
+/// its `login` value naming that process's own port, and the merged root
+/// dispatch (`BaseHttpServer.cs` 659-693) answers `get_grid_info` on the root
+/// beside `status.rs`'s three simple-stream routes. C# Robust templates the
+/// connector unconditionally in both forms, so the plain form keeps the
+/// surface there.
 //
 // Its only caller outside the test module is `up_linux`, which the Linux
 // harness gates, so the function is unreachable on another host and rustc
@@ -500,7 +504,10 @@ fn serves(rust_login: bool) -> String {
     ] {
         pairs.push(format!("{name}={server}"));
     }
-    for name in ["gridinfo", "assets", "agentprefs", "profiles", "groups"] {
+    // Q816: the grid-info surface follows the flag with the login, and the
+    // four the persistent form never moves stay with C# Robust.
+    pairs.push(format!("gridinfo={server}"));
+    for name in ["assets", "agentprefs", "profiles", "groups"] {
         pairs.push(format!("{name}=csharp-robust"));
     }
     pairs.join(", ")
@@ -523,14 +530,17 @@ mod tests {
         }
     }
 
-    /// Q815: the report's service table names `ferroan-robust` for the seven
-    /// the login subsumes, and keeps the grid-info surface with C# Robust in
-    /// both forms, because `ferroan-robust` refuses that section beside its
-    /// login section. The second half reads the set out of
-    /// `rust_service_union` rather than out of the table above, so the report
-    /// cannot name a server for a service the union does not move.
+    /// Q815, extended by Q816: the report's service table names
+    /// `ferroan-robust` for the seven the login subsumes and, in the Rust
+    /// form, for the grid-info surface as well — `assets.rs`'s `services_ini`
+    /// templates `[GridInfoService]` for it and the merged root dispatch owns
+    /// the path beside it. The plain form keeps that surface with C# Robust,
+    /// which templates the connector unconditionally. The second half reads
+    /// the set out of `rust_service_union` rather than out of the table above,
+    /// so the report cannot name a server for a service the union does not
+    /// move.
     #[test]
-    fn the_service_table_names_the_login_listener_and_keeps_grid_info_in_csharp() {
+    fn the_service_table_names_the_login_listener_and_moves_grid_info_with_it() {
         // One pair per service, thirteen of them, in one order: the line is
         // read as a whole, so a service that appears twice, is missing, or
         // moves has to fail here and not in a reader.
@@ -559,11 +569,10 @@ mod tests {
                     .split_once('=')
                     .unwrap_or_else(|| panic!("a pair carries no server: {pair}"));
                 names.push(name);
-                // The login and the seven it subsumes follow the flag; the
-                // five the persistent form never moves, the grid-info surface
-                // first, do not. `ferroan-robust` refuses a `[GridInfoService]`
-                // beside its `[LoginService]`.
-                let expected = if ORDER[..8].contains(&name) {
+                // The login, the seven it subsumes and, from Q816, the
+                // grid-info surface follow the flag; the four the persistent
+                // form never moves do not.
+                let expected = if ORDER[..9].contains(&name) {
                     server
                 } else {
                     "csharp-robust"

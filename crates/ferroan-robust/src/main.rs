@@ -16,11 +16,15 @@
 //! Q36g1) over the seven services the seam requires: account, auth, grid
 //! user, grid, presence, avatar and inventory. It refuses the startup rather
 //! than serve half a login when the ini names a module other than the pin's,
-//! omits any of the seven sections, names a `FriendsService` or
-//! `LibraryService` key the grid cannot serve, or carries a root-path
-//! neighbour (`UserProfilesService` or `GridInfoService`) the login router
-//! cannot merge with; the pin's Robust survives each of those and starts with
-//! login absent or faulting, a difference `docs/found/Q36a.md` records.
+//! omits any of the seven sections, or names a `FriendsService` or
+//! `LibraryService` key the grid cannot serve; the pin's Robust survives each
+//! of those and starts with login absent or faulting, a difference
+//! `docs/found/Q36a.md` records. It no longer refuses a root-path neighbour
+//! (`UserProfilesService` or `GridInfoService`): the pin's one server answers
+//! `/` by content type over one table shared by every connector, and
+//! `ferroan_services::root` owns that path for all of them (Q816, which
+//! closes what D-Q34f-the-profiles-and-grid-info-root-pair-is-refused
+//! recorded).
 //! `docs/found/Q36g2.md` records the harness wiring a run with the Rust login
 //! needs around the mount.
 //!
@@ -82,9 +86,10 @@
 //! loads for the preference email lookups (`UserProfilesService.cs` 49-60),
 //! over the `[UserAccountService]` section; a shape that leaves the pin
 //! without one degrades to the settings-error refusal Q34e recorded. An ini
-//! that selects `[GridInfoService]` beside it is refused: the pin's one
-//! server answers the root path by content type and serves both there, and
-//! this build's per-service routers cannot merge two root routes.
+//! that selects `[GridInfoService]` beside it serves both on the one root:
+//! the pin's one server answers the root path by content type, and the merged
+//! router carries the JSON-RPC and the grid-info XML surfaces there together
+//! (Q816).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -101,7 +106,7 @@ use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
     EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
     LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
-    authorization_router, listen_address, network_port, open_authorization,
+    authorization_router, listen_address, network_port, open_authorization, root::RootDispatch,
 };
 
 use ferroan_robust::status;
@@ -221,33 +226,25 @@ fn run() -> Result<(), String> {
         let mut shared_avatar = None;
         let mut shared_inventory = None;
         let mut shared_friends = None;
-        let mut login_router = None;
+        // The one owner of `/`: `BaseHttpServer`'s root switch
+        // (`BaseHttpServer.cs` 659-693) over the tables the selected
+        // connectors register, so no section pair is refused for sharing the
+        // path (Q816, beside D-Q34f). Each block below adds its own arm; the
+        // order is the pin's `[ServiceList]` order — login, then grid info —
+        // and the XML-RPC table's rule is the pin's indexer, so a name two
+        // connectors register is answered by the later one.
+        let mut root = RootDispatch::new();
         if login {
             // The connector's reads first (P1.13a, Q36a), then the pin's own
             // constructor reads in the pin's order (`startup::open`, whose
             // welcome download sits where 174-193 puts it), then the build's
             // rules for a section this build serves: the module it serves,
-            // the seven sections the seam requires, the two optional keys
-            // and the root path's neighbours. A configuration Ferroan cannot
-            // serve refuses the startup here, naming what is missing, rather
-            // than serving half a login.
+            // the seven sections the seam requires and the two optional keys.
+            // A configuration Ferroan cannot serve refuses the startup here,
+            // naming what is missing, rather than serving half a login.
             let setup = LoginSetup::open(config).map_err(|error| error.to_string())?;
             if setup.module != PIN_MODULE {
                 return Err(setup.refusal());
-            }
-            if profiles || status::grid_info_enabled(config) {
-                // The same refusal the profiles/grid-info pair below carries
-                // (Q34f), named for the login root: axum refuses two `/`
-                // routes that overlap on a method, and the pin answers the
-                // root by content type (`BaseHttpServer.cs` 659-680).
-                let other = if profiles {
-                    "UserProfilesService"
-                } else {
-                    "GridInfoService"
-                };
-                return Err(format!(
-                    "LoginService and {other} both serve the root path; the pin answers it by content type (BaseHttpServer.cs 659-680) and this build's per-service routers cannot merge the two. Drop one of the two sections."
-                ));
             }
             let client = std::sync::Arc::new(reqwest::Client::new());
             let startup =
@@ -373,7 +370,13 @@ fn run() -> Result<(), String> {
                 &log_guard,
                 login_service.clone(),
             );
-            login_router = Some(LoginHttp::new(login_service, setup.proxy).into_router());
+            // `LLLoginServiceInConnector.cs` 110-112's three registrations,
+            // into the one table and the one LLSD default.
+            let login_http = LoginHttp::new(login_service, setup.proxy);
+            root = root
+                .with_xml_rpc(login_http.root_table())
+                .with_llsd(login_http.root_llsd());
+            tracing::info!("ferroan-robust: login service on {listen}:{port}");
             shared_account = Some(account);
             shared_auth = Some(auth);
             shared_grid_user = Some(grid_user);
@@ -383,29 +386,10 @@ fn run() -> Result<(), String> {
             shared_inventory = Some(inventory);
             shared_friends = friends_service;
         }
-        if profiles && status::grid_info_enabled(config) {
-            // The pin's one server answers `/` by content type
-            // (`BaseHttpServer.cs` 659-680: the json-rpc type reaches the
-            // JSON-RPC dispatch, the rest falls to the root's simple
-            // handlers), so the pin serves the profiles connector and the
-            // grid info root dispatch together. This build gives each
-            // service its own router, and axum refuses two `/` routes that
-            // overlap on a method, so an ini selecting both is refused at
-            // the start, naming the pair, rather than panicking in the
-            // merge (Q34f).
-            return Err(
-                "UserProfilesService and GridInfoService both serve the root path; the pin answers it by content type (BaseHttpServer.cs 659-680) and this build's per-service routers cannot merge the two. Drop one of the two sections."
-                    .to_string(),
-            );
-        }
         let mut router = Router::new();
         let mut pools = status::Pools::default();
         let mut opened_assets = None;
         let mut opened_avatars = None;
-        if let Some(login) = login_router {
-            router = router.merge(login);
-            tracing::info!("ferroan-robust: login service on {listen}:{port}");
-        }
         if assets {
             let http = AssetHttp::open(config)
                 .await
@@ -555,7 +539,12 @@ fn run() -> Result<(), String> {
                 .await
                 .map_err(|error| error.to_string())?;
             pools = pools.profiles(http.clone());
-            router = router.merge(http.into_router());
+            // The eighteen names join the root's JSON-RPC arm, and the route
+            // is no longer the connector's own: `/` has one owner
+            // (`BaseHttpServer.cs` 659-693). The registry is a clone of the
+            // connector's, so it keeps the service and its pool alive while
+            // the router serves, as `pools` does beside it (Q34f).
+            root = root.with_json_rpc(http.root_json_registry());
             tracing::info!("ferroan-robust: user profiles service on {listen}:{port}");
         }
         if friends {
@@ -620,10 +609,20 @@ fn run() -> Result<(), String> {
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: groups service on {listen}:{port}");
         }
+        if status::grid_info_enabled(config) {
+            // `GridInfoServerInConnector.cs` 51's registration. Its three
+            // simple-stream routes stay on `status_router`; only the root
+            // method joins the merged table, and the pin's `[ServiceList]`
+            // order puts it after the login connector's two names.
+            root = root.with_xml_rpc(status::grid_info_root_table(config));
+        }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);
         }
-        router = router.merge(status::status_router(config));
+        // The root dispatch and the status routes are mounted last, together:
+        // `/` has one owner, and every service router above has already been
+        // merged, so nothing here can collide with a connector's own path.
+        router = status::mount_root_and_status(router, config, root);
         let meters = std::sync::Arc::new(status::RobustMeters::new(pools));
         ferroan_diag::set_context("ferroan-robust", "");
         ferroan_diag::set_configuration(&format!("server=ferroan-robust listen={listen}:{port}"));
