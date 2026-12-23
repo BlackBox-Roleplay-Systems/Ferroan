@@ -16222,17 +16222,22 @@ impl Scene {
         let parent = outcome.parent.local_id;
         let next = Arc::new(outcome.map);
         self.parcels = Some(Arc::clone(&next));
-        // Q224: `Subdivide` ends at `AddLandObject(newLand)` (1316), which fires
-        // `TriggerLandObjectAdded` (825) and so `StoreLandObject` through
-        // `Scene.cs` 952 — the created parcel is an add event and gets its store
-        // write here. The parent's `UpdateLandObject` at 1313 is the *edit*
-        // chain, which [`Self::queue_land_write`] reaches from the two edit
-        // doors; the divide does not go through them, so the parent's shrunken
-        // row is not stored by this path and docs/found/Q224.md records the
-        // gap with its lines rather than widening this one into a multi-store
-        // queue Q648's single pending slot cannot carry.
-        if let Some(land) = Self::stored_land_write(&next, created) {
-            self.queue_land_write(land);
+        // Q224: `Subdivide` stores two parcels and in one order. `UpdateLandObject`
+        // for the parent whose area shrank runs at 1313, then `AddLandObject` for
+        // the cut at 1316, and each fires an event `Scene.cs` 952 wires to
+        // `StoreLandObject` — `UpdateLandObject` reaching
+        // `TriggerLandObjectAdded` (`EventManager.cs` 2015) exactly as the join's
+        // master does. Both stores go here, parent first: [`Self::queue_land_write`]
+        // flushes on its own (30838-30841), so the two leave as two messages in the
+        // pin's order and Q648's single pending slot carries one at a time, which
+        // is all either needs. A writer channel that is full hands the first back
+        // under the rule at 30884-30892 — the latest edit replaces the pending
+        // store, the row upsert being idempotent — and that rule is Q648's and not
+        // widened here.
+        for local_id in [parent, created] {
+            if let Some(land) = Self::stored_land_write(&next, local_id) {
+                self.queue_land_write(land);
+            }
         }
         self.send_land_update_over(created);
         self.send_land_update_over(parent);
@@ -59506,17 +59511,17 @@ mod tests {
         assert_eq!(after[inside / 1024].1[inside % 1024], 3);
     }
 
-    /// Q224: the divide's `AddLandObject(newLand)` (LandManagementModule.cs
-    /// 1316) fires `TriggerLandObjectAdded` (825), which `Scene.cs` 952 wires to
-    /// `StoreLandObject`, so the cut parcel takes a store write on the
-    /// persistence channel and the parent takes none. The parent's
-    /// `UpdateLandObject` at 1313 belongs to the *edit* chain, which this path
-    /// does not go through, and [docs/found/Q224.md](../../../docs/found/Q224.md)
-    /// records the shrunken row that leaves as a gap. The last assertion pins
-    /// that gap rather than blessing it: closing it reddens here, and the
-    /// message sends the reader to the file that has to change with it.
+    /// Q224: the divide stores both parcels it changes, in the pin's order.
+    /// `Subdivide` runs `UpdateLandObject` for the parent whose area shrank
+    /// (LandManagementModule.cs 1313) and then `AddLandObject(newLand)` for the
+    /// cut (1316), and each fires an event `Scene.cs` 952 wires to
+    /// `StoreLandObject` — `UpdateLandObject` reaching `TriggerLandObjectAdded`
+    /// (`EventManager.cs` 2015) as the join's master does. The two stores leave
+    /// as two messages, parent first, which is what the pin's own order is; a
+    /// single message could not carry them, because the writer stores before it
+    /// removes and the two parcels are disjoint.
     #[tokio::test]
-    async fn a_parcel_divide_queues_the_cuts_store_and_nothing_beside() {
+    async fn a_parcel_divide_stores_the_parent_then_the_cut() {
         // Serialises the cell walk against `parcels::divide`'s readout test, as
         // the refusal test below does.
         let _limits = crate::parcels::limits_lock();
@@ -59538,27 +59543,35 @@ mod tests {
             &mut scene,
         );
 
-        let (parent_id, created) = {
+        // Two halves of one 256 m region: the parent's stored area is the
+        // shrunken one, not the whole region it arrived as.
+        let (parent, created) = {
             let map = scene.parcels.as_ref().unwrap();
             let parent = map.by_local_id(1).expect("the parent");
             let created = map.by_local_id(2).expect("the cut");
-            (parent.id, (created.id, created.area))
+            ((parent.id, parent.area), (created.id, created.area))
         };
-        assert_ne!(parent_id, created.0, "UUID.Random (1275)");
+        assert_ne!(parent.0, created.0, "UUID.Random (1275)");
 
-        let queued = take_queued(&mut scene).expect("the divide queues a store");
-        assert!(
-            queued.removals.is_empty(),
-            "a divide removes no parcel, so the removals are empty"
+        // 1313 first: the parent's shrunken row, before the cut's.
+        let first = take_queued(&mut scene).expect("the divide stores the parent");
+        assert!(first.removals.is_empty(), "a divide removes no parcel");
+        let land = first.land.expect("the parent is stored");
+        assert_eq!(land.parcel.id, parent.0, "the first store names the parent");
+        assert_eq!(
+            land.parcel.area, parent.1,
+            "and the area the map now holds, not the whole region"
         );
-        let land = queued.land.expect("the cut is an add event and is stored");
-        assert_eq!(land.parcel.id, created.0, "the store names the cut");
-        assert_eq!(land.parcel.area, created.1, "the area the map now holds");
+
+        // 1316 second: the cut.
+        let second = take_queued(&mut scene).expect("the divide stores the cut");
+        assert!(second.removals.is_empty());
+        let land = second.land.expect("the cut is an add event and is stored");
+        assert_eq!(land.parcel.id, created.0, "the second store names the cut");
+        assert_eq!(land.parcel.area, created.1);
         assert!(
             take_queued(&mut scene).is_none(),
-            "one divide queues one store, and it is the cut's: the parent's \
-             shrunken row is the gap docs/found/Q224.md records, and no other \
-             parcel is stored beside it"
+            "two parcels stored by Subdivide, two messages, and nothing else"
         );
     }
 

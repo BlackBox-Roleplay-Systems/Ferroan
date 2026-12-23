@@ -164,6 +164,18 @@ async fn run_backup_writer(
 /// 891-895). One pool for the whole phase, as a batch gets one, so a join's
 /// slaves cost one open and not one each. The frame queues the writes and runs
 /// no SQL (D6, Q74); this is their statement.
+///
+/// The store runs before the removals, so a message whose `land` and `removals`
+/// name the **same** parcel would delete the row it had just written. Nothing
+/// here refuses that pairing, because the frame is what keeps it from arising:
+/// each mutation splits into one message per order the pin gives — a join's
+/// slaves' removals leave before its master's store (`performFinalLandJoin` 916
+/// then 917), and a divide's parent store leaves before the cut's (1313 then
+/// 1316) — and the frame's `queue_land_write` flushes on its own, so the two
+/// orders are two messages and not one. The parcels a mutation stores and the
+/// ones it removes are disjoint, which is what makes the order inside a single
+/// message unobservable. docs/found/Q224.md records the two tests that hold the
+/// split, and that the phase's own glue has no row-level test on this crate.
 async fn write_land(
     store: &ObjectStore,
     region: Uuid,

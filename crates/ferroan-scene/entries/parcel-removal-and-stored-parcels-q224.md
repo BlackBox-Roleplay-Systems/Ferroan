@@ -11,8 +11,9 @@ wholesale, so it has no event bus to subscribe to: each mutation names what it
 changed and the frame turns those names into writes on the persistence channel
 Q648 built. A join queues a removal per local id in `Join::removed` — the ids the
 pin's `removeLandObject` 916 dropped — read as `GlobalID`s from the map the join
-replaced, and then the master's store; a divide queues the created parcel's
-store, the pin's `AddLandObject` at 1316. The parcel-properties and clean-time
+replaced, and then the master's store; a divide queues both parcels the pin's
+`Subdivide` stores — the parent whose area shrank at 1313, then the cut at 1316 —
+as two messages in that order. The parcel-properties and clean-time
 edit doors now queue a store for **any** parcel, Q648 having gated them on D39's
 ordinary path and named this row.
 
@@ -51,6 +52,9 @@ than reproduced. The frame's pending removal list is bounded at
 [`region.land-removals`](../../../docs/limits/region.land-removals.md) and the
 excess is refused with the observed count; the pin's list
 (`LandManagementModule.cs` 876-895) is unbounded, so that bound is Ferroan's own.
-One gap stays open and is named there: the pin's `Subdivide` also updates the
-parent at 1313, and Q648's single pending store slot cannot carry two different
-parcels' stores, so the divide queues the created parcel alone.
+Neither the divide nor the join needs Q648's single pending store slot widened:
+`queue_land_write` flushes on its own, so two parcels' stores leave as two
+messages and the slot carries one at a time, which is all either needs. A full
+writer channel hands the first back and the second replaces it, under the
+coalescing rule Q648's entry file already states — the latest edit wins, the row
+upsert being idempotent.
