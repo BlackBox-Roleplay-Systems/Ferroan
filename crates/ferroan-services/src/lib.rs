@@ -8,11 +8,11 @@
 //! IM service, the viewer
 //! bake read, the Groups V2 store on SQLite, the Null, MySQL and PostgreSQL
 //! regions stores, the grid service, the SQLite profiles store, and the
-//! inventory service reads and their `POST /xinventory` forms on SQLite.
+//! inventory service's reads, writes and `POST /xinventory` forms over the
+//! SQLite, MySQL and PostgreSQL inventory stores.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
-//! The inventory service writes and the other Robust services are later work;
-//! the SQLite inventory stores are in. Asset HTTP bodies
+//! Asset HTTP bodies
 //! are compared with `fixtures/asset`. Account HTTP is compared with
 //! `cargo xtask live compare accounts`. Authentication HTTP is compared with
 //! `cargo xtask live compare auth`. Friends and mute-list HTTP are compared
