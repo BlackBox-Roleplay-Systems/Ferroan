@@ -2147,13 +2147,13 @@ const ODE_LIBRARY_LINE: &str = "ode library configuration";
 ///   test that reads it.
 /// - The ubODE library line and the meshing refusal must both be absent, the
 ///   first the same substring `basic_physics_log_ok` refuses and the second
-///   because a region that threw at `JoltScene.cs` 431 did not start. The
-///   predicate reads both absences before it looks for either positive line,
-///   which is the other order from `basic_physics_log_ok`, and that is safe
-///   only because [`RegionLogWindow`] scopes the text to this start's bytes:
-///   one start selects one module, so a ubODE line inside it belongs to this
-///   start, while the same line left by an earlier default run in the same
-///   retained file says nothing about it.
+///   because a region that threw at `JoltScene.cs` 431 did not start. Nothing
+///   about the order in which the predicate reads them makes an absence
+///   decisive; what makes it decisive is that [`RegionLogWindow`] scopes the
+///   text to this start's bytes. One start selects one module, so a ubODE line
+///   found inside that text belongs to this start, while the same line left by
+///   an earlier default run in the retained file says nothing about it, and a
+///   whole-folder read cannot tell the two apart.
 pub(crate) fn jolt_log_ok(text: &str, record_sha: &str) -> bool {
     if !text.contains(JOLT_ENABLED)
         || text.contains(JOLT_MESHING_REFUSAL)
