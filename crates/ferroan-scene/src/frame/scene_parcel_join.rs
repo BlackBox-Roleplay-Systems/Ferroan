@@ -99,9 +99,16 @@ impl Scene {
         // zeroed. The master is stored from the new map.
         //
         // The pin removes each slave and then stores the master, per slave; this
-        // queues the removals and then the one store. The two sets are disjoint
-        // parcels — a slave's `GlobalID` is its own — so the order changes no
-        // row either backend writes.
+        // queues the removals and then the one store. `write_land` runs a
+        // message's removals before its store, so that is the order reaching the
+        // table whether the two flushes stay apart or a full channel collapses
+        // them onto one message.
+        //
+        // The two sets are disjoint parcels — a slave's `GlobalID` is its own —
+        // so the order changes no row once both halves commit. What it changes is
+        // the state a crash or a failed removal leaves behind: the master's stored
+        // bitmap covers the slaves' cells, so a store committing over slave rows
+        // still standing lets the next load read an older slave back.
         let crate::parcels::join::Join {
             master,
             removed,
