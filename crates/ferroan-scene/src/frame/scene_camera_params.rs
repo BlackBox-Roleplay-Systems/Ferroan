@@ -362,13 +362,20 @@ pub(crate) fn follow_cam_set_packet(
             CameraProperty as FollowCamProperty, ObjectData as FollowCamObjectData,
         },
     };
-    let mut packet = SetFollowCamProperties::default();
-    packet.object_data = FollowCamObjectData { object_id };
-    packet.camera_property = parameters
-        .iter()
-        .map(|(&code, &value)| FollowCamProperty { type_: code, value })
-        .collect();
-    packet
+    SetFollowCamProperties {
+        object_data: FollowCamObjectData { object_id },
+        camera_property: parameters
+            .iter()
+            .map(|(&code, &value)| FollowCamProperty { type_: code, value })
+            .collect(),
+        // Zero, the generated `Default`'s own value, and the one this row needs
+        // written out: `CameraProperty` is a `Variable` block, so the encoder
+        // counts it among the omittable suffix, and a non-zero count would drop
+        // an empty one instead of writing its zero count. 3666 carries no count
+        // guard, so an empty or wholly refused list still sends, and the
+        // recording carries five such packets.
+        omitted_trailing_blocks: 0,
+    }
 }
 
 /// The `ClearFollowCamProperties` packet the pin's sender builds
@@ -380,9 +387,9 @@ pub(crate) fn follow_cam_clear_packet(
         ClearFollowCamProperties,
         clear_follow_cam_properties::ObjectData as ClearFollowCamObjectData,
     };
-    let mut packet = ClearFollowCamProperties::default();
-    packet.object_data = ClearFollowCamObjectData { object_id };
-    packet
+    ClearFollowCamProperties {
+        object_data: ClearFollowCamObjectData { object_id },
+    }
 }
 
 /// The pin's walk (`LSLSystemAPI.cs` 3646-3665) over the call's one list
@@ -406,11 +413,15 @@ pub(crate) fn follow_cam_clear_packet(
 /// kept, so a list whose later pair repeats an earlier code answers the later
 /// value.
 ///
-/// The vector rule's three keys are written with wrapping arithmetic: C#'s
-/// integer arithmetic is unchecked by default and the pin's project sets no
-/// `CheckForOverflowUnderflow`, so `camType + 3` past `i32::MAX` wraps there
-/// and must wrap here too — a debug build that panicked on it would answer a
-/// script's call the pin answers silently.
+/// The vector rule's three keys are written with wrapping arithmetic, the
+/// pin's being unchecked: C# integer arithmetic overflows silently by default
+/// and the pin's project sets no `CheckForOverflowUnderflow`. The wrap is a
+/// guard and not a behaviour, and no test can drive it — the arm admits only
+/// 9, 13 and 17, so the three keys are 12, 16 and 20 on every input the walk
+/// can reach, and `wrapping_add` and `+` answer the same there. It is written
+/// wrapping so that a widened rule list, which `DefaultConstants.cs`'s own
+/// table invites, answers as the pin's would instead of panicking a debug
+/// build.
 fn camera_parameters(call: &SceneCall) -> CameraParameters {
     let Some(list) = call.args.lists.first() else {
         // The binding's own argument list. A call without one carries no

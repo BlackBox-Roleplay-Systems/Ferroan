@@ -54,7 +54,7 @@
 //! everything.
 
 use super::*;
-use ferroan_scripting::{DEBUG_CHANNEL, RanEvent, RegionNote};
+use ferroan_scripting::{DEBUG_CHANNEL, RanEvent, RegionNote, SceneArgs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -149,10 +149,20 @@ fn cam_param_word<'a, T: std::str::FromStr>(
 }
 
 fn cam_param_hex_decode(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0, "a hex word has an odd length: {text}");
-    (0..text.len() / 2)
-        .map(|index| {
-            u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+    // The bytes and not the `&str`'s chars: a hex word is two ASCII digits per
+    // byte, and slicing the string at computed offsets would panic on a char
+    // boundary rather than answer "not hex".
+    let bytes = text.as_bytes();
+    assert!(
+        bytes.len().is_multiple_of(2),
+        "a hex word has an odd length: {text}"
+    );
+    bytes
+        .chunks(2)
+        .map(|pair| {
+            let word = std::str::from_utf8(pair)
+                .unwrap_or_else(|error| panic!("a hex word is not hex: {error}"));
+            u8::from_str_radix(word, 16)
                 .unwrap_or_else(|error| panic!("a hex word is not hex: {error}"))
         })
         .collect()
@@ -781,5 +791,166 @@ fn the_clear_packet_encodes_to_the_captured_datagram() {
         cam_param_encode(&packet),
         &CAM_PARAM_CLEAR_CAPTURE[6..],
         "Ferroan's ClearFollowCamProperties is not the captured C# packet's bytes"
+    );
+}
+
+// ── The one bound no recording carries ──────────────────────────────────────
+//
+// The cap is driven through the frame's own request path on the recording's
+// `granted` setup rather than read off a second scene state, so what it
+// measures is the path the recording measures. It cannot come from a
+// recording: the largest list the pin's own set writes names 23 codes, and
+// the pin caps no walk at all (AGENTS.md §6 bounds every size that comes from
+// outside, and this is the one the wire's own one-byte count forces —
+// `docs/limits/script.scene-camera-params.md`).
+//
+// The vector rule's wrapping keys are not here and cannot be. The arm admits
+// only 9, 13 and 17 (`LSLSystemAPI.cs` 3654), so its three keys are 12, 16
+// and 20 on every input the walk can reach, and `wrapping_add` and `+` answer
+// identically there. A test for the wrap would be a test of an unreachable
+// branch, which is why the code keeps the wrapping form as a guard and the
+// row's docs say so rather than listing it as a behaviour.
+
+/// The recording's `granted` section's setup as a handle: the part under the
+/// camera-bit grant, its granter logged in and arrived — the rig asserting
+/// the presence is a root before it runs (`Sets/CameraParams.cs` 298) — and
+/// attached, so the viewer's feed is where a send lands.
+fn cam_param_driving_frame(section: &CamParamSection) -> (TerrainFrame, Arc<ViewerFeed>) {
+    let frame = cam_param_frame(section);
+    let granter = section.granter;
+    login(&frame, granter, pose_at(CAM_PARAM_GRANTER_AT));
+    reuse(&frame, granter);
+    let (_local_id, feed, _seeds) = attach(&frame, granter);
+    (frame, feed)
+}
+
+/// One `llSetCameraParams` call through the frame's request path, answered
+/// the way the script thread's would be.
+fn cam_param_set_call(
+    frame: &TerrainFrame,
+    section: &CamParamSection,
+    list: Vec<ListValue>,
+) -> SceneAnswer {
+    let (tx, rx) = std::sync::mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func: SCENE_SET_CAMERA_PARAMS,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(Uuid::from_u128(CAM_PARAM_PART)),
+                item: Some(section.item),
+                args: SceneArgs {
+                    lists: vec![list],
+                    ..SceneArgs::default()
+                },
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(CAM_PARAM_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// A flat `[code, value, code, value, ...]` list, the shape the engine
+/// marshals an LSL list of an integer and a float into.
+fn cam_param_flat_list(codes: impl Iterator<Item = i32>) -> Vec<ListValue> {
+    codes
+        .flat_map(|code| [ListValue::Int(code), ListValue::Float(1.5)])
+        .collect()
+}
+
+/// The follow-cam packets one viewer's feed holds, in emission order, and the
+/// clearer's count.
+fn cam_param_follow_cam_packets(
+    feed: &ViewerFeed,
+) -> (Vec<ferroan_protocol::msgs::SetFollowCamProperties>, usize) {
+    let (mut sets, mut clears) = (Vec::new(), 0);
+    for packet in feed.take_avatar_packets(usize::MAX) {
+        match packet {
+            AvatarPacket::SetFollowCamProperties(packet) => sets.push(*packet),
+            AvatarPacket::ClearFollowCamProperties(_) => clears += 1,
+            _ => {}
+        }
+    }
+    (sets, clears)
+}
+
+/// The wire's parameter cap through the frame's own answer: 255 distinct codes
+/// send all 255 pairs in one packet and report nothing, and the 256th is past
+/// the cap, so the call is refused on `script.scene-camera-params` with the
+/// count the walk would have reached, puts nothing on the granter's viewer and
+/// answers the script the refusal's text. A port that truncated the packet at
+/// the count byte instead of refusing would pass every test the recording
+/// alone gives this row — its largest list names 23 codes.
+#[test]
+fn the_parameter_cap_sends_at_255_and_refuses_at_256() {
+    let recording = cam_param_recording();
+    let section = recording.section("granted");
+    // Codes 100 and up. 9, 13 and 17 are the pin's three vector rules, and a
+    // float at one of them is dropped and charged nothing (3656), which would
+    // put three of the codes under the cap and measure the wrong thing.
+    let codes = 100..356;
+    let (frame, feed) = cam_param_driving_frame(section);
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_SCENE_CAMERA_PARAMS,
+    );
+
+    let answer = cam_param_set_call(
+        &frame,
+        section,
+        cam_param_flat_list(codes.clone().take(255)),
+    );
+    wait_frames(&frame, 2);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the 255-pair call is not the pin's silent answer"
+    );
+    let (sets, clears) = cam_param_follow_cam_packets(&feed);
+    assert_eq!(
+        (sets.len(), clears),
+        (1, 0),
+        "the 255-pair call sent {} sets and {} clears",
+        sets.len(),
+        clears
+    );
+    assert_eq!(
+        sets[0].camera_property.len(),
+        255,
+        "the 255-pair call's packet carries {} pairs, so the cap is below 255",
+        sets[0].camera_property.len()
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_SCENE_CAMERA_PARAMS
+        ),
+        before,
+        "the 255-pair call reported a refusal"
+    );
+
+    let answer = cam_param_set_call(&frame, section, cam_param_flat_list(codes));
+    wait_frames(&frame, 2);
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("llSetCameraParams passed the camera parameter cap".into()),
+        "the capped call is not the frame's refusal"
+    );
+    let (sets, clears) = cam_param_follow_cam_packets(&feed);
+    assert_eq!(
+        (sets.len(), clears),
+        (0, 0),
+        "the capped call sent {} sets and {} clears",
+        sets.len(),
+        clears
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_SCENE_CAMERA_PARAMS
+        ) - before,
+        1,
+        "the capped call did not report the refusal on its id"
     );
 }
