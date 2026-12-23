@@ -1667,10 +1667,21 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             sit_store: false,
             parcel_seed: None,
             groups_uri: None,
-            // The child-mirror neighbour is the C# region the Pin8 capture was
-            // taken on, so a selection that capture does not carry is not
-            // written into it; the suppression is the one the `basicphysics`
-            // form already had (Q153a).
+            // The child-mirror neighbour is the Ferroan region, not the C#
+            // build: Q80b made that row's neighbour Ferroan and suppressed the
+            // selection for it in the same commit, and the child-mirror policy
+            // keeps the home region C# and refuses `--region ferroan`
+            // (`live_args.rs` 885-895). The Pin8 capture the row compares
+            // against is the C# region's; the neighbour is not it.
+            // `physics = basicphysics` is that C# module's key, and the
+            // Ferroan reader takes `[Startup] physics` and warns for anything
+            // that is not exactly `Jolt` (`jolt_config.rs` 358-366), so a
+            // selection the capture does not carry is not written into it.
+            // Both non-Jolt fragments are empty for a Ferroan region
+            // (`ferroan_startup_lines`), which makes the suppression
+            // byte-inert today; it stays because the field now names a
+            // selection rather than a boolean, and `region_server_ini` takes
+            // the fragment by the region's own kind (Q153a).
             physics: if row.name == "child-mirror" {
                 Physics::Shipped
             } else {

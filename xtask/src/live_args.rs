@@ -1779,7 +1779,11 @@ mod tests {
     /// before the registration table. The `--physics jolt` leg is Q153a's:
     /// the scenarios whose policy demands the Pin8 capture refuse it with the
     /// message that names basicphysics, and the ones whose policy is `Any`
-    /// take it and carry the selection through.
+    /// take it and carry the selection through. The product runs over the
+    /// hand-kept `KNOWN` list rather than the table itself, so the assertions
+    /// at the end of this test tie that list to `ferroan_bot::register::
+    /// SCENARIOS` in both directions: a row registered after the list was
+    /// written fails here instead of going unreached.
     #[test]
     fn every_scenario_keeps_its_accepted_flags() {
         const KNOWN: &[&str] = &[
@@ -1832,7 +1836,9 @@ mod tests {
             // The four this list was missing when Q153a added the third
             // selection to the sweep: every registered scenario is in
             // `tools/bot/src/register_rows.snap`, and these four were not
-            // here, so the product below never reached them.
+            // here, so the product below never reached them. The tie-out at
+            // the end of this test is what stops the next added row going the
+            // same way.
             "animations",
             "bakes",
             "parcel-hide",
@@ -1851,6 +1857,35 @@ mod tests {
                     }
                 }
             }
+        }
+        // The list above is hand-kept, which is how it fell behind: the product
+        // is only as wide as the list, so a row registered after it was written
+        // is swept by nothing and says nothing. Tie it to the table
+        // `tools/bot/src/register_rows.snap` renders (`register.rs` 1232-1245),
+        // in both directions - every registered name is swept, and every swept
+        // name is either registered or the deliberate unknown-name sentinel -
+        // so a missing row and a stale entry both fail here.
+        let registered: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .map(|row| row.name)
+            .collect();
+        assert!(
+            !registered.is_empty(),
+            "the registration table rendered no rows, so the tie-out below \
+             would compare the sweep against nothing"
+        );
+        for name in &registered {
+            assert!(
+                KNOWN.contains(name),
+                "the flag sweep does not reach the registered scenario {name}"
+            );
+        }
+        for name in KNOWN {
+            assert!(
+                registered.contains(name) || *name == "not-a-scenario",
+                "the flag sweep lists {name}, which the registration table \
+                 does not carry"
+            );
         }
     }
 
