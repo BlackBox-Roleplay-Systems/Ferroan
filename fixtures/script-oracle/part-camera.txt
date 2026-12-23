@@ -87,6 +87,29 @@ child-after mouselook false
 grandchild-after eye 19 20 21
 grandchild-after at 22 23 24
 grandchild-after mouselook false
+section set-reach
+engine InWorldz.Phlox
+script 9a070282dd0fe5b858e0a5bd5eea6a4cf3e0078ce20a04ef5feaba3f701b0518
+root-before eye 0 0 0
+root-before at 0 0 0
+root-before mouselook false
+child-before eye 0 0 0
+child-before at 0 0 0
+child-before mouselook false
+grandchild-before eye 0 0 0
+grandchild-before at 0 0 0
+grandchild-before mouselook false
+said 0 6c696e6b5f616c6c5f6368696c6472656e5f6669727374
+said 0 6c696e6b5f7365745f6c617374
+root-after eye 51 52 53
+root-after at 54 55 56
+root-after mouselook false
+child-after eye 51 52 53
+child-after at 54 55 56
+child-after mouselook false
+grandchild-after eye 51 52 53
+grandchild-after at 54 55 56
+grandchild-after mouselook false
 section non-finite
 engine InWorldz.Phlox
 script 14af24fcdaf37f74928ae5c8f4bc6e1662cb13cf8ba23f0bd63fb3eaad60a573

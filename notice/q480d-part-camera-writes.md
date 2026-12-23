@@ -32,7 +32,7 @@ the shim's own idiom, not fragments lifted from it — and
 `crates/ferroan-scene/src/stored_scene.rs` and the frame's four dispatch arms
 are the port of the four bodies above, new under MIT.
 `tools/script-oracle/Sets/PartCamera.cs` adds no file from the pin either: it
-builds the six sections' five scripts from the case table, drives the pinned
+builds the seven sections' six scripts from the case table, drives the pinned
 Phlox engine's own `GetLinkParts` and its three `SceneObjectPart` setters
 through a real region scene, and records what the engine's getters answer off
 the parts the scene holds after each script settled.

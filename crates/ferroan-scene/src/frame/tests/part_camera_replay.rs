@@ -11,13 +11,16 @@
 //! script thread blocks for the answer while this frame thread answers its own
 //! request loop).
 //!
-//! The six sections are the host forms on the root and on a child, the two
+//! The seven sections are the host forms on the root and on a child, the two
 //! link-constant sections (the root host and the first child as host, over a
-//! three-prim group), the non-finite offsets — a NaN, a positive infinity and a
-//! negative infinity, one in each of three fields the after-lines carry, the
-//! third reached through the link form because the two direct setters write
-//! only the part the script rezzed into — and the `changed` section whose
-//! script carries a `changed()` handler and an `llSetScale` control.
+//! three-prim group), `set-reach` — the same three prims with the same script in
+//! the root and the two set-shaped constants the other way round, LINK_SET
+//! last, the one arrangement in which its reach on a child survives to the
+//! read — the non-finite offsets — a NaN, a positive infinity and a negative
+//! infinity, one in each of three fields the after-lines carry, the third
+//! reached through the link form because the two direct setters write only the
+//! part the script rezzed into — and the `changed` section whose script carries
+//! a `changed()` handler and an `llSetScale` control.
 //!
 //! No said line of the first five sections carries a value, because no LSL
 //! function reads the three fields back: the pin's only readers are the sit
@@ -28,10 +31,16 @@
 //! the stored part through the frame (`TerrainFrame::part_camera_state`), the
 //! two ends of the same three fields. A write that landed on the wrong part,
 //! on the wrong field, or nowhere at all fails one of those lines; so does a
-//! link filter that selected a different part, which is what the two selector
-//! sections are for — `LINK_ALL_OTHERS` and `LINK_ALL_CHILDREN` answer
-//! differently on the same group once the host is a child, and `LINK_SET` and
-//! `LINK_ALL_CHILDREN` differ in the one part only the set takes.
+//! link filter that selected a different part, which is what the three
+//! selector-shaped sections are for. `LINK_ALL_OTHERS` and `LINK_ALL_CHILDREN`
+//! answer differently on the same group once the host is a child; in
+//! `selectors`, where `LINK_SET` writes first and `LINK_ALL_CHILDREN` after it,
+//! the two constants differ in the one part only the set takes, the root; and
+//! because that order leaves `LINK_SET`'s value on the two children
+//! overwritten before the read, `set-reach` runs the same two the other way
+//! round so the pair `LINK_SET` writes last is on all three after-lines — a
+//! filter that answered the root alone, or the children alone, or part of the
+//! group, leaves one of them at a pair no other case wrote.
 //!
 //! The `changed` section is the row's absence proof with its control. The
 //! pin's three camera setters and `SetForceMouselook` (`SceneObjectPart.cs`
@@ -46,7 +55,7 @@
 //! The two absences the row names are proved here and not only in the
 //! recording, and the two readers the write has to reach are proved beside
 //! them, because a packet, a saved column and a sit response are none of them
-//! a said line and no recording can carry one. Five tests past the six
+//! a said line and no recording can carry one. Five tests past the seven
 //! sections drive them: three over the same four writes the bridge sends, the
 //! fourth over an owner the scene resolves no part for, and the fifth over a
 //! range of the flag no section of the recording writes:
@@ -124,6 +133,10 @@ const SEL_CHILD_UUID: u128 = 0x480d_0012;
 const SEL_GRANDCHILD_UUID: u128 = 0x480d_0013;
 const SEL_ROOT_ITEM: u128 = 0x480d_0014;
 const SEL_CHILD_ITEM: u128 = 0x480d_0015;
+const SEL_SET_REACH_ROOT_UUID: u128 = 0x480d_0016;
+const SEL_SET_REACH_CHILD_UUID: u128 = 0x480d_0017;
+const SEL_SET_REACH_GRANDCHILD_UUID: u128 = 0x480d_0018;
+const SEL_SET_REACH_ITEM: u128 = 0x480d_0019;
 const NONFINITE_ROOT_UUID: u128 = 0x480d_0021;
 const NONFINITE_CHILD_UUID: u128 = 0x480d_0022;
 const NONFINITE_ROOT_ITEM: u128 = 0x480d_0023;
@@ -169,7 +182,7 @@ impl PartCameraSection {
 
 /// The recording: every tie checked — the digest over the recording, the pin,
 /// the engine, each section's script hash against the script this file
-/// replays, and the shape: six sections in the tool's order, every said line
+/// replays, and the shape: seven sections in the tool's order, every said line
 /// on channel 0, and every scene-side line's three words.
 fn part_camera_recording() -> Vec<PartCameraSection> {
     let text = include_str!("../../../../../fixtures/script-oracle/part-camera.txt");
@@ -183,6 +196,7 @@ fn part_camera_recording() -> Vec<PartCameraSection> {
     let selectors = include_str!("../../../../../fixtures/script-oracle/part-camera-selectors.lsl");
     let selectors_child =
         include_str!("../../../../../fixtures/script-oracle/part-camera-selectors-child.lsl");
+    let set_reach = include_str!("../../../../../fixtures/script-oracle/part-camera-set-reach.lsl");
     let non_finite =
         include_str!("../../../../../fixtures/script-oracle/part-camera-non-finite.lsl");
     let changed = include_str!("../../../../../fixtures/script-oracle/part-camera-changed.lsl");
@@ -216,6 +230,7 @@ fn part_camera_recording() -> Vec<PartCameraSection> {
                     "host" | "child" => host,
                     "selectors" => selectors,
                     "selectors-child-host" => selectors_child,
+                    "set-reach" => set_reach,
                     "non-finite" => non_finite,
                     "changed" => changed,
                     other => panic!("part-camera.txt holds an unknown section {other}"),
@@ -331,7 +346,7 @@ fn part_camera_recording() -> Vec<PartCameraSection> {
     sections.push(last);
     assert_eq!(
         sections.len(),
-        6,
+        7,
         "part-camera.txt holds {} sections",
         sections.len()
     );
@@ -343,10 +358,11 @@ fn part_camera_recording() -> Vec<PartCameraSection> {
             "child",
             "selectors",
             "selectors-child-host",
+            "set-reach",
             "non-finite",
             "changed"
         ],
-        "part-camera.txt's sections are not the six the set names, in the tool's order"
+        "part-camera.txt's sections are not the seven the set names, in the tool's order"
     );
     sections
 }
@@ -358,6 +374,7 @@ impl PartCameraSection {
             "host" | "child" => "part-camera.lsl",
             "selectors" => "part-camera-selectors.lsl",
             "selectors-child-host" => "part-camera-selectors-child.lsl",
+            "set-reach" => "part-camera-set-reach.lsl",
             "non-finite" => "part-camera-non-finite.lsl",
             _ => "part-camera-changed.lsl",
         }
@@ -654,7 +671,7 @@ fn part_camera_sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-// ── The six sections ─────────────────────────────────────────────────────────
+// ── The seven sections ───────────────────────────────────────────────────────
 
 /// The host forms on the root: the three writes land on the root's own three
 /// fields and leave the child's alone.
@@ -765,6 +782,80 @@ fn the_selectors_child_host_section_matches_the_phlox_recording() {
         vector_text(root_after.vector),
         vector_text(child_after.vector),
         vector_text(grandchild_after.vector)
+    );
+}
+
+/// `LINK_SET` last over the same three prims and the same root host: the pair
+/// it writes is the last thing on every part, so the children's after-lines
+/// carry it. That is the one arrangement in which `LINK_SET`'s reach on a child
+/// is in the recording at all — `selectors` runs `LINK_SET` first so that
+/// `LINK_ALL_CHILDREN`'s own reach stays visible in the root's after-line, and
+/// the constant that writes last is the one whose reach on every part the
+/// after-lines show, so no order carries both proofs and the set needs the two
+/// sections. A filter that answered the root alone (`GetLinkParts`'
+/// `case 0: case LINK_ROOT:` twin, `LSLSystemAPI.cs` 7068-7069) leaves the two
+/// children at the pair `LINK_ALL_CHILDREN` wrote first, one that answered the
+/// children alone leaves the root at the value its before-line carries, and one
+/// that took part of the group leaves the part it missed at one of those two;
+/// each of the three reddens the comparison below and not only the recording's
+/// own lines.
+#[test]
+fn the_set_reach_section_matches_the_phlox_recording() {
+    let recording = part_camera_recording();
+    let section = recording
+        .iter()
+        .find(|s| s.name == "set-reach")
+        .expect("part-camera.txt holds no set-reach section");
+    let root = Uuid::from_u128(SEL_SET_REACH_ROOT_UUID);
+    let child = Uuid::from_u128(SEL_SET_REACH_CHILD_UUID);
+    let grandchild = Uuid::from_u128(SEL_SET_REACH_GRANDCHILD_UUID);
+    run_section(section, &[root, child, grandchild], 0, SEL_SET_REACH_ITEM);
+    // One eye and one at on all three parts, and neither the value the
+    // before-lines carry: `LINK_SET` reached every part of the group and wrote
+    // both of the call's vectors to each.
+    for field in [Field::Eye, Field::At] {
+        let root_after = section
+            .line("root-after", field)
+            .expect("the set-reach section records the root's after value");
+        let child_after = section
+            .line("child-after", field)
+            .expect("the set-reach section records the child's after value");
+        let grandchild_after = section
+            .line("grandchild-after", field)
+            .expect("the set-reach section records the grandchild's after value");
+        let root_before = section
+            .line("root-before", field)
+            .expect("the set-reach section records the root's before value");
+        assert!(
+            same_vector(child_after.vector, root_after.vector)
+                && same_vector(grandchild_after.vector, root_after.vector),
+            "the three parts hold {}, {} and {} as {:?}, so LINK_SET did not reach every part of the group",
+            vector_text(root_after.vector),
+            vector_text(child_after.vector),
+            vector_text(grandchild_after.vector),
+            field
+        );
+        assert!(
+            !same_vector(root_after.vector, root_before.vector),
+            "the root's {:?} after the run is still {}, the value its before-line carries, so the section's write landed nowhere",
+            field,
+            vector_text(root_after.vector)
+        );
+    }
+    // The call's two vectors are different values, and a write that put one of
+    // them in both fields would still answer the recording's own lines for the
+    // part it reached: the root's eye and its at are not the same pair.
+    let root_eye = section
+        .line("root-after", Field::Eye)
+        .expect("the set-reach section records the root's eye after the run");
+    let root_at = section
+        .line("root-after", Field::At)
+        .expect("the set-reach section records the root's at after the run");
+    assert!(
+        !same_vector(root_eye.vector, root_at.vector),
+        "the root holds {} as its eye and {} as its at, which is one value in both fields",
+        vector_text(root_eye.vector),
+        vector_text(root_at.vector)
     );
 }
 

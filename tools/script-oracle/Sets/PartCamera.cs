@@ -4,7 +4,7 @@
 // part-camera.txt: Q480d's four part-camera write bindings (P4.G9.6d) —
 // llSetCameraEyeOffset, llSetCameraAtOffset, llSetLinkCamera and
 // llForceMouselook (LSLSystemAPI.cs 3627-3635, 3681-3689 and 3691-3694 at
-// Pin10 7dbaf74dd6) — recorded against the pin. Six sections, one harness
+// Pin10 7dbaf74dd6) — recorded against the pin. Seven sections, one harness
 // each:
 //
 // - host: a root and a child, the script in the root. The three host forms
@@ -25,6 +25,17 @@
 //   child, which is the host whose own number LINK_ALL_OTHERS must skip:
 //   LINK_THIS on the host, LINK_ALL_OTHERS on the other two, LINK_ROOT on the
 //   root and a positive link number on the second child.
+// - set-reach: the same three prims with the script in the root again and the
+//   two set-shaped constants the other way round — LINK_ALL_CHILDREN first and
+//   LINK_SET last. The order is the proof. `selectors` runs LINK_SET first so
+//   that LINK_ALL_CHILDREN's own reach stays visible in the root's after-line,
+//   and that leaves LINK_SET's value on the two children overwritten before the
+//   read, so a Ferroan whose LINK_SET arm resolved to GetLinkParts'
+//   `case 0: case LINK_ROOT:` and answered the root alone would reproduce every
+//   line `selectors` records. Here LINK_SET writes last, so the pair it writes
+//   is the last thing on all three parts and the children's after-lines carry
+//   it: a root-only answer leaves the two children at LINK_ALL_CHILDREN's pair
+//   and a children-only one leaves the root at zero.
 // - non-finite: the two offsets written with a NaN and with both infinities,
 //   one of the three in a field an after-line carries: the root's eye the NaN,
 //   the root's at the positive infinity and the child's eye the negative
@@ -60,7 +71,7 @@
 // delivered masks, which name the event, and a queue count would add the
 // engine's own posting to a row whose subject is what the row's writes post.
 // The Rust compare in
-// crates/ferroan-scene/src/frame/tests/part_camera_replay.rs replays the six
+// crates/ferroan-scene/src/frame/tests/part_camera_replay.rs replays the seven
 // sections on the Ferroan frame through the region-start path and reads the
 // three fields back through the frame, because the frame is where a test can
 // see them.
@@ -89,6 +100,7 @@ internal static partial class Program
                 ("part-camera.lsl", PartCameraHostScript),
                 ("part-camera-selectors.lsl", PartCameraSelectorsScript),
                 ("part-camera-selectors-child.lsl", PartCameraSelectorsChildScript),
+                ("part-camera-set-reach.lsl", PartCameraSetReachScript),
                 ("part-camera-non-finite.lsl", PartCameraNonFiniteScript),
                 ("part-camera-changed.lsl", PartCameraChangedScript),
                 ("part-camera-cases.txt", SectionedPartCameraCasesText()),
@@ -151,6 +163,24 @@ internal static partial class Program
         ("link_second_child", "llSetLinkCamera(3, <19.0,20.0,21.0>, <22.0,23.0,24.0>);"),
     };
 
+    // The set-reach section's two cases: the same two set-shaped constants
+    // `selectors` writes, in the opposite order, with a pair neither of them
+    // uses so that the pair on an after-line names the case that left it and no
+    // other section in the recording writes. LINK_ALL_CHILDREN goes first and
+    // LINK_SET last, which is the whole point of the section: the first case
+    // leaves the two children holding a pair of their own, and the second
+    // writes every part, so the children's after-lines carry LINK_SET's pair
+    // and not the pair they arrived with. A root-only LINK_SET leaves them at
+    // the first pair, a children-only one leaves the root at zero, and a
+    // resolution that took only part of the group leaves the part it missed at
+    // the first pair, or at zero when the part it missed was the root. The
+    // header records why `selectors` cannot carry this.
+    private static readonly (string Name, string Write)[] PartCameraSetReachCases =
+    {
+        ("link_all_children_first", "llSetLinkCamera(-3, <41.0,42.0,43.0>, <44.0,45.0,46.0>);"),
+        ("link_set_last", "llSetLinkCamera(-1, <51.0,52.0,53.0>, <54.0,55.0,56.0>);"),
+    };
+
     // The child's link number in the two-prim group the non-finite section
     // builds. `GetLinkParts`' default arm (LSLSystemAPI.cs 7072-7077) takes a
     // number while it is greater than 1 and at most `PrimCount`, which is 2
@@ -205,6 +235,7 @@ internal static partial class Program
         All("child", PartCameraHostCases);
         All("selectors", PartCameraSelectorsCases);
         All("selectors-child-host", PartCameraSelectorsChildCases);
+        All("set-reach", PartCameraSetReachCases);
         All("non-finite", PartCameraNonFiniteCases);
         All("changed", PartCameraChangedCases);
         return sb.ToString();
@@ -237,6 +268,8 @@ internal static partial class Program
     private static string PartCameraSelectorsScript => SayThenWrite(PartCameraSelectorsCases);
 
     private static string PartCameraSelectorsChildScript => SayThenWrite(PartCameraSelectorsChildCases);
+
+    private static string PartCameraSetReachScript => SayThenWrite(PartCameraSetReachCases);
 
     private static string PartCameraNonFiniteScript => SayThenWrite(PartCameraNonFiniteCases);
 
@@ -353,6 +386,27 @@ internal static partial class Program
             WritePartCameraValues(sb, "grandchild-after", ReadPartCamera(second));
         }
 
+        // ── set-reach: LINK_SET last, over the same three prims ──
+        {
+            using var h = PartCameraHarness(yengine);
+            var (root, first, second) = AddTriple(h);
+            RequireLinkNumbers(root, first, second);
+            string script = PartCameraSetReachScript;
+            var rootBefore = ReadPartCamera(root.RootPart);
+            var firstBefore = ReadPartCamera(first);
+            var secondBefore = ReadPartCamera(second);
+            PartCameraSectionHeader(sb, h, "set-reach", script);
+            WritePartCameraValues(sb, "root-before", rootBefore);
+            WritePartCameraValues(sb, "child-before", firstBefore);
+            WritePartCameraValues(sb, "grandchild-before", secondBefore);
+            List<(int Channel, string Message)> said =
+                RunPartCameraSection(h, root.RootPart, script, PartCameraSetReachCases.Length);
+            WritePartCameraSaid(sb, said);
+            WritePartCameraValues(sb, "root-after", ReadPartCamera(root.RootPart));
+            WritePartCameraValues(sb, "child-after", ReadPartCamera(first));
+            WritePartCameraValues(sb, "grandchild-after", ReadPartCamera(second));
+        }
+
         // ── non-finite: the root and its one child of a two-prim linkset ──
         {
             using var h = PartCameraHarness(yengine);
@@ -396,7 +450,7 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// A harness for the six sections: the chat throttle's config the said
+    /// A harness for the seven sections: the chat throttle's config the said
     /// runs use and the ChatModule that records every llSay.
     /// </summary>
     private static SchedulerHarness PartCameraHarness(bool yengine)

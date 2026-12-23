@@ -34,4 +34,13 @@ dereference `m_host` with no check, so a gone part answers
 `SceneAnswer::Failed` as the pin's body throws, while `llSetLinkCamera` reaches
 `GetLinkParts`, whose first statement is `m_host?.ParentGroup` with a null
 break, and answers Void for an empty selection exactly as a link number past
-the prim count or an unknown negative one does.
+the prim count or an unknown negative one does. The selection the loop runs is
+`StoredScene::link_parts`, which this row does not change, and what the
+recording carries of it is in three sections: `selectors` and
+`selectors-child-host` run the five constants and the two silent numbers over a
+three-prim group with the root and the first child as host, and `set-reach`
+runs the two set-shaped constants the other way round, because the constant
+that writes last is the one whose reach on every part the after-lines show —
+`selectors` runs `LINK_SET` first so that `LINK_ALL_CHILDREN`'s own reach stays
+visible in the root's after-line, and that leaves `LINK_SET`'s pair on the two
+children overwritten before the read.
