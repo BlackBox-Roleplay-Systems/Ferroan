@@ -15,6 +15,12 @@
 //! - `FERROAN_MONEY_MYSQL_CROSS=1` — the acknowledgement that the database is
 //!   one this lane owns.
 //!
+//! The two cross-read tests at the end of this module read those two plus
+//! `FERROAN_MONEY_ORACLE_CROSS=1`, the acknowledgement that the pin's own
+//! manager ran against the same database, and `FERROAN_MONEY_FIXTURE_DIR`, the
+//! folder the two recordings live in. A run that sets only the first two has not
+//! run the oracle, so those two report that and return; see [`oracle_gate`].
+//!
 //! That acknowledgement is not ceremony. [`MoneyStore::open`] runs
 //! [`crate::migrate::initialise`], which `CREATE`s the four tables where they
 //! are missing and `ALTER`s them where they are at an older revision, and the
@@ -34,13 +40,19 @@
 //!
 //! # What is owned, and what is cleaned
 //!
-//! Every id the tests write comes from two fixed prefixes: [`FAMILY`] for
-//! `balances.user`, `userinfo.user` and `totalsales.user`, and [`TRANS_FAMILY`]
-//! for `transactions.UUID`. [`cleanup`] deletes exactly those rows before and
-//! after each test, and nothing else in the database is touched by it: no
-//! `DROP`, no `TRUNCATE`, and no statement without a `WHERE` on one of the two
-//! prefixes. The oracle writes the same two families, so the two sides read and
-//! write the same rows and neither reaches the other's.
+//! Every id written here comes from a fixed prefix, and there are three families
+//! rather than one: [`FAMILY`] with [`TRANS_FAMILY`] is the store's own,
+//! [`ORACLE_FAMILY`] with [`ORACLE_TRANS_FAMILY`] is the family the pin's manager
+//! writes in `tools/money-store-oracle`, and [`HOLE_FAMILY`] with
+//! [`HOLE_TRANS_FAMILY`] is the one its hole legs write and erase again. A user
+//! prefix covers `balances.user`, `userinfo.user` and `totalsales.user`; a
+//! transaction prefix covers `transactions.UUID`. [`cleanup`] deletes exactly
+//! those rows, and nothing else in the database is touched by it: no `DROP`, no
+//! `TRUNCATE`, and no statement without a `WHERE` on one of the six prefixes.
+//!
+//! The three families do not overlap, and
+//! [`the_owned_families_are_uuids_of_thirty_six_characters`] is what catches a
+//! change to that.
 //!
 //! # What is measured here, and what is measured by the oracle
 //!
@@ -84,13 +96,78 @@ const CROSS_ENV: &str = "FERROAN_MONEY_MYSQL_CROSS";
 /// own: twenty-four characters of the UUID's own prefix and a twelve-digit case
 /// number, so an id is thirty-six characters and a UUID.
 ///
-/// The oracle writes the same family.
+/// The oracle reads this family in leg 1 and records it in
+/// `fixtures/money-store/ferroan-rows.txt`.
 /// [`the_owned_families_are_uuids_of_thirty_six_characters`] is what catches a
-/// change to either.
+/// change to the prefix or to the rule.
 const FAMILY: &str = "38a00000-0000-4000-8000-";
 
 /// The `transactions.UUID` ids these tests own, on the same rule.
 const TRANS_FAMILY: &str = "38b00000-0000-4000-8000-";
+
+/// The family `tools/money-store-oracle`'s leg 2 writes with the pin's own
+/// `addUser`, `addUserInfo`, `addTransaction`, `setTotalSale` and
+/// `updateUserInfo`, and records in `fixtures/money-store/oracle-rows.txt`.
+///
+/// It is a family of its own and not [`FAMILY`], because the two sides write
+/// different `userinfo` columns: the store found [`crate::schema::USER_INFO_REV`]
+/// 0 and writes four, and the pin's manager — constructed against a database the
+/// store had already created, so it finds the table at Rev.3 and assigns
+/// `userinfo_rev` at 145 — writes seven. Sharing one family would record a row
+/// whose `type`, `class` and `serverurl` depend on which side wrote it.
+const ORACLE_FAMILY: &str = "38c00000-0000-4000-8000-";
+
+/// The `transactions.UUID` ids of [`ORACLE_FAMILY`], on the same rule.
+const ORACLE_TRANS_FAMILY: &str = "38d00000-0000-4000-8000-";
+
+/// The family the oracle's leg 3 writes to witness the pin's holes: the four
+/// racers, the two System branches and the rows the assignment-order case moves.
+///
+/// Nothing here reads or records it. It is named only so [`cleanup`] takes it
+/// away from a run that stopped between the oracle's own two deletions, and so
+/// [`the_owned_families_are_uuids_of_thirty_six_characters`] covers the prefix
+/// the oracle hardcodes.
+const HOLE_FAMILY: &str = "38e00000-0000-4000-8000-";
+
+/// The `transactions.UUID` ids of [`HOLE_FAMILY`], on the same rule.
+const HOLE_TRANS_FAMILY: &str = "38f00000-0000-4000-8000-";
+
+/// The three owned families, as the [`cleanup`] loop and the overlap assertions
+/// read them.
+const FAMILIES: [(&str, &str); 3] = [
+    (FAMILY, TRANS_FAMILY),
+    (ORACLE_FAMILY, ORACLE_TRANS_FAMILY),
+    (HOLE_FAMILY, HOLE_TRANS_FAMILY),
+];
+
+/// The acknowledgement that the pin's own manager ran against this database and
+/// left [`ORACLE_FAMILY`] for this module to read back.
+///
+/// [`gate`] is what the module's other tests read. A run that sets only its two
+/// variables has not run the oracle, so the two cross-read tests report that and
+/// return rather than compare a recording against rows nobody wrote.
+const ORACLE_CROSS_ENV: &str = "FERROAN_MONEY_ORACLE_CROSS";
+
+/// The folder the two recordings live in, and the only place either is read from.
+///
+/// Nothing here hardcodes a path, so a run from another worktree records into
+/// that worktree's own `fixtures/money-store/`.
+const FIXTURE_ENV: &str = "FERROAN_MONEY_FIXTURE_DIR";
+
+/// Set by `cargo xtask money cross --write` and by nothing else: a recording
+/// that is already there is overwritten rather than compared.
+///
+/// [`the_store_reads_what_the_oracle_wrote`] does not take this override, and
+/// the reason is in its doc comment.
+const WRITE_ENV: &str = "FERROAN_MONEY_FIXTURE_WRITE";
+
+/// The cell a recorded `NULL` is written as.
+///
+/// Every cell of both recorded families is non-NULL — `addTransaction`
+/// null-coalesces the three nullable `transactions` columns at 1352–1354, and
+/// `totalsales.objectUUID` is `NOT NULL` — so this appears in neither file and a
+/// `\N` in either is a difference to explain rather than a case to cover.
+const NULL_CELL: &str = r"\N";
 
 /// How many withdrawals race one balance.
 const RACERS: u32 = 4;
@@ -139,6 +216,54 @@ fn gate() -> Option<()> {
         return None;
     }
     Some(())
+}
+
+/// One variable [`oracle_gate`] reads: it must be set, non-empty, and equal to
+/// `want` when it names one.
+///
+/// Every miss prints, because a gate that returned without saying so would read
+/// as a pass in a log.
+fn gate_variable(name: &str, want: Option<&str>, subject: &str) -> Option<String> {
+    let value = match std::env::var(name) {
+        Err(_) => {
+            eprintln!("{name} is unset; {subject}");
+            return None;
+        }
+        Ok(value) => value,
+    };
+    if value.is_empty() {
+        eprintln!("{name} is empty; {subject}");
+        return None;
+    }
+    if let Some(want) = want
+        && value != want
+    {
+        eprintln!("{name} is not {want}; {subject}");
+        return None;
+    }
+    Some(value)
+}
+
+/// The gate the two cross-read tests read first, or `None` when they must not
+/// run, together with the folder the recordings live in.
+///
+/// Four variables, and every reason ends with the literal text
+/// `cargo xtask money cross` scans both streams for. That scan is the house one:
+/// `xtask/src/inventory_replay.rs` 388 reads a leg as skipped when either stream
+/// carries `was not run`, and this module's own [`gate`] says `were not run`, so
+/// a reason written in that voice would let a test that did not run report a
+/// pass to the leg that dispatched it.
+fn oracle_gate() -> Option<std::path::PathBuf> {
+    let subject = "the cross-read between the store and the pin's manager was not run";
+    gate_variable(ORACLE_CROSS_ENV, Some("1"), subject)?;
+    gate_variable(CROSS_ENV, Some("1"), subject)?;
+    gate_variable(URL_ENV, None, subject)?;
+    gate_variable(FIXTURE_ENV, None, subject).map(std::path::PathBuf::from)
+}
+
+/// Whether this run may overwrite a recording that is already there.
+fn recording_write() -> bool {
+    std::env::var(WRITE_ENV).ok().as_deref() == Some("1")
 }
 
 /// Open the store, once per process.
@@ -190,32 +315,39 @@ fn trans_text(n: u32) -> String {
     format!("{TRANS_FAMILY}{n:012x}")
 }
 
-/// Delete every row the two families hold.
+/// Delete every row the three owned families hold.
 ///
 /// The table names are [`schema`]'s constants and the column names are literals
 /// in the array below, so nothing interpolated into the statement comes from
 /// outside; the one bound value is a prefix and its wildcard.
+///
+/// All three families go, including the oracle's own, and
+/// [`the_store_reads_what_the_oracle_wrote`] is the one test that does not call
+/// this: its subject is a family this function would delete, and the container
+/// `cargo xtask money cross` starts for it is fresh.
 async fn cleanup(pool: &MySqlPool) -> Result<(), StoreError> {
-    for (table, column) in [
-        (schema::BALANCES, "user"),
-        (schema::USER_INFO, "user"),
-        (schema::TOTAL_SALES, "user"),
-    ] {
+    for (users, trans) in FAMILIES {
+        for (table, column) in [
+            (schema::BALANCES, "user"),
+            (schema::USER_INFO, "user"),
+            (schema::TOTAL_SALES, "user"),
+        ] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE {column} LIKE ?;",
+                table = table
+            ))
+            .bind(format!("{users}%"))
+            .execute(pool)
+            .await?;
+        }
         sqlx::query(&format!(
-            "DELETE FROM {table} WHERE {column} LIKE ?;",
-            table = table
+            "DELETE FROM {table} WHERE UUID LIKE ?;",
+            table = schema::TRANSACTIONS
         ))
-        .bind(format!("{FAMILY}%"))
+        .bind(format!("{trans}%"))
         .execute(pool)
         .await?;
     }
-    sqlx::query(&format!(
-        "DELETE FROM {table} WHERE UUID LIKE ?;",
-        table = schema::TRANSACTIONS
-    ))
-    .bind(format!("{TRANS_FAMILY}%"))
-    .execute(pool)
-    .await?;
     Ok(())
 }
 
@@ -542,7 +674,7 @@ async fn a_withdrawal_past_the_balance_is_refused_and_moves_nothing() -> Result<
     let trans = trans_id(1);
     assert!(store.add_transaction(&pending(1, 500, TIME)).await?);
 
-    // `MySQLMoneyManager.withdrawMoney` 1096–1101 says nothing about the
+    // `MySQLMoneyManager.withdrawMoney` 1098–1102 says nothing about the
     // balance, so the pin debits 100 to -400 here. `balances::withdraw_money`
     // carries `AND balance >= ?` and affects no row instead, leaving the
     // transaction row's `senderBalance` at the `-1` `addTransaction` bound and
@@ -881,7 +1013,7 @@ async fn the_sales_rebuild_aggregates_what_the_transfers_recorded() -> Result<()
     );
 
     // A later group with a newer timestamp adds to the row and keeps the older
-    // `time` (1330): a rebuild moves a row's timestamp back, never forward.
+    // `time` (1329): a rebuild moves a row's timestamp back, never forward.
     assert!(
         store
             .set_total_sale(&receiver, Some(UUID_ZERO), 0, 1, 50, TIME + 900)
@@ -1009,8 +1141,592 @@ async fn every_bound_refuses_and_leaves_a_readout() -> Result<(), StoreError> {
     cleanup(pool).await
 }
 
-/// The two owned families are UUIDs of thirty-six characters, and they do not
-/// overlap, so a cleanup keyed on either prefix cannot delete the other's rows.
+/// How a recorded cell is read.
+///
+/// The kind is declared per column and not guessed, because sqlx's MySQL driver
+/// decides an integer's width from the bytes of the value and not from the column
+/// — `sqlx-mysql-0.8.6/src/types/int.rs` 93–115 reads the buffer with
+/// `LittleEndian::read_int(buf, buf.len())` — while its `compatible` accepts
+/// `TINY`, `SHORT`, `LONG`, `INT24` and `LONGLONG` alike for an `i64` (10–19). So
+/// one [`Kind::Int`] serves every integer column of all four tables and one
+/// [`Kind::Text`] every `varchar`, and a `NULL` in either arrives as `None`.
+#[derive(Clone, Copy)]
+enum Kind {
+    Text,
+    Int,
+}
+
+/// The recorded columns of `balances`, in the order both fixture files state.
+static BALANCE_COLUMNS: [(&str, Kind); 4] = [
+    ("user", Kind::Text),
+    ("balance", Kind::Int),
+    ("status", Kind::Int),
+    ("type", Kind::Int),
+];
+
+/// The recorded columns of `transactions`, in the order both fixture files state,
+/// which is the order `CreateTransactionsTable` 353–381 writes them in and the
+/// order `addTransaction` 1357–1358 binds.
+static TRANSACTION_COLUMNS: [(&str, Kind); 16] = [
+    ("UUID", Kind::Text),
+    ("sender", Kind::Text),
+    ("receiver", Kind::Text),
+    ("amount", Kind::Int),
+    ("senderBalance", Kind::Int),
+    ("receiverBalance", Kind::Int),
+    ("objectUUID", Kind::Text),
+    ("objectName", Kind::Text),
+    ("regionHandle", Kind::Text),
+    ("regionUUID", Kind::Text),
+    ("type", Kind::Int),
+    ("time", Kind::Int),
+    ("secure", Kind::Text),
+    ("status", Kind::Int),
+    ("commonName", Kind::Text),
+    ("description", Kind::Text),
+];
+
+/// The recorded columns of `totalsales`.
+///
+/// No `UUID`: `addTotalSale` 1242 makes it with `UUID.Random()` and
+/// [`crate::totalsales::add_total_sale`] 185 with `Uuid::new_v4()`, so neither
+/// side can predict it and recording it would make the file differ every run.
+static SALE_COLUMNS: [(&str, Kind); 6] = [
+    ("user", Kind::Text),
+    ("objectUUID", Kind::Text),
+    ("type", Kind::Int),
+    ("TotalCount", Kind::Int),
+    ("TotalAmount", Kind::Int),
+    ("time", Kind::Int),
+];
+
+/// The recorded columns of `userinfo`.
+///
+/// No `pass`: it holds a password hash, and AGENTS.md section 4 keeps one out of
+/// every fixture, log line and test expectation. No query in this module selects
+/// it, so no line [`family_lines`] returns and no expectation written from one
+/// can carry it.
+static USER_INFO_COLUMNS: [(&str, Kind); 6] = [
+    ("user", Kind::Text),
+    ("simip", Kind::Text),
+    ("avatar", Kind::Text),
+    ("type", Kind::Int),
+    ("class", Kind::Int),
+    ("serverurl", Kind::Text),
+];
+
+/// One table's rows over one family prefix, as `|`-separated lines.
+///
+/// The table name is [`schema`]'s constant and the column names are the literals
+/// of one of the four arrays above, so nothing interpolated into the statement
+/// comes from outside; the one bound value is a prefix and its wildcard.
+async fn table_lines(
+    pool: &MySqlPool,
+    table: &str,
+    columns: &[(&str, Kind)],
+    key: &str,
+    prefix: &str,
+) -> Result<Vec<String>, StoreError> {
+    let selected = columns
+        .iter()
+        .map(|(column, _)| format!("`{column}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rows = sqlx::query(&format!(
+        "SELECT {selected} FROM {table} WHERE `{key}` LIKE ? ORDER BY `{key}`;",
+        table = table
+    ))
+    .bind(format!("{prefix}%"))
+    .fetch_all(pool)
+    .await?;
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = Vec::with_capacity(columns.len() + 1);
+        cells.push((*table).to_owned());
+        for (index, &(column, kind)) in columns.iter().enumerate() {
+            cells.push(cell(&row, index, kind, table, column)?);
+        }
+        lines.push(cells.join("|"));
+    }
+    Ok(lines)
+}
+
+/// One `|`-separated line per row of the four tables over one family, sorted by
+/// the whole line.
+///
+/// Raw SQL rather than the store's own methods, because three of the recorded
+/// cells are columns no public method reads: `balances.status` and `balances.type`,
+/// which [`MoneyStore::get_balance`] does not return, and the whole of
+/// `totalsales`, for which `IMoneyManager` has no fetch. That is also why
+/// [`the_store_reads_what_the_oracle_wrote`] drives the store's methods over the
+/// same rows afterwards: the recording is then checked from the public side and
+/// not only from the statement that read it.
+///
+/// `ORDER BY` the key column so the rows arrive in a stated order before the sort,
+/// which makes a difference between two runs a difference in the rows and not in
+/// the read.
+async fn family_lines(
+    pool: &MySqlPool,
+    users: &str,
+    trans: &str,
+) -> Result<Vec<String>, StoreError> {
+    let mut lines = Vec::new();
+    lines.extend(table_lines(pool, schema::BALANCES, &BALANCE_COLUMNS, "user", users).await?);
+    lines.extend(
+        table_lines(
+            pool,
+            schema::TRANSACTIONS,
+            &TRANSACTION_COLUMNS,
+            "UUID",
+            trans,
+        )
+        .await?,
+    );
+    lines.extend(table_lines(pool, schema::TOTAL_SALES, &SALE_COLUMNS, "user", users).await?);
+    lines.extend(table_lines(pool, schema::USER_INFO, &USER_INFO_COLUMNS, "user", users).await?);
+    // The whole line, ordinal. Both sides sort this way — Rust's `Ord for str`
+    // and .NET's `StringComparer.Ordinal` — and every cell of both recorded
+    // families is ASCII, so the two orders agree.
+    lines.sort();
+    Ok(lines)
+}
+
+/// One cell as the recording spells it: a `NULL` is [`NULL_CELL`], an integer is
+/// its decimal form, and a string is itself.
+///
+/// A cell holding `|`, a newline or a carriage return is refused rather than
+/// escaped, because the format carries no escaping and a recorded line that could
+/// be read back as two lines would compare equal to a different pair of rows. The
+/// oracle refuses the same three characters for the same reason.
+fn cell(
+    row: &sqlx::mysql::MySqlRow,
+    index: usize,
+    kind: Kind,
+    table: &str,
+    column: &str,
+) -> Result<String, StoreError> {
+    let read = match kind {
+        Kind::Text => row
+            .try_get::<Option<String>, _>(index)
+            .map(|value| value.map_or_else(|| NULL_CELL.to_owned(), String::from)),
+        Kind::Int => row
+            .try_get::<Option<i64>, _>(index)
+            .map(|value| value.map_or_else(|| NULL_CELL.to_owned(), |number| number.to_string())),
+    };
+    let text = read.map_err(|error| {
+        StoreError::Input(format!(
+            "{table}.{column} of a recorded row did not decode: {error}"
+        ))
+    })?;
+    if text.contains(['|', '\n', '\r']) {
+        return Err(StoreError::Input(format!(
+            "{table}.{column} holds a character the recording cannot carry"
+        )));
+    }
+    Ok(text)
+}
+
+/// The header `fixtures/money-store/ferroan-rows.txt` carries.
+///
+/// The rules it states are the rules `tools/money-store-oracle`'s own header
+/// states for `oracle-rows.txt`, and only the writer and the two family names
+/// differ: the oracle's leg 1 reads this file and fails on a difference, so the
+/// two headers must not contradict each other about the conventions.
+const FERROAN_HEADER: &str = "\
+# fixtures/money-store/ferroan-rows.txt
+# Written by crates/ferroan-money/src/mysql_tests.rs in
+# the_store_writes_the_family_the_oracle_reads, over the container
+# `cargo xtask money cross` started, and read back by
+# tools/money-store-oracle in its leg 1. Q38a.
+# Pin10 OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+#
+# The rows are the ones the Rust store wrote, of the two id families it owns and
+# nothing else: balances.user, userinfo.user and totalsales.user under
+# 38a00000-0000-4000-8000-, transactions.UUID under 38b00000-0000-4000-8000-.
+#
+# One line per row, cells '|' separated, the whole line sorted in ordinal order
+# so the comparison is stable. A NULL cell is the literal \\N. Every cell of this
+# family is non-NULL, so no \\N appears here and the pin's NULL-to-empty
+# substitutions at 1491-1496 cannot make the two readings of a row differ.
+#
+# The userinfo.pass column is omitted from every userinfo line: it holds a
+# password hash, and AGENTS.md section 4 keeps one out of every fixture, log
+# line and test expectation. The column is written to the database and to
+# nothing else.
+#
+# The totalsales.UUID cell is omitted from every totalsales line: addTotalSale
+# 1242 makes it with UUID.Random(), so neither side can predict it and recording
+# it would make this file differ on every run.
+#
+# Column order:
+#   balances|user|balance|status|type
+#   transactions|UUID|sender|receiver|amount|senderBalance|receiverBalance|objectUUID|objectName|regionHandle|regionUUID|type|time|secure|status|commonName|description
+#   totalsales|user|objectUUID|type|TotalCount|TotalAmount|time
+#   userinfo|user|simip|avatar|type|class|serverurl
+";
+
+/// The header `fixtures/money-store/oracle-rows.txt` carries when this module had
+/// to write it.
+///
+/// The file's writer is `tools/money-store-oracle`, and in `cargo xtask money
+/// cross`'s chain it has always written one by the time
+/// [`the_store_reads_what_the_oracle_wrote`] runs. This header is for the case
+/// where it has not, and it says so rather than claiming a pin run that did not
+/// happen: a recording of what the pin wrote cannot be produced by the store
+/// reading it, whatever the two agree about.
+const ORACLE_HEADER_ABSENT: &str = "\
+# fixtures/money-store/oracle-rows.txt
+# THIS RUN WROTE IT, AND THIS RUN IS NOT THE ONE THAT SHOULD HAVE. The file's
+# writer is tools/money-store-oracle, in the leg `cargo xtask money cross` runs
+# fourth; it was absent, so the_store_reads_what_the_oracle_wrote recorded the
+# Rust store's own reading of the family the pin writes instead. The column
+# order, the '|' and '\\N' conventions, the userinfo.pass omission and the
+# totalsales.UUID omission are the ones that file's header states, and the rows
+# below are not a recording of a pin run.
+# Run `cargo xtask money cross --write` to replace it with the pin's.
+# Pin10 OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+";
+
+/// One recording: the file, the header this side writes when it writes one, and
+/// whether this run may overwrite one that is already there.
+struct Recording {
+    path: std::path::PathBuf,
+    header: &'static str,
+    overwrite: bool,
+}
+
+/// Write [`Recording`]'s lines under its header, or compare them against the file
+/// that is already there.
+///
+/// The rule is: present, compare and fail on a difference; absent, write. A
+/// difference is a failure and not a note, because the two files are the whole
+/// evidence that the store and the pin's manager agree about the rows.
+fn record(recording: &Recording, lines: &[String]) -> Result<(), StoreError> {
+    if recording.overwrite || !recording.path.is_file() {
+        let mut text = String::from(recording.header);
+        for line in lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        std::fs::write(&recording.path, text)
+            .map_err(|error| StoreError::Input(format!("could not write {error:?}")))?;
+        println!(
+            "money-store: wrote {} with {} rows",
+            file_name(&recording.path),
+            lines.len()
+        );
+        return Ok(());
+    }
+    let recorded = read_recording(&recording.path)?;
+    // The comparison is over the four tables' rows and nothing else.
+    // `oracle-rows.txt` also carries one `verdict|method|subject|true|false`
+    // line per boolean the pin answered in leg 2, and this module reproduces
+    // none of them: they are the pin's own answers, not rows a read of the
+    // tables can produce. So the rows are compared and the count passed over is
+    // reported, rather than the two lists being compared element for element and
+    // failing at the first verdict line. `ferroan-rows.txt` carries no such
+    // line, so for it the filter is the identity.
+    let rows = rows_of(&recorded);
+    if let Some((index, was, now)) = first_difference(&rows, lines) {
+        return Err(StoreError::Input(format!(
+            "{} disagrees at row {}: the recording has {was:?} and this run read {now:?}",
+            file_name(&recording.path),
+            index + 1
+        )));
+    }
+    println!(
+        "money-store: {} agrees on {} rows and passes over {} non-row lines",
+        file_name(&recording.path),
+        lines.len(),
+        recorded.len() - rows.len()
+    );
+    Ok(())
+}
+
+/// Read a recording back: the `#` lines are its header and the blank ones are
+/// neither.
+fn read_recording(path: &std::path::Path) -> Result<Vec<String>, StoreError> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        StoreError::Input(format!("could not read {}: {error}", path.display()))
+    })?;
+    Ok(text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The first line the two recordings do not agree on, with both texts and the
+/// index it was found at.
+fn first_difference<'a>(was: &'a [String], now: &'a [String]) -> Option<(usize, &'a str, &'a str)> {
+    (0..was.len().max(now.len())).find_map(|index| {
+        let before = was
+            .get(index)
+            .map(String::as_str)
+            .unwrap_or("<end of file>");
+        let after = now
+            .get(index)
+            .map(String::as_str)
+            .unwrap_or("<end of file>");
+        (before != after).then_some((index, before, after))
+    })
+}
+
+/// A recording's file name, for a log line that need not carry the whole path.
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "<unnamed>".to_owned())
+}
+
+/// Whether a recorded line is one of the four tables' rows.
+///
+/// `oracle-rows.txt` also carries one `verdict|method|subject|true|false` line
+/// per boolean the pin answered in leg 2, and those are not rows: the oracle
+/// prints them and this module skips them, reporting how many it skipped so a run
+/// cannot quietly skip more than it meant to.
+fn is_row(line: &str) -> bool {
+    let first = line.split('|').next().unwrap_or_default();
+    [
+        schema::BALANCES,
+        schema::TRANSACTIONS,
+        schema::TOTAL_SALES,
+        schema::USER_INFO,
+    ]
+    .contains(&first)
+}
+
+/// One cell of a recorded line, or an error naming the line.
+fn cell_at<'a>(cells: &[&'a str], index: usize, line: &str) -> Result<&'a str, StoreError> {
+    cells.get(index).copied().ok_or_else(|| {
+        StoreError::Input(format!(
+            "a recorded row holds {} cells and no cell {index}: {line}",
+            cells.len()
+        ))
+    })
+}
+
+/// One integer cell of a recorded line.
+fn int_at(cells: &[&str], index: usize, line: &str) -> Result<i32, StoreError> {
+    let text = cell_at(cells, index, line)?;
+    text.parse::<i32>().map_err(|_| {
+        StoreError::Input(format!(
+            "cell {index} of a recorded row is not an integer: {text}"
+        ))
+    })
+}
+
+/// Write the store's own family, record it, and leave the rows in place.
+///
+/// This is the third leg of `cargo xtask money cross`. The fourth is the pin's
+/// manager reading these rows back through its own `getBalance`,
+/// `FetchTransaction(UUID)`, `FetchTransaction(string, int, int, uint, uint)`,
+/// `getTransactionNum` and `fetchUserInfo`, and failing on any difference, so the
+/// family is not cleaned at the end: the container that leg started is removed
+/// with its volumes, and the next test's [`cleanup`] takes what is left of it.
+#[tokio::test]
+async fn the_store_writes_the_family_the_oracle_reads() -> Result<(), StoreError> {
+    let Some(dir) = oracle_gate() else {
+        return Ok(());
+    };
+    let _serial = SERIAL.lock().await;
+    let store = store().await?;
+    let pool = store.mysql()?;
+    cleanup(pool).await?;
+
+    // The two revision fields `Initialise` found. Both are zero on a fresh
+    // install: 109–110 and 144–145 assign them only in the branch that found the
+    // table already there, so a table this build `CREATE`d leaves them at zero,
+    // and they decide the shape of the two inserts below.
+    println!(
+        "money-store: Initialise found balances_rev {} and userinfo_rev {}",
+        store.revisions().balances,
+        store.revisions().user_info
+    );
+
+    let one = user_text(1);
+    let two = user_text(2);
+    let three = user_text(3);
+    assert!(store.add_user(&one, 2500, 0, 0).await?);
+    assert!(store.add_user(&two, 0, 0, 0).await?);
+    assert!(store.add_user(&three, 2000, 0, 0).await?);
+
+    // `addUserInfo` at `userinfo_rev` 0 writes four columns and drops the `type`,
+    // `class` and `serverurl` it is given, so the recorded row shows the column
+    // defaults and not the 8, 3 and URL [`user_info`] supplies. The pin's own
+    // `addUserInfo` branches on the same field at 1630 and does the same against
+    // a database it created itself, so this is the pin's behaviour on a fresh
+    // install and not a divergence from it.
+    assert!(store.add_user_info(&user_info(1)).await?);
+
+    // Three transactions, all from user 1 to user 2, so that one page read covers
+    // the family: 1521 and 1588 both filter `sender = ? OR receiver = ?`. Two of
+    // the three are transferred and the third is left pending, which puts a `-1`
+    // `senderBalance` into the recorded family beside a real one — the value
+    // `addTransaction` 1366–1367 binds for both balance columns.
+    assert!(store.add_transaction(&pending(1, 250, TIME)).await?);
+    assert!(store.add_transaction(&pending(2, 300, TIME + 100)).await?);
+    assert!(store.add_transaction(&pending(3, 50, TIME + 200)).await?);
+    assert!(store.withdraw_money(trans_id(1), &one, 250).await?);
+    assert!(store.give_money(trans_id(1), &two, 250).await?);
+    assert!(store.withdraw_money(trans_id(2), &one, 300).await?);
+    assert!(store.give_money(trans_id(2), &two, 300).await?);
+
+    // One sales group, for the balance the two transfers above left user 2 with.
+    // `setTotalSale` rather than `addTotalSale` because it is the one the service
+    // calls; with no row in the group it falls through to `addTotalSale` (1334)
+    // and makes one.
+    assert!(
+        store
+            .set_total_sale(&two, Some(UUID_ZERO), 0, 2, 550, TIME + 300)
+            .await?
+    );
+
+    let lines = family_lines(pool, FAMILY, TRANS_FAMILY).await?;
+    record(
+        &Recording {
+            path: dir.join("ferroan-rows.txt"),
+            header: FERROAN_HEADER,
+            overwrite: recording_write(),
+        },
+        &lines,
+    )
+}
+
+/// Read the pin's family back through the store and compare it with what the pin
+/// recorded.
+///
+/// This is the fifth leg of `cargo xtask money cross`, and the fourth is the
+/// oracle writing `fixtures/money-store/oracle-rows.txt`. Both the recording and
+/// the store's own methods are driven over the same rows: [`family_lines`] reads
+/// the three cells no public method reaches, and each recorded line below is then
+/// answered through `get_balance`, `fetch_transaction` or `fetch_user_info` so the
+/// recording is checked from the public side and not only from the SQL.
+///
+/// Nothing is deleted. Every row this test reads belongs to [`ORACLE_FAMILY`],
+/// which the oracle's leg 2 deletes before it writes, and [`cleanup`] would take
+/// the subject away; the container `cargo xtask money cross` starts for this chain
+/// is fresh.
+///
+/// [`UserInfo::psw_hash`] is compared against nothing and printed by nothing. It
+/// is the `userinfo.pass` column, a password hash, and AGENTS.md section 4 keeps
+/// one out of a test expectation; the column is read by
+/// [`MoneyStore::fetch_user_info`] and left unread here, which is why the
+/// recording omits it too.
+#[tokio::test]
+async fn the_store_reads_what_the_oracle_wrote() -> Result<(), StoreError> {
+    let Some(dir) = oracle_gate() else {
+        return Ok(());
+    };
+    let _serial = SERIAL.lock().await;
+    let store = store().await?;
+
+    let path = dir.join("oracle-rows.txt");
+    let present = path.is_file();
+    let recorded = if present {
+        Some(read_recording(&path)?)
+    } else {
+        None
+    };
+
+    // The store's own reading of the same family, over the same column order and
+    // the same sort.
+    let rows = family_lines(store.mysql()?, ORACLE_FAMILY, ORACLE_TRANS_FAMILY).await?;
+    record(
+        &Recording {
+            path: path.clone(),
+            header: ORACLE_HEADER_ABSENT,
+            // Never an overwrite: the file's writer is the oracle, and replacing
+            // it with the store's reading would bake a divergence into the
+            // recording instead of reporting one. `cargo xtask money cross
+            // --write` sets `FERROAN_MONEY_FIXTURE_WRITE`, which this leg does
+            // not read, and the oracle rewrites the file in the leg before this
+            // one.
+            overwrite: false,
+        },
+        &rows,
+    )?;
+    if !present {
+        println!(
+            "money-store: {} was absent, so this run wrote it from the store's own \
+             reading and not from a pin run",
+            file_name(&path)
+        );
+    }
+
+    let mut balances = 0usize;
+    let mut transactions = 0usize;
+    let mut user_infos = 0usize;
+    let mut sales = 0usize;
+    for line in &rows {
+        let cells: Vec<&str> = line.split('|').collect();
+        match cells[0] {
+            schema::BALANCES => {
+                let balance = store.get_balance(cell_at(&cells, 1, line)?).await?;
+                assert_eq!(balance, Balance::Amount(int_at(&cells, 2, line)?), "{line}");
+                // `status` and `type` are the two columns `getBalance` 980–1015
+                // does not return, so they are compared by the raw read above and
+                // by nothing else.
+                balances += 1;
+            }
+            schema::TRANSACTIONS => {
+                let text = cell_at(&cells, 1, line)?;
+                let Ok(trans_uuid) = Uuid::parse_str(text) else {
+                    return Err(StoreError::Input(format!("{text} is not a UUID")));
+                };
+                let row = fetched(store, trans_uuid).await?;
+                assert_eq!(row.trans_uuid, trans_uuid, "{line}");
+                assert_eq!(row.sender, cell_at(&cells, 2, line)?, "{line}");
+                assert_eq!(row.receiver, cell_at(&cells, 3, line)?, "{line}");
+                assert_eq!(row.amount, int_at(&cells, 4, line)?, "{line}");
+                assert_eq!(row.sender_balance, int_at(&cells, 5, line)?, "{line}");
+                assert_eq!(row.receiver_balance, int_at(&cells, 6, line)?, "{line}");
+                assert_eq!(row.object_uuid, cell_at(&cells, 7, line)?, "{line}");
+                assert_eq!(row.object_name, cell_at(&cells, 8, line)?, "{line}");
+                assert_eq!(row.region_handle, cell_at(&cells, 9, line)?, "{line}");
+                assert_eq!(row.region_uuid, cell_at(&cells, 10, line)?, "{line}");
+                assert_eq!(row.r#type, int_at(&cells, 11, line)?, "{line}");
+                assert_eq!(row.time, int_at(&cells, 12, line)?, "{line}");
+                assert_eq!(row.secure_code, cell_at(&cells, 13, line)?, "{line}");
+                assert_eq!(row.status, int_at(&cells, 14, line)?, "{line}");
+                assert_eq!(row.common_name, cell_at(&cells, 15, line)?, "{line}");
+                assert_eq!(row.description, cell_at(&cells, 16, line)?, "{line}");
+                transactions += 1;
+            }
+            schema::USER_INFO => {
+                let info = fetched_user_info(store, cell_at(&cells, 1, line)?).await?;
+                assert_eq!(info.user_id, cell_at(&cells, 1, line)?, "{line}");
+                assert_eq!(info.sim_ip, cell_at(&cells, 2, line)?, "{line}");
+                assert_eq!(info.avatar, cell_at(&cells, 3, line)?, "{line}");
+                assert_eq!(info.r#type, int_at(&cells, 4, line)?, "{line}");
+                assert_eq!(info.class, int_at(&cells, 5, line)?, "{line}");
+                assert_eq!(info.server_url, cell_at(&cells, 6, line)?, "{line}");
+                user_infos += 1;
+            }
+            // `totalsales` has no read in `IMoneyManager`, so its rows are
+            // compared by the raw read alone.
+            _ => sales += 1,
+        }
+    }
+    let verdicts = recorded
+        .as_ref()
+        .map_or(0, |recorded| recorded.len() - rows_of(recorded).len());
+    println!(
+        "money-store: the store answered {balances} balances, {transactions} \
+         transactions and {user_infos} userinfo rows from the pin's family, read \
+         {sales} totalsales rows raw, and skipped {verdicts} non-row lines"
+    );
+    Ok(())
+}
+
+/// The rows of a recording: the lines whose first cell is one of the four table
+/// names.
+fn rows_of(lines: &[String]) -> Vec<String> {
+    lines.iter().filter(|line| is_row(line)).cloned().collect()
+}
+
+/// The three owned families are UUIDs of thirty-six characters, and no prefix is
+/// inside another, so a cleanup keyed on one cannot delete another's rows.
 ///
 /// This one needs no database, so it runs on every `cargo test`.
 #[test]
@@ -1024,7 +1740,39 @@ fn the_owned_families_are_uuids_of_thirty_six_characters() {
         assert_eq!(trans_id(n).to_string(), trans_text(n), "case {n}");
         assert_eq!(trans_text(n).len(), 36);
         assert!(trans_text(n).starts_with(TRANS_FAMILY));
+
+        for (users, trans) in FAMILIES {
+            let user_id = format!("{users}{n:012x}");
+            let trans_id = format!("{trans}{n:012x}");
+            assert_eq!(user_id.len(), 36, "{user_id}");
+            assert!(Uuid::parse_str(&user_id).is_ok(), "{user_id} is not a UUID");
+            assert_eq!(trans_id.len(), 36, "{trans_id}");
+            assert!(
+                Uuid::parse_str(&trans_id).is_ok(),
+                "{trans_id} is not a UUID"
+            );
+        }
     }
-    assert!(!user_text(1).starts_with(TRANS_FAMILY));
-    assert!(!trans_text(1).starts_with(FAMILY));
+    for (users, trans) in FAMILIES {
+        for (other_users, other_trans) in FAMILIES {
+            // A `LIKE` on one prefix cannot take the other's rows, and a user id
+            // is never matched by a transaction prefix's `LIKE`.
+            if other_users != users {
+                assert!(
+                    !format!("{users}000000000001").starts_with(other_users),
+                    "{users} is inside {other_users}"
+                );
+            }
+            assert!(
+                !format!("{users}000000000001").starts_with(other_trans),
+                "{users} is inside {other_trans}"
+            );
+            if other_trans != trans {
+                assert!(
+                    !format!("{trans}000000000001").starts_with(other_trans),
+                    "{trans} is inside {other_trans}"
+                );
+            }
+        }
+    }
 }
