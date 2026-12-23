@@ -32,7 +32,7 @@
 // crates/ferroan-scene/src/frame/scene_name_requests.rs (D39: the frame owns
 // the scene state, and the script thread blocks for the answer).
 
-// ferroan-binding id=48404 name=REQUEST_DISPLAY_NAME args=k result=key lsl=RequestDisplayName cfn=ll_request_display_name tables=ll,llcompat scene=read
+// ferroan-binding id=48404 name=REQUEST_DISPLAY_NAME args=k result=key lsl=RequestDisplayName cfn=ll_request_display_name tables=ll scene=read
 
 int ll_request_display_name(lua_State *L) {
     scene_arena_drain();

@@ -38,7 +38,7 @@
 // crates/ferroan-scene/src/frame/scene_name_requests.rs (D39: the frame owns
 // the scene state, and the script thread blocks for the answer).
 
-// ferroan-binding id=48405 name=NAME2KEY args=s result=key lsl=Name2Key cfn=ll_name2_key tables=ll,llcompat scene=read
+// ferroan-binding id=48405 name=NAME2KEY args=s result=key lsl=Name2Key cfn=ll_name2_key tables=ll scene=read
 
 int ll_name2_key(lua_State *L) {
     FerroanSceneArgs args{};

@@ -12440,9 +12440,16 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // a scene call from `src/bindings/request_username.cpp`, id 48403, whose
     // frame thread body answers the query key, the 100 ms at
     // `LSLSystemAPI.cs` 4905 and the account leg. The generated
-    // `register_scene(L, "ll")` and `register_scene(L, "llcompat")` above run
-    // before this list, so leaving the two lines here would push the lane entry
-    // over the scene one and fault every call.
+    // `register_scene(L, "ll")` above runs before this list, so leaving the
+    // `ll` line here would push the lane entry over the scene one and fault
+    // every call. The `llcompat` line goes with it, and for a wider reason than
+    // that ordering: the engine builds that table out of `lllib` and the eleven
+    // compat-eligible list accessors, `VM/src/lll.cpp` 846-867, 871-884 and
+    // 1055-1058 at secondlife/slua
+    // a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1; this name is in neither, and no
+    // `register_scene` call site passes the table, so a marker naming it would
+    // fill a table nothing reaches - the omission
+    // `the_scene_tables_are_the_tables_the_call_sites_fill` exists to catch.
     register_lane(L, "ll", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
