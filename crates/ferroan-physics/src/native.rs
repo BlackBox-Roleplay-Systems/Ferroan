@@ -2455,22 +2455,22 @@ pub struct SceneContactReport {
     /// The summed per-point normal impulses, at least zero.
     pub impulse: f32,
     /// `UserDataA`: side A's local id. On a character report that is the
-    /// avatar's own (`ch.UserData`, 3205); on a body-vs-body report it is zero,
+    /// avatar's own (`ch.UserData`, 3206); on a body-vs-body report it is zero,
     /// as the doc above records.
     pub user_a: u32,
     /// `ChildUserDataA`: the struck part on side A. A character has no
-    /// sub-shapes, so the pin gives it the avatar's own id (3206) and this
+    /// sub-shapes, so the pin gives it the avatar's own id (3208) and this
     /// port does the same; zero on a body-vs-body report.
     pub child_user_a: u32,
     /// `UserDataB`: side B's local id. Resolved at the drain for a body side B
     /// (zero when the scene no longer holds it, as `BodyId.Invalid` is), read
-    /// from the other controller on an avatar-vs-avatar report (3726), and zero
+    /// from the other controller on an avatar-vs-avatar report (3730), and zero
     /// on a body-vs-body report.
     pub user_b: u32,
     /// `ChildUserDataB`: the struck part on side B — `ResolveStruckPart`
     /// (3209), the linkset child the avatar touched, or the body's own id when
     /// it has no child there. Resolved at the drain for a body side B and read
-    /// from the other controller on an avatar-vs-avatar report (3731).
+    /// from the other controller on an avatar-vs-avatar report (3732).
     pub child_user_b: u32,
 }
 
@@ -19698,16 +19698,20 @@ mod tests {
 
     /// The recorded beats of one case: each beat's `(index, reports)`, in
     /// beat order, with the header's own count checked against the report
-    /// lines that follow it.
-    fn parse_contact_beats(
+    /// lines that follow it. `parse` reads one `report` line, and the two
+    /// contact recorders differ in the fields theirs carry: `scene-contacts`
+    /// keeps the pair's eight and no user data, `avatar-contacts` keeps all
+    /// eleven of a character's.
+    fn parse_beats<T>(
         block: &str,
         case: &str,
         beats: usize,
-    ) -> Vec<(usize, Vec<RecordedReport>)> {
-        let mut out: Vec<(usize, Vec<RecordedReport>)> = Vec::new();
+        parse: impl Fn(&str, &str) -> T,
+    ) -> Vec<(usize, Vec<T>)> {
+        let mut out: Vec<(usize, Vec<T>)> = Vec::new();
         let mut index: Option<usize> = None;
         let mut count: Option<usize> = None;
-        let mut reports: Vec<RecordedReport> = Vec::new();
+        let mut reports: Vec<T> = Vec::new();
         for line in block.lines() {
             if let Some(rest) = line.strip_prefix("beat ") {
                 if let (Some(index), Some(count)) = (index, count) {
@@ -19738,7 +19742,7 @@ mod tests {
                 index = Some(next);
             } else if let Some(rest) = line.strip_prefix("report ") {
                 assert!(index.is_some(), "{case}: report before its beat");
-                reports.push(parse_report(case, rest));
+                reports.push(parse(case, rest));
             }
         }
         if let (Some(index), Some(count)) = (index, count) {
@@ -19754,18 +19758,21 @@ mod tests {
         out
     }
 
-    /// The backend contact reports `scene-contacts.txt` records (Q392): a
-    /// watched drop, a quiet drop and a tilted spin onto one static platform,
-    /// recorded on the pinned backend itself. The Rust scene builds the same
-    /// bodies, wakes the box as the pending-activation drain does, and steps
-    /// the same heartbeats. On linux-x64 every report field compares bit for
-    /// bit (D150); elsewhere the run still proves the path: the reports that
-    /// arrive are finite, and the first one is a Begin on the recorded pair,
-    /// closing along the normal.
-    #[test]
-    fn scene_contacts_match_the_recording() {
-        let _hold = hold_jolt();
-        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+    fn parse_contact_beats(
+        block: &str,
+        case: &str,
+        beats: usize,
+    ) -> Vec<(usize, Vec<RecordedReport>)> {
+        parse_beats(block, case, beats, parse_report)
+    }
+
+    /// The solver inputs both backend contact recordings name in their header:
+    /// the channel, the deterministic baseline, the heartbeat, the slice count
+    /// and the six solver constants. Both recorders set them from the same
+    /// shipped `[Jolt]` values the Rust scene carries as constants, so a change
+    /// on either side fails here before any report bit compares. Returns the
+    /// heartbeat and the slice count the cases step with.
+    fn assert_contact_recording_header(recording: &str) -> (f32, i32) {
         assert_eq!(fixture_word(recording, "channel"), "backend");
         assert_eq!(
             fixture_word(recording, "baseline"),
@@ -19781,14 +19788,15 @@ mod tests {
             .expect("collision steps");
         // The slice count the recording's backend stepped with: the oracle
         // drives the backend directly, one step per heartbeat, with the
-        // config's own count (`ContactsOracle.cs` sets `CollisionSteps = 6`,
-        // the shipped config's) — the scenario a `PhysicsStepRate = 0` region
-        // runs, whose worker passes `collision_steps_at` the rate-0 branch's
-        // configured count (`Engine::from_load`, thread.rs). The default
-        // region's rate-45 worker computes a different count and the
-        // recording does not reproduce it, so the tie is through the
-        // production computation at rate 0: a change to the config's count
-        // or to that branch fails here before any bit compares.
+        // config's own count (`ContactsOracle.cs` and `AvatarContactsOracle.cs`
+        // both set `CollisionSteps = 6`, the shipped config's) — the scenario a
+        // `PhysicsStepRate = 0` region runs, whose worker passes
+        // `collision_steps_at` the rate-0 branch's configured count
+        // (`Engine::from_load`, thread.rs). The default region's rate-45 worker
+        // computes a different count and the recordings do not reproduce it, so
+        // the tie is through the production computation at rate 0: a change to
+        // the config's count or to that branch fails here before any bit
+        // compares.
         let loaded = crate::jolt_config::load(
             &ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
                 .expect("the startup config parses"),
@@ -19829,6 +19837,22 @@ mod tests {
             fixture_word(recording, "min_velocity_for_restitution"),
             format!("{:08X}", MIN_VELOCITY_FOR_RESTITUTION.to_bits())
         );
+        (heartbeat, collision_steps)
+    }
+
+    /// The backend contact reports `scene-contacts.txt` records (Q392): a
+    /// watched drop, a quiet drop and a tilted spin onto one static platform,
+    /// recorded on the pinned backend itself. The Rust scene builds the same
+    /// bodies, wakes the box as the pending-activation drain does, and steps
+    /// the same heartbeats. On linux-x64 every report field compares bit for
+    /// bit (D150); elsewhere the run still proves the path: the reports that
+    /// arrive are finite, and the first one is a Begin on the recorded pair,
+    /// closing along the normal.
+    #[test]
+    fn scene_contacts_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        let (heartbeat, collision_steps) = assert_contact_recording_header(recording);
         let from_bits = |words: [u32; 3]| {
             [
                 f32::from_bits(words[0]),
@@ -19989,6 +20013,461 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The command one recorded case gives its avatar before a named beat, as
+    /// `AvatarContactsOracle.cs` drives the pin's two character setters with.
+    #[derive(Clone, Copy)]
+    enum AvatarCommand {
+        /// `SetCharacterMovement` (`JoltPhysicsBackend.cs` 3954-3966).
+        Move([f32; 3]),
+        /// `SetCharacterMovement` to zero, then `SetCharacterTransform`
+        /// (3795-3807), which writes the pose and sets `Placed`.
+        Place([f32; 3]),
+    }
+
+    /// One report the `avatar-contacts` recording holds: all eleven
+    /// `ContactReport` fields, where [`RecordedReport`] carries the eight a
+    /// body-vs-body report has. The four user-data words are what
+    /// `JoltScene.cs` 3351-3362 reads to tell an avatar from a body and one
+    /// avatar from another, and this is the only recording that carries them.
+    #[derive(Debug)]
+    struct RecordedAvatarReport {
+        phase: SceneContactPhase,
+        a: u32,
+        b: u32,
+        user_a: u32,
+        user_b: u32,
+        child_user_a: u32,
+        child_user_b: u32,
+        point: [u32; 3],
+        normal: [u32; 3],
+        speed: u32,
+        impulse: u32,
+    }
+
+    fn parse_avatar_report(case: &str, line: &str) -> RecordedAvatarReport {
+        let mut phase: Option<SceneContactPhase> = None;
+        let mut a: Option<u32> = None;
+        let mut b: Option<u32> = None;
+        let mut user_a: Option<u32> = None;
+        let mut user_b: Option<u32> = None;
+        let mut child_user_a: Option<u32> = None;
+        let mut child_user_b: Option<u32> = None;
+        let mut point = [None; 3];
+        let mut normal = [None; 3];
+        let mut speed: Option<u32> = None;
+        let mut impulse: Option<u32> = None;
+        for token in line.split_whitespace() {
+            let (name, value) = token
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{case}: {token}"));
+            let bits =
+                || u32::from_str_radix(value, 16).unwrap_or_else(|_| panic!("{case}: {token}"));
+            match name {
+                "i" => {
+                    value
+                        .parse::<usize>()
+                        .unwrap_or_else(|_| panic!("{case}: {token}"));
+                }
+                "phase" => phase = Some(match value {
+                    "begin" => SceneContactPhase::Begin,
+                    "persist" => SceneContactPhase::Persist,
+                    "end" => SceneContactPhase::End,
+                    other => panic!("{case}: unknown phase {other}"),
+                }),
+                "a" => a = Some(bits()),
+                "b" => b = Some(bits()),
+                "ua" => user_a = Some(bits()),
+                "ub" => user_b = Some(bits()),
+                "ca" => child_user_a = Some(bits()),
+                "cb" => child_user_b = Some(bits()),
+                "px" => point[0] = Some(bits()),
+                "py" => point[1] = Some(bits()),
+                "pz" => point[2] = Some(bits()),
+                "nx" => normal[0] = Some(bits()),
+                "ny" => normal[1] = Some(bits()),
+                "nz" => normal[2] = Some(bits()),
+                "speed" => speed = Some(bits()),
+                "impulse" => impulse = Some(bits()),
+                other => panic!("{case}: unknown report field {other}"),
+            }
+        }
+        RecordedAvatarReport {
+            phase: phase.unwrap_or_else(|| panic!("{case}: no phase")),
+            a: a.unwrap_or_else(|| panic!("{case}: no a")),
+            b: b.unwrap_or_else(|| panic!("{case}: no b")),
+            user_a: user_a.unwrap_or_else(|| panic!("{case}: no ua")),
+            user_b: user_b.unwrap_or_else(|| panic!("{case}: no ub")),
+            child_user_a: child_user_a.unwrap_or_else(|| panic!("{case}: no ca")),
+            child_user_b: child_user_b.unwrap_or_else(|| panic!("{case}: no cb")),
+            point: std::array::from_fn(|axis| {
+                point[axis].unwrap_or_else(|| panic!("{case}: no point"))
+            }),
+            normal: std::array::from_fn(|axis| {
+                normal[axis].unwrap_or_else(|| panic!("{case}: no normal"))
+            }),
+            speed: speed.unwrap_or_else(|| panic!("{case}: no speed")),
+            impulse: impulse.unwrap_or_else(|| panic!("{case}: no impulse")),
+        }
+    }
+
+    /// Drive one recorded case: the shared platform, the avatars the case names
+    /// and the commands it gives them before the beats it names, then every
+    /// report the ring held after each beat, in push order.
+    fn run_avatar_case(
+        platform_half: [f32; 3],
+        platform_pos: [f32; 3],
+        heartbeat: f32,
+        collision_steps: i32,
+        avatars: Vec<([f32; 3], u32, bool)>,
+        commands: Vec<(usize, usize, AvatarCommand)>,
+        beats: usize,
+    ) -> Vec<Vec<SceneContactReport>> {
+        // Checked here rather than inside the scene, where a panic would unwind
+        // through the physics thread.
+        for (_, avatar, _) in &commands {
+            assert!(
+                *avatar < avatars.len(),
+                "a command names an avatar the case does not create"
+            );
+        }
+        run_scene(move |scene| {
+            scene.add_scenario_box(
+                platform_half,
+                platform_pos,
+                [0.0, 0.0, 0.0, 1.0],
+                false,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
+            let mut handles = Vec::with_capacity(avatars.len());
+            for (position, user_data, wants) in &avatars {
+                handles.push(scene.add_character(&contact_avatar(
+                    *position, *user_data, *wants,
+                ))?);
+            }
+            let mut out = Vec::with_capacity(beats);
+            for beat in 0..beats {
+                for (at, avatar, command) in &commands {
+                    if *at != beat {
+                        continue;
+                    }
+                    match command {
+                        AvatarCommand::Move(desired) => {
+                            scene.set_character_movement(handles[*avatar], *desired, false, false)?;
+                        }
+                        AvatarCommand::Place(position) => {
+                            scene.set_character_movement(handles[*avatar], [0.0; 3], false, false)?;
+                            scene.set_character_transform(
+                                handles[*avatar],
+                                *position,
+                                [0.0, 0.0, 0.0, 1.0],
+                            )?;
+                        }
+                    }
+                }
+                scene.update(heartbeat, collision_steps)?;
+                out.push(scene.drain_contacts());
+            }
+            Ok(out)
+        })
+    }
+
+    /// The bit compare D150 pins to linux-x64: every field of every report, in
+    /// the order the ring held them, plus the reader's own distinction on each —
+    /// a character report has no body on side A (3204) and names the avatar by
+    /// one id on both of its words (3205-3206).
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn compare_avatar_reports(
+        case: &str,
+        want: &[(usize, Vec<RecordedAvatarReport>)],
+        got: &[Vec<SceneContactReport>],
+    ) {
+        assert_eq!(got.len(), want.len(), "{case}: beat count");
+        for (beat, ((index, want_reports), got_reports)) in want.iter().zip(got).enumerate() {
+            assert_eq!(*index, beat, "{case}: beat order");
+            assert_eq!(
+                got_reports.len(),
+                want_reports.len(),
+                "{case} beat {beat}: report count\nexpected {want_reports:?}\ngot {got_reports:?}"
+            );
+            for (i, (report, got_report)) in want_reports.iter().zip(got_reports).enumerate() {
+                let at = format!("{case} beat {beat} report {i}");
+                assert_eq!(got_report.phase, report.phase, "{at}: phase");
+                assert_eq!(got_report.a, report.a, "{at}: a");
+                assert_eq!(got_report.b, report.b, "{at}: b");
+                assert_eq!(report.a, 0, "{case}: a character report has a body on side A");
+                assert_eq!(
+                    report.user_a, report.child_user_a,
+                    "{case}: a character is not named by one id on both its words"
+                );
+                assert_eq!(got_report.user_a, report.user_a, "{at}: user_a");
+                assert_eq!(got_report.user_b, report.user_b, "{at}: user_b");
+                assert_eq!(
+                    got_report.child_user_a, report.child_user_a,
+                    "{at}: child_user_a"
+                );
+                assert_eq!(
+                    got_report.child_user_b, report.child_user_b,
+                    "{at}: child_user_b"
+                );
+                for axis in 0..3 {
+                    assert_eq!(
+                        got_report.point[axis].to_bits(),
+                        report.point[axis],
+                        "{at}: point {axis}"
+                    );
+                    assert_eq!(
+                        got_report.normal[axis].to_bits(),
+                        report.normal[axis],
+                        "{at}: normal {axis}"
+                    );
+                }
+                // The one field of the eleven that is not compared bit for bit,
+                // and why that is measured rather than assumed.
+                // `FinishCharacterContacts` computes the relative speed as
+                // `Vector3.Dot(vBody - vChar, c.Normal)` (3360), and on a resting
+                // contact every operand is an exact zero: the platform is
+                // `BodyMotionType.Static` (`IPhysicsBackend.cs` 297), so `vBody` is
+                // `Vector3.Zero`, and the avatar is not moving. The scalar expression
+                // that transcription writes gives -0.0; .NET 10's `Vector3.Dot` gives
+                // +0.0, measured on this host against the recording's own normal
+                // (`80000000 B2A4E1A0 BF800000`) and all five signed-zero patterns in
+                // `vChar` — `Dot` returned `00000000` where `d.X * n.X + d.Y * n.Y +
+                // d.Z * n.Z` returned `80000000`, every time. That is the reference
+                // library's evaluation of its own dot product, not a difference in
+                // what the port computes, and the port reproduces the scalar form the
+                // source text writes. So this field compares up to the sign of an
+                // exact zero, and every nonzero value still compares bit for bit —
+                // both cases' first report among them, at `BEE43A3E`.
+                let signed_zero = |bits: u32| bits == 0 || bits == 0x8000_0000;
+                if report.speed != got_report.relative_speed.to_bits() {
+                    assert!(
+                        signed_zero(report.speed) && signed_zero(got_report.relative_speed.to_bits()),
+                        "{at}: relative speed {:08X} against {:08X}",
+                        report.speed,
+                        got_report.relative_speed.to_bits()
+                    );
+                }
+                assert_eq!(got_report.impulse.to_bits(), report.impulse, "{at}: impulse");
+            }
+        }
+    }
+
+    /// Every host but linux-x64. The solver's contact law carries the platform's
+    /// logarithm past the first touch, so the geometry and the per-beat counts
+    /// are not bound here; what the character writers set themselves is, and so
+    /// is the reader's own distinction: a character report has no body on side
+    /// A and names the avatar by one id on both of its words (3204-3206).
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    fn compare_avatar_reports(
+        case: &str,
+        want: &[(usize, Vec<RecordedAvatarReport>)],
+        got: &[Vec<SceneContactReport>],
+    ) {
+        assert_eq!(got.len(), want.len(), "{case}: beat count");
+        let reports: Vec<&SceneContactReport> = got.iter().flatten().collect();
+        assert!(!reports.is_empty(), "{case}: no report arrived");
+        for report in reports {
+            assert!(
+                report
+                    .point
+                    .iter()
+                    .chain(&report.normal)
+                    .all(|v| v.is_finite())
+                    && report.relative_speed.is_finite()
+                    && report.impulse.is_finite(),
+                "{case}: a report carried a non-finite field"
+            );
+            assert_eq!(report.a, 0, "{case}: a character report has a body on side A");
+            assert_ne!(
+                report.user_a, 0,
+                "{case}: a character report carried no user data"
+            );
+            assert_eq!(
+                report.user_a, report.child_user_a,
+                "{case}: a character is not named by one id on both its words"
+            );
+        }
+    }
+
+    /// The backend contact reports `avatar-contacts.txt` records (Q814,
+    /// P3.14c2): a standing avatar that is not watching events, the same avatar
+    /// watching events, walked and then lifted clear of the platform, and two
+    /// avatars close enough for the `_charVsChar` registry to collide them —
+    /// each driven through the pinned backend directly over one static platform
+    /// and the shipping avatar's capsule. This is the only recording that
+    /// carries a character's contact report at all: `scene-contacts.txt` holds
+    /// body-vs-body pairs and none of its 391 report rows carries a user word.
+    ///
+    /// What it pins that the five Rust contact tests cannot is the producer's
+    /// own encoding, measured on the pin rather than reasoned from it. `standing`
+    /// is the `Persist` gate at 3198-3200 as an observation: one `Begin` on beat
+    /// 0 and eleven empty beats, which is the pin's own point at 3130-3131 that
+    /// a standing avatar re-reports its floor every step. `stepping` is the same
+    /// avatar subscribed, so the gate forwards, and the `End` on beat 8 carries a
+    /// zero point, a zero normal and a zero relative speed, as 3153's `default`
+    /// leaves them — a port that filled those from the last contact would be
+    /// wrong and would show here. `pair` is the registry at 3157-3161: three
+    /// `Begin`s on one beat, the avatar-vs-avatar one first, both of its sides
+    /// invalid and each carrying its own user data on both words.
+    #[test]
+    fn avatar_contacts_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/avatar-contacts.txt");
+        let (heartbeat, collision_steps) = assert_contact_recording_header(recording);
+        let from_bits = |words: [u32; 3]| {
+            [
+                f32::from_bits(words[0]),
+                f32::from_bits(words[1]),
+                f32::from_bits(words[2]),
+            ]
+        };
+        let platform_half = from_bits(fixture_bits(recording, "platform_half"));
+        let platform_pos = from_bits(fixture_bits(recording, "platform_pos"));
+        // The recording's capsule is the descriptor the replay builds, so a
+        // change on either side fails here rather than in a report bit.
+        let avatar = contact_avatar([0.0; 3], 0, false);
+        assert_eq!(
+            fixture_word(recording, "capsule_half"),
+            format!("{:08X}", avatar.half_height.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "capsule_radius"),
+            format!("{:08X}", avatar.radius.to_bits())
+        );
+        // The height the avatars rest at is the platform's top face plus the
+        // capsule's two extents, in the order the recorder adds them.
+        let rest_z = f32::from_bits(
+            u32::from_str_radix(fixture_word(recording, "rest_z"), 16).expect("rest height"),
+        );
+        assert_eq!(
+            rest_z.to_bits(),
+            (platform_pos[2] + platform_half[2] + avatar.half_height + avatar.radius).to_bits(),
+            "the recording's rest height is not the platform's top plus the capsule"
+        );
+        let beats: usize = fixture_word(recording, "beats").parse().expect("beats");
+
+        // `standing`: one avatar over the platform's centre, not watching.
+        let standing = case_block(recording, "standing");
+        assert_eq!(
+            fixture_word(standing, "wants"),
+            "0",
+            "the standing case is the unsubscribed one the gate suppresses"
+        );
+        let standing_want = parse_beats(standing, "standing", beats, parse_avatar_report);
+        let standing_got = run_avatar_case(
+            platform_half,
+            platform_pos,
+            heartbeat,
+            collision_steps,
+            vec![(
+                from_bits(fixture_bits(standing, "avatar_pos")),
+                fixture_word(standing, "user_data").parse().expect("standing user data"),
+                false,
+            )],
+            Vec::new(),
+            beats,
+        );
+        compare_avatar_reports("standing", &standing_want, &standing_got);
+
+        // `stepping`: the same avatar subscribed, at rest, then walked, then
+        // lifted clear. The lift is two `walk_beats` in, which is what the case
+        // is built from.
+        let stepping = case_block(recording, "stepping");
+        assert_eq!(
+            fixture_word(stepping, "wants"),
+            "1",
+            "the stepping case is the subscribed one the gate forwards"
+        );
+        let walk_beats: usize = fixture_word(stepping, "walk_beats").parse().expect("walk beats");
+        assert!(walk_beats * 2 < beats, "the lift falls outside the case");
+        let lift = from_bits(fixture_bits(stepping, "lift_pos"));
+        assert!(
+            lift[2] > rest_z,
+            "the lift does not clear the resting height: {} against {}",
+            lift[2],
+            rest_z
+        );
+        let lift_at = walk_beats * 2;
+        let stepping_want = parse_beats(stepping, "stepping", beats, parse_avatar_report);
+        let stepping_got = run_avatar_case(
+            platform_half,
+            platform_pos,
+            heartbeat,
+            collision_steps,
+            vec![(
+                from_bits(fixture_bits(stepping, "avatar_pos")),
+                fixture_word(stepping, "user_data").parse().expect("stepping user data"),
+                true,
+            )],
+            vec![
+                (
+                    walk_beats,
+                    0,
+                    AvatarCommand::Move([
+                        f32::from_bits(
+                            u32::from_str_radix(fixture_word(stepping, "walk_speed"), 16)
+                                .expect("walk speed"),
+                        ),
+                        0.0,
+                        0.0,
+                    ]),
+                ),
+                (lift_at, 0, AvatarCommand::Place(lift)),
+            ],
+            beats,
+        );
+        compare_avatar_reports("stepping", &stepping_want, &stepping_got);
+
+        // `pair`: two avatars close enough that their capsules overlap and the
+        // registry collides them.
+        let pair = case_block(recording, "pair");
+        assert_eq!(fixture_word(pair, "wants"), "0");
+        let first_pos = from_bits(fixture_bits(pair, "avatar_pos_first"));
+        let second_pos = from_bits(fixture_bits(pair, "avatar_pos_second"));
+        // The separation the two positions were chosen for, read back off them
+        // rather than taken as a literal of its own.
+        assert_eq!(
+            (second_pos[0] - first_pos[0]).to_bits(),
+            u32::from_str_radix(fixture_word(pair, "separation"), 16).expect("separation"),
+            "the pair's recorded separation is not the difference of its positions"
+        );
+        assert!(
+            second_pos[0] - first_pos[0] < 2.0 * avatar.radius,
+            "the pair's avatars do not overlap: {} m apart at a {} m radius",
+            second_pos[0] - first_pos[0],
+            avatar.radius
+        );
+        let pair_want = parse_beats(pair, "pair", beats, parse_avatar_report);
+        let pair_got = run_avatar_case(
+            platform_half,
+            platform_pos,
+            heartbeat,
+            collision_steps,
+            vec![
+                (
+                    first_pos,
+                    fixture_word(pair, "first_user_data")
+                        .parse()
+                        .expect("first user data"),
+                    false,
+                ),
+                (
+                    second_pos,
+                    fixture_word(pair, "second_user_data")
+                        .parse()
+                        .expect("second user data"),
+                    false,
+                ),
+            ],
+            Vec::new(),
+            beats,
+        );
+        compare_avatar_reports("pair", &pair_want, &pair_got);
     }
 
     /// The provider parameters and the two providers of the listener
@@ -27743,7 +28222,7 @@ mod tests {
     /// the point and the normal and takes `relativeSpeed`'s `0f` default — so
     /// all three are zero, and a port that filled them from the last contact
     /// would be wrong. The gate does not reach an `End`: `PushCharacterBodyContact`
-    /// gates `Persist` alone (3199).
+    /// gates `Persist` alone (3200).
     #[test]
     fn a_lifted_avatar_reports_the_end_of_contact() {
         let _hold = hold_jolt();

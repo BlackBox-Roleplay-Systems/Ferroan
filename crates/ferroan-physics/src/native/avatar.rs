@@ -439,7 +439,7 @@ pub(crate) struct CharacterSlot {
     /// writer, to both at once.
     wants: bool,
     /// `rec.StepVelocity`: the velocity this character's step asked for, which
-    /// `PushCharacterCharacterContact` (3727) subtracts from the other
+    /// `PushCharacterCharacterContact` (3724) subtracts from the other
     /// controller's live velocity to get the report's relative speed. The step
     /// writes it beside the entry's own copy, as it writes `Placed`'s; the
     /// callback cannot reach the entry, and the avatar-vs-avatar report is
@@ -846,7 +846,7 @@ impl CharacterReportGeometry {
     };
 
     /// One noted contact's geometry, with the relative speed
-    /// `FinishCharacterContacts` computed at 3358 from the two point velocities
+    /// `FinishCharacterContacts` computed at 3360 from the two point velocities
     /// and the contact normal.
     fn of(contact: &CharacterBodyContact, v_body: [f32; 3], v_char: [f32; 3]) -> Self {
         Self {
@@ -931,7 +931,7 @@ unsafe fn push_character_body_contact(
 /// pair apart at `JoltScene.cs` 3359 by both sides being invalid and both being
 /// avatars it knows.
 ///
-/// The gate is this avatar's own flag alone (3724-3725): the other avatar
+/// The gate is this avatar's own flag alone (3721-3722): the other avatar
 /// reports its own side symmetrically, so gating on the pair would drop one of
 /// the two.
 ///
@@ -977,7 +977,7 @@ unsafe fn push_character_character_contact(
             let mut other_velocity = zero_vec();
             JPH_CharacterVirtual_GetLinearVelocity(other.cast_mut(), &mut other_velocity);
             // This avatar moves with the velocity of its step; the other with
-            // the one it last stepped with (3726-3727).
+            // the one it last stepped with (3723-3724).
             let closing = [
                 other_velocity.x - slot.step_velocity[0],
                 other_velocity.y - slot.step_velocity[1],
@@ -1010,10 +1010,10 @@ unsafe fn push_character_character_contact(
                 point,
                 normal,
                 relative_speed,
-                // A controller-resolved contact; no solver impulse (3733).
+                // A controller-resolved contact; no solver impulse (3735).
                 impulse: 0.0,
                 user_a: user_data,
-                // Avatars have no sub-shapes; each side is its own part (3730).
+                // Avatars have no sub-shapes; each side is its own part (3731).
                 child_user_a: user_data,
                 user_b: other_user_data,
                 child_user_b: other_user_data,
@@ -1039,7 +1039,7 @@ fn character_normal(contact: *const JPH_CharacterContact) -> [f32; 3] {
     }
 }
 
-/// The contact's world-space point (3204, 3729).
+/// The contact's world-space point (3149, 3151).
 ///
 /// # Safety
 /// `contact` is joltc's for this call and live, on the physics thread under
@@ -2062,7 +2062,7 @@ impl RegionScene {
         // Bounds: the ids are ones this scene created.
         unsafe {
             // `_charVsChar.Remove(rec.Character)` (`JoltPhysicsBackend.cs`
-            // 3769-3770, Pin9), before the controller goes: the registry holds
+            // 3770-3771, Pin9), before the controller goes: the registry holds
             // a borrow of it and reads that borrow when it collides the pair,
             // so a character left in it is a dangling pointer the next step
             // dereferences. The pin removes it from the list and the registry
@@ -2701,7 +2701,7 @@ impl RegionScene {
             (*slot).contacts.clear();
             // `rec.StepVelocity` (4236's neighbour), the slot's copy: the
             // avatar-vs-avatar report subtracts it from the other controller's
-            // live velocity (3727), and that report is raised from inside the
+            // live velocity (3724), and that report is raised from inside the
             // extended update below, before this step has returned.
             (*slot).step_velocity = new_vel;
             // The step's report queue opens at zero, so [`AVATAR_REPORT_CAP`]
@@ -3116,7 +3116,7 @@ impl RegionScene {
     ///
     /// Q814 (P3.14c2) lands this function's last act, the
     /// `PushCharacterBodyContact` (3195-3216) call it makes per note at 3410 —
-    /// the one that runs outside the callback, with the relative speed 3358
+    /// the one that runs outside the callback, with the relative speed 3360
     /// computed — and the two readouts at the step's end: the note cap's
     /// `physics.avatar-contacts` and the report bound's
     /// `physics.avatar-contact-reports`.
@@ -3299,7 +3299,7 @@ impl RegionScene {
             // `PushCharacterBodyContact` (3195-3216), the call
             // `FinishCharacterContacts` makes per note at 3410 — the one that
             // runs outside the callback, carrying the relative speed this
-            // update computed at 3358 from the two point velocities and the
+            // update computed at 3360 from the two point velocities and the
             // contact normal.
             // SAFETY:
             // Ownership: the push takes the report by value, and the ring mutex

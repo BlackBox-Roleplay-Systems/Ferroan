@@ -46,8 +46,8 @@
 //              the way down to compare against.
 //   pair     - two avatars 0.3 m apart, so their capsules (each of radius
 //              0.225) overlap and the registry collides them. Both sides are
-//              `BodyId.Invalid` (3728-3729) and each carries its own UserData
-//              on both of its pairs (3730-3731); the reader tells the pair
+//              `BodyId.Invalid` (3727-3728) and each carries its own UserData
+//              on both of its pairs (3729-3732); the reader tells the pair
 //              apart at JoltScene.cs 3359 by both sides being invalid and both
 //              being avatars it knows.
 //
@@ -250,13 +250,16 @@ static partial class RecordOracle
         var backend = AvatarPlatformBackend();
         try
         {
-            CharacterId avatar = backend.CreateCharacter(
-                AvatarDesc(new Vector3(128f, 128f, AvatarRestZ), 7u, false));
+            // Over the platform's own centre, so the avatar rests on the
+            // middle of its top face and the contact point is unambiguous.
+            Vector3 position = new Vector3(128f, 128f, AvatarRestZ);
+            CharacterId avatar = backend.CreateCharacter(AvatarDesc(position, 7u, false));
             if (!avatar.IsValid)
                 throw new InvalidOperationException("standing: the character was refused");
             text.Append("case standing\n");
             text.Append("wants 0\n");
             text.Append("user_data 7\n");
+            AppendPosition(text, "avatar_pos", position);
             AppendAvatarBeats(text, backend, "standing", 0, AvatarContactsBeats);
             backend.RemoveCharacter(avatar);
         }
@@ -275,18 +278,24 @@ static partial class RecordOracle
         var backend = AvatarPlatformBackend();
         try
         {
-            CharacterId avatar = backend.CreateCharacter(
-                AvatarDesc(new Vector3(127f, 128f, AvatarRestZ), 11u, true));
+            // One metre west of the platform's centre, so the walk is along the
+            // top face and stays on it: the platform is 3 m wide and the walk
+            // covers 4 beats at 11 Hz, about 0.36 m.
+            Vector3 position = new Vector3(127f, 128f, AvatarRestZ);
+            Vector3 walk = new Vector3(1f, 0f, 0f);
+            Vector3 lift = new Vector3(128f, 128f, 32f);
+            CharacterId avatar = backend.CreateCharacter(AvatarDesc(position, 11u, true));
             if (!avatar.IsValid)
                 throw new InvalidOperationException("stepping: the character was refused");
             text.Append("case stepping\n");
             text.Append("wants 1\n");
             text.Append("user_data 11\n");
-            text.Append("walk_speed ").Append(F(1f)).Append('\n');
-            text.Append("lift_z ").Append(F(32f)).Append('\n');
+            AppendPosition(text, "avatar_pos", position);
+            text.Append("walk_speed ").Append(F(walk.X)).Append('\n');
             text.Append("walk_beats 4\n");
+            AppendPosition(text, "lift_pos", lift);
             AppendAvatarBeats(text, backend, "stepping", 0, 4);
-            backend.SetCharacterMovement(avatar, new Vector3(1f, 0f, 0f), false, false);
+            backend.SetCharacterMovement(avatar, walk, false, false);
             AppendAvatarBeats(text, backend, "stepping", 4, 8);
             backend.SetCharacterMovement(avatar, Vector3.Zero, false, false);
             // `SetCharacterTransform` (3795-3807) writes the pose and sets
@@ -294,7 +303,7 @@ static partial class RecordOracle
             // `OnContactRemoved` (3152-3153) on the first of these beats; the
             // avatar then stays clear of it for the rest, so beats 10 and 11
             // record nothing.
-            backend.SetCharacterTransform(avatar, new Vector3(128f, 128f, 32f), Quaternion.Identity);
+            backend.SetCharacterTransform(avatar, lift, Quaternion.Identity);
             AppendAvatarBeats(text, backend, "stepping", 8, AvatarContactsBeats);
             backend.RemoveCharacter(avatar);
         }
@@ -306,31 +315,51 @@ static partial class RecordOracle
 
     /// `pair`: two avatars 0.3 m apart, so their capsules overlap and the
     /// registry at 3157-3161 collides them. Neither watches events; `Begin` is
-    /// never gated (3199 gates `Persist` alone, and 3724-3725 the pair's gate is
+    /// never gated (3200 gates `Persist` alone, and 3721-3722 the pair's gate is
     /// the reporting avatar's own flag).
     static void AppendPairCase(StringBuilder text)
     {
         var backend = AvatarPlatformBackend();
         try
         {
-            CharacterId first = backend.CreateCharacter(
-                AvatarDesc(new Vector3(128f, 128f, AvatarRestZ), 7u, false));
-            CharacterId second = backend.CreateCharacter(
-                AvatarDesc(new Vector3(128.3f, 128f, AvatarRestZ), 11u, false));
-            if (!first.IsValid || !second.IsValid)
+            Vector3 first = new Vector3(128f, 128f, AvatarRestZ);
+            Vector3 second = new Vector3(128.3f, 128f, AvatarRestZ);
+            CharacterId firstId = backend.CreateCharacter(AvatarDesc(first, 7u, false));
+            CharacterId secondId = backend.CreateCharacter(AvatarDesc(second, 11u, false));
+            if (!firstId.IsValid || !secondId.IsValid)
                 throw new InvalidOperationException("pair: a character was refused");
             text.Append("case pair\n");
             text.Append("wants 0\n");
             text.Append("first_user_data 7\n");
             text.Append("second_user_data 11\n");
-            text.Append("separation ").Append(F(0.3f)).Append('\n');
+            AppendPosition(text, "avatar_pos_first", first);
+            AppendPosition(text, "avatar_pos_second", second);
+            // The design input the two positions are chosen for: the capsules
+            // are each 0.225 m in radius, so 0.3 m leaves them overlapping by
+            // 0.15 m and the registry collides them.
+            text.Append("separation ").Append(F(second.X - first.X)).Append('\n');
             AppendAvatarBeats(text, backend, "pair", 0, AvatarContactsBeats);
-            backend.RemoveCharacter(first);
-            backend.RemoveCharacter(second);
+            backend.RemoveCharacter(firstId);
+            backend.RemoveCharacter(secondId);
         }
         finally
         {
             backend.Dispose();
         }
+    }
+
+    /// One recorded position as three float words, the form every other input
+    /// in these recordings takes, so a replay reads the case's own geometry
+    /// rather than a literal of its own.
+    static void AppendPosition(StringBuilder text, string key, Vector3 position)
+    {
+        text.Append(key)
+            .Append(' ')
+            .Append(F(position.X))
+            .Append(' ')
+            .Append(F(position.Y))
+            .Append(' ')
+            .Append(F(position.Z))
+            .Append('\n');
     }
 }
