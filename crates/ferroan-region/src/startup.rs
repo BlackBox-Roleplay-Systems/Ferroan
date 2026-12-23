@@ -758,6 +758,32 @@ async fn stage_workers(
     let mut simulation =
         SimulationState::with_meters(&config, caps.clone(), accepted, meters.clone());
     simulation.set_environment(environment_module);
+    // Q803: the environment module's door. The state now holds the module, so
+    // the frame is given the same `Arc` — not a second instance, which would be
+    // a second `m_DefaultEnv` for one region — and a getter can be read on the
+    // frame thread through `TerrainFrame::environment_region_day_length`. The
+    // pin's LSL code reaches the module through
+    // `World?.RequestModuleInterface<IEnvironmentModule>()` once
+    // `EnvironmentModule.AddRegion` (108-116) has registered it; this is the
+    // install that replaces the registry for a script. Installed before the
+    // state is cloned onto another task and before the listener serves, as the
+    // world-map door is.
+    if let Some(frame) = terrain {
+        match frame.set_environment_module(simulation.environment()) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the environment module was not installed on the frame: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the environment module was not installed on the frame: {error}"
+                );
+            }
+        }
+    }
     simulation.bind_circuit(circuit.clone());
     // Child HTTP runs on this task. The scene thread only try_sends a notice.
     // Abort the task on the way out: it holds the frame, and the frame holds
@@ -1576,12 +1602,37 @@ async fn stage_estate(
         // the fan-out, in the pin's order. It starts after the model and the
         // terrain state are installed and the listener does not serve until
         // after this block, so no job can precede either.
-        region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
-            Arc::clone(frame),
-            region_info_inbox,
-            config.object_store.clone(),
-            config.id,
-        ));
+        //
+        // Q803 gives it a second leg: the frame's script-driven settings-save
+        // queue, drained by the same task so the stored row's
+        // read-modify-write stays serialised and a save never runs on the frame
+        // thread. The queue is the frame's own and bounded by
+        // `region.settings-saves`; the worker takes it here and once, as it
+        // takes the other inboxes.
+        match frame.settings_save_inbox() {
+            Some(settings) => {
+                region_write_drive = Some(
+                    ferroan_region::region_info_write::spawn_write_worker_with_settings(
+                        Arc::clone(frame),
+                        region_info_inbox,
+                        settings,
+                        config.object_store.clone(),
+                        config.id,
+                    ),
+                );
+            }
+            None => {
+                tracing::warn!(
+                    "ferroan-region: the settings-save queue was already taken, so the write worker serves the viewer-driven paths only"
+                );
+                region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
+                    Arc::clone(frame),
+                    region_info_inbox,
+                    config.object_store.clone(),
+                    config.id,
+                ));
+            }
+        }
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };

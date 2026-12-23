@@ -665,6 +665,17 @@ pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Script-driven settings saves the frame has admitted and the region's write
+/// worker has not taken yet (`region.settings-saves`, Q803). The pin's
+/// `RegionSettings.Save()` (`RegionSettings.cs` 120-123) invokes `OnSave`
+/// inline with no queue at all, so the bound is Ferroan's own: the frame thread
+/// admits a save into its own queue and the region's worker runs the row's
+/// read-modify-write, because a save on the frame thread would stall the frame
+/// loop on a database round trip. A different pressure from the sixteen
+/// `region.info-writes` covers, whose six callers are estate writes behind a
+/// cap POST, a (260) packet and the console and so are human-driven; this one
+/// is a *script* call, and a script in a loop can fill a queue no human would.
+pub const REGION_SETTINGS_SAVES: &str = "region.settings-saves";
 /// Converted blocks one (260) terrain packet may put on the write queue
 /// (`region.terrain-blocks`, Q621). The pin's `foreach` over a packet's
 /// parameter blocks (`LLClientView.cs` 11059, 11077) fires one event per

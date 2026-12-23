@@ -324,6 +324,15 @@ mod scene_ground_textures_modify_land;
 // Q569d: the capability word and the light-share push's frame half, in its
 // own file per the row's busy-file rule, as Q618's is.
 mod scene_capability_light_share;
+// Q803: the environment module's door and the script-driven settings save's
+// frame half, in its own file per the same rule, beside Q569d's — the two
+// halves of one ownership, the region's `SimulationState::environment` and
+// this. `frame.rs` carries the `mod` line, the `settings_save_rx` field, the
+// three `Request` variants and the three dispatch arms, and adds no import:
+// the door's types are reached from here by full path, and the `SCENE_*` names
+// this file already imports are `ferroan_scripting::scene_ids`'s, which the
+// door does not use.
+mod scene_environment_door;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -2528,6 +2537,27 @@ pub(crate) enum Request {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
     },
+    /// The region's environment module, installed before logins (Q803): the
+    /// same `Arc` the region's `SimulationState::environment` holds, so the
+    /// frame thread reads the module the cap handlers, the stores and the
+    /// light-share push write and one region has one `m_DefaultEnv` and not one
+    /// per half of it. The pin's LSL code reaches it through
+    /// `World?.RequestModuleInterface<IEnvironmentModule>()` once
+    /// `EnvironmentModule.AddRegion` (108-116) has registered it; Ferroan's
+    /// scripts have no module registry, so the install is the door.
+    EnvironmentModule {
+        module: crate::environment_door::SharedEnvironment,
+        reply: oneshot::Sender<()>,
+    },
+    /// One getter read through the installed module (Q803):
+    /// `GetRegionDayLength` (`EnvironmentModule.cs` 1063-1066), the one of the
+    /// twelve the row names with no clock in it — `GetDayFractionTime`
+    /// (1013-1018) reads `Util.UnixTimeSinceEpochSecs` inside the method and
+    /// has no seam. `None` before the module's `RegionLoaded` ran, or before
+    /// the region installed the module at all.
+    EnvironmentRegionDayLength {
+        reply: oneshot::Sender<Option<i32>>,
+    },
     /// One estate access delta's frame half (Q617): the alert the pin sends
     /// at once and the `setaccess` manager list reply, queued on the
     /// requesting viewer's feed in that order, and the parcel map's estate
@@ -3314,6 +3344,17 @@ pub(crate) enum Request {
     #[cfg(test)]
     SamplePhysics {
         reply: oneshot::Sender<Result<Pose, Refusal>>,
+    },
+    /// One script-driven `RegionSettings.Save()` admitted on the frame thread
+    /// (Q803). The job rides the frame's own bounded queue to the region's
+    /// write worker, which runs the read-modify-write the five viewer-driven
+    /// paths run; the frame thread does not wait for it. `done` is the
+    /// caller's answer — `Ok(())` once the row is stored, `Err` with the
+    /// store's own words when the read or the write failed, and `Err` when the
+    /// queue refused the job — and `None` admits it with nobody waiting.
+    SaveRegionSettings {
+        use_estate_sun: bool,
+        done: Option<oneshot::Sender<Result<(), String>>>,
     },
     /// The height the worker's retained field reads at region XY. Tests only:
     /// the startup map is checked through the scene-owned field, as
@@ -4256,6 +4297,13 @@ pub struct TerrainFrame {
     /// job run on the frame thread; the handle keeps only the receiver, to
     /// hand the worker once (Q450d).
     script_rez_rx: Mutex<Option<ScriptRezQueue>>,
+    /// Script-driven `RegionSettings.Save()` jobs [`Scene`] has admitted and
+    /// the region's write worker has not taken yet, bounded by
+    /// [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS)
+    /// (Q803). The sender lives on [`Scene`], because the admit runs on the
+    /// frame thread; the handle keeps only the receiver, to hand the worker
+    /// once through [`Self::settings_save_inbox`], as Q450d's script rez does.
+    settings_save_rx: Mutex<Option<crate::environment_door::SettingsSaveInbox>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -9392,6 +9440,13 @@ fn answer(
             }
             let _ = reply.send(scene.permission_mode);
         }
+        Request::EnvironmentModule { module, reply } => {
+            scene.environment = Some(module);
+            let _ = reply.send(());
+        }
+        Request::EnvironmentRegionDayLength { reply } => {
+            let _ = reply.send(scene.environment_region_day_length());
+        }
         Request::EstateAccessDelta { agent, send, reply } => {
             // The pin's worker sends the ban branch's alerts inline (1067
             // onward, Q618) and the owner-only gate's (1208) before it
@@ -10241,6 +10296,15 @@ fn answer(
             // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(Refusal::Stopped));
+        }
+        Request::SaveRegionSettings {
+            use_estate_sun,
+            done,
+        } => {
+            // The admit, on the frame thread: the job goes to the region's
+            // write worker and the answer goes back with it, so the frame never
+            // waits on the row (Q803).
+            scene.admit_settings_save(use_estate_sun, done);
         }
         #[cfg(test)]
         Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
@@ -34049,6 +34113,8 @@ mod tests {
         // receiver is held for its drop, as the backup one is, so the channel
         // stays open rather than closing under the sender.
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
+        let (settings_save_tx, _settings_save_hold) =
+            crate::environment_door::settings_save_channel();
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
             None,
@@ -34090,6 +34156,7 @@ mod tests {
             dwell_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
+            environment: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -34165,6 +34232,7 @@ mod tests {
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
+            settings_save_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
@@ -57858,6 +57926,8 @@ mod tests {
     /// is exact.
     fn bare_scene() -> Scene {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
+        let (settings_save_tx, _settings_save_hold) =
+            crate::environment_door::settings_save_channel();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -57891,6 +57961,7 @@ mod tests {
             dwell_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
+            environment: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -57973,6 +58044,7 @@ mod tests {
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
+            settings_save_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
