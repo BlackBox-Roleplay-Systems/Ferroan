@@ -27,16 +27,17 @@
 //! what makes the save's write of the pin's constants observable rather than a
 //! restatement of what was already there.
 //!
-//! No test here is oracle-backed and none skips, so all eleven run in
-//! `cargo xtask check` with no environment set. Eight of them copy
+//! No test here is oracle-backed and none skips, so all twelve run in
+//! `cargo xtask check` with no environment set. Nine of them copy
 //! `fixtures/regionstore/settings.db` per test through `copied_settings_db`,
-//! two of those eight also read `fixtures/regionstore/settings.json` through
+//! two of those nine also read `fixtures/regionstore/settings.json` through
 //! `include_str!`, and three start no store at all — one over a file that
 //! exists and is not a database, one with `None` for the store, and one with no
-//! worker. The crate's oracle-backed tests in `region_info_write.rs` do gate on
+//! worker. Seven start a worker and five start none. The crate's
+//! oracle-backed tests in `region_info_write.rs` do gate on
 //! `FERROAN_REGIONSTORE=1` and `FERROAN_REGIONSTORE_ORACLE`; these do not,
 //! because the fixture is the recorded read the C# side wrote and has read back
-//! rather than a run of the oracle, and a gate here would move eleven proofs out
+//! rather than a run of the oracle, and a gate here would move twelve proofs out
 //! of the gate that runs them. An earlier header on this file claimed two of
 //! them were oracle-backed and skipped; no test in it read either variable, so
 //! the claim is corrected here rather than the tests gated.
@@ -754,6 +755,110 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
     assert!(frame.settings_save_inbox().is_some());
 }
 
+/// The queue's other refusal: a save admitted from a frame whose receiver is
+/// gone. The sender for the queue lives on `Scene`
+/// (`frame/scene_state.rs` 582-591) and the receiver is handed to the write
+/// worker once, at startup (`startup.rs` 1538-1548), so taking it with
+/// [`TerrainFrame::settings_save_inbox`] and dropping it without spawning a
+/// worker is the frame in that state. The admit then meets
+/// `TrySendError::Closed` at `scene_environment_door.rs` 167-174 — the log line
+/// and the caller's `Err` — and neither is the bounded test's, because a full
+/// queue is a queue that is still open and a closed one has nobody on the other
+/// end at all.
+///
+/// The first-pass review routed this state through `stage_estate`'s `None` arm,
+/// and that route does not hold; what was measured instead is here rather than
+/// the review's sentence. The arm fires only when the inbox was already taken,
+/// `stage_estate` is the one production taker of it —
+/// `grep -rn "settings_save_inbox(" crates/ --include=*.rs | grep -v /tests/`
+/// answers the definition, that single call site and the one source-assertion
+/// string in `main.rs` — and it is called once (`startup.rs` 101), so a region
+/// that starts once never reaches `None`. The reachable shape is the worker's
+/// own end: `run_worker` returns when the write queue closes
+/// (`region_info_write.rs` 474) and shutdown aborts it (`startup.rs` 1846 and
+/// 2069), which drops the receiver while the sender lives on `Scene`. The gap
+/// the review named is real whatever the route — the arm is new in this row, no
+/// test in either suite reached it, and its sibling `Full` arm has one — so the
+/// test is here and the route is corrected.
+///
+/// Three mutants of the arm against this test and a control, measured at this
+/// tip, each restore proved by sha256 before the next went on: answering
+/// `Ok(())` reddens `expect_err` with "a closed queue refuses the save: ()";
+/// answering the `Full` arm's words reddens the `contains("closed")` assertion
+/// and names the wrong refusal; and not answering at all drops `job`'s sender
+/// with it, so `done.await` answers `RecvError(())` and the `expect` panics.
+/// 101, 101, 101 against a control of 0.
+///
+/// The row comparison has no mutant of this arm, and the reason is structural
+/// and not an oversight: `Scene` holds no store handle, which
+/// `the_save_runs_on_the_workers_and_not_on_the_frames` already records as "the
+/// structural reason the row cannot be written on this thread", so no
+/// implementation of the frame's arm can write a row and the dump guards a
+/// scene that one day can. It is not comparing a constant — the first run of
+/// this test reddened on it over one column, `terrain_texture_1`, the loader's
+/// own repair described in the comment below.
+#[tokio::test]
+async fn a_save_with_no_queue_receiver_is_refused_and_stores_nothing() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-closed");
+    // The loader's own read goes first, and it is a writer, not a pure read:
+    // `open_region_settings` runs `resolve_terrain_settings`
+    // (`settings.rs` 1165-1216), which repairs a nil terrain texture to the
+    // classic default in place when `needs_terrain_save` (1143-1146) sees one —
+    // and the seed row's `terrain_texture_1` is the nil the fixture left, so
+    // the first read moves that one column and leaves the other fifty. The
+    // snapshot below is taken *after* that read and not before it, so the
+    // repair is in the baseline and every difference the comparison at the end
+    // can see is the refused save's and nothing else's; snapshotting first
+    // reddens this test on the loader's own work, which is what the first run
+    // of it did. Production does the same read at startup, before any script
+    // can ask for a save.
+    assert!(
+        !stored_use_estate_sun(&connection).await,
+        "the seed holds the pin's `false`, so the save of `true` is a transition and not a restatement"
+    );
+    // The whole row and not the sun column alone: the refused save asks for
+    // `true`, so a worker that ran would move that column, but the dump also
+    // catches a save that moved some other column or wrote a second row, which
+    // one field cannot see.
+    let before = row_dump(&connection).await;
+    assert!(!before.is_empty(), "the C#-written row is the baseline");
+
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let settings = frame.settings_save_inbox().expect("the queue is there");
+    drop(settings);
+    assert!(
+        frame.settings_save_inbox().is_none(),
+        "the queue is taken once, so the frame holds no receiver and the slot is empty"
+    );
+
+    let (done_tx, done) = oneshot::channel();
+    frame
+        .save_region_settings(true, Some(done_tx))
+        .expect("the post: a running frame admits the request and refuses the queue");
+
+    let error = done
+        .await
+        .expect("the refused save answers")
+        .expect_err("a closed queue refuses the save");
+    assert!(
+        error.contains("closed"),
+        "the refusal names the closed queue and not the full one: {error}"
+    );
+
+    // The answer is the frame thread's own — the `Closed` arm sends inline, on
+    // the frame thread, with no worker anywhere in the path — so by the time
+    // `done` resolves the request has been served and this read cannot race it.
+    assert_eq!(
+        row_dump(&connection).await,
+        before,
+        "the refused save wrote no row, column for column"
+    );
+    assert!(
+        !stored_use_estate_sun(&connection).await,
+        "and the sun column is still the one the C# store wrote"
+    );
+}
+
 /// The write worker still serves the five viewer-driven paths with a settings
 /// leg attached: a covenant job queued on the same channel runs to its row
 /// write, and the settings leg answers after it. The order the test asserts is
@@ -892,8 +997,10 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
 ///
 /// No test could reach that branch from the frame's own side: the worker holds
 /// an `Arc<TerrainFrame>`, so dropping the test's handle does not drop the
-/// scene. Of the eleven tests here seven start a worker and four start none,
-/// so four cannot reach the loop at all; of the six that started one before
+/// scene. Of the twelve tests here seven start a worker and five start none,
+/// so five cannot reach the loop at all — the twelfth, which closes the queue
+/// from the frame's side, is one of the five and starts no worker, so it cannot
+/// reach the loop either; of the six that started one before
 /// this test, every one closes the *write* queue at its end, and that arm
 /// returns from the loop at `region_info_write.rs` 474 before the settings
 /// receiver ever yields `None`. This
