@@ -23,7 +23,7 @@
 //! sufficient balance in `MoneyDBService.DoTransfer` 483–486 and both debit:
 //! the balance goes negative and the money is gone. The brief for this item
 //! asks for that case to be a test, so [`withdraw_money`] carries
-//! `AND balance >= ?amount`, which the join's locking read re-evaluates against
+//! `AND balance >= ?`, which the join's locking read re-evaluates against
 //! the latest committed row, and the second debit affects no row and reports
 //! `false`.
 //!
@@ -202,7 +202,7 @@ where
 ///
 /// The ordinary branch joins `transactions` to `balances` on
 /// `balances.user = transactions.sender`, so a sender with no row matches
-/// nothing and the answer is `false`. `AND balance >= ?amount` is Ferroan's;
+/// nothing and the answer is `false`. `AND balance >= ?` is Ferroan's;
 /// see the module doc.
 ///
 /// `ExecuteNonQuery() > 0` over the pin's `BEGIN;UPDATE;COMMIT;` batch reports
@@ -233,21 +233,29 @@ where
             "transactions.sender",
             sender_id,
         )?;
+        // The pin names its placeholders (`?amount`, `?status`, `?tranid`,
+        // `?userid`) and MySqlConnector matches a name to a parameter. sqlx's
+        // MySQL driver does not: a `?` is a parameter and the names are a syntax
+        // error, so the statement writes bare `?` and the six binds below follow
+        // the six placeholders in the order MySQL reads them — the two `amount`
+        // of the SET clause, the status, the transaction id, the sender and the
+        // sufficiency clause's own `amount`. The module doc's rule, and the one
+        // `crates/ferroan-money/src/transactions.rs` states for its own.
         sqlx::query(&format!(
             "UPDATE {transactions},{balances} \
-             SET senderBalance = balance - ?amount, {transactions}.status = ?status, \
-             balance = balance - ?amount \
-             WHERE UUID = ?tranid AND user = sender AND user = ?userid \
-             AND balance >= ?amount",
+             SET senderBalance = balance - ?, {transactions}.status = ?, \
+             balance = balance - ? \
+             WHERE UUID = ? AND user = sender AND user = ? \
+             AND balance >= ?",
             transactions = TRANSACTIONS,
             balances = BALANCES
         ))
         .bind(amount)
         .bind(Status::Pending.as_i32())
         .bind(amount)
+        .bind(trans_uuid.to_string())
         .bind(sender_id)
         .bind(amount)
-        .bind(trans_uuid.to_string())
         .execute(exec)
         .await?
     };
@@ -257,9 +265,10 @@ where
 /// `giveMoney` 1125–1162: credit the receiver and mark the transaction
 /// successful.
 ///
-/// The mirror of [`withdraw_money`], with `receiverBalance = balance + ?amount`
-/// and the successful status. The System branch credits nothing and writes
-/// `receiverBalance = 0`.
+/// The mirror of [`withdraw_money`]: the pin's statement is
+/// `receiverBalance = balance + ?amount` and the successful status, and the
+/// five binds below follow its five placeholders in order. The System branch
+/// credits nothing and writes `receiverBalance = 0`.
 pub async fn give_money<'a, E>(
     exec: E,
     trans_uuid: Uuid,
@@ -285,19 +294,21 @@ where
             "transactions.receiver",
             receiver_id,
         )?;
+        // Bare `?` for the same reason as [`withdraw_money`]: five parameters,
+        // bound in the order the statement reads them.
         sqlx::query(&format!(
             "UPDATE {transactions},{balances} \
-             SET receiverBalance = balance + ?amount, {transactions}.status = ?status, \
-             balance = balance + ?amount \
-             WHERE UUID = ?tranid AND user = receiver AND user = ?userid",
+             SET receiverBalance = balance + ?, {transactions}.status = ?, \
+             balance = balance + ? \
+             WHERE UUID = ? AND user = receiver AND user = ?",
             transactions = TRANSACTIONS,
             balances = BALANCES
         ))
         .bind(amount)
         .bind(Status::Success.as_i32())
         .bind(amount)
-        .bind(receiver_id)
         .bind(trans_uuid.to_string())
+        .bind(receiver_id)
         .execute(exec)
         .await?
     };

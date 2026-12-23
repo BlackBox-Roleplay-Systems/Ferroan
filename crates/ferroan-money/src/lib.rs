@@ -46,7 +46,7 @@
 //! - `withdrawMoney` 1096–1101 says nothing about the balance, so two
 //!   concurrent transfers from one balance both pass `DoTransfer` 486's check
 //!   and both debit. [`balances::withdraw_money`] carries
-//!   `AND balance >= ?amount`, which the join's locking read re-evaluates, so
+//!   `AND balance >= ?`, which the join's locking read re-evaluates, so
 //!   the second debit affects no row. A test for exactly that case is in
 //!   `crates/ferroan-money/src/mysql_tests.rs`.
 //! - `DoTransfer` 488–494 debits the sender and then, finding the receiver has
