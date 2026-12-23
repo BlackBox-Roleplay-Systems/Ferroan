@@ -2219,10 +2219,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             } else {
                 root.join("root-arrival-online.json")
             };
-            login_probe::verify_rust_login_position(&online)?;
-            report.lines.push_str(
-                "\nlogin position: GridUser LastPosition equals the observed arrival; the region's setposition goes to the Rust listener, which this run does not proxy",
-            );
+            let line = login_probe::verify_rust_login_position(&online)?;
+            report.lines.push('\n');
+            report.lines.push_str(&line);
         } else if rust_avatar {
             login_probe::verify_csharp_login_files(
                 &root.join("root-arrival-online-first.json"),
