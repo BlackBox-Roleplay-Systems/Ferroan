@@ -4425,13 +4425,30 @@ static class Program
         // which is a login-sequence leg this recording does not ask for.
         // `docs/found/Q693.md` names this as the one value the recording fixes
         // and why.
+        // Both legs below throw rather than fall through, because
+        // `FixtureRegionNode` records `["parcel"] = ParcelFixed.ToString()`
+        // unconditionally: a leg that misses would put in the fixture a parcel
+        // the seated presence never reported and no land object holds, and
+        // `verify` could not catch it, regenerating the same bytes from the same
+        // code. A throw makes the assumption a witness instead — `generate` and
+        // `verify` both staying green is the proof that neither leg misses at
+        // this revision, and a pin move that renames the field or leaves the
+        // seated position outside the land fails the run loudly.
         var land = scene.LandChannel.GetLandObject(
             presence.AbsolutePosition.X, presence.AbsolutePosition.Y);
-        if (land?.LandData is not null)
-            land.LandData.GlobalID = ParcelFixed;
-        typeof(ScenePresence)
-            .GetField("m_currentParcelUUID", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?.SetValue(presence, ParcelFixed);
+        if (land?.LandData is null)
+            throw new InvalidOperationException(
+                $"the presence seated at {presence.AbsolutePosition} overlaps no land object "
+                + $"with land data, so the parcel {ParcelFixed} the fixture records is not one "
+                + "the scene holds");
+        land.LandData.GlobalID = ParcelFixed;
+        var parcel = typeof(ScenePresence).GetField(
+                         "m_currentParcelUUID", BindingFlags.NonPublic | BindingFlags.Instance)
+                     ?? throw new InvalidOperationException(
+                         "ScenePresence has no non-public m_currentParcelUUID field at this "
+                         + "revision, so the parcel the fixture records is not the one the "
+                         + "presence reports");
+        parcel.SetValue(presence, ParcelFixed);
         return agent;
     }
 
