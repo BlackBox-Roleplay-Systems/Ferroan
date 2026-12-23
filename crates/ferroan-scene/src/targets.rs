@@ -38,7 +38,7 @@
 //!
 //! - **The registries enumerate in .NET `Dictionary` order, which is slot
 //!   order with the freed slots reused last-in-first-out.** `CheckAtTargets`
-//!   iterates `m_targets.Values` (6398) and `m_rotTargets.Values` (6443) and
+//!   iterates `m_targets.Values` (6399) and `m_rotTargets.Values` (6441) and
 //!   posts the reached targets in that order, so a remove followed by a
 //!   re-register changes the order the events fire in. [`TargetRegistries`]
 //!   therefore keeps a slot vector and a LIFO free list rather than a plain
@@ -143,7 +143,7 @@ impl TargetRegistries {
     }
 
     /// The live position waypoints in the order the check iterates them
-    /// (`m_targets.Values`, 6398).
+    /// (`m_targets.Values`, 6399).
     pub fn pos(&self) -> Vec<&PosTarget> {
         self.pos_slots
             .iter()
@@ -152,7 +152,7 @@ impl TargetRegistries {
     }
 
     /// The live rotation waypoints in the order the check iterates them
-    /// (`m_rotTargets.Values`, 6443).
+    /// (`m_rotTargets.Values`, 6441).
     pub fn rot(&self) -> Vec<&RotTarget> {
         self.rot_slots
             .iter()
@@ -776,7 +776,7 @@ mod tests {
     fn a_freed_slot_is_reused_last_in_first_out() {
         // The pin's registries are .NET `Dictionary`s, whose freed slot the next
         // `Add` reuses — last freed first — and whose enumeration is slot order.
-        // `CheckAtTargets` iterates `Values` and posts in that order (6398), so
+        // `CheckAtTargets` iterates `Values` and posts in that order (6399), so
         // a remove followed by a re-register changes the order the events fire
         // in, and a vec that shifts would answer differently.
         let mut registries = TargetRegistries::new();

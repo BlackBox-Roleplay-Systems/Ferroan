@@ -7955,12 +7955,12 @@ fn script_main(
                 // walk runs every frame, so a script with a target and no
                 // handler would otherwise fill its 64-deep posted queue with
                 // events it cannot take and refuse the real ones behind them.
-                if let Some(held) = started.get_mut(&item) {
-                    if session_handles_target(&held.session, post.event) {
-                        let queued = held.posted.push(SessionPost::Target(post));
-                        if queued && !held.state.lane_parked {
-                            let _ = region_host.enqueue(held.held_id);
-                        }
+                if let Some(held) = started.get_mut(&item)
+                    && session_handles_target(&held.session, post.event)
+                {
+                    let queued = held.posted.push(SessionPost::Target(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
                     }
                 }
             }

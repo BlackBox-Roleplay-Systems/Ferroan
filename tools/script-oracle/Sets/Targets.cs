@@ -58,7 +58,7 @@
 //   then reaches three positions and five rotations and the evicted target
 //   stays silent, which is the only witness the eviction has: the count is
 //   eight and not nine. The recording carries both registries' handles in
-//   enumeration order, the order the check iterates (6399, 6443).
+//   enumeration order, the order the check iterates (6399, 6441).
 // - slot: the freed slot and the order the check walks it in. A reached target
 //   and a missed one are registered, the first is removed and a third takes
 //   its place. .NET's Dictionary removes onto a LIFO free list and its Add
@@ -595,7 +595,7 @@ internal static partial class Program
 
     /// <summary>
     /// The section's registries after its run, each one's handles in
-    /// enumeration order — the order the check iterates them (6399, 6443) and
+    /// enumeration order — the order the check iterates them (6399, 6441) and
     /// the order a replay's own registry must answer in.
     /// </summary>
     private static void WriteTargetsState(StringBuilder sb, TargetsSection s)

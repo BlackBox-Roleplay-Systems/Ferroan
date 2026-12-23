@@ -29,7 +29,7 @@
 //! them:
 //!
 //! * The `at` list is a `List<scriptPosTarget>` — **one** event per reached
-//!   waypoint, in registry order (6394, 6403, 6415-6422) — while the `not at`
+//!   waypoint, in registry order (6394, 6403-6404, 6415-6422) — while the `not at`
 //!   set is a `HashSet<UUID>` keyed by the **script** (6395). A reach removes the
 //!   script's entry (6405) and a later miss adds it back (6409-6410), so whether
 //!   `not_at_target` fires depends on the last waypoint the script registered
@@ -213,10 +213,24 @@ const TARGETS_FAMILIES: [(&str, usize); 10] = [
     ("queue", 5),
 ];
 
+/// One row of [`TARGETS_SHAPE`], under a name because `clippy::type_complexity`
+/// refuses the five-field tuple where a `static` carries it, and because the
+/// `'static` the row's references need cannot be spelled on the `static` itself:
+/// a static's references are `'static` by default, which
+/// `clippy::redundant_static_lifetimes` refuses there and leaves alone in an
+/// alias.
+type Shape = (
+    &'static str,
+    &'static [[f32; 3]],
+    &'static [[f32; 4]],
+    usize,
+    usize,
+);
+
 /// Each section's shape: the moves it makes, the turns it makes, how many checks
 /// it raises and how many lines those checks answer. A section the recording
 /// dropped a case from fails here by name, before the replay runs.
-static TARGETS_SHAPE: [(&str, &'static [[f32; 3]], &'static [[f32; 4]], usize, usize); 5] = [
+static TARGETS_SHAPE: [Shape; 5] = [
     ("pos", &[MOVE_NEAR, MOVE_FAR, TARGET_AT], &[], 4, 11),
     ("rot", &[], &[ROT_Z180, ROT_IDENTITY], 3, 8),
     ("cap", &[], &[], 1, 9),
