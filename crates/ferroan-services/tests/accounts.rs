@@ -12,6 +12,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use ferroan_config::Config;
 use ferroan_db::open_sqlite_file;
 use ferroan_services::account::{
     AccountHttp, AccountPlugins, AccountService, AccountStore, FixedClock, NewAccount,
@@ -408,6 +409,72 @@ async fn alias_command_stores_and_deletes() {
     .await;
     ferroan_db::close_sqlx_pool(&closer).await;
     dir.finish(outcome);
+}
+
+/// The two plugin keys `[UserAccountService]` may name, read by
+/// `AccountHttp::open_with` (Q813b). A key the ini sets needs the handle this
+/// process already holds for that service, and a value the pin would load as a
+/// connector DLL is refused by name because this build serves both classes in
+/// process. Both refusals answer before the account pool is opened, so neither
+/// case needs a database. The two shapes that do — a named key whose handle
+/// provisions, and a supplied handle the ini does not name being dropped — are
+/// not unit-tested here: the first is what the Q813b live run measures with all
+/// three keys named, and the second is the state `ferroan-robust`'s
+/// `login_mount.rs` starts the process in, with both handles supplied and
+/// neither key named. Neither observes the drop itself, which is `open_with`'s
+/// `filter` passing the handle through; `docs/found/Q813.md` records the gap.
+#[tokio::test]
+async fn a_plugin_key_the_ini_sets_is_refused_by_name() {
+    for (key, class) in [
+        ("InventoryService", "XInventoryService"),
+        ("AvatarService", "AvatarService"),
+    ] {
+        let module = format!("OpenSim.Services.{key}.dll:{class}");
+
+        let mut config = account_ini();
+        config.set("UserAccountService", key, &module);
+        let error = refusal(&config).await;
+        assert_eq!(
+            error,
+            format!(
+                "[UserAccountService] {key} is set and this process was handed no handle for it"
+            )
+        );
+
+        // The connector is refused by the `ends_with` test at 61, before the
+        // handle test, because it carries neither served spelling as a suffix.
+        // The two the test does accept — the bare class and `assembly.dll:Class`,
+        // which `LoadPlugin` (76-82) also takes — get past it and reach the
+        // refusal above, so this case pins the refusal and not the acceptance.
+        let mut config = account_ini();
+        config.set("UserAccountService", key, &format!("{module}Connector"));
+        let error = refusal(&config).await;
+        assert_eq!(
+            error,
+            format!(
+                "{key} is set to {module}Connector; this build serves {class} in process and no connector"
+            )
+        );
+    }
+}
+
+fn account_ini() -> Config {
+    let mut config = Config::default();
+    config.set(
+        "UserAccountService",
+        "LocalServiceModule",
+        "OpenSim.Services.UserAccountService.dll:UserAccountService",
+    );
+    config
+}
+
+/// The refusal `open_with` answers with no handle for either service, or a
+/// panic naming what it served instead.
+async fn refusal(config: &Config) -> String {
+    match AccountHttp::open_with(config, None, None).await {
+        Ok(_) => panic!("the loader served a plugin key it should have refused"),
+        Err(error) => error.to_string(),
+    }
 }
 
 struct Answer {
