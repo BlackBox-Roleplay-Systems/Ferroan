@@ -43,6 +43,27 @@ internal abstract class RecordingSet
     /// </summary>
     public virtual bool ArithmeticRecorded => false;
 
+    /// <summary>
+    /// Whether the recording carries lines whose answer is a function of the wall clock at the instant the set ran,
+    /// on lines that begin `clock `. The clock some ported methods read has no seam to inject —
+    /// `EnvironmentModule.GetDayFractionTime` (Pin10 `7dbaf74dd6`, 1013-1018) calls
+    /// `Util.UnixTimeSinceEpochSecs` inside the method, and `Util.cs` 1136-1140 reads `DateTime.UtcNow` directly — so
+    /// the answer cannot be fixed by the rig, and a recording that carries one cannot be reproduced byte for byte.
+    /// Such a set writes the instant beside each answer (`clock t &lt;before&gt; &lt;after&gt; answer &lt;value&gt;`, the two instants read
+    /// either side of the call) so a replay can recompute the arithmetic at the pin's own time, and the tool masks
+    /// every `clock ` line to `clock *` on both sides before it compares: `verify` proves the recording's structure
+    /// and everything that is not the clock, and the replay proves the numbers.
+    /// <para>
+    /// This is not the shape <see cref="PlatformRecorded"/> and <see cref="ArithmeticRecorded"/> take. Those two
+    /// skip the comparison whole on a host whose answer differs, because the bits themselves belong to the host;
+    /// here the file is compared on every host, and only the clock's own words are masked. The other shape a
+    /// clock-bearing set could take is the `time` set's verdicts — five "true" lines and never the clock's
+    /// values — which keeps the file reproducible but records nothing a replay can recompute; Q803's manager
+    /// chose the instant over the verdict for that reason.
+    /// </para>
+    /// </summary>
+    public virtual bool ClockRecorded => false;
+
     /// <summary>Every recording set in this assembly, in ordinal order of name. Two sets with one name fail.</summary>
     public static List<RecordingSet> Discover()
     {
