@@ -13,14 +13,17 @@
 // the pin compiles it (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1067, the
 // pin's Phlox compiler table Source/InWorldz.Phlox/Types/Defaults.cs 4517).
 // Q481's line restores the pin's compile surface for `llCloseFloater`, the one
-// name Q481 binds. Of the fifteen other names `docs/found/Q481.md` lists, three
+// name Q481 binds. Of the fifteen other names `docs/found/Q481.md` lists, four
 // are now declared here — `llGetVehicleFlags` (Q472's read, the pin at
 // ISystemAPI.cs 1105 and its table at Defaults.cs 4702-4708, the engine
-// declaring the row's six writes and not the read), `llGetGroundTexture` (Q458)
-// and `llSetHealth` (Q474, below) — and Q505's three (`llGetLinkGLTFOverrides`,
+// declaring the row's six writes and not the read), `llGetGroundTexture` (Q458),
+// `llSetHealth` (Q474, below) and `llGetAgentRot` (Q482, below: the pin at
+// ISystemAPI.cs 1103 and its table at Defaults.cs 4688-4694, TableIndex 663, a
+// rotation and no parameters, the engine's `builtins.txt` carrying no such
+// line) — and Q505's three (`llGetLinkGLTFOverrides`,
 // `llGetMaterialOverride`, `llRenderMaterial`) are bound as frame handlers its
 // recording drives through the frame's scene-call channel undeclared, so the
-// nine remaining names stay undeclared until their own rows bind them.
+// eight remaining names stay undeclared until their own rows bind them.
 // Those files are Apache-2.0 (HalcyonGrid/phlox, modified); see NOTICE.md.
 // Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
 void llCloseFloater( string name )
@@ -107,6 +110,7 @@ string llGetGroundTexture( integer corner )
 // parse the engine refused at the four-argument call before any binding ran,
 // `scene_call_send` driving the dispatch id past the compiler.
 integer llFindNotecardTextSync( string name, string text, integer line, integer caseSensitive )
+rotation llGetAgentRot(  )
 // Q445 (P4.G5.3): the four `ll*` declarations of the experience key-value row
 // the pinned engine does not carry — the 3-argument `llUpdateKeyValue` (its
 // table carries only the 4-argument form, builtins.txt 516) and the three

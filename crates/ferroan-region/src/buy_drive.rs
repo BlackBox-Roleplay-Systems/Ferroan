@@ -1142,29 +1142,157 @@ mod tests {
         feed
     }
 
-    /// Wait until the buyer's feed carries a drain for which `complete`
-    /// answers, or the deadline passes, then hand every packet over. The
-    /// frame processes the worker's posts on its own thread, so the await of
-    /// the job is not the delivery, and one post can reach the feed a packet
-    /// at a time — the predicate waits for the whole delivery, not its first
+    /// How long a delivery gets to reach the feed, and how often the wait
+    /// looks. The bound is the crate's other delivery waits (`take_drive`'s
+    /// reply and store waits, `rez_drive::wait_built`), which stand at 20 s;
+    /// this one stood at 5 s, the same figure the mock HTTP clients time out
+    /// at, so a service read that spent its whole timeout left the wait no
+    /// budget at all.
+    const DELIVERY_BOUND: Duration = Duration::from_secs(20);
+    const DELIVERY_POLL: Duration = Duration::from_millis(5);
+
+    /// Wait until the buyer's feed carries a delivery for which `complete`
+    /// answers, or the bound passes, then hand every packet over. The frame
+    /// processes the worker's posts on its own thread, so the await of the
+    /// job is not the delivery, and one post can reach the feed a packet at a
+    /// time — the predicate waits for the whole delivery, not its first
     /// packet.
-    fn wait_until_drain(
+    ///
+    /// Two things this must not do (Q811), both of which answer the locked-item
+    /// test's failure "the delivery never completed: 0 packets arrived" with a
+    /// delivery that had in fact come:
+    ///
+    /// It does not judge one poll at a time. `take_avatar_packets` removes
+    /// what it hands over, so a poll that lands between the frame's alert and
+    /// its read-backs took the alert and lost it: the predicate, which asks
+    /// for the alert and the two read-backs together, could then never answer,
+    /// and the report counted only the last poll — "0 packets arrived" after
+    /// the delivery had come. The packets of every poll are kept, the predicate
+    /// reads their union, and the report names what did arrive.
+    ///
+    /// Nor does it block its thread. `#[tokio::test]` runs on a current-thread
+    /// runtime, so a `thread::sleep` here freezes every task on it for the
+    /// whole wait. The locked-item test's own delivery comes from the frame's
+    /// thread and so outlives the freeze, but nothing else on the runtime does:
+    /// the mock inventory service the worker's reads are answered by, and any
+    /// task a later edit posts. `the_delivery_wait_leaves_its_runtime_to_deliver`
+    /// pins the property by posting its alert from a task, which is the shape
+    /// that then never arrives at all.
+    async fn wait_until_drain(
         feed: &ViewerFeed,
         complete: impl Fn(&[AvatarPacket]) -> bool,
     ) -> Vec<AvatarPacket> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + DELIVERY_BOUND;
+        let mut arrived: Vec<AvatarPacket> = Vec::new();
         loop {
-            let packets = feed.take_avatar_packets(usize::MAX);
-            if complete(&packets) {
-                return packets;
+            arrived.extend(feed.take_avatar_packets(usize::MAX));
+            if complete(&arrived) {
+                return arrived;
             }
             assert!(
-                Instant::now() < deadline,
-                "the delivery never completed: {} packets arrived",
-                packets.len()
+                tokio::time::Instant::now() < deadline,
+                "the delivery never completed: {} packet(s) arrived over {:.1} s: {}",
+                arrived.len(),
+                started.elapsed().as_secs_f64(),
+                delivery_kinds(&arrived),
             );
-            std::thread::sleep(Duration::from_millis(5));
+            tokio::time::sleep(DELIVERY_POLL).await;
         }
+    }
+
+    /// What a delivery was made of, for the bound's report: the kind of every
+    /// packet, so a report says which half of the delivery never came instead
+    /// of one length.
+    fn delivery_kinds(packets: &[AvatarPacket]) -> String {
+        let mut alert = 0;
+        let mut read_back = 0;
+        let mut create_update = 0;
+        let mut other = 0;
+        for packet in packets {
+            match packet {
+                AvatarPacket::AgentAlert(_)
+                | AvatarPacket::AgentAlertModal(..)
+                | AvatarPacket::Alert(_) => alert += 1,
+                AvatarPacket::Descendents(_) => read_back += 1,
+                AvatarPacket::CreateUpdate(_) => create_update += 1,
+                _ => other += 1,
+            }
+        }
+        format!(
+            "{alert} alert(s), {read_back} read-back(s), {create_update} create-update(s), \
+             {other} other"
+        )
+    }
+
+    /// The wait leaves its runtime free to deliver (Q811). The alert below is
+    /// posted by a task on this test's own current-thread runtime, which runs
+    /// only while the wait yields to it. With a `thread::sleep` inside the
+    /// loop the task never ran, the feed stayed empty for the whole bound and
+    /// the answer was "the delivery never completed: 0 packets arrived" — the
+    /// message the locked-item test carried under load.
+    #[tokio::test]
+    async fn the_delivery_wait_leaves_its_runtime_to_deliver() {
+        let frame = test_frame();
+        let feed = frame.new_feed();
+        let posting = Arc::clone(&feed);
+        tokio::spawn(async move {
+            // Past several polls, so a wait that sleeps without yielding is
+            // still asleep when the alert lands.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            posting.send_avatar_packet(AvatarPacket::AgentAlert("the posted alert".to_owned()));
+        });
+        let packets = wait_until_drain(&feed, |drained| {
+            drained
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
+        })
+        .await;
+        assert_eq!(packets.len(), 1, "the task's one alert");
+    }
+
+    /// A delivery the frame splits across polls still answers (Q811). The two
+    /// threads stand in for the frame's own thread, which is where the real
+    /// delivery comes from and which the runtime does not carry: the alert
+    /// lands alone in one poll and the two read-backs in a later one.
+    /// `take_avatar_packets` removes what it hands over, so judging one poll
+    /// at a time lost the alert and left the predicate — which asks for the
+    /// alert and both read-backs together — unable ever to answer, while the
+    /// bound reported the last poll's empty drain as "0 packets arrived". The
+    /// kinds stand in for the real delivery's alert and `SendInventoryUpdate`
+    /// read-backs: what this pins is that the wait keeps what an earlier poll
+    /// took.
+    #[tokio::test]
+    async fn a_delivery_split_across_two_polls_still_answers() {
+        let frame = test_frame();
+        let feed = frame.new_feed();
+        let alerting = Arc::clone(&feed);
+        let alert_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            alerting.send_avatar_packet(AvatarPacket::AgentAlert("the alert".to_owned()));
+        });
+        let reading = Arc::clone(&feed);
+        let read_back_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(90));
+            reading.send_avatar_packet(AvatarPacket::Alert("the first read-back".to_owned()));
+            reading.send_avatar_packet(AvatarPacket::Alert("the second read-back".to_owned()));
+        });
+        let packets = wait_until_drain(&feed, |drained| {
+            drained
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
+                && drained
+                    .iter()
+                    .filter(|packet| matches!(packet, AvatarPacket::Alert(_)))
+                    .count()
+                    >= 2
+        })
+        .await;
+        // Both threads have finished by the time the wait answers, so neither
+        // is left running past the test.
+        alert_thread.join().expect("the alert thread");
+        read_back_thread.join().expect("the read-back thread");
+        assert_eq!(packets.len(), 3, "the alert and both read-backs");
     }
 
     /// The contents move over the recording's world: the root folder lookup,
@@ -2590,7 +2718,8 @@ mod tests {
             drained
                 .iter()
                 .any(|packet| matches!(packet, AvatarPacket::CreateUpdate(_)))
-        });
+        })
+        .await;
         assert!(
             !packets
                 .iter()
@@ -3081,7 +3210,8 @@ mod tests {
             drained
                 .iter()
                 .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
-        });
+        })
+        .await;
         let alerts: Vec<&str> = packets
             .iter()
             .filter_map(|packet| match packet {
@@ -3216,7 +3346,8 @@ mod tests {
                 matches!(packet, AvatarPacket::CreateUpdate(_))
                     || matches!(packet, AvatarPacket::AgentAlert(_))
             })
-        });
+        })
+        .await;
         let alerts: Vec<&str> = packets
             .iter()
             .filter_map(|packet| match packet {
@@ -3313,7 +3444,8 @@ mod tests {
                     .filter(|packet| matches!(packet, AvatarPacket::Descendents(_)))
                     .count()
                     >= 2
-        });
+        })
+        .await;
         let alerts: Vec<&str> = packets
             .iter()
             .filter_map(|packet| match packet {

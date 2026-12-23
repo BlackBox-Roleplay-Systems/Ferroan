@@ -220,9 +220,9 @@ pub use events::{
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, cast_to_int,
-    dotnet_long_date, dotnet_long_time, escape_url, float_text, float_to_integer,
-    iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, camera_aspect,
+    camera_fov, cast_to_int, dotnet_long_date, dotnet_long_time, escape_url, float_text,
+    float_to_integer, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
     iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
     iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, ordinal_index_of,
     os_format_string, pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text,
@@ -244,8 +244,9 @@ pub use listens::{
     CHAT_DIRECT, CHAT_OWNER, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
     DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
     DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
-    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenHost,
-    ListenLimits, ListenManager, ListenRouter, ListenSink,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_REGEX_TIMED_OUT_NOTICE,
+    LISTEN_TEXT_BYTES, ListenEvent, ListenHost, ListenLimits, ListenManager, ListenRouter,
+    ListenSink, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME,
 };
 pub use number::format_f32;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
