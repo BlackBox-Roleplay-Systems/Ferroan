@@ -66,10 +66,10 @@
 //! The pin's two trailing script-side effects are not here, and both are
 //! deferrals this module continues rather than starts.
 //! `TriggerScriptChangedEvent(Changed.LINK)` (3791) does have a Ferroan door —
-//! `Scene::post_part_changed` (`frame.rs` 20876, Q507's channel, with
-//! `CHANGED_LINK` = 32 at 20834) — and the deferral is not an absent door but
+//! `Scene::post_part_changed` (`frame.rs` 20881, Q507's channel, with
+//! `CHANGED_LINK` = 32 at 20839) — and the deferral is not an absent door but
 //! the one [docs/found/Q629.md](../../../../docs/found/Q629.md) already records for
-//! a sit's script side, which `frame.rs` 14041–14044 carries for `HandleAgentSit`'s
+//! a sit's script side, which `frame.rs` 14046–14049 carries for `HandleAgentSit`'s
 //! copy (3938–3939) and 33300–33301 for `StandUp`'s (3424–3427). The pin fires
 //! the same pair from all three and has a fourth copy commented out at
 //! 3565–3566, and Ferroan's direct seat fires neither, so posting it here and
@@ -179,7 +179,7 @@ struct SeatGeometry {
     uuid: Uuid,
     /// `root.LocalId`, which `CreateAvatarUpdateBlock` writes as the seated
     /// block's parent (`parentPart.ParentGroup.LocalId`, 7537–7541, read back
-    /// at `frame.rs` 14758 in `full_of`). This is **not** 3750's `ParentID`, which is the
+    /// at `frame.rs` 14763 in `full_of`). This is **not** 3750's `ParentID`, which is the
     /// seat part's own LocalId and so differs from it on a child: the presence
     /// Ferroan seats carries no `ParentID` field, and the recording holds 3750
     /// as a relation rather than a number.
@@ -475,7 +475,7 @@ impl Scene {
         // 3749–3750: `ParentPart` and `ParentID`. The seat carries the part's
         // UUID; the block's parent is the **root's** LocalId
         // (`parentPart.ParentGroup.LocalId`, 7537–7541, read back at
-        // `frame.rs` 14758 in `full_of`), which is not 3750's — that is the seat part's own
+        // `frame.rs` 14763 in `full_of`), which is not 3750's — that is the seat part's own
         // and differs from it on a child. Ferroan's presence keeps no
         // `ParentID` field, so only the root's is stored. 3775–3776:
         // `m_bodyRot` and `m_pos`. The tracked world position is the one the

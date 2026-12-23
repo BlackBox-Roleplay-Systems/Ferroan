@@ -802,8 +802,8 @@ fn the_caps_section_matches_the_phlox_recording() {
 /// had at its last select — and Ferroan's half of it is the write effect's
 /// second element. Both edits return `(0, true, true)` (`stored_scene.rs`
 /// 6076-6087), `offer_script_effect` turns the second element into
-/// `offer_properties_all` (`frame.rs` 23711-23713) and that walks the open
-/// viewers' feeds (23719-23729). This test attaches one and drains it, the
+/// `offer_properties_all` (`frame.rs` 23716-23718) and that walks the open
+/// viewers' feeds (23724-23734). This test attaches one and drains it, the
 /// shape Q506's `text_replay.rs` 1005-1054 gives the touch and sit labels.
 ///
 /// What it witnesses is the push and its addressing: one merged properties block
