@@ -20070,12 +20070,14 @@ mod tests {
                         .parse::<usize>()
                         .unwrap_or_else(|_| panic!("{case}: {token}"));
                 }
-                "phase" => phase = Some(match value {
-                    "begin" => SceneContactPhase::Begin,
-                    "persist" => SceneContactPhase::Persist,
-                    "end" => SceneContactPhase::End,
-                    other => panic!("{case}: unknown phase {other}"),
-                }),
+                "phase" => {
+                    phase = Some(match value {
+                        "begin" => SceneContactPhase::Begin,
+                        "persist" => SceneContactPhase::Persist,
+                        "end" => SceneContactPhase::End,
+                        other => panic!("{case}: unknown phase {other}"),
+                    })
+                }
                 "a" => a = Some(bits()),
                 "b" => b = Some(bits()),
                 "ua" => user_a = Some(bits()),
@@ -20145,9 +20147,7 @@ mod tests {
             )?;
             let mut handles = Vec::with_capacity(avatars.len());
             for (position, user_data, wants) in &avatars {
-                handles.push(scene.add_character(&contact_avatar(
-                    *position, *user_data, *wants,
-                ))?);
+                handles.push(scene.add_character(&contact_avatar(*position, *user_data, *wants))?);
             }
             let mut out = Vec::with_capacity(beats);
             for beat in 0..beats {
@@ -20157,10 +20157,20 @@ mod tests {
                     }
                     match command {
                         AvatarCommand::Move(desired) => {
-                            scene.set_character_movement(handles[*avatar], *desired, false, false)?;
+                            scene.set_character_movement(
+                                handles[*avatar],
+                                *desired,
+                                false,
+                                false,
+                            )?;
                         }
                         AvatarCommand::Place(position) => {
-                            scene.set_character_movement(handles[*avatar], [0.0; 3], false, false)?;
+                            scene.set_character_movement(
+                                handles[*avatar],
+                                [0.0; 3],
+                                false,
+                                false,
+                            )?;
                             scene.set_character_transform(
                                 handles[*avatar],
                                 *position,
@@ -20199,7 +20209,10 @@ mod tests {
                 assert_eq!(got_report.phase, report.phase, "{at}: phase");
                 assert_eq!(got_report.a, report.a, "{at}: a");
                 assert_eq!(got_report.b, report.b, "{at}: b");
-                assert_eq!(report.a, 0, "{case}: a character report has a body on side A");
+                assert_eq!(
+                    report.a, 0,
+                    "{case}: a character report has a body on side A"
+                );
                 assert_eq!(
                     report.user_a, report.child_user_a,
                     "{case}: a character is not named by one id on both its words"
@@ -20246,13 +20259,18 @@ mod tests {
                 let signed_zero = |bits: u32| bits == 0 || bits == 0x8000_0000;
                 if report.speed != got_report.relative_speed.to_bits() {
                     assert!(
-                        signed_zero(report.speed) && signed_zero(got_report.relative_speed.to_bits()),
+                        signed_zero(report.speed)
+                            && signed_zero(got_report.relative_speed.to_bits()),
                         "{at}: relative speed {:08X} against {:08X}",
                         report.speed,
                         got_report.relative_speed.to_bits()
                     );
                 }
-                assert_eq!(got_report.impulse.to_bits(), report.impulse, "{at}: impulse");
+                assert_eq!(
+                    got_report.impulse.to_bits(),
+                    report.impulse,
+                    "{at}: impulse"
+                );
             }
         }
     }
@@ -20282,7 +20300,10 @@ mod tests {
                     && report.impulse.is_finite(),
                 "{case}: a report carried a non-finite field"
             );
-            assert_eq!(report.a, 0, "{case}: a character report has a body on side A");
+            assert_eq!(
+                report.a, 0,
+                "{case}: a character report has a body on side A"
+            );
             assert_ne!(
                 report.user_a, 0,
                 "{case}: a character report carried no user data"
@@ -20366,7 +20387,9 @@ mod tests {
             collision_steps,
             vec![(
                 from_bits(fixture_bits(standing, "avatar_pos")),
-                fixture_word(standing, "user_data").parse().expect("standing user data"),
+                fixture_word(standing, "user_data")
+                    .parse()
+                    .expect("standing user data"),
                 false,
             )],
             Vec::new(),
@@ -20383,7 +20406,9 @@ mod tests {
             "1",
             "the stepping case is the subscribed one the gate forwards"
         );
-        let walk_beats: usize = fixture_word(stepping, "walk_beats").parse().expect("walk beats");
+        let walk_beats: usize = fixture_word(stepping, "walk_beats")
+            .parse()
+            .expect("walk beats");
         assert!(walk_beats * 2 < beats, "the lift falls outside the case");
         let lift = from_bits(fixture_bits(stepping, "lift_pos"));
         assert!(
@@ -20401,7 +20426,9 @@ mod tests {
             collision_steps,
             vec![(
                 from_bits(fixture_bits(stepping, "avatar_pos")),
-                fixture_word(stepping, "user_data").parse().expect("stepping user data"),
+                fixture_word(stepping, "user_data")
+                    .parse()
+                    .expect("stepping user data"),
                 true,
             )],
             vec![
@@ -28419,8 +28446,7 @@ mod tests {
             // case forwards the floor's Begin and nothing else.
             let shut = character_reports(scene, 6);
             assert!(
-                shut
-                    .iter()
+                shut.iter()
                     .all(|report| report.phase != SceneContactPhase::Persist),
                 "an unsubscribed avatar's Persist was forwarded"
             );
@@ -28496,7 +28522,9 @@ mod tests {
                 "a report named the removed avatar after its removal: {after:?}"
             );
             assert!(
-                !after.iter().any(|report| report.user_b == 7 || report.child_user_b == 7),
+                !after
+                    .iter()
+                    .any(|report| report.user_b == 7 || report.child_user_b == 7),
                 "a report named the removed avatar on side B after its removal"
             );
             assert!(
