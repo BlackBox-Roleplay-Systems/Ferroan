@@ -2852,6 +2852,61 @@ mod tests {
         .unwrap();
         require_basic_physics(&log, cwd, "Ferroan Test", &window).unwrap();
         dir.assert_removed();
+
+        // A dated file that shrank under the window - replaced between the
+        // snapshot and the read by a roll, a truncate or a redeploy - must
+        // contribute nothing to this start rather than slice from a byte index
+        // the file no longer has. The clamp at the read is the only thing keeping
+        // that slice in range, and the direction that matters is the one a whole
+        // read gets wrong: the replacement carries a complete Jolt success, so a
+        // read from zero - the whole-folder read the window exists to refuse -
+        // hands it to the gate as this start's evidence, while the clamped read
+        // hands it nothing.
+        let dir = ferroan_testkit::TempDir::new("ferroan-q153a-jolt-shrink");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let retained = cwd.join("OpenSim.Server.RegionServer20261223.log");
+
+        // An earlier default run and a Jolt start's two lines, then the snapshot
+        // that records the length both together reach.
+        fs::write(&retained, format!("{earlier_default}{loaded}")).unwrap();
+        fs::write(&log, ready).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let recorded = window.length_of(&retained);
+
+        // Replaced by the two Jolt lines alone: shorter than the recorded length,
+        // and still a whole success on its own, so the absence assertion below
+        // cannot pass on a fixture that lost the line.
+        assert!(
+            loaded.len() < recorded,
+            "the replacement must be shorter than the snapshot's length: {} < {recorded}",
+            loaded.len()
+        );
+        fs::write(&retained, &loaded).unwrap();
+
+        let read = physics_log_text(&log, cwd, &window);
+        assert!(
+            read.is_ok(),
+            "a dated file that shrank under the window must read and not error: {:?}",
+            read.as_ref().err()
+        );
+        let text = read.unwrap();
+        assert!(
+            !text.contains(JOLT_ENABLED),
+            "the shrunken file's bytes were read as this start's: {text}"
+        );
+        assert!(
+            !jolt_log_ok(&text, SHA),
+            "a success in a file that shrank under the window satisfied the gate: {text}"
+        );
+        assert!(
+            jolt_log_ok(
+                &physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap(),
+                SHA
+            ),
+            "the same folder read whole still carries the replaced file's success"
+        );
+        dir.assert_removed();
     }
 
     #[test]
