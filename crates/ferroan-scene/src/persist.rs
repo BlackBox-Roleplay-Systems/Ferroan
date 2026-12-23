@@ -233,11 +233,17 @@ pub const MAX_LAND_REMOVALS: u64 = 65_536;
 /// region's parcel count is what makes it reachable.
 pub fn land_removals_accepted(pending: usize, count: usize) -> usize {
     let pending = u64::try_from(pending).unwrap_or(u64::MAX);
-    let observed = u64::try_from(count).unwrap_or(u64::MAX);
+    let incoming = u64::try_from(count).unwrap_or(u64::MAX);
     let room = MAX_LAND_REMOVALS.saturating_sub(pending);
-    if observed <= room {
+    if incoming <= room {
         return count;
     }
+    // The readout names the depth the list would have reached, not the depth of
+    // the batch offered: the frame's two doors hand back what the channel
+    // refused, so a batch can be one entry against a list already holding the
+    // bound, and reporting the batch alone read `configured = 65536` beside
+    // `observed = 1` (Q224's review NIT).
+    let observed = pending.saturating_add(incoming);
     refuse(
         REGION_LAND_REMOVALS,
         Kind::Hard,
@@ -270,11 +276,15 @@ pub const MAX_PENDING_LAND_STORES: u64 = 64;
 /// the caller drops it rather than growing the list without bound.
 pub fn land_stores_accepted(pending: usize, count: usize) -> usize {
     let pending = u64::try_from(pending).unwrap_or(u64::MAX);
-    let observed = u64::try_from(count).unwrap_or(u64::MAX);
+    let incoming = u64::try_from(count).unwrap_or(u64::MAX);
     let room = MAX_PENDING_LAND_STORES.saturating_sub(pending);
-    if observed <= room {
+    if incoming <= room {
         return count;
     }
+    // As [`land_removals_accepted`]: the depth the list would have reached. The
+    // frame's store door always offers one, so reporting the offer alone put
+    // `observed = 1` beside `configured = 64` (Q224's review NIT).
+    let observed = pending.saturating_add(incoming);
     refuse(
         REGION_LAND_STORES,
         Kind::Hard,
@@ -677,9 +687,21 @@ pub async fn store_default_parcel_if_absent(
 /// `AccessUUID`, `Flags string`), the only one that deduplicates, and the only
 /// one whose load reads the column back as zero (`buildLandAccessData` 2195-2202
 /// assigns `entry.Expires = 0`). [`crate::persist_mysql`] and
-/// [`crate::persist_pgsql`] carry those two arms; the access list a parcel
-/// arrives with therefore survives a round trip on MySQL and PostgreSQL and does
-/// not on SQLite, which is the pin's own behaviour and not a Ferroan choice.
+/// [`crate::persist_pgsql`] carry those two arms.
+///
+/// **The list survives a round trip on all three, and what each one loses is a
+/// different thing** (Q224's review NIT, which found this paragraph claiming the
+/// opposite for SQLite). The SQLite arm below inserts the entries, so they come
+/// back; what does not is `Expires`, for which its schema has no column and whose
+/// load reads zero. On PostgreSQL the pin stores **no** list at all:
+/// `CreateLandAccessParameters` types the `AccessList` enum as `Varchar`, Npgsql
+/// refuses it, and the throw lands after the `land` insert has committed on its
+/// own connection —
+/// [TB98](../../../docs/tranquillity-bugs/tb98-a-postgres-parcel-access.md). This
+/// branch binds the flags as an integer and so stores what the pin cannot, which
+/// is the recorded departure rather than a reproduction of it, and the oracle
+/// compares the pin's empty list. MySQL is the one of the three that reproduces
+/// the pin exactly, list and `Expires` both.
 pub async fn store_land_object(
     pool: &Pool,
     region: Uuid,

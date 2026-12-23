@@ -61125,7 +61125,7 @@ mod tests {
         assert_eq!(
             crate::parcels::limit_hits("region.land-stores", "refuse"),
             before + 1,
-            "and the refusal is reported once, with the observed count"
+            "and the refusal is reported once; the depth it reported is not readable from here"
         );
     }
 
