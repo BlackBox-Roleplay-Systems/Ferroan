@@ -54950,6 +54950,1740 @@ mod tests {
             );
         }
     }
+
+    // =================================================================
+    // Q171 (P3.24a): the motorcycle channel - InWorldz's own type, as its
+    // own case over time with its motors disabled and enabled inside the run
+    // =================================================================
+
+    /// One heartbeat's sample of the motorcycle recording: the pose, both
+    /// velocities and the rotation the harness read after the step, the tilt and
+    /// the height above the ground under it, the awake count and the ground
+    /// check (`Harness.Read`, 2007-2018).
+    #[derive(Clone, Copy, Debug)]
+    struct MotorcycleSample {
+        position: [f32; 3],
+        velocity: [f32; 3],
+        angular: [f32; 3],
+        rotation: [f32; 4],
+        tilt: f32,
+        height: f32,
+        touching: bool,
+        awake: bool,
+    }
+
+    /// One held-key phase of the run's motor schedule, in heartbeats: the keys
+    /// go down at `from` and come up at `to`. `angular` is `None` for a phase
+    /// with no turn key, whose release then zeroes the linear motor alone, as
+    /// `HoldMotor` does with a null angular argument (`Harness.cs` 689).
+    #[derive(Clone, Copy, Debug)]
+    struct MotorcyclePhase {
+        from: i32,
+        to: i32,
+        linear: [f32; 3],
+        angular: Option<[f32; 3]>,
+    }
+
+    /// One heartbeat's motor calls, in the order the pin's driver makes them:
+    /// the linear motor and, when a turn key is held, the angular motor with it
+    /// (`Harness.cs` 700-711). `None` is no call.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct MotorcycleCalls {
+        linear: Option<[f32; 3]>,
+        angular: Option<[f32; 3]>,
+    }
+
+    /// The calls the recording's own schedule derives, heartbeat by heartbeat,
+    /// and the four beat lists the recorder wrote beside them.
+    struct MotorcycleSchedule {
+        calls: Vec<MotorcycleCalls>,
+        presses: Vec<u32>,
+        zeroes: Vec<u32>,
+        releases: Vec<u32>,
+        angular_zeroes: Vec<u32>,
+    }
+
+    /// The motorcycle recording's readout: the run's inputs, the box as the
+    /// actor kept it, the whole effective parameter set, the motor schedule as
+    /// it ran, the pin's own summary figures, this channel's own `drive` figures
+    /// and one sample per heartbeat (`fixtures/jolt-record/motorcycle.txt`,
+    /// written by `tools/jolt-config-oracle/MotorcycleOracle.cs`).
+    #[derive(Clone)]
+    struct MotorcycleRun {
+        scenario: String,
+        vehicle_type: i32,
+        behaviour: String,
+        presets: String,
+        rate_hz: i32,
+        collision_steps: i32,
+        heartbeat: f32,
+        duration: f32,
+        key_repeat: f32,
+        release_at: f32,
+        warm_up: bool,
+        stop_at_rest: bool,
+        water: f32,
+        terrain_level: f32,
+        terrain_rows: usize,
+        terrain_sha256: String,
+        gravity: [f32; 3],
+        box_size: [f32; 3],
+        box_position: [f32; 3],
+        box_rotation: [f32; 4],
+        density: f32,
+        friction: f32,
+        restitution: f32,
+        gravity_modifier: f32,
+        buoyancy: f32,
+        floats: Vec<(String, f32)>,
+        vecs: Vec<(String, [f32; 3])>,
+        flags: u32,
+        phases: Vec<MotorcyclePhase>,
+        presses: Vec<u32>,
+        zeroes: Vec<u32>,
+        releases: Vec<u32>,
+        angular_zeroes: Vec<u32>,
+        motor_heartbeats: usize,
+        sample_count: usize,
+        frames: usize,
+        top_speed: f32,
+        release_t: f64,
+        release_speed: f32,
+        steady_speed: f32,
+        steady_horizontal: f32,
+        distance_before_release: f32,
+        distance_after_release: f32,
+        time_to_rest: f64,
+        end: [f32; 3],
+        sleep_after: f64,
+        active_at_end: i32,
+        steps: u64,
+        non_finite: u64,
+        drive: MotorcycleDrive,
+        samples: Vec<MotorcycleSample>,
+    }
+
+    /// The `drive` line: this channel's own figures, every one measured off the
+    /// pin's samples and the pin's own controller reads by its own recorder.
+    #[derive(Clone)]
+    struct MotorcycleDrive {
+        phases: usize,
+        heartbeats: usize,
+        key_repeat: f32,
+        peak_speed: f32,
+        peak_t: f64,
+        max_tilt: f32,
+        max_turn_rate: f32,
+        max_bank_roll: f32,
+        bank_threshold: f32,
+        banking_range: f32,
+        /// One entry per span between two cut points: the beats, the
+        /// straight-line horizontal distance and the speed the span ends at.
+        spans: Vec<((i32, i32), f32, f32)>,
+        turn_release_speed: f32,
+        turn_release_tilt: f32,
+        straight_release_speed: f32,
+        straight_release_tilt: f32,
+        end_speed: f32,
+        motors_off_by_height: usize,
+        touching_at_end: bool,
+    }
+
+    /// One `key=value` figure of the recording's summary or drive line.
+    fn motorcycle_figure<'a>(words: &'a [&str], key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        words
+            .iter()
+            .find_map(|word| word.strip_prefix(prefix.as_str()))
+            .unwrap_or_else(|| panic!("the motorcycle recording has no {key}"))
+    }
+
+    /// The beat lists, which are `none` when the driver made no such call.
+    fn motorcycle_beats(text: &str, key: &str) -> Vec<u32> {
+        let value = fixture_word(text, key);
+        if value == "none" {
+            return Vec::new();
+        }
+        value
+            .split_whitespace()
+            .map(|word| {
+                word.parse()
+                    .unwrap_or_else(|error| panic!("{key}: {error}"))
+            })
+            .collect()
+    }
+
+    /// The `Name=bits` and `Name=xx-xx-xx` lists of the effective parameter
+    /// set, in the order the recorder wrote them.
+    fn motorcycle_params(text: &str, key: &str, vector: bool) -> Vec<(String, Vec<f32>)> {
+        fixture_word(text, key)
+            .split_whitespace()
+            .map(|word| {
+                let (name, value) = word
+                    .split_once('=')
+                    .unwrap_or_else(|| panic!("{key}: `{word}` is not name=value"));
+                let parts: Vec<&str> = if vector {
+                    value.split('-').collect()
+                } else {
+                    vec![value]
+                };
+                let numbers: Vec<f32> = parts.iter().map(|part| hex_f32(part)).collect();
+                (name.to_owned(), numbers)
+            })
+            .collect()
+    }
+
+    fn parse_motorcycle(text: &str) -> MotorcycleRun {
+        let bits = |key: &str| hex_f32(fixture_word(text, key));
+        let triple = |key: &str| {
+            let mut words = fixture_word(text, key)
+                .split_whitespace()
+                .map(hex_f32)
+                .collect::<Vec<_>>();
+            [words.remove(0), words.remove(0), words.remove(0)]
+        };
+        let quad = |key: &str| {
+            let mut words = fixture_word(text, key)
+                .split_whitespace()
+                .map(hex_f32)
+                .collect::<Vec<_>>();
+            [
+                words.remove(0),
+                words.remove(0),
+                words.remove(0),
+                words.remove(0),
+            ]
+        };
+        let floats: Vec<(String, f32)> = motorcycle_params(text, "vehicle_floats", false)
+            .into_iter()
+            .map(|(name, mut parts)| {
+                if parts.len() != 1 {
+                    panic!("vehicle_floats: {name} carries {} figures", parts.len());
+                }
+                (name, parts.remove(0))
+            })
+            .collect();
+        let vecs: Vec<(String, [f32; 3])> = motorcycle_params(text, "vehicle_vecs", true)
+            .into_iter()
+            .map(|(name, parts)| {
+                if parts.len() != 3 {
+                    panic!("vehicle_vecs: {name} carries {} figures", parts.len());
+                }
+                (name, [parts[0], parts[1], parts[2]])
+            })
+            .collect();
+        // The phase table: `from-to:lx-ly-lz` with three more words for a turn
+        // key and `none` for a phase that has none.
+        let phases: Vec<MotorcyclePhase> = fixture_word(text, "motor_phases")
+            .split_whitespace()
+            .map(|word| {
+                let (range, vectors) = word
+                    .split_once(':')
+                    .unwrap_or_else(|| panic!("motor_phases: `{word}` has no vectors"));
+                let (from, to) = range
+                    .split_once('-')
+                    .unwrap_or_else(|| panic!("motor_phases: `{range}` is not from-to"));
+                let parts: Vec<&str> = vectors.split('-').collect();
+                let (linear, angular) = match parts.len() {
+                    6 => (
+                        [hex_f32(parts[0]), hex_f32(parts[1]), hex_f32(parts[2])],
+                        Some([hex_f32(parts[3]), hex_f32(parts[4]), hex_f32(parts[5])]),
+                    ),
+                    4 if parts[3] == "none" => (
+                        [hex_f32(parts[0]), hex_f32(parts[1]), hex_f32(parts[2])],
+                        None,
+                    ),
+                    other => panic!("motor_phases: `{word}` carries {other} figures"),
+                };
+                MotorcyclePhase {
+                    from: from.parse().expect("the phase's first beat"),
+                    to: to.parse().expect("the phase's last beat"),
+                    linear,
+                    angular,
+                }
+            })
+            .collect();
+        let summary: Vec<&str> = fixture_word(text, "summary").split_whitespace().collect();
+        let end_index = summary
+            .iter()
+            .position(|word| word.starts_with("end="))
+            .expect("the summary has an end");
+        let end = [
+            hex_f32(motorcycle_figure(&summary, "end")),
+            hex_f32(summary[end_index + 1]),
+            hex_f32(summary[end_index + 2]),
+        ];
+        let drive_words: Vec<&str> = fixture_word(text, "drive").split_whitespace().collect();
+        // The span count is read off the line and not written down: the recorder
+        // cuts the run wherever the motor schedule does.
+        let span_count = drive_words
+            .iter()
+            .filter(|word| word.contains("_beats="))
+            .count();
+        let spans: Vec<((i32, i32), f32, f32)> = (0..span_count)
+            .map(|span| {
+                let beats = motorcycle_figure(&drive_words, &format!("span{span}_beats"));
+                let (from, to) = beats
+                    .split_once('-')
+                    .unwrap_or_else(|| panic!("the drive line's span{span} has no beat range"));
+                (
+                    (
+                        from.parse().expect("the span's first beat"),
+                        to.parse().expect("the span's last beat"),
+                    ),
+                    hex_f32(motorcycle_figure(
+                        &drive_words,
+                        &format!("span{span}_distance"),
+                    )),
+                    hex_f32(motorcycle_figure(
+                        &drive_words,
+                        &format!("span{span}_end_speed"),
+                    )),
+                )
+            })
+            .collect();
+        let samples = text
+            .lines()
+            .filter(|line| line.starts_with("i="))
+            .map(|line| {
+                let mut sample = MotorcycleSample {
+                    position: [0.0; 3],
+                    velocity: [0.0; 3],
+                    angular: [0.0; 3],
+                    rotation: [0.0; 4],
+                    tilt: f32::NAN,
+                    height: f32::NAN,
+                    touching: false,
+                    awake: false,
+                };
+                for token in line.split_whitespace().skip(1) {
+                    let Some((name, value)) = token.split_once('=') else {
+                        continue;
+                    };
+                    // The last letter of an `x`, `y`, `z` or `w` field names its
+                    // axis.
+                    let axis = match name.as_bytes().last().copied() {
+                        Some(b'x') => 0,
+                        Some(b'y') => 1,
+                        Some(b'w') => 3,
+                        _ => 2,
+                    };
+                    match name {
+                        "px" | "py" | "pz" => sample.position[axis] = hex_f32(value),
+                        "vx" | "vy" | "vz" => sample.velocity[axis] = hex_f32(value),
+                        "wx" | "wy" | "wz" => sample.angular[axis] = hex_f32(value),
+                        "qx" | "qy" | "qz" | "qw" => sample.rotation[axis] = hex_f32(value),
+                        "tilt" => sample.tilt = hex_f32(value),
+                        "height" => sample.height = hex_f32(value),
+                        "touching" => sample.touching = value == "1",
+                        "awake_bodies" => sample.awake = value != "0",
+                        _ => {}
+                    }
+                }
+                sample
+            })
+            .collect();
+        MotorcycleRun {
+            scenario: fixture_word(text, "scenario").to_owned(),
+            vehicle_type: fixture_word(text, "vehicle_type")
+                .parse()
+                .expect("the type"),
+            behaviour: fixture_word(text, "behaviour").to_owned(),
+            presets: fixture_word(text, "presets").to_owned(),
+            rate_hz: fixture_word(text, "rate_hz").parse().expect("the rate"),
+            collision_steps: fixture_word(text, "collision_steps")
+                .parse()
+                .expect("the collision steps"),
+            heartbeat: bits("heartbeat"),
+            duration: bits("duration"),
+            key_repeat: bits("key_repeat"),
+            release_at: bits("release_at"),
+            warm_up: fixture_word(text, "warm_up") == "1",
+            stop_at_rest: fixture_word(text, "stop_at_rest") == "1",
+            water: bits("water"),
+            terrain_level: bits("terrain_level"),
+            terrain_rows: fixture_word(text, "terrain_rows")
+                .parse()
+                .expect("the rows"),
+            terrain_sha256: fixture_word(text, "terrain_sha256").to_owned(),
+            gravity: triple("gravity"),
+            box_size: triple("box_size"),
+            box_position: triple("box_position"),
+            box_rotation: quad("box_rotation"),
+            density: bits("box_density"),
+            friction: bits("box_friction"),
+            restitution: bits("box_restitution"),
+            gravity_modifier: bits("box_gravity_modifier"),
+            buoyancy: bits("box_buoyancy"),
+            floats,
+            vecs,
+            flags: u32::from_str_radix(fixture_word(text, "vehicle_flags"), 16).expect("the flags"),
+            phases,
+            presses: motorcycle_beats(text, "motor_presses"),
+            zeroes: motorcycle_beats(text, "motor_zeroes"),
+            releases: motorcycle_beats(text, "motor_releases"),
+            angular_zeroes: motorcycle_beats(text, "motor_angular_zeroes"),
+            motor_heartbeats: fixture_word(text, "motor_heartbeats")
+                .parse()
+                .expect("the input heartbeats"),
+            sample_count: fixture_word(text, "sample_count")
+                .parse()
+                .expect("the sample count"),
+            frames: fixture_word(text, "frames").parse().expect("the frames"),
+            top_speed: hex_f32(motorcycle_figure(&summary, "top_speed")),
+            release_t: motorcycle_figure(&summary, "release_t")
+                .parse()
+                .expect("the release time"),
+            release_speed: hex_f32(motorcycle_figure(&summary, "release_speed")),
+            steady_speed: hex_f32(motorcycle_figure(&summary, "steady_speed")),
+            steady_horizontal: hex_f32(motorcycle_figure(&summary, "steady_horizontal")),
+            distance_before_release: hex_f32(motorcycle_figure(
+                &summary,
+                "distance_before_release",
+            )),
+            distance_after_release: hex_f32(motorcycle_figure(&summary, "distance_after_release")),
+            time_to_rest: motorcycle_figure(&summary, "time_to_rest")
+                .parse()
+                .expect("the time to rest"),
+            end,
+            sleep_after: motorcycle_figure(&summary, "sleep_after")
+                .parse()
+                .expect("the sleep time"),
+            active_at_end: motorcycle_figure(&summary, "active_at_end")
+                .parse()
+                .expect("the awake count at the end"),
+            steps: motorcycle_figure(&summary, "steps")
+                .parse()
+                .expect("the steps"),
+            non_finite: motorcycle_figure(&summary, "non_finite")
+                .parse()
+                .expect("non-finite"),
+            drive: MotorcycleDrive {
+                phases: motorcycle_figure(&drive_words, "phases")
+                    .parse()
+                    .expect("the phase count"),
+                heartbeats: motorcycle_figure(&drive_words, "heartbeats")
+                    .parse()
+                    .expect("the drive's heartbeats"),
+                key_repeat: hex_f32(motorcycle_figure(&drive_words, "key_repeat")),
+                peak_speed: hex_f32(motorcycle_figure(&drive_words, "peak_speed")),
+                peak_t: motorcycle_figure(&drive_words, "peak_t")
+                    .parse()
+                    .expect("the peak time"),
+                max_tilt: hex_f32(motorcycle_figure(&drive_words, "max_tilt")),
+                max_turn_rate: hex_f32(motorcycle_figure(&drive_words, "max_turn_rate")),
+                max_bank_roll: hex_f32(motorcycle_figure(&drive_words, "max_bank_roll")),
+                bank_threshold: hex_f32(motorcycle_figure(&drive_words, "bank_threshold")),
+                banking_range: hex_f32(motorcycle_figure(&drive_words, "banking_range")),
+                spans,
+                turn_release_speed: hex_f32(motorcycle_figure(&drive_words, "turn_release_speed")),
+                turn_release_tilt: hex_f32(motorcycle_figure(&drive_words, "turn_release_tilt")),
+                straight_release_speed: hex_f32(motorcycle_figure(
+                    &drive_words,
+                    "straight_release_speed",
+                )),
+                straight_release_tilt: hex_f32(motorcycle_figure(
+                    &drive_words,
+                    "straight_release_tilt",
+                )),
+                end_speed: hex_f32(motorcycle_figure(&drive_words, "end_speed")),
+                motors_off_by_height: motorcycle_figure(&drive_words, "motors_off_by_height")
+                    .parse()
+                    .expect("the motor-height count"),
+                touching_at_end: motorcycle_figure(&drive_words, "touching_at_end") == "1",
+            },
+            samples,
+        }
+    }
+
+    /// The recording's box as a placed prim, as `balloon_prim` places the
+    /// balloon box's: the analytic box at the recorded half extents and the
+    /// recorded dynamics.
+    fn motorcycle_prim(run: &MotorcycleRun, local: u32) -> ScenePrim {
+        ScenePrim {
+            local,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [
+                    run.box_size[0] / 2.0,
+                    run.box_size[1] / 2.0,
+                    run.box_size[2] / 2.0,
+                ],
+            }),
+            position: run.box_position,
+            rotation: run.box_rotation,
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(PrimDynamics {
+                density: run.density,
+                gravity_modifier: run.gravity_modifier,
+                buoyancy: run.buoyancy,
+            }),
+            link_root: local,
+            friction: run.friction,
+            restitution: run.restitution,
+            rotation_axis_locks: 0,
+        }
+    }
+
+    /// The placed vehicle's controller, as it sits on the host between updates.
+    fn motorcycle_controller(
+        scene: &RegionScene,
+        local: u32,
+    ) -> &crate::vehicle_step::VehicleController {
+        &scene
+            .vehicles
+            .iter()
+            .find(|host| host.local == local)
+            .and_then(|host| host.detached.as_ref())
+            .expect("the vehicle host holds its controller between updates")
+            .controller
+    }
+
+    /// The whole of `VehFloatParam`, in declaration order
+    /// (`VehicleProperties.cs` 82-104). The six the attract and balloon channels
+    /// leave out are InWorldz's own extensions, and two of them are the
+    /// motor-height rule's pair - the "motors disabled" half of this row.
+    const MOTORCYCLE_FLOAT_CODES: [(&str, usize); 19] = [
+        (
+            "AngularDeflectionEfficiency",
+            crate::vehicle_params::F_ANG_DEF_EFF,
+        ),
+        (
+            "AngularDeflectionTimescale",
+            crate::vehicle_params::F_ANG_DEF_TS,
+        ),
+        ("BankingEfficiency", crate::vehicle_params::F_BANK_EFF),
+        ("BankingMix", crate::vehicle_params::F_BANK_MIX),
+        ("BankingTimescale", crate::vehicle_params::F_BANK_TS),
+        ("Buoyancy", crate::vehicle_params::F_BUOY),
+        ("HoverEfficiency", crate::vehicle_params::F_HOVER_EFF),
+        ("HoverHeight", crate::vehicle_params::F_HOVER_H),
+        ("HoverTimescale", crate::vehicle_params::F_HOVER_TS),
+        (
+            "LinearDeflectionEfficiency",
+            crate::vehicle_params::F_LIN_DEF_EFF,
+        ),
+        (
+            "LinearDeflectionTimescale",
+            crate::vehicle_params::F_LIN_DEF_TS,
+        ),
+        (
+            "VerticalAttractionEfficiency",
+            crate::vehicle_params::F_ATTR_EFF,
+        ),
+        (
+            "VerticalAttractionTimescale",
+            crate::vehicle_params::F_ATTR_TS,
+        ),
+        ("InvertedBankingModifier", crate::vehicle_params::F_INV_BANK),
+        ("MouselookAltitude", crate::vehicle_params::F_MOUSE_ALT),
+        ("MouselookAzimuth", crate::vehicle_params::F_MOUSE_AZ),
+        ("BankingAzimuth", crate::vehicle_params::F_BANK_AZ),
+        ("DisableMotorsAbove", crate::vehicle_params::F_DISABLE_ABOVE),
+        ("DisableMotorsAfter", crate::vehicle_params::F_DISABLE_AFTER),
+    ];
+
+    /// As `MOTORCYCLE_FLOAT_CODES`, for the vectors (`VehicleProperties.cs`
+    /// 111-125), which the attract channel's list already covers in full.
+    const MOTORCYCLE_VEC_CODES: [(&str, usize); 11] = ATTRACT_VEC_CODES;
+
+    /// The pin's `Setup` for this channel's scenario (`MotorcycleOracle.cs`):
+    /// the checks that tie the run to the recording's own mode words, to the
+    /// known gravity and to the shipped configuration, then the box placed and
+    /// registered as the recording's vehicle type, then the check that the
+    /// controller's effective parameter set is the recording's - the row's
+    /// "exact commands", held word for word.
+    ///
+    /// The scenario issues no override of its own: `ApplyVehicleOverrides`
+    /// (`Harness.cs` 736-745) walks the options' parameter and flag lists and
+    /// this run passes neither, so what the controller holds after the type
+    /// call is the type's presets under the InWorldz behaviour and nothing
+    /// else. The crate's own preset table is the producer of those words, never
+    /// the reference for them: the comparison is against the recording. The
+    /// world is not built here; `motorcycle_steps` builds it once, ahead of the
+    /// warm-up, in the order `Harness.Run` runs it.
+    fn motorcycle_configure(
+        scene: &mut RegionScene,
+        run: &MotorcycleRun,
+        local: u32,
+    ) -> Result<(), NativeError> {
+        let config = crate::jolt_config::JoltConfig::default();
+        let settings = crate::vehicle_laws::VehicleSettings::from_config(&config);
+        // The recording's two mode words are the C# run's own, read off the
+        // scene `Harness.Run` built (`MotorcycleOracle.cs`), and the comparisons
+        // are `balloon_configure`'s.
+        assert_eq!(
+            run.behaviour,
+            crate::jolt_config_oracle::behaviour_name(settings.behaviour),
+            "the recording's behaviour against this crate's `[Jolt] VehicleBehaviour`"
+        );
+        assert_eq!(
+            run.presets,
+            crate::jolt_config_oracle::preset_name(settings.presets),
+            "the recording's preset set against this crate's effective `[Jolt] VehiclePresets`"
+        );
+        // The row's mode, named on both sides: the stock InWorldz behaviour and,
+        // under it with `[Jolt] VehiclePresets` unset, the legacy preset values.
+        // `VehiclePresetDriveTests.SecondLife()` is the row's secondary case and
+        // the recorder refuses to record any other mode.
+        assert_eq!(run.behaviour, "InWorldz", "the row's vehicle behaviour");
+        assert_eq!(run.presets, "Legacy", "the row's preset set");
+        assert_eq!(
+            settings.behaviour,
+            crate::jolt_config::VehicleBehaviour::InWorldz,
+            "the shipped `[Jolt] VehicleBehaviour` the recording names"
+        );
+        assert_eq!(
+            settings.presets,
+            crate::jolt_config::VehiclePresetSet::Legacy,
+            "the effective preset set: `[Jolt] VehiclePresets` unset under InWorldz"
+        );
+        // The type code is InWorldz's own `VEHICLE_TYPE_MOTORCYCLE`
+        // (`VehicleConstants.cs` 97-98), the one the scenario's `MakeVehicle`
+        // names; the recording carries what the actor it placed kept, and
+        // `MotorcycleOracle.cs` refuses to record any other.
+        assert_eq!(run.vehicle_type, 10_002, "the scenario's motorcycle type");
+        assert_eq!(
+            run.collision_steps, config.collision_steps,
+            "the recording's collision steps against this crate's `[Jolt] CollisionSteps`"
+        );
+        // The row's known gravity, on both sides: the scene the replay builds
+        // carries this crate's shipped `[Jolt] Gravity` and the recording
+        // carries the C# scene's own (`JoltScene.DefaultGravity`, 159, set at
+        // 498 from the backend settings the section built).
+        assert_eq!(
+            run.gravity[2].to_bits(),
+            GRAVITY_Z.to_bits(),
+            "the recording's gravity against this crate's `[Jolt] Gravity`"
+        );
+        assert_eq!(
+            run.gravity[0].to_bits(),
+            0f32.to_bits(),
+            "the recording's gravity has no X"
+        );
+        assert_eq!(
+            run.gravity[1].to_bits(),
+            0f32.to_bits(),
+            "the recording's gravity has no Y"
+        );
+        // The shipped ini's explicit vehicle keys this type's preset is held
+        // against: the angular limiter the turn runs under, the timescale bounds
+        // the banking and the motor clamps, the attractor's ceiling the banking
+        // timescale sits under, the rest rule's speed and the sled's own assist,
+        // which a motorcycle does not take.
+        for (name, got, want) in [
+            ("VehicleMaxLinearSpeed", settings.max_linear_speed, 200.0f32),
+            ("VehicleReferenceSpeed", settings.reference_speed, 30.0),
+            (
+                "VehicleMaxAngularSpeed",
+                settings.max_angular_speed,
+                12.566371,
+            ),
+            (
+                "VehicleAngularLimiterFloor",
+                settings.angular_limiter_floor,
+                0.1,
+            ),
+            ("VehicleMinTimescale", settings.min_timescale, 0.0156),
+            ("VehicleMaxTimescale", settings.max_timescale, 1000.0),
+            (
+                "VehicleMaxHoverTimescale",
+                settings.max_hover_timescale,
+                300.0,
+            ),
+            (
+                "VehicleMaxAttractTimescale",
+                settings.max_attract_timescale,
+                500.0,
+            ),
+            ("VehicleMaxMotorOffset", settings.max_motor_offset, 100.0),
+            ("VehicleMinHoverHeight", settings.min_hover_height, -128.0),
+            ("VehicleMaxHoverHeight", settings.max_hover_height, 10000.0),
+            ("VehicleSledAssist", settings.sled_assist, 0.045),
+            ("VehicleRestSpeed", settings.rest_speed, 0.1),
+        ] {
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-6,
+                "{name}: the replay's vehicle settings carry {got}, the shipped ini's {want}"
+            );
+        }
+        let prim = motorcycle_prim(run, local);
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(&prim)),
+            1,
+            "the recording's box is placed"
+        );
+        assert!(
+            scene.set_prim_vehicle_type(local, run.vehicle_type),
+            "the box is registered as the recording's vehicle type"
+        );
+        assert!(
+            scene.vehicle_status(local).is_some(),
+            "the box is hosted as a vehicle"
+        );
+        // The motor-height rule the `drive` line reports on is live for this
+        // type: its two keys are the preset's own positive pair. Of the three
+        // ways `SimulateMotorHeight` (`VehicleController.cs` 3071-3077) switches
+        // the rule off, neither of the two parameter ways holds here - the
+        // motorcycle's hover timescale is not under the section's ceiling, and
+        // its buoyancy is not positive. The third is the machine's own speed,
+        // which is zero at the first heartbeat, so the rule's count is a
+        // measurement of the pin's run and not something this derives from here.
+        let above = motorcycle_controller(scene, local)
+            .get_float_param(crate::vehicle_params::F_DISABLE_ABOVE);
+        let after = motorcycle_controller(scene, local)
+            .get_float_param(crate::vehicle_params::F_DISABLE_AFTER);
+        assert!(above > 0.0 && after > 0.0, "the motor-height rule is off");
+        let hover = run
+            .floats
+            .iter()
+            .find(|(name, _)| name == "HoverTimescale")
+            .map(|(_, value)| *value)
+            .expect("the recording's hover timescale");
+        assert!(
+            hover >= settings.max_hover_timescale,
+            "the preset's hover timescale {hover} is not under the section's ceiling {}, so the \
+             motor-height rule is not off for hovering",
+            settings.max_hover_timescale
+        );
+        assert_eq!(
+            run.buoyancy.to_bits(),
+            0f32.to_bits(),
+            "the motorcycle does not float, so the rule is not off for buoyancy"
+        );
+        // The effective set is the recording's, word for word: the whole of both
+        // enums and the engine's flag word, as the controller holds them after
+        // the type's presets. The InWorldz motorcycle's flag word is the pin's
+        // own six members combined (`VehicleController.cs` 3932-3933); the
+        // recording carries the bits and the compare is against them.
+        assert_eq!(
+            run.floats.len(),
+            MOTORCYCLE_FLOAT_CODES.len(),
+            "the recording's float set is the whole enum"
+        );
+        for (name, slot) in MOTORCYCLE_FLOAT_CODES {
+            let (_, want) = run
+                .floats
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = motorcycle_controller(scene, local).get_float_param(slot);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "{name}: the replay's effective float is {got}, the recording's {want}"
+            );
+        }
+        assert_eq!(
+            run.vecs.len(),
+            MOTORCYCLE_VEC_CODES.len(),
+            "the recording's vector set is the whole enum"
+        );
+        for (name, slot) in MOTORCYCLE_VEC_CODES {
+            let (_, want) = run
+                .vecs
+                .iter()
+                .find(|(recorded, _)| recorded == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"));
+            let got = motorcycle_controller(scene, local).get_vec_param(slot);
+            assert_eq!(
+                got.map(f32::to_bits),
+                want.map(f32::to_bits),
+                "{name}: the replay's effective vector is {got:?}, the recording's {want:?}"
+            );
+        }
+        assert_eq!(
+            motorcycle_controller(scene, local).flags() as u32,
+            run.flags,
+            "the engine's flag word: the InWorldz motorcycle's six members"
+        );
+        Ok(())
+    }
+
+    /// The body's tilt in degrees, by the harness's own expression
+    /// (`Harness.Read`, 2012).
+    fn motorcycle_tilt(rotation: [f32; 4]) -> f32 {
+        let up = crate::vehicle_math::mul_quat(crate::vehicle_math::UNIT_Z, rotation);
+        (f32::acos(crate::vehicle_math::clamp(up[2], -1.0, 1.0)) * 180.0) / std::f32::consts::PI
+    }
+
+    /// The placed prim's body state, read as the harness read its sample, with
+    /// the tilt and the height the harness's own read computes from it
+    /// (`Harness.cs` 2011-2014).
+    fn motorcycle_sample(
+        scene: &RegionScene,
+        local: u32,
+        terrain: f32,
+    ) -> Result<MotorcycleSample, NativeError> {
+        let states = scene.read_prims()?;
+        let (_, state, active) = states
+            .iter()
+            .find(|(found, _, _)| *found == local)
+            .copied()
+            .expect("the placed prim");
+        Ok(MotorcycleSample {
+            position: state.position,
+            velocity: state.velocity,
+            angular: state.angular,
+            rotation: state.rotation,
+            tilt: motorcycle_tilt(state.rotation),
+            // As the harness's own read (`Harness.cs` 2013): the centre's
+            // height above the ground under it, which on this flat field is the
+            // field's own level.
+            height: state.position[2] - terrain,
+            // As `attract_sample`: the host's own ground-check word against the
+            // recording's `touching`.
+            touching: scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == local)
+                .is_some_and(|host| host.is_colliding),
+            awake: active,
+        })
+    }
+
+    /// The motor schedule the recording's own phase table and `key_repeat`
+    /// derive, heartbeat by heartbeat. It is `HoldMotor`'s cadence
+    /// (`Harness.cs` 678-698) over more than one hold: the keys go down at the
+    /// phase's first heartbeat and re-send every `key_repeat` seconds after it,
+    /// and the phase's last heartbeat sends the zero once, the angular zero only
+    /// for a phase that held an angular motor. The phase boundaries are
+    /// heartbeats and so are compared with the heartbeat; the re-send cadence is
+    /// a time and so is compared with the time, in the same double arithmetic
+    /// the C# driver runs - `beat` as a double, the repeat widened from the
+    /// recording's own float word, `next_key` accumulated by addition and never
+    /// multiplied. The skips in the recorded press list are this arithmetic's
+    /// and not a rule: a heartbeat whose time falls a fraction under an
+    /// accumulated repeat sends nothing.
+    fn motorcycle_schedule(run: &MotorcycleRun, heartbeats: usize) -> MotorcycleSchedule {
+        let beat = 1.0 / f64::from(run.rate_hz);
+        let repeat = f64::from(run.key_repeat);
+        let mut calls = vec![MotorcycleCalls::default(); heartbeats];
+        let mut presses = Vec::new();
+        let mut zeroes = Vec::new();
+        let mut releases = Vec::new();
+        let mut angular_zeroes = Vec::new();
+        let mut armed = 0usize;
+        let mut phase = -1i64;
+        let mut next_key = 0f64;
+        let mut down = false;
+        for (index, slot) in calls.iter_mut().enumerate() {
+            let now = index as f64 * beat;
+            let heartbeat = index as i64;
+            if phase >= 0 && heartbeat >= i64::from(run.phases[phase as usize].to) {
+                let held = run.phases[phase as usize];
+                slot.linear = Some([0.0; 3]);
+                zeroes.push(index as u32);
+                if held.angular.is_some() {
+                    slot.angular = Some([0.0; 3]);
+                    angular_zeroes.push(index as u32);
+                }
+                releases.push(index as u32);
+                down = false;
+                phase = -1;
+            }
+            if phase < 0
+                && armed < run.phases.len()
+                && heartbeat >= i64::from(run.phases[armed].from)
+            {
+                let held = run.phases[armed];
+                phase = armed as i64;
+                armed += 1;
+                next_key = now + repeat;
+                down = true;
+                slot.linear = Some(held.linear);
+                slot.angular = held.angular;
+                presses.push(index as u32);
+                continue;
+            }
+            if phase >= 0 && down && now >= next_key {
+                next_key += repeat;
+                let held = run.phases[phase as usize];
+                slot.linear = Some(held.linear);
+                slot.angular = held.angular;
+                presses.push(index as u32);
+            }
+        }
+        MotorcycleSchedule {
+            calls,
+            presses,
+            zeroes,
+            releases,
+            angular_zeroes,
+        }
+    }
+
+    /// The harness's loop over the recording (`Harness.cs` 1885-1946) with the
+    /// scenario's input - the two held keys, re-sent on `HoldMotor`'s cadence -
+    /// the warm-up step at the clock it held then and before `Setup` placed
+    /// anything, `Setup`, then per heartbeat the clock, the scheduled motor
+    /// calls and the step at the heartbeat's time, one Update of the recording's
+    /// collision steps and the sample read. The drive's own branch is read after
+    /// every step, as the carturn channel's probe reads it, so the motor and the
+    /// banking integrate over six collision steps and not one, and a heartbeat
+    /// the rest rule holds runs none.
+    fn motorcycle_steps(
+        run: MotorcycleRun,
+        local: u32,
+        heartbeats: usize,
+        settings: SceneSettings,
+    ) -> Vec<MotorcycleSample> {
+        let map = level_map(run.terrain_level);
+        let heartbeat = run.heartbeat;
+        let steps = run.collision_steps;
+        let beat = 1.0 / f64::from(run.rate_hz);
+        run_scene_with(settings, move |scene| {
+            // The world, as `InitialiseWithoutScene` makes it (1876), and the
+            // clock the vehicle drive reads (1872) - both ahead of the warm-up.
+            let config = crate::jolt_config::JoltConfig::default();
+            scene.with_vehicle_settings(
+                crate::vehicle_laws::VehicleSettings::from_config(&config),
+                config.vehicle_ground_gravity_factor,
+            );
+            scene.set_height_map(&map)?;
+            scene.set_water_height(run.water)?;
+            scene.set_vehicle_ticks(harness_ticks(-beat * 0.5));
+            // The warm-up step (1891-1896), with no body in the scene: `Setup`
+            // has not run, so nothing falls during it.
+            scene.update(heartbeat, steps)?;
+            // `Setup` (1897): the box and its vehicle.
+            motorcycle_configure(scene, &run, local)?;
+            let schedule = motorcycle_schedule(&run, heartbeats);
+            let mut out = Vec::with_capacity(heartbeats);
+            for (index, call) in schedule.calls.iter().enumerate() {
+                let now = index as f64 * beat;
+                // The input lands half a heartbeat before the step and the step
+                // runs at the heartbeat's time (1910-1918).
+                scene.set_vehicle_ticks(harness_ticks(now - beat * 0.5));
+                if let Some(vector) = call.linear {
+                    assert!(
+                        scene.set_prim_vehicle_vector(
+                            local,
+                            crate::vehicle_params::P_LINEAR_MOTOR,
+                            vector
+                        ),
+                        "heartbeat {index}: the motor is a vehicle call"
+                    );
+                }
+                if let Some(vector) = call.angular {
+                    assert!(
+                        scene.set_prim_vehicle_vector(
+                            local,
+                            crate::vehicle_params::P_ANGULAR_MOTOR,
+                            vector
+                        ),
+                        "heartbeat {index}: the angular motor is a vehicle call"
+                    );
+                }
+                scene.set_vehicle_ticks(harness_ticks(now));
+                // `DrainPendingActivation` (2809) runs ahead of `StepVehicles`,
+                // so the placed body enters the step already awake.
+                scene.activate_more();
+                scene.update(heartbeat, steps)?;
+                let status = scene.vehicle_status(local).expect("the bike is a vehicle");
+                assert!(
+                    status.attached,
+                    "heartbeat {index}: the provider is attached to its body"
+                );
+                assert!(
+                    !status.armed,
+                    "heartbeat {index}: the last collision step disarmed the provider"
+                );
+                match status.drive.branch {
+                    VehicleBranch::Stepped => assert_eq!(
+                        status.steps_run, steps as u64,
+                        "heartbeat {index}: the drive ran the collision steps and no more"
+                    ),
+                    VehicleBranch::Rest => assert_eq!(
+                        status.steps_run, 0,
+                        "heartbeat {index}: a rested heartbeat runs no collision steps"
+                    ),
+                    branch => panic!(
+                        "heartbeat {index}: the drive ran {branch:?}, which this run never reaches"
+                    ),
+                }
+                out.push(motorcycle_sample(scene, local, run.terrain_level)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// What the run measures, by the recording's own definitions
+    /// (`Harness.Summarise`, 2097-2170, and `Harness.Read`, 2007-2018) plus the
+    /// `drive` line's own figures. The steady window is the last second of the
+    /// turn hold, the fixed-duration steering case the vehicle integrals
+    /// envelope is written for; the release figures are the pin's, measured from
+    /// the recording's own `release_at`; the spans are the beats the motor
+    /// schedule cuts the run into.
+    #[derive(Debug)]
+    struct MotorcycleTrace {
+        top_speed: f32,
+        steady_speed: f32,
+        steady_horizontal: f32,
+        steady_samples: usize,
+        release_speed: f32,
+        distance_before_release: f32,
+        distance_after_release: f32,
+        time_to_rest: f64,
+        end: [f32; 3],
+        sleep_after: f64,
+        active_at_end: i32,
+        max_tilt: f32,
+        max_height: f32,
+        peak_speed: f32,
+        peak_t: f64,
+        max_turn_rate: f32,
+        max_bank_roll: f32,
+        spans: Vec<(f32, f32)>,
+        turn_release_speed: f32,
+        turn_release_tilt: f32,
+        straight_release_speed: f32,
+        straight_release_tilt: f32,
+        end_speed: f32,
+        touching_at_end: bool,
+    }
+
+    /// The pin's own straight-line horizontal distance (`Harness.Horizontal`,
+    /// 2094-2095).
+    fn motorcycle_horizontal(a: [f32; 3], b: [f32; 3]) -> f32 {
+        crate::vehicle_math::len([a[0] - b[0], a[1] - b[1], 0.0])
+    }
+
+    /// The roll the pin's banking measures, by the pin's own expression
+    /// (`SimulateBanking`, `VehicleController.cs` 2689-2696): the rise of the y
+    /// axis times pi/2 over the banking range, clamped to -1..1. The range is
+    /// the recording's own word and not a transcription, and the threshold it is
+    /// compared against is the recording's too (`VehicleLimits.cs` 105).
+    fn motorcycle_bank_roll(rotation: [f32; 4], range: f32) -> f32 {
+        let rise = crate::vehicle_math::mul_quat(crate::vehicle_math::UNIT_Y, rotation)[2];
+        crate::vehicle_math::clamp(rise * (std::f32::consts::PI / 2.0) / range, -1.0, 1.0)
+    }
+
+    fn motorcycle_trace(
+        run: &MotorcycleRun,
+        beat: f64,
+        samples: &[MotorcycleSample],
+    ) -> MotorcycleTrace {
+        let release_at = f64::from(run.release_at);
+        let range = run.drive.banking_range;
+        let speeds: Vec<f32> = samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len(sample.velocity))
+            .collect();
+        let horizontals: Vec<f32> = samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len([sample.velocity[0], sample.velocity[1], 0.0]))
+            .collect();
+        let mut top_speed = 0.0f32;
+        let mut peak_speed = 0.0f32;
+        let mut peak_t = f64::NAN;
+        let mut steady_sum = 0.0f64;
+        let mut steady_h_sum = 0.0f64;
+        let mut steady_n = 0usize;
+        let mut max_tilt = 0.0f32;
+        let mut max_height = f32::MIN;
+        let mut max_turn_rate = 0.0f32;
+        let mut max_bank_roll = 0.0f32;
+        // The release sample, as the pin's own loop takes it: the last whose
+        // time is at or past the release (`Harness.cs` 2126-2133).
+        let mut split = 0usize;
+        let mut have_release = false;
+        // The stop rule's own walk over the samples after the release
+        // (`Harness.cs` 2134-2143).
+        let mut moved = false;
+        let mut rest_candidate = f64::NAN;
+        let mut time_to_rest = f64::NAN;
+        for (index, sample) in samples.iter().enumerate() {
+            let time = (index as f64 + 1.0) * beat;
+            let speed = speeds[index];
+            top_speed = top_speed.max(speed);
+            if speed > peak_speed {
+                peak_speed = speed;
+                peak_t = time;
+            }
+            max_height = max_height.max(sample.height);
+            max_tilt = max_tilt.max(sample.tilt);
+            max_turn_rate = max_turn_rate.max(sample.angular[2].abs());
+            max_bank_roll = max_bank_roll.max(motorcycle_bank_roll(sample.rotation, range).abs());
+            if time > 5.0 && time <= 6.0 {
+                steady_sum += f64::from(speed);
+                steady_h_sum += f64::from(horizontals[index]);
+                steady_n += 1;
+            }
+            if time <= release_at + 1e-9 {
+                split = index;
+                have_release = true;
+                continue;
+            }
+            if speed > 0.5 {
+                moved = true;
+            }
+            if moved && speed < 0.1 {
+                if rest_candidate.is_nan() {
+                    rest_candidate = time;
+                }
+                if time_to_rest.is_nan() && time - rest_candidate >= 1.0 - 1e-9 {
+                    time_to_rest = rest_candidate - release_at;
+                }
+            } else if time_to_rest.is_nan() {
+                rest_candidate = f64::NAN;
+            }
+        }
+        assert!(steady_n > 0, "the steady window is empty");
+        assert!(
+            have_release,
+            "the run carries no sample at or before its release"
+        );
+        let last = *samples.last().expect("a sample");
+        // Sleeping: from which sample on nothing is awake (2157-2163).
+        let mut asleep_from = samples.len();
+        while asleep_from > 0 && !samples[asleep_from - 1].awake {
+            asleep_from -= 1;
+        }
+        let sleep_after = if asleep_from < samples.len() {
+            (asleep_from as f64 + 1.0) * beat - release_at
+        } else {
+            f64::NAN
+        };
+        // The spans the recording's own phase table cuts the run into: the same
+        // sorted cut points the recorder took, so the two agree by construction
+        // and the compare below is over the distances and not the cuts.
+        let mut cuts: Vec<i32> = vec![0, samples.len() as i32];
+        for phase in &run.phases {
+            cuts.push(phase.from);
+            cuts.push(phase.to);
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut spans = Vec::new();
+        for pair in cuts.windows(2) {
+            let first = samples[pair[0] as usize];
+            let end_of_span = samples[pair[1] as usize - 1];
+            spans.push((
+                motorcycle_horizontal(first.position, end_of_span.position),
+                crate::vehicle_math::len(end_of_span.velocity),
+            ));
+        }
+        assert_eq!(
+            spans.len(),
+            run.drive.spans.len(),
+            "the replay's spans are the recording's"
+        );
+        for (span, (_, ((from, to), _, _))) in spans.iter().zip(&run.drive.spans).enumerate() {
+            assert_eq!(
+                (cuts[span], cuts[span + 1]),
+                (*from, *to),
+                "span {span}: the replay's cut points are the recording's"
+            );
+        }
+        // The state each release caught: the last sample before the heartbeat
+        // that sent the zero (`MotorcycleOracle.cs`).
+        let before = |release: usize| -> (f32, f32) {
+            let index = run.releases[release].saturating_sub(1) as usize;
+            let sample = samples[index.min(samples.len() - 1)];
+            (crate::vehicle_math::len(sample.velocity), sample.tilt)
+        };
+        let (turn_release_speed, turn_release_tilt) = before(0);
+        let (straight_release_speed, straight_release_tilt) = before(1);
+        MotorcycleTrace {
+            top_speed,
+            steady_speed: (steady_sum / steady_n as f64) as f32,
+            steady_horizontal: (steady_h_sum / steady_n as f64) as f32,
+            steady_samples: steady_n,
+            release_speed: speeds[split],
+            distance_before_release: motorcycle_horizontal(
+                samples[split].position,
+                samples[0].position,
+            ),
+            distance_after_release: motorcycle_horizontal(last.position, samples[split].position),
+            time_to_rest,
+            end: last.position,
+            sleep_after,
+            active_at_end: i32::from(last.awake),
+            max_tilt,
+            max_height,
+            peak_speed,
+            peak_t,
+            max_turn_rate,
+            max_bank_roll,
+            spans,
+            turn_release_speed,
+            turn_release_tilt,
+            straight_release_speed,
+            straight_release_tilt,
+            end_speed: crate::vehicle_math::len(last.velocity),
+            touching_at_end: last.touching,
+        }
+    }
+
+    /// One sample's recorded fields as their bits, the shape the linux-x64 bit
+    /// compare takes; the contact flag is not among them, as in `carturn_bits`.
+    fn motorcycle_bits(sample: &MotorcycleSample) -> ([u32; 3], [u32; 3], [u32; 3], [u32; 4]) {
+        (
+            sample.position.map(f32::to_bits),
+            sample.velocity.map(f32::to_bits),
+            sample.angular.map(f32::to_bits),
+            sample.rotation.map(f32::to_bits),
+        )
+    }
+
+    /// Q171's close, the channel: InWorldz's own motorcycle type as its own case
+    /// over time, its motors disabled and enabled twice inside the run, the turn
+    /// and its release and the stop from speed integrated over the same ground
+    /// and clock inside the vehicle envelope - at most 2 percent on the steady
+    /// linear speed and 3 percent on the distance (`TASKS.md` P3.24a, the
+    /// vehicle integrals channel of `docs/plans/PHASE3-PHYSICS.md`, against the
+    /// stock Linux x86_64 recording that runs `VehicleBehaviour = InWorldz`).
+    ///
+    /// The replay is the harness's own loop over `fixtures/jolt-record/motorcycle.txt`
+    /// and the pin's own controller, over a scenario the recorder assembles from
+    /// the pin's public `Scenario` and `Run` API because the pin's harness has no
+    /// motorcycle scenario of its own (`MotorcycleOracle.cs`'s header carries the
+    /// measurement). The run is 264 heartbeats of 24 s: the forward key `<8, 0,
+    /// 0>` and the turn key `<0, 0, 1>` held for the first 6 s and both
+    /// released, the forward key alone held for the next 8 s and released for the
+    /// last 6 s, one physics step per heartbeat of six collision steps, and the
+    /// pin's own motor-height rule read at every heartbeat.
+    ///
+    /// What the channel witnesses is the preset and the schedule. The preset is
+    /// the whole of both parameter enums and the engine's flag word, held word
+    /// for word against the replay's own controller after the type call, so a
+    /// port that mapped the type to another preset, or that dropped one of the
+    /// six InWorldz extensions the attract and balloon channels leave out, does
+    /// not reproduce it. The schedule is re-derived from the recording's own
+    /// phase table and `key_repeat` and asserted equal to the four beat lists the
+    /// recorder wrote, and every call it derives is issued at the heartbeat the
+    /// pin issued it at.
+    ///
+    /// The envelope is the row's criterion and what every host compares. On
+    /// linux-x64, where D150 pins a bit compare, the replay matches the
+    /// recording bit for bit at every sample and in every figure; the
+    /// measurements are on the row's evidence, in `docs/found/Q171.md`.
+    #[test]
+    fn the_motorcycle_drive_stays_inside_the_vehicle_envelope() {
+        let _hold = hold_jolt();
+        let text = std::fs::read_to_string(fixture("jolt-record/motorcycle.txt"))
+            .expect("the motorcycle recording");
+        let run = parse_motorcycle(&text);
+        assert_eq!(
+            run.scenario, "motorcycle",
+            "the recording is the scenario under test"
+        );
+        assert_eq!(
+            run.samples.len(),
+            run.steps as usize,
+            "the recording's samples are its steps"
+        );
+        assert_eq!(
+            run.sample_count,
+            run.samples.len(),
+            "the recording's sample count is its samples"
+        );
+        assert_eq!(
+            run.frames,
+            run.samples.len(),
+            "the recording's frames are its samples"
+        );
+        assert_eq!(
+            run.motor_heartbeats,
+            run.samples.len(),
+            "the recorder's driver saw every heartbeat the run carried"
+        );
+        assert_eq!(run.non_finite, 0, "the recording is finite throughout");
+        assert_eq!(run.terrain_rows, 256 * 256, "the recording's field");
+        assert!(run.warm_up, "the harness warms the scene up");
+        assert!(!run.stop_at_rest, "the run carries its whole window");
+        assert_eq!(run.drive.phases, 2, "the channel drove two holds");
+        assert_eq!(run.drive.heartbeats, run.samples.len());
+        assert_eq!(
+            run.drive.key_repeat.to_bits(),
+            run.key_repeat.to_bits(),
+            "the drive line's repeat is the run's"
+        );
+        assert!(
+            (f64::from(run.heartbeat) - 1.0 / f64::from(run.rate_hz)).abs() < 1e-7,
+            "the heartbeat is one period of the rate"
+        );
+        assert!(
+            (f64::from(run.duration) - 24.0).abs() < 1e-6,
+            "the run is the recorder's 24 s"
+        );
+        assert!(
+            (f64::from(run.release_at) - 18.0).abs() < 1e-6,
+            "the summary's release is the second hold's end"
+        );
+        assert!(
+            (run.release_t - f64::from(run.release_at)).abs() < 1e-9,
+            "the summary's release time is the run's own"
+        );
+        // The recording is self-consistent about the two sample words it derives
+        // from the pose: the harness's tilt and height are functions of the
+        // rotation and the position it also wrote, by the expressions this
+        // channel replays with.
+        for (index, sample) in run.samples.iter().enumerate() {
+            assert!(
+                (sample.tilt - motorcycle_tilt(sample.rotation)).abs() <= 1e-4,
+                "sample {index}: the recorded tilt is the recorded rotation's"
+            );
+            assert!(
+                (sample.height - (sample.position[2] - run.terrain_level)).abs() <= 1e-4,
+                "sample {index}: the recorded height is the recorded position's"
+            );
+        }
+        // The replay's motor schedule is the recording's, re-derived from the
+        // recording's own phase table and repeat.
+        let schedule = motorcycle_schedule(&run, run.samples.len());
+        assert_eq!(
+            schedule.presses, run.presses,
+            "the replay's presses are the recording's"
+        );
+        assert_eq!(
+            schedule.zeroes, run.zeroes,
+            "the replay's zeroes are the recording's"
+        );
+        assert_eq!(
+            schedule.releases, run.releases,
+            "the replay's releases are the recording's"
+        );
+        assert_eq!(
+            schedule.angular_zeroes, run.angular_zeroes,
+            "the replay's angular zeroes are the recording's"
+        );
+        assert_eq!(
+            run.releases,
+            vec![run.phases[0].to as u32, run.phases[1].to as u32],
+            "the releases are the two holds' last heartbeats"
+        );
+        assert_eq!(
+            run.presses.first().copied(),
+            Some(0),
+            "the first press is the first heartbeat"
+        );
+        assert_eq!(
+            run.angular_zeroes,
+            vec![run.releases[0]],
+            "the angular zero is the turn hold's release alone"
+        );
+        assert!(
+            run.presses.iter().all(|press| run
+                .phases
+                .iter()
+                .any(|phase| *press >= phase.from as u32 && *press <= phase.to as u32)),
+            "every press lands inside a hold"
+        );
+
+        // The replay's terrain is the recording's field: a flat 256 x 256 of the
+        // recorded level, whose digest the recording carries.
+        let map = level_map(run.terrain_level);
+        {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            for value in &map {
+                hasher.update(value.to_le_bytes());
+            }
+            let digest: String = hasher
+                .finalize()
+                .iter()
+                .fold(String::new(), |mut out, byte| {
+                    use std::fmt::Write;
+                    let _ = write!(out, "{byte:02X}");
+                    out
+                });
+            assert_eq!(
+                digest, run.terrain_sha256,
+                "the replay's field is the recording's"
+            );
+        }
+
+        let local = 1u32;
+        let samples = motorcycle_steps(
+            run.clone(),
+            local,
+            run.samples.len(),
+            SceneSettings::SHIPPED,
+        );
+        assert_eq!(samples.len(), run.samples.len());
+
+        // The envelope, against the pin's own summary figures.
+        let beat = 1.0 / f64::from(run.rate_hz);
+        let trace = motorcycle_trace(&run, beat, &samples);
+        assert_eq!(trace.steady_samples, 11, "the steady window's length");
+        // The row's criterion is a percentage of the recorded figure, and a
+        // figure the recording carries as exactly zero has no percentage to sit
+        // in - 0 over 0 is NaN - so a thousandth of the unit sits under every
+        // band. Two of this run's four span end speeds and its own end speed are
+        // that zero: the machine comes to a full stop inside both coasts. The
+        // linux-x64 gate below still asks for the bits of every one.
+        let within = |got: f32, want: f32, percent: f32, what: &str| {
+            let band = (percent * want.abs()).max(0.001);
+            assert!(
+                (got - want).abs() <= band,
+                "{what}: got {got} recorded {want}, the band allows {band}"
+            );
+        };
+        within(trace.steady_speed, run.steady_speed, 0.02, "steady speed");
+        within(
+            trace.steady_horizontal,
+            run.steady_horizontal,
+            0.02,
+            "steady horizontal speed",
+        );
+        within(trace.top_speed, run.top_speed, 0.02, "top speed");
+        within(
+            trace.release_speed,
+            run.release_speed,
+            0.02,
+            "the speed at the release",
+        );
+        within(
+            trace.distance_before_release,
+            run.distance_before_release,
+            0.03,
+            "distance before the release",
+        );
+        within(
+            trace.distance_after_release,
+            run.distance_after_release,
+            0.03,
+            "distance after the release",
+        );
+        for axis in 0..3 {
+            assert!(
+                (trace.end[axis] - run.end[axis]).abs() <= 0.03 * run.end[axis].abs() + 1.0,
+                "the end position: got {:?} recorded {:?}",
+                trace.end,
+                run.end
+            );
+        }
+        assert_eq!(
+            trace.active_at_end, run.active_at_end,
+            "the scene's awake count at the end of the run"
+        );
+        // The `drive` line, every figure of it: the channel's own measurements
+        // of the pin's run, held to the same envelope the row sets.
+        within(
+            trace.peak_speed,
+            run.drive.peak_speed,
+            0.02,
+            "the peak speed",
+        );
+        assert!(
+            (trace.peak_t - run.drive.peak_t).abs() <= 2.0 * beat,
+            "the peak time: got {} recorded {}",
+            trace.peak_t,
+            run.drive.peak_t
+        );
+        for (what, got, want) in [
+            ("the largest tilt", trace.max_tilt, run.drive.max_tilt),
+            (
+                "the largest bank roll",
+                trace.max_bank_roll,
+                run.drive.max_bank_roll,
+            ),
+            (
+                "the tilt at the turn's release",
+                trace.turn_release_tilt,
+                run.drive.turn_release_tilt,
+            ),
+            (
+                "the tilt at the straight's release",
+                trace.straight_release_tilt,
+                run.drive.straight_release_tilt,
+            ),
+        ] {
+            assert!(
+                (got - want).abs() <= 0.01,
+                "{what}: got {got} recorded {want}"
+            );
+        }
+        within(
+            trace.max_turn_rate,
+            run.drive.max_turn_rate,
+            0.02,
+            "the largest turn rate",
+        );
+        assert_eq!(
+            run.drive.spans.len(),
+            trace.spans.len(),
+            "the drive line's spans are the replay's"
+        );
+        for (span, ((_, distance, end_speed), (got_distance, got_end))) in
+            run.drive.spans.iter().zip(&trace.spans).enumerate()
+        {
+            within(
+                *distance,
+                *got_distance,
+                0.03,
+                &format!("span {span} distance"),
+            );
+            within(
+                *end_speed,
+                *got_end,
+                0.02,
+                &format!("span {span} end speed"),
+            );
+        }
+        within(
+            trace.turn_release_speed,
+            run.drive.turn_release_speed,
+            0.02,
+            "the speed at the turn's release",
+        );
+        within(
+            trace.straight_release_speed,
+            run.drive.straight_release_speed,
+            0.02,
+            "the speed at the straight's release",
+        );
+        within(trace.end_speed, run.drive.end_speed, 0.02, "the end speed");
+        assert_eq!(
+            trace.touching_at_end, run.drive.touching_at_end,
+            "the ground check's word at the end"
+        );
+        assert!(
+            (trace.time_to_rest - run.time_to_rest).abs() <= 2.0 * beat,
+            "the time to rest: got {} recorded {}",
+            trace.time_to_rest,
+            run.time_to_rest
+        );
+        assert!(
+            (trace.sleep_after - run.sleep_after).abs() <= 2.0 * beat,
+            "the sleep time: got {} recorded {}",
+            trace.sleep_after,
+            run.sleep_after
+        );
+        // The motor-height rule the recorder read at every heartbeat never
+        // tripped, and here is the measured reason on the replay's own side: the
+        // machine never rises above the ground it started on, and the rule's own
+        // limit is the preset's `DisableMotorsAbove`. The largest roll the pin's
+        // banking measures stays under the pin's own `ThresholdBankAngle`, so
+        // `SimulateBanking` returns 0 at every heartbeat and the turn this
+        // preset makes is the angular motor's and not a banked one. Both are
+        // stated here so a reader does not have to infer them.
+        let limit = run
+            .floats
+            .iter()
+            .find(|(name, _)| name == "DisableMotorsAbove")
+            .map(|(_, value)| *value)
+            .expect("the recording's motor-height limit");
+        assert_eq!(
+            run.drive.motors_off_by_height, 0,
+            "the motor-height rule's own count, read off the pin at every heartbeat"
+        );
+        let recorded_height = run
+            .samples
+            .iter()
+            .map(|sample| sample.height)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            trace.max_height < limit,
+            "the replay's largest height above the ground {} stays under the rule's limit {}",
+            trace.max_height,
+            limit
+        );
+        assert!(
+            (trace.max_height - recorded_height).abs() <= 0.25,
+            "the largest height above the ground: got {} recorded {}",
+            trace.max_height,
+            recorded_height
+        );
+        assert!(
+            run.drive.max_bank_roll <= run.drive.bank_threshold,
+            "the pin's largest bank roll {} is under its own threshold {}",
+            run.drive.max_bank_roll,
+            run.drive.bank_threshold
+        );
+        assert!(
+            trace.max_bank_roll <= run.drive.bank_threshold,
+            "the replay's largest bank roll {} is under the recording's threshold {}",
+            trace.max_bank_roll,
+            run.drive.bank_threshold
+        );
+
+        // Every sample within the row's own envelope read per sample: 3 percent
+        // of the distance the recording has travelled from the start, with a
+        // quarter of a metre under it, on every position axis; 2 percent of the
+        // steady speed plus 3 percent of the recorded speed on every velocity
+        // axis; and on the angular velocity the same shape with the turn's own
+        // scale. Every band's scale is read off the capture and none off the
+        // replay, as `the_carturn_drive_stays_inside_the_vehicle_envelope` says.
+        let speed_room = 0.02 * run.steady_speed;
+        let turn_rate = run
+            .samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len(sample.angular))
+            .fold(0.0f32, f32::max);
+        let angular_room = 0.02 * turn_rate;
+        let mut travelled = 0.0f32;
+        let mut worst_p = 0.0f32;
+        let mut worst_v = 0.0f32;
+        let mut worst_w = 0.0f32;
+        let widest = |a: [f32; 3], b: [f32; 3]| {
+            (0..3)
+                .map(|axis| (a[axis] - b[axis]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+            if index > 0 {
+                travelled += crate::vehicle_math::len(crate::vehicle_math::sub(
+                    want.position,
+                    run.samples[index - 1].position,
+                ));
+            }
+            let room = 0.03 * travelled + 0.25;
+            for axis in 0..3 {
+                assert!(
+                    (got.position[axis] - want.position[axis]).abs() <= room,
+                    "sample {index}: position axis {axis} was {} recorded {} (the band allows \
+                     {room:.3})",
+                    got.position[axis],
+                    want.position[axis]
+                );
+            }
+            assert!(
+                (got.height - want.height).abs() <= room,
+                "sample {index}: the height above the ground was {} recorded {} (the band allows \
+                 {room:.3})",
+                got.height,
+                want.height
+            );
+            let speed = speed_room + 0.03 * crate::vehicle_math::len(want.velocity);
+            for axis in 0..3 {
+                assert!(
+                    (got.velocity[axis] - want.velocity[axis]).abs() <= speed,
+                    "sample {index}: velocity axis {axis} was {} recorded {} (the band allows \
+                     {speed:.3})",
+                    got.velocity[axis],
+                    want.velocity[axis]
+                );
+            }
+            let spin = angular_room + 0.03 * crate::vehicle_math::len(want.angular);
+            for axis in 0..3 {
+                assert!(
+                    (got.angular[axis] - want.angular[axis]).abs() <= spin,
+                    "sample {index}: angular axis {axis} was {} recorded {} (the band allows \
+                     {spin:.3})",
+                    got.angular[axis],
+                    want.angular[axis]
+                );
+            }
+            assert_eq!(
+                got.awake, want.awake,
+                "sample {index}: the body's awake state"
+            );
+            assert_eq!(
+                got.touching, want.touching,
+                "sample {index}: the ground check's word against the recording's `touching`"
+            );
+            worst_p = worst_p.max(widest(got.position, want.position));
+            worst_v = worst_v.max(widest(got.velocity, want.velocity));
+            worst_w = worst_w.max(widest(got.angular, want.angular));
+        }
+        assert!(
+            worst_p < 1.5 && worst_v < 0.35 && worst_w < 0.35,
+            "the widest per-sample deviation is {worst_p} m, {worst_v} m/s and {worst_w} rad/s"
+        );
+
+        // D150 pins the bit compare to linux-x64, as the family's channels do.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
+                assert_eq!(
+                    motorcycle_bits(got),
+                    motorcycle_bits(want),
+                    "sample {index}: the pose is the recording's, bit for bit"
+                );
+            }
+            let exact = [
+                ("the steady speed", trace.steady_speed, run.steady_speed),
+                (
+                    "the steady horizontal speed",
+                    trace.steady_horizontal,
+                    run.steady_horizontal,
+                ),
+                ("the top speed", trace.top_speed, run.top_speed),
+                (
+                    "the speed at the release",
+                    trace.release_speed,
+                    run.release_speed,
+                ),
+                (
+                    "the distance before the release",
+                    trace.distance_before_release,
+                    run.distance_before_release,
+                ),
+                (
+                    "the distance after the release",
+                    trace.distance_after_release,
+                    run.distance_after_release,
+                ),
+                ("the peak speed", trace.peak_speed, run.drive.peak_speed),
+                ("the largest tilt", trace.max_tilt, run.drive.max_tilt),
+                (
+                    "the largest turn rate",
+                    trace.max_turn_rate,
+                    run.drive.max_turn_rate,
+                ),
+                (
+                    "the largest bank roll",
+                    trace.max_bank_roll,
+                    run.drive.max_bank_roll,
+                ),
+                (
+                    "the speed at the turn's release",
+                    trace.turn_release_speed,
+                    run.drive.turn_release_speed,
+                ),
+                (
+                    "the speed at the straight's release",
+                    trace.straight_release_speed,
+                    run.drive.straight_release_speed,
+                ),
+                ("the end speed", trace.end_speed, run.drive.end_speed),
+            ];
+            for (what, got, want) in exact {
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "{what}: the replay's figure is the recording's, bit for bit (got {got}, \
+                     recorded {want})"
+                );
+            }
+            let exact_doubles = [
+                ("the peak time", trace.peak_t, run.drive.peak_t),
+                ("the time to rest", trace.time_to_rest, run.time_to_rest),
+                ("the sleep time", trace.sleep_after, run.sleep_after),
+            ];
+            for (what, got, want) in exact_doubles {
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "{what}: the replay's figure is the recording's, bit for bit (got {got}, \
+                     recorded {want})"
+                );
+            }
+            assert_eq!(
+                trace.end.map(f32::to_bits),
+                run.end.map(f32::to_bits),
+                "the end position is the recording's, bit for bit"
+            );
+            for (span, (got, want)) in trace.spans.iter().zip(&run.drive.spans).enumerate() {
+                assert_eq!(
+                    got.0.to_bits(),
+                    want.1.to_bits(),
+                    "span {span}: the replay's distance is the recording's, bit for bit"
+                );
+                assert_eq!(
+                    got.1.to_bits(),
+                    want.2.to_bits(),
+                    "span {span}: the replay's end speed is the recording's, bit for bit"
+                );
+            }
+        }
+    }
+
     /// Q162: the body params the vehicle type puts on and takes off -
     /// `ApplyVehicleBodyParams` and `RestoreVehicleBodyParams`
     /// (`JoltPrim.cs` 2755-2767, 2794-2810): registration zeroes the body's
