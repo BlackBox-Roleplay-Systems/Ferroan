@@ -560,7 +560,7 @@ async fn an_object_outside_the_bounding_cube_is_ignored_and_the_load_goes_on() {
 /// what is left differs from it (276-280); and the clip's own line is 281. No
 /// recorded case trips it — the oracle's two bounding cubes are 256 and 128 against
 /// a 256 m region, and its `bounding-size` reaches the pin through the options
-/// dictionary at `Program.cs` 696 — so the branch is witnessed here against the
+/// dictionary at `Program.cs` 724 — so the branch is witnessed here against the
 /// pin's source, and `docs/found/Q219a.md` records the gap.
 #[test]
 fn a_bounding_side_the_region_cannot_hold_is_clipped_on_x_and_y_only() {
@@ -790,6 +790,10 @@ async fn an_unreadable_member_in_the_first_scene_stops_the_load_before_the_next(
     let documents = objects();
     let (root, scenes) = three_regions();
     let bytes = three_region_archive(&[
+        // A refusal and not a skip: `FromXml2Format` answers null for a document
+        // holding no `SceneObjectPart` node (`SceneObjectSerializer.cs` 287-294 at
+        // Pin10), which `read_xml2` ports at `xml_read.rs` 136-139 and the load
+        // turns into the throw at `objects.rs` 514.
         (
             "regions/west/objects/bad.xml".to_string(),
             b"<SceneObjectGroup></SceneObjectGroup>".to_vec(),
@@ -1081,6 +1085,9 @@ async fn an_unreadable_member_ends_the_load_and_keeps_what_was_placed() {
     let root = region();
     let mut members: Vec<(String, Vec<u8>)> =
         vec![("objects/0.xml".to_string(), owned[0].1.clone())];
+    // The same refusal and not a skip: a document with no `SceneObjectPart` node,
+    // which the pin answers null (`SceneObjectSerializer.cs` 287-294) and the load
+    // turns into the throw (`objects.rs` 514).
     members.push((
         "objects/bad.xml".to_string(),
         b"<SceneObjectGroup></SceneObjectGroup>".to_vec(),
@@ -2045,7 +2052,7 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
         // would read as though the recording carried one, so where it carries none the
         // two claims the recording does support are asserted: Ferroan skipped nothing,
         // and the run's own lines hold no such line, which is also the relation the
-        // oracle used to write the null (`Program.cs` 524-525) and so guards the
+        // oracle used to write the null (`Program.cs` 552-553) and so guards the
         // fixture against a log and a count that disagree.
         //
         // Two of those eleven are not of the kind the paragraph above describes. The
