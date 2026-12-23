@@ -525,6 +525,9 @@ jobs:
     # on the green maximum run would have reached 48m00s. The same 1.5
     # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.45, rounded up).
     # Its table is in docs/found/Q591c.md.
+    # `Record the hypergrid pair baselines` (Q37a1b) adds one step measured at
+    # 1m29s against a warm build on this host, which puts that maximum near
+    # 47m47s; the limit stays 70.
     timeout-minutes: 70
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
@@ -595,6 +598,8 @@ jobs:
         run: cargo xtask live compare presence
       - name: Compare C# and Ferroan agent-preference services
         run: cargo xtask live compare agentprefs
+      - name: Record the hypergrid pair baselines
+        run: cargo xtask live hg-pair
       - name: Record the C# hop grid-user row
         run: cargo xtask live run hop grid
       - name: Check a region change with the Rust grid-user service
