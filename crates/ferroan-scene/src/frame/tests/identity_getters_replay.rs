@@ -378,9 +378,24 @@ fn identity_part(
     part
 }
 
-/// A frame holding one group with the given parts.
+/// A frame holding one group with the given parts. The scene takes the
+/// region's own configuration door — `with_object_settings`, whose
+/// `collidable_prims` is the `[Startup] collidable_prim` the region reads
+/// (`config.rs`'s `collidable_prim` key) — with prims uncollidable, which is
+/// the state the pin's recording scene is in: a BasicPhysics TestScene whose
+/// parts carry no body the engine branch could dispatch, its seated
+/// avatar landing through the base `PhysicsScene.SitAvatar`'s 0
+/// (`PhysicsScene.cs` 380–383) and the position fallback (`ScenePresence.cs`
+/// 3516). Off means no placed bodies at all — `actor_clamps_scale` refuses
+/// every part, so `physics_prims` collects none and the startup sync posts
+/// nothing — and the sit route reads the seated section's child as a part
+/// with no actor, answering false at 3686–3690 and seating at the fallback,
+/// as the pin's run does. The recording and its expected values are untouched,
+/// and no test-only switch on `physics_sit_gate` stands in for the scene's
+/// configuration.
 fn identity_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
-    TerrainFrame::with_objects(
+    TerrainFrame::with_object_settings(
+        None,
         None,
         Arc::new(vec![ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -388,6 +403,11 @@ fn identity_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
             parts,
         }]),
         None,
+        PhysicsScaleLimits::default(),
+        false,
+        true,
+        String::new(),
+        default_jolt_config().unwrap(),
     )
     .unwrap()
 }
@@ -493,8 +513,12 @@ fn identity_link(feed: &Arc<ViewerFeed>, first: &str, last: &str) -> ViewerLink 
 ///
 /// The sit lands through the viewer pipeline's `AgentRequestSit` door:
 /// `sit_request` runs `FindNextAvailableSitTarget` and `SendSitResponse`
-/// (`ScenePresence.cs` 3483-3561) and seats on the engine branch, the part
-/// carrying no explicit sit target. The frame's blank part carries the pin's
+/// (`ScenePresence.cs` 3483-3561) and takes the engine branch, the part
+/// carrying no explicit sit target. The branch answers false — the frame's
+/// scene places no body (`identity_frame`'s doc), so the part reads as one
+/// with no actor at 3686–3690 — and the position fallback (3516) seats, the
+/// same answer the pin's BasicPhysics run gives through the base
+/// `PhysicsScene.SitAvatar`'s 0. The frame's blank part carries the pin's
 /// `SitActiveRange` default of 0, so the range check at 3494-3498 passes and
 /// the 10 m check at 3513 is the only distance bound — the pose below sits
 /// 1.4 m from the seat, as the pin's test places it. `wait_frames` lets the
@@ -513,7 +537,7 @@ fn seat_identity_avatar(frame: &TerrainFrame, on: Uuid) {
 /// One section's replay: tie the recording's prim line to the fixture's part,
 /// run the section's script through the frame, and compare every line. The
 /// seated section's avatar goes on before the start, so the run loop's inbound
-/// drain (run.rs 316-317, "A call sees every post its caller made before it")
+/// drain (run.rs 344-345, "A call sees every post its caller made before it")
 /// applies the seat before the first case reads it.
 fn replay_identity_section(
     section: &IdentitySection,
@@ -776,11 +800,11 @@ fn the_caps_section_matches_the_phlox_recording() {
 /// at 1796-1797 explains — the name rides the full `ObjectProperties` reply
 /// (`LLClientView.cs` 6381, 6384), so a viewer that is not pushed keeps what it
 /// had at its last select — and Ferroan's half of it is the write effect's
-/// second element. Both edits return `(0, true)` (`stored_scene.rs` 5689-5700),
-/// `offer_script_effect` turns the second element into `offer_properties_all`
-/// (`frame.rs` 22356-22358) and that walks the open viewers' feeds
-/// (22364-22374). This test attaches one and drains it, the shape Q506's
-/// `text_replay.rs` 1005-1054 gives the touch and sit labels.
+/// second element. Both edits return `(0, true, true)` (`stored_scene.rs`
+/// 6076-6087), `offer_script_effect` turns the second element into
+/// `offer_properties_all` (`frame.rs` 23716-23718) and that walks the open
+/// viewers' feeds (23724-23734). This test attaches one and drains it, the
+/// shape Q506's `text_replay.rs` 1005-1054 gives the touch and sit labels.
 ///
 /// What it witnesses is the push and its addressing: one merged properties block
 /// for the part the script wrote, carrying that part's id and the two fields the
