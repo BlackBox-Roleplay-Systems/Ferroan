@@ -7366,12 +7366,12 @@ mod tests {
         // so one squashed needle covers both shapes. Counting constructions
         // rather than matching a whole call keeps the check honest about a
         // trailing comma the two shapes differ in. The needle carries the
-        // create-context link Q689's listener builds between the construction
-        // and the region attachment, so it reddens if either link is dropped.
+        // create-context link Q689's listener builds and the services link
+        // Q694a's exists body posts through, so it reddens if either is dropped.
         let squashed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         let total = squashed.matches("RemoteAdmin::new(").count();
         let framed = squashed
-            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region())")
+            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region()).with_services(admin_services())")
             .count();
         // Two constructions — `BindPolicy::Shared` on the region's own HTTP
         // server and `BindPolicy::Listen` on a dedicated listener. A count that
@@ -7381,18 +7381,18 @@ mod tests {
             total, 2,
             "serve builds the remote admin twice, for the shared and the dedicated bind"
         );
-        // Every construction carries both attachments. A construction that
-        // skips `.with_region(admin_region())` is the mutation this refuses: a
-        // region-less body answers the same `success` true reply, so only
-        // this assertion reddens on it; skipping Q689's
-        // `.with_create_context(create_context.clone())` reddens it the same
-        // way and leaves create region unimplemented.
+        // Every construction carries all three attachments. Skipping
+        // `.with_region(admin_region())` is the first mutation this refuses: a
+        // region-less body answers the same `success` true reply. Skipping Q689's
+        // `.with_create_context(create_context.clone())` reddens it the same way
+        // and leaves create region unimplemented. Skipping Q694a's leaves
+        // `services` at `None`, so exists answers the pin's null-reference text.
         assert_eq!(
             framed, total,
             "every `RemoteAdmin::new` in serve attaches the region through
-             `with_region(admin_region())`, behind the create-context link
-             Q689 adds; a construction that skips a link writes no parcel
-             while answering the same reply"
+             `with_region(admin_region())` and the two services through
+             `with_services(admin_services())`, behind the create-context link
+             Q689 adds; skipping one writes no parcel or answers the throw"
         );
         // The region's frame is the loaded one: `frame: None` in the closure is
         // the mutation this refuses, in the shape `serve` now carries it.
