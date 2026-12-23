@@ -101,7 +101,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -127,6 +127,10 @@ const SUITE: &str = "hg-baselines";
 /// The committed fixture, under the repository root.
 const FIXTURE_DIR: &str = "fixtures/hg-baseline";
 const FIXTURE_FILE: &str = "baselines.json";
+/// The cross leg's committed fixture (Q37a1c), recorded beside the
+/// Pin10-to-Pin10 baseline in the same folder: `hg-pair` writes
+/// [`FIXTURE_FILE`] and `hg-cross` writes this one.
+const FIXTURE_FILE_NGC12: &str = "ngc12-baselines.json";
 /// The committed fixture's read bound: the same 1 MiB `grid_capture.rs`
 /// puts on the fixtures it compares.
 const FIXTURE_BYTES: u64 = 1024 * 1024;
@@ -304,6 +308,79 @@ impl Ports {
             .collect();
         replace_digit_runs(text, &map)
     }
+}
+
+/// The two trees a run draws its grids from (Q37a1c).
+///
+/// `hg-pair` gives both grids the pin's tree and records [`FIXTURE_FILE`].
+/// `hg-cross` gives grid a the pin's tree and grid b the NGC 1.2 revision's,
+/// and records [`FIXTURE_FILE_NGC12`] beside it. Grid b's identity constants
+/// are [`partner_grid`] in both runs, so the tree grid b came from is the
+/// only variable between the two fixtures — which is what makes the cross
+/// run's expected result no difference at all, and any difference a finding.
+///
+/// Gated with the comparison it feeds, for the reason `compare_fixture`'s
+/// own comment gives, so its two methods have a test off Linux too.
+#[cfg(any(target_os = "linux", test))]
+struct Legs {
+    /// The command form this run is. It names the report line and the command
+    /// a reader is told to run to re-record.
+    form: &'static str,
+    /// The fixture file this run writes and compares.
+    file: &'static str,
+    /// Grid b's tree: its source root and its RegionServer publish directory.
+    b_source: PathBuf,
+    b_publish: PathBuf,
+    /// Grid b's revision, recorded in the fixture's `trees` so a reader knows
+    /// which tree produced which grid.
+    b_revision: String,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Legs {
+    /// Whether grid b came from the cross revision rather than the pin.
+    fn is_cross(&self) -> bool {
+        self.file == FIXTURE_FILE_NGC12
+    }
+
+    /// The two revisions the grids ran from, for the fixture's `trees` field.
+    /// The pair returns `None`: both of its grids are the pin, and its
+    /// committed fixture carries no such field, which this change does not
+    /// rewrite.
+    fn trees(&self) -> Option<[&str; 2]> {
+        self.is_cross().then_some([PIN, self.b_revision.as_str()])
+    }
+}
+
+/// The pair's tree for both grids: the pin's, the one `cargo xtask live build`
+/// publishes.
+#[cfg(target_os = "linux")]
+fn pin_legs() -> Result<Legs, String> {
+    let revision = crate::oracle_reference::read_pins()?.tranquillity;
+    Ok(Legs {
+        form: "hg-pair",
+        file: FIXTURE_FILE,
+        b_source: live::source_dir(),
+        b_publish: live::publish_dir(),
+        b_revision: revision,
+    })
+}
+
+/// The cross leg's tree for grid b (Q37a1c): built on demand, because the
+/// reference checkout is read and the cross tree carries the one-file `sdk`
+/// override [D-Q37a1c](../../docs/decisions/D-Q37a1c-ngc12-sdk-override.md)
+/// records. Grid a stays on the pin's tree.
+#[cfg(target_os = "linux")]
+fn cross_legs() -> Result<Legs, String> {
+    let source = live::ensure_ngc12_built()?;
+    let revision = crate::oracle_reference::read_pins()?.tranquillity_ngc12;
+    Ok(Legs {
+        form: "hg-cross",
+        file: FIXTURE_FILE_NGC12,
+        b_source: source.clone(),
+        b_publish: live::tree_region_publish(&source),
+        b_revision: revision,
+    })
 }
 
 /// The partner grid's descriptor (Q37a1b).
@@ -1344,6 +1421,12 @@ fn grid_entry(
 
 /// The whole fixture value. The port table is the fixed token table, not
 /// the run's ports: the tokens are what the recorded text names.
+///
+/// `trees` carries the two revisions the grids ran from (Q37a1c). `None` is
+/// the pair run, whose both grids are the pin and whose committed fixture
+/// therefore carries no `trees` field: this change does not rewrite another
+/// item's fixture. The cross run passes both, so its own file says which tree
+/// produced which grid.
 #[allow(clippy::too_many_arguments)]
 fn fixture_value(
     grid_a: &super::grid_hg::HgGrid,
@@ -1356,47 +1439,48 @@ fn fixture_value(
     gatekeeper_b: Vec<Value>,
     console_b: Vec<Value>,
     regions_b: String,
+    trees: Option<[&str; 2]>,
 ) -> Value {
-    obj(vec![
-        ("pin", json!(PIN)),
-        ("suite", json!(SUITE)),
-        ("ports", ports_value()),
-        (
-            "grids",
-            Value::Array(vec![
-                grid_entry(
-                    "a",
-                    grid_a,
-                    TOKEN_A_PUBLIC,
-                    steps_a,
-                    gatekeeper_a,
-                    console_a,
-                    regions_a,
-                ),
-                grid_entry(
-                    "b",
-                    grid_b,
-                    TOKEN_B_PUBLIC,
-                    steps_b,
-                    gatekeeper_b,
-                    console_b,
-                    regions_b,
-                ),
-            ]),
+    let grids = Value::Array(vec![
+        grid_entry(
+            "a",
+            grid_a,
+            TOKEN_A_PUBLIC,
+            steps_a,
+            gatekeeper_a,
+            console_a,
+            regions_a,
         ),
-    ])
+        grid_entry(
+            "b",
+            grid_b,
+            TOKEN_B_PUBLIC,
+            steps_b,
+            gatekeeper_b,
+            console_b,
+            regions_b,
+        ),
+    ]);
+    let trees = trees.map(|[a, b]| vec![("trees", Value::Array(vec![json!(a), json!(b)]))]);
+    obj(vec![("pin", json!(PIN)), ("suite", json!(SUITE))]
+        .into_iter()
+        .chain(trees.into_iter().flatten())
+        .chain([("ports", ports_value()), ("grids", grids)])
+        .collect())
 }
 
-/// The committed fixture, read under the 1 MiB bound.
-fn read_fixture() -> Result<Value, String> {
-    let path = crate::repo_root().join(FIXTURE_DIR).join(FIXTURE_FILE);
+/// The committed fixture, read under the 1 MiB bound. `file` is the run's own
+/// fixture and `form` the command that writes it, so the guidance names the
+/// form a reader can run.
+fn read_fixture(file: &str, form: &str) -> Result<Value, String> {
+    let path = crate::repo_root().join(FIXTURE_DIR).join(file);
     let bytes = super::login_capture::bounded(&path, FIXTURE_BYTES)
-        .map_err(|error| format!("{error}; record it with cargo xtask live hg-pair --write"))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", FIXTURE_FILE))
+        .map_err(|error| format!("{error}; record it with cargo xtask live {form} --write"))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("{file}: {error}"))
 }
 
 /// The fixture written, pretty-printed with its trailing newline.
-fn write_fixture(value: &Value) -> Result<(), String> {
+fn write_fixture(file: &str, value: &Value) -> Result<(), String> {
     let dir = crate::repo_root().join(FIXTURE_DIR);
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
@@ -1404,29 +1488,102 @@ fn write_fixture(value: &Value) -> Result<(), String> {
         "{}\n",
         serde_json::to_string_pretty(value).map_err(|error| format!("fixture json: {error}"))?
     );
-    std::fs::write(dir.join(FIXTURE_FILE), text)
-        .map_err(|error| format!("could not write {}: {error}", dir.display()))
+    let path = dir.join(file);
+    std::fs::write(&path, text)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 
-/// The comparison: the pin first, with the regeneration guidance, then
+/// The fixture's pin, with the regeneration guidance naming `form`.
+#[cfg(any(target_os = "linux", test))]
+fn require_pin(value: &Value, what: &str, form: &str) -> Result<(), String> {
+    if value.get("pin").and_then(Value::as_str) != Some(PIN) {
+        return Err(format!(
+            "{what} was recorded at {:?}; this run records pin {PIN}; regenerate it with cargo xtask live {form} --write",
+            value.get("pin")
+        ));
+    }
+    Ok(())
+}
+
+/// The fixture's suite name.
+#[cfg(any(target_os = "linux", test))]
+fn require_suite(value: &Value) -> Result<(), String> {
+    if value.get("suite").and_then(Value::as_str) != Some(SUITE) {
+        return Err(format!(
+            "the fixture's suite is {:?}, expected {SUITE:?}",
+            value.get("suite")
+        ));
+    }
+    Ok(())
+}
+
+/// The pair comparison: the pin first, with the regeneration guidance, then
 /// every field through [`first_difference`]. Gated with it, for the reason
 /// its own comment gives: this is the comparison's only caller outside the
 /// tests, and it lives in the Linux run.
 #[cfg(any(target_os = "linux", test))]
 fn compare_fixture(committed: &Value, fresh: &Value) -> Result<(), String> {
-    if committed.get("pin").and_then(Value::as_str) != Some(PIN) {
-        return Err(format!(
-            "the fixture was recorded at {:?}; this run records pin {PIN}; regenerate it with cargo xtask live hg-pair --write",
-            committed.get("pin")
-        ));
-    }
-    if committed.get("suite").and_then(Value::as_str) != Some(SUITE) {
-        return Err(format!(
-            "the fixture's suite is {:?}, expected {SUITE:?}",
-            committed.get("suite")
-        ));
-    }
+    require_pin(committed, "the fixture", "hg-pair")?;
+    require_suite(committed)?;
     first_difference("", committed, fresh).map_or(Ok(()), Err)
+}
+
+/// The cross comparison (Q37a1c).
+///
+/// Grid b, built from the NGC 1.2 revision's tree, must answer exactly what
+/// the Pin10-to-Pin10 baseline recorded for grid b. The two runs differ in
+/// nothing but the tree grid b came from: the identity constants are
+/// [`partner_grid`] in both, and the port tokens, the member-order sort, the
+/// per-process column folds and the two region dumps are the same code path.
+/// So the expected result is **no difference**, and any difference is a
+/// finding, reported through [`first_difference`], which names the field.
+///
+/// `trees` is the one field that does differ, and it is checked in the
+/// direction the run needs rather than compared: grid a is the pin in both
+/// fixtures and grid b is `ngc12` here. The baseline carries no `trees`
+/// field at all, and this change leaves it alone.
+#[cfg(any(target_os = "linux", test))]
+fn compare_cross(baseline: &Value, fresh: &Value, ngc12: &str) -> Result<(), String> {
+    require_pin(baseline, "the committed baseline", "hg-pair")?;
+    require_suite(baseline)?;
+    require_pin(fresh, "the cross recording", "hg-cross")?;
+    require_suite(fresh)?;
+    let trees = fresh
+        .get("trees")
+        .and_then(Value::as_array)
+        .ok_or("the cross recording has no trees field")?;
+    if trees.len() != 2 {
+        return Err(format!(
+            "the cross recording's trees holds {} entries, expected 2",
+            trees.len()
+        ));
+    }
+    let wanted = [PIN, ngc12];
+    for (index, want) in wanted.into_iter().enumerate() {
+        let got = trees[index]
+            .as_str()
+            .ok_or_else(|| format!("the cross recording's trees[{index}] is not a revision"))?;
+        if got != want {
+            return Err(format!(
+                "the cross recording ran grid {} at {got}, expected {want}",
+                if index == 0 { 'a' } else { 'b' }
+            ));
+        }
+    }
+    first_difference("", &without_trees(baseline)?, &without_trees(fresh)?).map_or(Ok(()), Err)
+}
+
+/// The fixture with its `trees` field removed, so the cross comparison sees
+/// everything else. The baseline has no such field, and removing what is not
+/// there leaves the same object.
+#[cfg(any(target_os = "linux", test))]
+fn without_trees(value: &Value) -> Result<Value, String> {
+    let mut object = value
+        .as_object()
+        .ok_or("the fixture is not a JSON object")?
+        .clone();
+    object.remove("trees");
+    Ok(Value::Object(object))
 }
 
 /// One pair grid's two processes, stopped region-first on every path —
@@ -1474,8 +1631,17 @@ impl Drop for Databases {
 /// the write, and the report. The databases are dropped by the caller on
 /// every path; the processes stop here, region before Robust per grid, as
 /// the `--hg` run's stop order carries.
+///
+/// Every recorded field here is the same for both forms. What `legs` changes
+/// is which tree grid b runs from and which file the result lands in (Q37a1c).
 #[cfg(target_os = "linux")]
-fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, String> {
+fn record(
+    legs: &Legs,
+    write: bool,
+    ports: &Ports,
+    db_a: &str,
+    db_b: &str,
+) -> Result<String, String> {
     let root = super::grid_root();
     if root.exists() {
         std::fs::remove_dir_all(&root)
@@ -1483,8 +1649,9 @@ fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, 
     }
     std::fs::create_dir_all(&root)
         .map_err(|error| format!("could not create {}: {error}", root.display()))?;
-    let publish = live::publish_dir();
-    let source = live::source_dir();
+    // Grid a runs the pin's tree in both forms; grid b runs `legs`'s.
+    let publish_a = live::publish_dir();
+    let source_a = live::source_dir();
     let estate_a = live::generate_password()?;
     let estate_b = live::generate_password()?;
     let passwords = vec![estate_a.clone(), estate_b.clone()];
@@ -1513,8 +1680,8 @@ fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, 
     let started = Instant::now();
     let procs_a = super::grid_hg::start_hg_grid(
         &root,
-        &publish,
-        &source,
+        &publish_a,
+        &source_a,
         &[ports.a_public, ports.a_private, ports.a_region],
         &estate_a,
         &passwords,
@@ -1535,8 +1702,8 @@ fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, 
     let started = Instant::now();
     let procs_b = super::grid_hg::start_hg_grid(
         &root,
-        &publish,
-        &source,
+        &legs.b_publish,
+        &legs.b_source,
         &[ports.b_public, ports.b_private, ports.b_region],
         &estate_b,
         &passwords,
@@ -1738,6 +1905,9 @@ fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, 
 
     let step_count = steps_a.len() + gatekeeper_a.len() + steps_b.len() + gatekeeper_b.len();
     let console_count = console_a.len() + console_b.len();
+    let form = legs.form;
+    let file = legs.file;
+    let revision = legs.b_revision.clone();
     let value = fixture_value(
         &grid_a,
         steps_a,
@@ -1749,21 +1919,41 @@ fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, 
         gatekeeper_b,
         console_b,
         dump_b,
+        legs.trees(),
     );
     if write {
-        write_fixture(&value)?;
+        write_fixture(file, &value)?;
+        let at = match legs.trees() {
+            Some([a, b]) => format!("; grid a at {a}, grid b at {b}"),
+            None => format!(" at {PIN}"),
+        };
         Ok(format!(
-            "hg-pair: wrote {FIXTURE_DIR}/{FIXTURE_FILE} ({step_count} recorded steps, {console_count} console operations and 2 region dumps at {PIN})\n\
+            "{form}: wrote {FIXTURE_DIR}/{file} ({step_count} recorded steps, {console_count} console operations and 2 region dumps{at})\n\
              {witness_a}\n{witness_b}\n\
              start: pair grid a {:.1}s, pair grid b {:.1}s; pair RSS {rss_mib} MiB ({rss_text})",
             up_a.as_secs_f64(),
             up_b.as_secs_f64(),
         ))
     } else {
-        let committed = read_fixture()?;
-        compare_fixture(&committed, &value)?;
+        // Both forms compare against the committed pair fixture: the pair
+        // against itself, and the cross against it as the baseline.
+        let committed = read_fixture(FIXTURE_FILE, "hg-pair")?;
+        if legs.is_cross() {
+            compare_cross(&committed, &value, &revision)?;
+        } else {
+            compare_fixture(&committed, &value)?;
+        }
+        let matched = if legs.is_cross() {
+            format!(
+                "no difference between grid b built from the NGC 1.2 tree {revision} and the Pin10-to-Pin10 baseline's grid b ({step_count} recorded steps, {console_count} console operations and 2 region dumps)"
+            )
+        } else {
+            format!(
+                "match ({step_count} recorded steps, {console_count} console operations and 2 region dumps against the committed fixture at {PIN})"
+            )
+        };
         Ok(format!(
-            "hg-pair: match ({step_count} recorded steps, {console_count} console operations and 2 region dumps against the committed fixture at {PIN})\n\
+            "{form}: {matched}\n\
              {witness_a}\n{witness_b}\n\
              start: pair grid a {:.1}s, pair grid b {:.1}s; pair RSS {rss_mib} MiB ({rss_text})",
             up_a.as_secs_f64(),
@@ -1772,14 +1962,20 @@ fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, 
     }
 }
 
-/// `cargo xtask live hg-pair [--write]` (Q37a1b). The run form owns the
-/// two hypergrid grids and nothing else: it claims the grid state, builds
-/// the two MySQL region stores on the schema server, allocates the pair's
-/// six slots plus the stall and dead ports, records, and drops the two
-/// stores on every path — a `?` return, an error and a panic alike, through
-/// the `Databases` guard where `grid_compare.rs` carries a plain loop.
+/// `cargo xtask live hg-pair [--write]` (Q37a1b), and the same run with grid
+/// b built from the NGC 1.2 revision for `cargo xtask live hg-cross [--write]`
+/// (Q37a1c). The run form owns the two hypergrid grids and nothing else: it
+/// claims the grid state, builds the two MySQL region stores on the schema
+/// server, allocates the pair's six slots plus the stall and dead ports,
+/// records, and drops the two stores on every path — a `?` return, an error
+/// and a panic alike, through the `Databases` guard where `grid_compare.rs`
+/// carries a plain loop.
+///
+/// `cross` is the only difference between the two forms. It comes after every
+/// cheap guard, because the cross tree's build is the long part of the run and
+/// a run that cannot start its grids should not have spent it.
 #[cfg(target_os = "linux")]
-pub(crate) fn run(write: bool) -> Result<String, String> {
+pub(crate) fn run(write: bool, cross: bool) -> Result<String, String> {
     if let Some(pid) = live::standalone_is_up()? {
         return Err(format!(
             "the harness is already up (pid {pid}); cargo xtask live down stops an interrupted run"
@@ -1803,6 +1999,10 @@ pub(crate) fn run(write: bool) -> Result<String, String> {
     crate::form_compare::docker_mysql("SELECT 1;").map_err(|error| {
         format!("{error}\nstart the schema server first (cargo xtask schema servers)")
     })?;
+    // Grid b's tree, and for the cross form the build that produces it. This
+    // is the last guard before the run spends its long part, so a run that
+    // cannot start says so before it builds.
+    let legs = if cross { cross_legs()? } else { pin_legs()? };
     // The six slots the pair owns, then the stall listener's and the dead
     // port's from the dynamic tail the pair's slots pushed past.
     let Ok([a_public, a_private, a_region, b_public, b_private, b_region]) =
@@ -1831,7 +2031,7 @@ pub(crate) fn run(write: bool) -> Result<String, String> {
     };
     let outcome = (|| {
         crate::form_compare::create_database(Engine::Mysql, &db_b)?;
-        record(write, &ports, &db_a, &db_b)
+        record(&legs, write, &ports, &db_a, &db_b)
     })();
     drop(databases);
     outcome
@@ -1840,7 +2040,7 @@ pub(crate) fn run(write: bool) -> Result<String, String> {
 /// The non-Linux arm: the run form exists on the host the live harness
 /// runs on, and says so everywhere else.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn run(_write: bool) -> Result<String, String> {
+pub(crate) fn run(_write: bool, _cross: bool) -> Result<String, String> {
     Err("cargo xtask live runs on Linux".to_string())
 }
 
@@ -2599,12 +2799,16 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
         );
         let text = serde_json::to_string_pretty(&value).unwrap();
         let parsed: Value = serde_json::from_str(&text).unwrap();
         assert!(first_difference("", &value, &parsed).is_none());
         assert_eq!(parsed["pin"].as_str(), Some(PIN));
         assert_eq!(parsed["suite"].as_str(), Some(SUITE));
+        // The pair form carries no `trees` field: its committed fixture is
+        // another item's, and this change does not rewrite it.
+        assert!(parsed.get("trees").is_none());
         assert_eq!(
             parsed["ports"]["stall"].as_u64(),
             Some(u64::from(TOKEN_STALL))
@@ -2615,6 +2819,157 @@ mod tests {
         assert_eq!(grids[0]["label"].as_str(), Some("second grid"));
         assert_eq!(grids[1]["side"].as_str(), Some("b"));
         assert_eq!(grids[1]["label"].as_str(), Some("pair grid b"));
+    }
+
+    /// The cross leg's revision, read from the document that pins it rather
+    /// than typed a second time here: a pin move that moves the row moves
+    /// what these tests compare against.
+    fn ngc12_revision() -> String {
+        crate::oracle_reference::pins_from(include_str!("../../docs/REFERENCES.md"))
+            .unwrap()
+            .tranquillity_ngc12
+    }
+
+    /// The pair's fixture value is exactly the cross's without its `trees`
+    /// field, and the pair's legs carry none: the two forms differ in the
+    /// one field the cross run checks and nothing else.
+    #[test]
+    fn the_pair_and_cross_values_differ_only_in_trees() {
+        let ngc12 = ngc12_revision();
+        let pair = fixture_value(
+            &super::super::grid_hg::second_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            &partner_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            None,
+        );
+        let cross = fixture_value(
+            &super::super::grid_hg::second_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            &partner_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            Some([PIN, ngc12.as_str()]),
+        );
+        assert_eq!(without_trees(&cross).unwrap(), pair);
+        assert_eq!(
+            cross["trees"],
+            json!([PIN, ngc12.as_str()]),
+            "the cross fixture names both trees, the pin first"
+        );
+        // `trees` sits before `ports`, so the two forms share their key order
+        // everywhere else and a reader sees the same document twice.
+        let keys: Vec<&str> = cross
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["pin", "suite", "trees", "ports", "grids"]);
+    }
+
+    /// The cross comparison's expected result is no difference, so the test
+    /// that proves it is a recording that differs in nothing.
+    #[test]
+    fn the_cross_comparison_accepts_the_recording_it_should_accept() {
+        let ngc12 = ngc12_revision();
+        let value = fixture_value(
+            &super::super::grid_hg::second_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            &partner_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            Some([PIN, ngc12.as_str()]),
+        );
+        let baseline = without_trees(&value).unwrap();
+        compare_cross(&baseline, &value, &ngc12).unwrap();
+
+        // A difference anywhere the two runs share is a finding, and the
+        // message names the field the way `first_difference` does: by the
+        // grid's label, not its index.
+        let mut changed = value.clone();
+        changed["grids"][1]["regionName"] = json!("Other Region");
+        let error = compare_cross(&baseline, &changed, &ngc12)
+            .expect_err("a changed field is a difference");
+        assert!(error.contains("pair grid b].regionName"), "{error}");
+
+        // The trees field is checked in the direction the run needs, so a
+        // recording whose grid b is not the cross revision fails even though
+        // everything else matches, and the message names the side.
+        let mut wrong_b = value.clone();
+        wrong_b["trees"][1] = json!("0123456789abcdef0123456789abcdef01234567");
+        let error = compare_cross(&baseline, &wrong_b, &ngc12)
+            .expect_err("a grid b at another revision is not the run's");
+        assert!(error.contains("grid b"), "{error}");
+
+        // And a recording that swapped the two is refused on grid a, the
+        // first side the run checks.
+        let swapped = fixture_value(
+            &super::super::grid_hg::second_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            &partner_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            Some([ngc12.as_str(), PIN]),
+        );
+        let error = compare_cross(&baseline, &swapped, &ngc12)
+            .expect_err("swapped trees are not the run's");
+        assert!(error.contains("grid a"), "{error}");
+
+        // A baseline at another pin is refused before anything else, and the
+        // guidance names the command that re-records it.
+        let mut moved = baseline.clone();
+        moved["pin"] = json!("0123456789abcdef0123456789abcdef01234567");
+        let error =
+            compare_cross(&moved, &value, &ngc12).expect_err("a fixture at another pin is refused");
+        assert!(error.contains("hg-pair --write"), "{error}");
+    }
+
+    /// The two forms' legs differ in the file and the tree, and only the cross
+    /// carries a `trees` field.
+    #[test]
+    fn the_legs_carry_the_form_and_the_trees_it_records() {
+        let ngc12 = ngc12_revision();
+        let pair = Legs {
+            form: "hg-pair",
+            file: FIXTURE_FILE,
+            b_source: PathBuf::from("/tmp/a"),
+            b_publish: PathBuf::from("/tmp/a"),
+            b_revision: PIN.to_owned(),
+        };
+        assert!(!pair.is_cross());
+        assert_eq!(pair.trees(), None);
+
+        let cross = Legs {
+            form: "hg-cross",
+            file: FIXTURE_FILE_NGC12,
+            b_source: PathBuf::from("/tmp/b"),
+            b_publish: PathBuf::from("/tmp/b"),
+            b_revision: ngc12.clone(),
+        };
+        assert!(cross.is_cross());
+        assert_eq!(cross.trees(), Some([PIN, ngc12.as_str()]));
     }
 
     #[test]

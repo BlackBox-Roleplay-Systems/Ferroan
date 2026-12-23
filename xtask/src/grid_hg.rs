@@ -567,7 +567,15 @@ pub(super) fn start_hg_grid(
     let &[public_port, private_port, region_port] = ports else {
         return Err("a hypergrid grid needs three ports".to_string());
     };
-    let mut robust = start_hg_robust(root, public_port, private_port, passwords, grid, store)?;
+    let mut robust = start_hg_robust(
+        root,
+        source,
+        public_port,
+        private_port,
+        passwords,
+        grid,
+        store,
+    )?;
     super::provision_account(
         &mut robust,
         None,
@@ -613,16 +621,23 @@ pub(super) fn start_hg_grid(
 /// process from the publish directory, the prompt, both listeners, and the
 /// connector log. The ini carries no password; the account password goes
 /// through the console only, as on the first grid.
+///
+/// `source` is the Tranquillity tree this grid runs from — the pin's for the
+/// pair's grid a, the cross leg's for grid b when the run is the cross
+/// revision (Q37a1c). The GridServer executable and the two inventory lists
+/// the ini names all come from that tree, so the two grids of a run never
+/// share a binary or a library path.
 #[cfg(target_os = "linux")]
 fn start_hg_robust(
     root: &Path,
+    source: &Path,
     public_port: u16,
     private_port: u16,
     passwords: &[String],
     grid: &HgGrid,
     store: &HgRegionStore,
 ) -> Result<super::Proc, String> {
-    let binary = live::grid_server_binary();
+    let binary = live::tree_grid_server_binary(source);
     if !binary.is_file() {
         return Err("run cargo xtask live build first".to_string());
     }
@@ -630,9 +645,8 @@ fn start_hg_robust(
     fs::create_dir_all(&hg_dir)
         .map_err(|error| format!("could not create {}: {error}", hg_dir.display()))?;
     let database = hg_dir.join("robust.db");
-    let library = live::source_dir()
-        .join("Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml");
-    let assets = live::asset_set_path();
+    let library = live::tree_inventory_library(source);
+    let assets = live::tree_asset_set(source);
     if !library.is_file() {
         return Err(format!("missing {}", library.display()));
     }

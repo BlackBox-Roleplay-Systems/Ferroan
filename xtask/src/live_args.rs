@@ -233,6 +233,13 @@ enum Command {
     HgPair {
         write: bool,
     },
+    /// `live hg-cross`: the same two grids with grid b built from the NGC
+    /// 1.2 revision, recorded into `fixtures/hg-baseline/ngc12-baselines.json`
+    /// and compared against the pair's committed baseline (Q37a1c). The
+    /// expected result is no difference at all; any difference is a finding.
+    HgCross {
+        write: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,7 +361,8 @@ fn execute(command: Command) -> ExitCode {
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
         Command::Gate => crate::gate::run(),
         Command::Experience => crate::experience_live::run(),
-        Command::HgPair { write } => live::finish(crate::grid::hg_pair::run(write)),
+        Command::HgPair { write } => live::finish(crate::grid::hg_pair::run(write, false)),
+        Command::HgCross { write } => live::finish(crate::grid::hg_pair::run(write, true)),
     }
 }
 
@@ -557,6 +565,13 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
         ["hg-pair", "--write"] => Ok(Command::HgPair { write: true }),
         ["hg-pair", ..] => Err(ParseFail::Message(
             "hg-pair takes only --write; it re-records the committed fixture and nothing else"
+                .to_string(),
+        )),
+        ["hg-cross"] => Ok(Command::HgCross { write: false }),
+        ["hg-cross", "--write"] => Ok(Command::HgCross { write: true }),
+        ["hg-cross", ..] => Err(ParseFail::Message(
+            "hg-cross takes only --write; it re-records the cross fixture and compares it \
+             against the pair's baseline, and takes no other argument"
                 .to_string(),
         )),
         ["run", rest @ ..] => parse_run(rest),
@@ -1471,6 +1486,43 @@ mod tests {
             vec!["--db", "mysql"],
         ] {
             let mut args = vec!["hg-pair"];
+            args.extend(extra.iter());
+            assert!(
+                matches!(parse(&args), Err(ParseFail::Message(text)) if text.contains("--write")),
+                "accepted {args:?}"
+            );
+        }
+    }
+
+    /// Q37a1c: `live hg-cross` is the same run with grid b built from the NGC
+    /// 1.2 revision, and it is its own command — not the pair's with a flag.
+    /// Its only flag is `--write`, and every other token is refused with the
+    /// message that says so.
+    #[test]
+    fn hg_cross_takes_only_write_and_is_not_the_pair() {
+        assert_eq!(
+            parse(&["hg-cross"]).unwrap(),
+            Command::HgCross { write: false }
+        );
+        assert_eq!(
+            parse(&["hg-cross", "--write"]).unwrap(),
+            Command::HgCross { write: true }
+        );
+        assert_ne!(
+            parse(&["hg-cross"]).unwrap(),
+            parse(&["hg-pair"]).unwrap(),
+            "the two forms must not collapse into one command"
+        );
+        for extra in [
+            vec!["--hg"],
+            vec!["--write", "--write"],
+            vec!["extra"],
+            vec!["--db", "mysql"],
+            // The pair's own flag is not accepted here: the two forms differ
+            // in which tree grid b runs from, and a flag cannot say that.
+            vec!["--pair"],
+        ] {
+            let mut args = vec!["hg-cross"];
             args.extend(extra.iter());
             assert!(
                 matches!(parse(&args), Err(ParseFail::Message(text)) if text.contains("--write")),
