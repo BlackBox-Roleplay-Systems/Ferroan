@@ -61,12 +61,14 @@ mod tests {
     /// unchanged.
     const FORCED_INCLUDE: &str = "-include /opt/ferroan-jolt/glibc-fmodf-symver.h";
 
-    /// Every key the recipe reads back out of `CMakeCache.txt`, in the order
-    /// the recorded cache holds them: the thirty the configure passes, minus
-    /// `JOLT_PHYSICS_ROOT` which the recipe deliberately does not read back
-    /// through `cache_option`, plus that key's own `:UNINITIALIZED` entry,
-    /// because the read-back must refuse it by name; plus `CMAKE_C_FLAGS_RELEASE`,
-    /// the neighbour that makes the read-back's prefix rule testable; plus
+    /// Every entry the fixture holds, in the order the recorded cache holds
+    /// them, thirty-three in all: the thirty keys the recipe reads back, which
+    /// are the thirty the configure passes minus `JOLT_PHYSICS_ROOT` - which
+    /// the recipe deliberately does not read back through `cache_option` -
+    /// plus `OBJECT_LAYER_BITS`, which it reads back and the configure does
+    /// not pass; plus that key's own `:UNINITIALIZED` entry, because the
+    /// read-back must refuse it by name; plus `CMAKE_C_FLAGS_RELEASE`, the
+    /// neighbour that makes the read-back's prefix rule testable; plus
     /// `CMAKE_DIAGNOSTIC_INIT`, the one value in the recorded cache that
     /// carries `=` inside itself.
     ///
@@ -698,12 +700,18 @@ USE_TZCNT:BOOL=OFF
     }
 
     /// What a small fixture cannot witness: the form of the instruction
-    /// guard. TB407's fail-open needs a library's worth of disassembly still
-    /// in flight when `grep -q` exits, so the probe cannot reproduce it with
-    /// one synthetic line; the form that replaces it - the disassembly written
-    /// to a file, the grep reading the file - is pinned here instead, over the
-    /// sliced guard and not over the whole recipe, because the recipe's own
-    /// comment above the guard quotes the pipeline form it replaced.
+    /// guard, and the two alternatives of its first pattern. TB407's fail-open
+    /// needs a library's worth of disassembly still in flight when `grep -q`
+    /// exits, so the probe cannot reproduce it with one synthetic line; the
+    /// form that replaces it - the disassembly written to a file, the grep
+    /// reading the file - is pinned here instead, over the sliced guard and not
+    /// over the whole recipe, because the recipe's own comment above the guard
+    /// quotes the pipeline form it replaced. The first pattern's `ymm` and
+    /// `zmm` are pinned here for the same reason from the other side: the
+    /// recorded disassembly holds no `ymm` and no `zmm`, AVX being off, and no
+    /// `objdump -d` form puts whitespace before a register name, so no
+    /// synthetic line can witness either and narrowing the pattern to
+    /// `(lzcnt)` would otherwise leave every probe green.
     fn form_pins(guard: &str) -> Vec<String> {
         let mut failures = Vec::new();
         let wanted = [
@@ -727,6 +735,35 @@ USE_TZCNT:BOOL=OFF
                  pipefail: the guard carries \"| grep\""
                     .to_string(),
             );
+        }
+        // The two alternatives no synthetic line can witness, read out of the
+        // guard's `-e` arguments and not out of its whole text: the message the
+        // guard prints when it catches something names all three of the first
+        // pattern's alternatives, so a substring check over the guard would
+        // pass on the message alone even with the pattern gone. Scanning only
+        // the `-e` arguments is what makes this pin non-vacuous, and it fails
+        // closed: a guard whose patterns are spelled differently enough that
+        // none is found reports both alternatives as lost.
+        let mut seen = [false, false];
+        for line in guard.lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("-e '") {
+                if let Some(pattern) = rest.split('\'').next() {
+                    if pattern.contains("ymm") {
+                        seen[0] = true;
+                    }
+                    if pattern.contains("zmm") {
+                        seen[1] = true;
+                    }
+                }
+            }
+        }
+        for (index, needle) in [(0, "ymm"), (1, "zmm")] {
+            if !seen[index] {
+                failures.push(format!(
+                    "form: no -e pattern carries {needle:?}: the deny list has lost one of the \
+                     two alternatives the recorded disassembly gives no witness to"
+                ));
+            }
         }
         failures
     }
