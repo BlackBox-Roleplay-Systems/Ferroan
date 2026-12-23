@@ -901,8 +901,18 @@ impl FixtureGrid {
     fn new(fixture: &LoadFixture) -> Self {
         let parse = |id: &str| Uuid::parse_str(id).expect("the fixture's ids are uuids");
         Self {
-            users: fixture.users.iter().map(String::as_str).map(parse).collect(),
-            groups: fixture.groups.iter().map(String::as_str).map(parse).collect(),
+            users: fixture
+                .users
+                .iter()
+                .map(String::as_str)
+                .map(parse)
+                .collect(),
+            groups: fixture
+                .groups
+                .iter()
+                .map(String::as_str)
+                .map(parse)
+                .collect(),
             calls: Vec::new(),
         }
     }
@@ -925,7 +935,8 @@ impl OwnerLookups for FixtureGrid {
         async move { user }
     }
     fn add_creator_user(&mut self, id: Uuid, creator_data: &str) {
-        self.calls.push(format!("AddCreatorUser {id} {creator_data}"));
+        self.calls
+            .push(format!("AddCreatorUser {id} {creator_data}"));
     }
 }
 
@@ -951,7 +962,12 @@ fn case_archive(fixture: &LoadFixture, input: &CaseInput) -> Vec<u8> {
                 fixture
                     .objects
                     .get(member)
-                    .unwrap_or_else(|| panic!("case {} names {member}, which the fixture has no document for", input.name))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {} names {member}, which the fixture has no document for",
+                            input.name
+                        )
+                    })
                     .clone()
             };
             (format!("objects/{index}.xml"), text.into_bytes())
@@ -982,19 +998,17 @@ fn case_options(fixture: &LoadFixture, input: &CaseInput) -> ObjectOptions {
 /// The live state one case seeds: the telehub the case names, its spawn points,
 /// and the roots of the objects it puts in the scene graph before the load.
 fn case_live(fixture: &LoadFixture, input: &CaseInput) -> HashMap<Uuid, SceneObjects> {
-    let telehub = input
-        .telehub
-        .as_deref()
-        .map(uuid)
-        .unwrap_or_else(Uuid::nil);
+    let telehub = input.telehub.as_deref().map(uuid).unwrap_or_else(Uuid::nil);
     let roots = input
         .seed_live
         .iter()
         .map(|name| {
-            let archived = fixture
-                .archived
-                .get(name)
-                .unwrap_or_else(|| panic!("case {} seeds {name}, which the fixture has no view for", input.name));
+            let archived = fixture.archived.get(name).unwrap_or_else(|| {
+                panic!(
+                    "case {} seeds {name}, which the fixture has no view for",
+                    input.name
+                )
+            });
             archived
                 .parts
                 .first()
@@ -1052,7 +1066,9 @@ async fn run_case(fixture: &LoadFixture, case: &CaseRow) -> CaseRun {
     )
     .await;
     let calls = resolver.into_lookups().calls;
-    let state = live.remove(&root.id).expect("the load left the scene's state");
+    let state = live
+        .remove(&root.id)
+        .expect("the load left the scene's state");
     CaseRun { load, state, calls }
 }
 
@@ -1079,7 +1095,8 @@ fn compare_placed(case: &str, object: &OarObject, want: &PlacedObject, fixture: 
     let archived_root = uuid(&archived.parts.first().expect("an object has a root").uuid);
     assert_eq!(
         object.archived_root, archived_root,
-        "case {}: the archived root the fold keys on", want.name
+        "case {}: the archived root the fold keys on",
+        want.name
     );
     let new_root = object
         .group
@@ -1089,12 +1106,14 @@ fn compare_placed(case: &str, object: &OarObject, want: &PlacedObject, fixture: 
         .uuid;
     assert_ne!(
         new_root, archived_root,
-        "case {}: ResetIDs gave the root a new uuid", want.name
+        "case {}: ResetIDs gave the root a new uuid",
+        want.name
     );
     assert_eq!(
         object.group.parts.len(),
         want.parts.len(),
-        "case {}: part count", want.name
+        "case {}: part count",
+        want.name
     );
     for (index, (part, recorded)) in object.group.parts.iter().zip(&want.parts).enumerate() {
         let at = format!("case {} {} part {index}", want.name, part.name);
@@ -1135,18 +1154,18 @@ fn compare_placed(case: &str, object: &OarObject, want: &PlacedObject, fixture: 
             &format!("{at}: scale"),
         );
         assert_eq!(part.owner_id, uuid(&recorded.owner_id), "{at}: owner");
-        assert_eq!(part.last_owner_id, uuid(&recorded.last_owner_id), "{at}: last owner");
+        assert_eq!(
+            part.last_owner_id,
+            uuid(&recorded.last_owner_id),
+            "{at}: last owner"
+        );
         assert_eq!(part.group_id, uuid(&recorded.group_id), "{at}: group");
         assert_eq!(
             crate::xml::part_creator(&part.creator_id).0,
             uuid(&recorded.creator_id),
             "{at}: creator"
         );
-        assert_eq!(
-            part.items.len(),
-            recorded.items.len(),
-            "{at}: item count",
-        );
+        assert_eq!(part.items.len(), recorded.items.len(), "{at}: item count",);
         for (item_index, (item, want_item)) in part.items.iter().zip(&recorded.items).enumerate() {
             let at_item = format!("{at} item {item_index}");
             // `TaskInventoryItem.ResetIDs` (163-170) keeps the archived id in
@@ -1168,7 +1187,11 @@ fn compare_placed(case: &str, object: &OarObject, want: &PlacedObject, fixture: 
             );
             assert_eq!(item.parent_part_id, part.uuid, "{at_item}: parent part");
             assert_eq!(item.parent_id, part.uuid, "{at_item}: parent");
-            assert_eq!(item.item_id.get_version_num(), 4, "{at_item}: a fresh random id");
+            assert_eq!(
+                item.item_id.get_version_num(),
+                4,
+                "{at_item}: a fresh random id"
+            );
             assert_eq!(item.inv_type, want_item.inv_type, "{at_item}: type");
             assert_eq!(item.name, want_item.name, "{at_item}: name");
             assert_eq!(item.asset_id, uuid(&want_item.asset_id), "{at_item}: asset");
@@ -1397,7 +1420,10 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
         );
         let mut by_name: BTreeMap<&str, Vec<&PlacedObject>> = BTreeMap::new();
         for object in &expected.placed {
-            by_name.entry(object.name.as_str()).or_default().push(object);
+            by_name
+                .entry(object.name.as_str())
+                .or_default()
+                .push(object);
         }
         let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
         for object in &got {
@@ -1411,9 +1437,9 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
                 .get(key)
                 .unwrap_or_else(|| panic!("case {name}: the pin placed no object named {key:?}"));
             let slot = taken.entry(key).or_insert(0);
-            let want = *bucket
-                .get(*slot)
-                .unwrap_or_else(|| panic!("case {name}: the pin placed no further object named {key:?}"));
+            let want = *bucket.get(*slot).unwrap_or_else(|| {
+                panic!("case {name}: the pin placed no further object named {key:?}")
+            });
             *slot += 1;
             compare_placed(name, object, want, &fixture);
         }
@@ -1442,23 +1468,32 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
             .iter()
             .filter(|event| matches!(event, ObjectEvent::SaveSettings { .. }))
             .count();
-        assert_eq!(saves, telehub.saves, "case {name}: the region settings saves");
+        assert_eq!(
+            saves, telehub.saves,
+            "case {name}: the region settings saves"
+        );
         for event in &load.events {
             if let ObjectEvent::SaveSettings { telehub: saved } = event {
                 assert!(
                     !saved.is_nil()
-                        && got
-                            .iter()
-                            .any(|object| object.group.parts.first().is_some_and(|part| part.uuid == *saved)),
+                        && got.iter().any(|object| object
+                            .group
+                            .parts
+                            .first()
+                            .is_some_and(|part| part.uuid == *saved)),
                     "case {name}: the save points at a root this load placed"
                 );
             }
         }
         let mut is_a_placed_root = false;
         if !run.state.telehub.is_nil() {
-            is_a_placed_root = got
-                .iter()
-                .any(|object| object.group.parts.first().is_some_and(|part| part.uuid == run.state.telehub));
+            is_a_placed_root = got.iter().any(|object| {
+                object
+                    .group
+                    .parts
+                    .first()
+                    .is_some_and(|part| part.uuid == run.state.telehub)
+            });
         }
         assert_eq!(
             is_a_placed_root, telehub.is_a_placed_root,
@@ -1502,8 +1537,9 @@ fn both_readers_agree_on_the_order_of_every_part_and_item() {
     let fixture = load_fixture();
     assert_eq!(fixture.revision, ferroan_diag::TRANQUILLITY_PIN);
     for (name, document) in &fixture.objects {
-        let read = crate::from_xml2(document)
-            .unwrap_or_else(|| panic!("{name}: Ferroan's reader answered no group for the pin's own document"));
+        let read = crate::from_xml2(document).unwrap_or_else(|| {
+            panic!("{name}: Ferroan's reader answered no group for the pin's own document")
+        });
         let pinned = fixture
             .archived
             .get(name)
