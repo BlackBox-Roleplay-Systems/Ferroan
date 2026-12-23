@@ -91,8 +91,15 @@ pub const OAR_OBJECTS_PER_TICK: usize = 64;
 pub const OAR_OBJECTS_CLEARED_PER_TICK: usize = 256;
 
 /// Why an admission was refused. Only the first is a bound, and it reports its
-/// own id at the refusal; the other two are lifecycle states with no size to
-/// cross.
+/// own id at the refusal; the other is a lifecycle state with no size to cross.
+///
+/// There is no stop variant on purpose. A stopped frame refuses the request
+/// before the admit runs — `TerrainFrame::request` maps a failed send to
+/// [`TerrainError::Stopped`], and [`TerrainFrame::stop`] documents that every
+/// later request answers that error and that the ones already queued are
+/// dropped without an answer — so no code path reaches an admit that would
+/// answer one, and a variant nothing constructs would be a claim the region
+/// cannot make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OarObjectsRefusal {
     /// A load is already running for this region and its tail has not arrived
@@ -106,11 +113,6 @@ pub enum OarObjectsRefusal {
     /// production caller takes it yet; Q384's console command does — or the task
     /// that took it ended. No bound was crossed and nothing reports.
     ReaderGone,
-    /// The region has stopped. Its frame answers no request and no more would
-    /// run this one; every other request on a stopped frame answers
-    /// [`TerrainError::Stopped`] and this answers the same in its own words,
-    /// because a load is not a packet.
-    Stopped,
 }
 
 impl std::fmt::Display for OarObjectsRefusal {
@@ -118,7 +120,6 @@ impl std::fmt::Display for OarObjectsRefusal {
         match self {
             Self::Running => write!(formatter, "a region already holds an OAR object load"),
             Self::ReaderGone => write!(formatter, "the region has no OAR object reader"),
-            Self::Stopped => write!(formatter, "the region has stopped"),
         }
     }
 }

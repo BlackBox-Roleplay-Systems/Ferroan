@@ -4778,7 +4778,7 @@ mod tests {
     ///
     /// This calls the arm and not the worker because the variant's only
     /// production caller is an OAR load's `SaveSettings` event
-    /// (`ferroan-scene`'s `frame/oar_objects.rs` 448), whose rig lives in that
+    /// (`ferroan-scene`'s `frame/oar_objects.rs` 449), whose rig lives in that
     /// crate, and the settings queue's transport is Q803's, proved end to end
     /// over this same fixture in `tests/environment_door.rs`. What no test
     /// anywhere else reaches is this arm's own column choice.
