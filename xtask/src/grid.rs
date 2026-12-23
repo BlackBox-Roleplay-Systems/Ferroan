@@ -86,6 +86,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::live;
+use crate::live_args::Physics;
 use crate::memory;
 
 #[path = "animations_capture.rs"]
@@ -269,12 +270,16 @@ struct RegionIni<'a> {
     regions_dir: &'a str,
     public_proxy: u16,
     private_proxy: u16,
+    /// The physics selection this region's ini carries (Q153a).
+    physics: Physics,
+    /// True when this region is the Ferroan one, which reads the pass-through
+    /// key and carries no `[Jolt]` section.
+    ferroan: bool,
     password: &'a str,
     /// `[Network] ConsoleUser`/`ConsolePass` for the Ferroan region's remote
     /// console (Q482c). The C# regions never carry it.
     console_pass: Option<&'a str>,
     capture: Option<&'a str>,
-    basic_physics: bool,
 }
 
 fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
@@ -289,10 +294,16 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     if region.http_port == 0 || region.public_proxy == 0 || region.private_proxy == 0 {
         return Err("grid mode needs a region port and two Robust proxy ports".to_string());
     }
-    let physics_line = if region.basic_physics {
-        "\n    physics = basicphysics"
+    // Q153a: the selection's own `[Startup]` lines for this region's kind. A
+    // C# region takes both keys the pin reads, `physics` to select the module
+    // and `meshing` because `JoltScene.Initialise` throws without it; the
+    // Ferroan region takes the `physics` pass-through Q153c reads and no
+    // `meshing` key, Ferroan having no mesher choice to set (D109). Empty for
+    // the shipped default, so no key appears where none appeared before.
+    let physics_line = if region.ferroan {
+        region.physics.ferroan_startup_lines()
     } else {
-        ""
+        region.physics.csharp_startup_lines()
     };
     // Q482c: the Ferroan home region's remote console, which the bot's
     // `teleport home` trigger speaks. The C# regions never carry it.
@@ -339,6 +350,14 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         password = region.password,
         console_line = console_line,
     );
+    // Q153b: the key Pin10's loader names for a build you made yourself, and
+    // only for a C# region, where the overlaid library is not one the module
+    // has a record of. The Ferroan region links its own Jolt through
+    // `oxijolt-sys` and reads no native hash record, so a key written into its
+    // config would be one its own physics reader answers for nothing.
+    if !region.ferroan {
+        ini.push_str(region.physics.csharp_jolt_section());
+    }
     if let Some(capture) = region.capture {
         ini.push_str(&format!(
             "\n[ClientStack.LindenUDP]\n    CaptureFile = \"{capture}\"\n"
@@ -1563,7 +1582,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         viewer_cache: row.viewer_cache,
         probe_parts: scenario == "prim-probes",
         sit_store: scenario == "seeded-sit",
-        basic_physics: spec.basic_physics && !ferroan,
+        physics: spec.physics,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
         // Q482c: the C# home region's probe mirrors llTeleportAgentHome and
@@ -1640,7 +1659,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             sit_store: false,
             parcel_seed: None,
             groups_uri: None,
-            basic_physics: spec.basic_physics && row.name != "child-mirror",
+            // The child-mirror neighbour is the C# region the Pin8 capture was
+            // taken on, so a selection that capture does not carry is not
+            // written into it; the suppression is the one the `basicphysics`
+            // form already had (Q153a).
+            physics: if row.name == "child-mirror" {
+                Physics::Shipped
+            } else {
+                spec.physics
+            },
             objects_culling: false,
             // Q482c: the neighbour is the C# build on both sides; its probe
             // fires the within and cross-back legs for the fixture and the
@@ -1788,7 +1815,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .map(|url| (url, CONSOLE_USER, estate.as_str()));
         run_bot(
         scenario,
-        spec.basic_physics,
+        spec.physics.is_basic(),
         &format!("http://{ROBUST_BIND}:{robust_public}/"),
         &estate,
         &chat,
@@ -1815,7 +1842,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, spec.physics.is_basic(), &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
@@ -1824,7 +1851,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
                     .map_err(|_| "estate owner id is not a uuid".to_string())?;
                 avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, spec.physics.is_basic(), &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nsecond login: pass");
             }
@@ -2326,8 +2353,8 @@ fn run_title(spec: &crate::live_args::RunSpec, docker: bool) -> String {
     if !spec.rust_services.is_empty() {
         title.push_str(&format!(" --rust {}", spec.rust_services.join(",")));
     }
-    if spec.basic_physics {
-        title.push_str(" --physics basicphysics");
+    if let Some(flag) = spec.physics.flag() {
+        title.push_str(&format!(" --physics {flag}"));
     }
     if !docker && (spec.ferroan_region || !spec.rust_services.is_empty()) {
         title.push_str(" (debug Ferroan builds)");
@@ -3786,7 +3813,8 @@ struct RegionStart {
     /// published example's value, Robust's private port.
     inventory_uri: Option<String>,
     metrics_port: Option<u16>,
-    basic_physics: bool,
+    /// The physics selection `--physics` makes (Q153a).
+    physics: Physics,
     store: RegionStore,
     parcel_seed: Option<ParcelSeed>,
     /// Groups Remote Service Connector target. Absent keeps the local connector.
@@ -4036,7 +4064,8 @@ fn start_region_with(
             None
         },
         capture: capture_text.as_deref(),
-        basic_physics: spec.basic_physics,
+        physics: spec.physics,
+        ferroan: spec.ferroan,
     };
     let mut ini = region_server_ini(&region)?;
     if spec.objects_culling {
@@ -4193,7 +4222,7 @@ fn start_region_with(
             passwords,
         )?;
     }
-    if spec.basic_physics && !spec.ferroan {
+    if spec.physics.is_basic() && !spec.ferroan {
         live::require_basic_physics(&log, cwd, region.name)?;
     }
     live::require_listen(proc.listen_pid, region.http_bind, region.http_port)?;
@@ -5029,7 +5058,8 @@ mod tests {
             password: "generated-password",
             console_pass: None,
             capture,
-            basic_physics: false,
+            physics: Physics::Shipped,
+            ferroan: false,
         }
     }
 
@@ -5094,7 +5124,7 @@ mod tests {
         assert!(!ini.contains("physics ="));
         assert!(!ini.contains("ServiceProbe"));
         let mut basic = sample_region(None);
-        basic.basic_physics = true;
+        basic.physics = Physics::Basic;
         let basic_ini = region_server_ini(&basic).unwrap();
         assert!(basic_ini.contains("physics = basicphysics"));
         assert!(
@@ -5653,7 +5683,7 @@ mod tests {
             avatar_uri: None,
             inventory_uri: None,
             metrics_port: None,
-            basic_physics: false,
+            physics: Physics::Shipped,
             store: RegionStore::Standard,
             parcel_seed: None,
             groups_uri: None,
@@ -6063,7 +6093,7 @@ mod tests {
             avatar_uri: None,
             inventory_uri: None,
             metrics_port: None,
-            basic_physics: false,
+            physics: Physics::Shipped,
             store: RegionStore::Standard,
             parcel_seed: None,
             groups_uri: None,

@@ -18,6 +18,7 @@ use std::process::{Command, ExitCode, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::live_args::Physics;
 use crate::repo_root;
 
 const READY: &str = "INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED";
@@ -51,8 +52,8 @@ pub fn down() -> ExitCode {
     finish(down_inner())
 }
 
-pub fn run(scenario: &str, basic_physics: bool) -> ExitCode {
-    finish(run_inner(scenario, basic_physics))
+pub fn run(scenario: &str, physics: Physics) -> ExitCode {
+    finish(run_inner(scenario, physics))
 }
 
 pub fn record_twice() -> ExitCode {
@@ -108,14 +109,14 @@ fn down_inner() -> Result<String, String> {
     }
 }
 
-fn run_inner(scenario: &str, basic_physics: bool) -> Result<String, String> {
+fn run_inner(scenario: &str, physics: Physics) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
-        run_linux(scenario, basic_physics)
+        run_linux(scenario, physics)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (scenario, basic_physics);
+        let _ = (scenario, physics);
         Err("cargo xtask live runs on Linux".to_string())
     }
 }
@@ -302,7 +303,7 @@ struct StandaloneIni<'a> {
     password: &'a str,
     asset_include: Option<&'a Path>,
     http_bind: Ipv4Addr,
-    basic_physics: bool,
+    physics: Physics,
 }
 
 fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
@@ -313,7 +314,7 @@ fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
     let password = region.password;
     let asset_include = region.asset_include;
     let http_bind = region.http_bind;
-    let basic_physics = region.basic_physics;
+    let physics = region.physics;
     let dir = regions_dir
         .to_str()
         .ok_or("regions directory is not utf-8")?;
@@ -342,11 +343,9 @@ fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
         }
         None => String::new(),
     };
-    let physics_line = if basic_physics {
-        "\n    physics = basicphysics"
-    } else {
-        ""
-    };
+    // Q153a: the selection's own `[Startup]` lines, empty for the shipped
+    // default so no key appears where none appeared before.
+    let physics_line = physics.csharp_startup_lines();
     let mut ini = format!(
         r#"[Const]
     BaseHostname = "127.0.0.1"
@@ -373,6 +372,9 @@ fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
     Include-Architecture = "config-include/Standalone.ini"{asset_include}
 "#
     );
+    // Q153b: the key Pin10's loader names for a build you made yourself, and
+    // only for Jolt, where the overlaid library is not one it has a record of.
+    ini.push_str(physics.csharp_jolt_section());
     // Standalone logins probe this process. Grid inis leave the key unset.
     ini.push_str("\n[ClientStack.LindenUDP]\n    ServiceProbe = true\n");
     if let Some(capture) = capture {
@@ -652,7 +654,7 @@ fn up_linux(ferroan_assets: bool) -> Result<String, String> {
     let uri = assets
         .as_ref()
         .map(|(_, port)| format!("http://127.0.0.1:{port}"));
-    let mut started = start_region(false, uri.as_deref(), false, false)?;
+    let mut started = start_region(false, uri.as_deref(), false, Physics::Shipped)?;
     let saved = (|| {
         let mut report = up_report(started.public_port, &started.log);
         if let Some((server, port)) = &assets {
@@ -694,11 +696,11 @@ fn up_linux(ferroan_assets: bool) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux(scenario: &str, basic_physics: bool) -> Result<String, String> {
+fn run_linux(scenario: &str, physics: Physics) -> Result<String, String> {
     if ferroan_bot::register::get(scenario)
         .is_some_and(|row| row.runner == ferroan_bot::register::Runner::Ferrobot)
     {
-        return run_ferrobot(basic_physics);
+        return run_ferrobot(physics);
     }
     if !ferroan_bot::register::runs_standalone(scenario) {
         return Err(ferroan_bot::register::standalone_unknown(scenario));
@@ -710,7 +712,7 @@ fn run_linux(scenario: &str, basic_physics: bool) -> Result<String, String> {
         ));
     }
     let _state = crate::grid_state::claim()?;
-    let mut started = start_region(true, None, true, basic_physics)?;
+    let mut started = start_region(true, None, true, physics)?;
     let outcome = run_scenarios(&mut started, scenario);
     let _ = stop_started(&mut started);
     let outcome = outcome?;
@@ -735,7 +737,7 @@ fn record_twice_linux() -> Result<String, String> {
     ensure_region_built()?;
     let started_at = Instant::now();
     let _state = crate::grid_state::claim()?;
-    let mut started = start_region(true, None, true, false)?;
+    let mut started = start_region(true, None, true, Physics::Shipped)?;
     let mut secrets = vec![started.password.clone()];
     let outcome: Result<(String, String, Vec<u8>), String> = (|| {
         let chat_password = generate_password()?;
@@ -787,7 +789,7 @@ fn record_twice_linux() -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_ferrobot(basic_physics: bool) -> Result<String, String> {
+fn run_ferrobot(physics: Physics) -> Result<String, String> {
     let executable = crate::ferrobot_build::build()?;
     if let Some(pid) = standalone_is_up()? {
         return Err(format!(
@@ -795,7 +797,7 @@ fn run_ferrobot(basic_physics: bool) -> Result<String, String> {
         ));
     }
     let _state = crate::grid_state::claim()?;
-    let mut started = start_region_with_proxy(true, None, true, true, basic_physics)?;
+    let mut started = start_region_with_proxy(true, None, true, true, physics)?;
     let outcome = (|| {
         // Region and Ferrobot share the claim taken before either child starts.
         let chat_password = generate_password()?;
@@ -844,7 +846,7 @@ pub(crate) fn run_against_assets(asset_uri: &str, scenario: &str) -> Result<Stri
         return Err(format!("unknown scenario {scenario}"));
     }
     // The asset comparison owns the shared process-state claim already.
-    let mut started = start_region(true, Some(asset_uri), true, false)?;
+    let mut started = start_region(true, Some(asset_uri), true, Physics::Shipped)?;
     let outcome = run_scenarios(&mut started, scenario);
     let _ = stop_started(&mut started);
     let outcome = outcome?;
@@ -1309,9 +1311,9 @@ fn start_region(
     console: bool,
     asset_uri: Option<&str>,
     record: bool,
-    basic_physics: bool,
+    physics: Physics,
 ) -> Result<Started, String> {
-    start_region_with_proxy(console, asset_uri, record, false, basic_physics)
+    start_region_with_proxy(console, asset_uri, record, false, physics)
 }
 
 #[cfg(target_os = "linux")]
@@ -1320,7 +1322,7 @@ fn start_region_with_proxy(
     asset_uri: Option<&str>,
     record: bool,
     proxy_http: bool,
-    basic_physics: bool,
+    physics: Physics,
 ) -> Result<Started, String> {
     let binary = region_binary();
     if !binary.is_file() {
@@ -1377,7 +1379,7 @@ fn start_region_with_proxy(
         } else {
             Ipv4Addr::LOCALHOST
         },
-        basic_physics,
+        physics,
     })?;
     write_secret(&config.join("RegionServer.ini"), &server_ini)?;
     fs::write(regions.join("Regions.ini"), regions_ini(public_port))
@@ -1404,7 +1406,7 @@ fn start_region_with_proxy(
     };
     match waited {
         Waited::Ready => {
-            if basic_physics
+            if physics.is_basic()
                 && let Err(error) = require_basic_physics(&log, &publish, "Ferroan Test")
             {
                 stop_child(&mut child);
@@ -2450,7 +2452,7 @@ mod tests {
 
     #[test]
     fn the_region_ini_has_the_const_keys_and_the_report_omits_the_password() {
-        let standalone = |capture, public_port, private_port, asset_include, basic_physics| {
+        let standalone = |capture, public_port, private_port, asset_include, physics| {
             region_server_ini(&StandaloneIni {
                 regions_dir: Path::new("regions"),
                 capture_file: capture,
@@ -2459,7 +2461,7 @@ mod tests {
                 password: "0123456789abcdef",
                 asset_include,
                 http_bind: Ipv4Addr::LOCALHOST,
-                basic_physics,
+                physics,
             })
             .unwrap()
         };
@@ -2468,12 +2470,12 @@ mod tests {
             9100,
             9103,
             None,
-            false,
+            Physics::Shipped,
         );
         assert!(ini.contains("BaseURL = http://${Const|BaseHostname}"));
         assert!(ini.contains("CaptureFile = \"regions/capture-udp.cap\""));
         assert!(ini.contains("ServiceProbe = true"));
-        let quiet = standalone(None, 9100, 9103, None, false);
+        let quiet = standalone(None, 9100, 9103, None, Physics::Shipped);
         assert!(!quiet.contains("CaptureFile"));
         assert!(quiet.contains("ServiceProbe = true"));
         let pointed = standalone(
@@ -2481,7 +2483,7 @@ mod tests {
             9100,
             9103,
             Some(Path::new("regions/AssetOverride.ini")),
-            false,
+            Physics::Shipped,
         );
         assert!(pointed.contains("Include-Asset = \"regions/AssetOverride.ini\""));
         assert!(
@@ -2507,13 +2509,38 @@ mod tests {
             "Ferroan Test"
         ));
         assert!(!basic_physics_log_ok("region ready\n", "Ferroan Test"));
-        let basic = standalone(None, 9100, 9103, None, true);
+        let basic = standalone(None, 9100, 9103, None, Physics::Basic);
         assert!(basic.contains("physics = basicphysics"));
         assert!(basic.find("physics = basicphysics").unwrap() < basic.find("[Network]").unwrap());
         assert!(basic.find("[Startup]").unwrap() < basic.find("physics = basicphysics").unwrap());
+        // BasicPhysics carries no meshing key and no `[Jolt]` section, which is
+        // what it carried before Q153a: the pin throws on a missing meshing key
+        // only when `physics` names Jolt.
+        assert!(!basic.contains("meshing"));
+        assert!(!basic.contains("[Jolt]"));
+        assert!(!basic.contains("AllowUnrecordedNative"));
+        // Q153a: the Jolt selection writes both keys the pin reads, in the
+        // pin's own casing, inside `[Startup]`, and the key that lets the
+        // loader take a library it has no record of.
+        let jolt = standalone(None, 9100, 9103, None, Physics::Jolt);
+        assert!(jolt.contains("physics = Jolt"));
+        assert!(jolt.contains("meshing = Meshmerizer"));
+        assert!(jolt.contains("[Jolt]\n    AllowUnrecordedNative = true\n"));
+        assert!(!jolt.contains("physics = basicphysics"));
+        for key in ["physics = Jolt", "meshing = Meshmerizer"] {
+            assert!(
+                jolt.find("[Startup]").unwrap() < jolt.find(key).unwrap(),
+                "{key}"
+            );
+            assert!(
+                jolt.find(key).unwrap() < jolt.find("[Network]").unwrap(),
+                "{key}"
+            );
+        }
+        assert!(jolt.find("meshing = Meshmerizer").unwrap() < jolt.find("[Network]").unwrap());
         let home = 25_000 + crate::ports::Slot::Home as u16;
         let private = 25_000 + crate::ports::Slot::StandalonePrivate as u16;
-        let moved = standalone(None, home, private, None, false);
+        let moved = standalone(None, home, private, None, Physics::Shipped);
         let regions = regions_ini(home);
         let rendered = format!("{moved}{regions}");
         assert!(

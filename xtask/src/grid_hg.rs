@@ -649,7 +649,10 @@ fn start_hg_region(
         avatar_uri: None,
         inventory_uri: None,
         metrics_port: None,
-        basic_physics: false,
+        // The second grid carries no selection, which is what it carried
+        // before Q153a: `--hg` and `--physics` are not combined today and the
+        // row does not ask for it.
+        physics: crate::live_args::Physics::Shipped,
         store: super::RegionStore::Standard,
         parcel_seed: None,
         groups_uri: None,
