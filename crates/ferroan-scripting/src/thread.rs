@@ -10806,25 +10806,59 @@ print(ll.UnescapeURL(\"%FF%41\"))
     }
 
     /// The shipped default path (P4.21): `script_main` builds the lane with no
-    /// registrations, and `populate_start` installs `llReadKeyValue` and
-    /// `llRequestUsername` for every region script, so a production script
-    /// calling either one before the service wiring lands parks and then
-    /// faults with the lane's own message. Every other lane test registers a
-    /// body first, so nothing drove that path. The session closes and no say
-    /// reaches the sink: the handler is not resumed, it is closed with, so the
-    /// `llSay` after the call never runs.
+    /// registrations, and `populate_start` installs `llReadKeyValue` for every
+    /// region script, so a production script calling it before the service
+    /// wiring lands parks and then faults with the lane's own message. Every
+    /// other lane test registers a body first, so nothing drove that path. The
+    /// session closes and no say reaches the sink: the handler is not resumed,
+    /// it is closed with, so the `llSay` after the call never runs.
+    ///
+    /// The second case is Q484b's (P4.G9.10b) move, and it is an improvement
+    /// rather than a repair: `llRequestUsername` was the lane's second
+    /// placeholder, and the row owns the function, so `populate_start` no
+    /// longer registers it and the name resolves to the scene call
+    /// (`src/bindings/request_username.cpp`, id 48403) whose frame thread
+    /// answers it. A thread with no scene bridge is the pin's host-less run,
+    /// and the answer the pin's own convention gives there is the bridge's
+    /// refusal — which is what this case now asserts, and which nothing
+    /// recorded before. The two names share the shape of the assertion: the
+    /// start faults, the session closes, no say reaches the sink and nothing
+    /// is left held; only the fault's own text differs, and it is the text
+    /// that proves which route the name took.
+    ///
+    /// What the two routes differ on is the sink's one reading, and the
+    /// difference is measured here rather than assumed. The lane's refusal
+    /// parks the session first, so the session is held when the fault lands
+    /// and `close_faulted` reports it to the region as a `RegionNote::Fault`;
+    /// the scene route's refusal is a kill at the call inside the first
+    /// drive (`executor.rs`'s `ferroan_scene_call`, which writes its text and
+    /// returns `SCENE_INTERNAL`), the session never becomes held,
+    /// `close_faulted` finds nothing to remove and returns without a note,
+    /// and the region is told by the start's own `Err` alone — the sink's
+    /// sender simply goes away. So the loop carries a fifth field saying
+    /// which route parks, and the reading it must give follows from it.
+    /// Neither reading admits a say, which is the half the two cases really
+    /// share.
     #[test]
     fn a_lane_call_with_no_registered_body_faults_the_session() {
-        for (id, function, key) in [
+        // Each case's five fields: the item id, the called function, its
+        // argument, the fault the route answers with, and whether the route
+        // parks the session before it faults — which is what decides the
+        // sink's reading (see above).
+        for (id, function, key, fault, parks) in [
             (
                 111u128,
                 "llReadKeyValue",
                 "5a5a5a5a-0000-4000-8000-00000000a270",
+                "no service body is registered for llReadKeyValue",
+                true,
             ),
             (
                 112,
                 "llRequestUsername",
                 "5a5a5a5a-0000-4000-8000-00000000a270",
+                "scene call without a host",
+                false,
             ),
         ] {
             let mut thread = ScriptThread::start().unwrap();
@@ -10846,20 +10880,34 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 .expect_err("a call with no registered body must fault the session");
             match &error {
                 ScheduleError::Engine(message) => assert!(
-                    message.contains(&format!("no service body is registered for {function}")),
-                    "the fault must be the lane's own, got {message:?}"
+                    message.contains(fault),
+                    "the fault must be the route's own, got {message:?}"
                 ),
-                other => panic!("the session must close with the lane's fault, got {other:?}"),
+                other => panic!("the session must close with the route's fault, got {other:?}"),
             }
-            // The one note the sink got is that fault: no say reached it, so
-            // the handler was closed with and not resumed.
+            // The route's own reading of the close, and nothing else: a
+            // parking route reports the fault as a note, a killing route
+            // leaves the sink with no sender and nothing to read, and a say
+            // in either position is the handler having been resumed.
             match notes.recv_timeout(NOTE_WAIT) {
-                Ok(RegionNote::Fault(message)) => assert!(
-                    message.contains(&format!("no service body is registered for {function}")),
-                    "the sink's note must be the lane's own fault, got {message:?}"
+                Ok(RegionNote::Fault(message)) => {
+                    assert!(
+                        parks,
+                        "a kill at the call must report no note, but {function} reported {message:?}"
+                    );
+                    assert!(
+                        message.contains(fault),
+                        "the sink's note must be the route's own fault, got {message:?}"
+                    );
+                }
+                Err(RecvTimeoutError::Disconnected) => assert!(
+                    !parks,
+                    "a parking route must report the fault to the region, and {function} reported none"
                 ),
-                Ok(other) => panic!("no say may reach the sink, got {other:?}"),
-                Err(error) => panic!("the session must close with a fault note: {error}"),
+                Err(RecvTimeoutError::Timeout) => panic!(
+                    "{function} left a sender alive with nothing to read: the session must close"
+                ),
+                Ok(other) => panic!("no say may reach the sink, got {other:?} for {function}"),
             }
             assert_quiet(&notes);
             // The session is gone, not held with a call nothing will answer.
