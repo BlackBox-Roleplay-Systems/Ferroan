@@ -38,6 +38,12 @@
 //! and `llName2Key` answers the zero key. The pin's thread pool is unbounded
 //! and its connector carries a 30 s timeout, which the region's client carries
 //! with it.
+//!
+//! Beside the queue sits the cap the pin's async lane puts on concurrent
+//! bodies: [`NAME_REQUEST_PLACES`] places the two requests' lookups take and
+//! give back, and [`NAME_REQUEST_WAITING`] entries waiting for one. That is the
+//! subject of the recording's `async-cap` section and `region.name-request-places`
+//! is its row.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -51,6 +57,75 @@ pub type AccountFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// region worker queue carries this depth (`BUY_JOBS`, `NOTECARD_JOBS`,
 /// `GIVE_JOBS`, …), and the pin bounds none of its own.
 pub const ACCOUNT_JOBS: usize = 16;
+
+/// The places the frame holds for the two requests' outstanding account
+/// lookups, Q484b's cap on concurrent async calls.
+///
+/// It is the pin's own cap and not a Ferroan number:
+/// `MAX_ASYNC_WORKERS = 6` (`PhloxExecutionScheduler.cs` 209 at Pin10), the
+/// bound every `RunAsync` body counts against — `EnsureAsyncWorker` 3486-3500
+/// spawns a drain worker only while the count is under it, and
+/// `DrainAsyncQueue` 3503-3523 gives the place back when the queue empties —
+/// and `llRequestUsername` is one of those bodies (`SyscallShim.cs`
+/// 4570-4580, `Shim_llRequestUsername` is `RunAsync`, as is
+/// `Shim_llRequestDisplayName` 4590-4600). Ferroan's lane already carries the
+/// same constant for the calls that are lane calls
+/// (`ferroan_scripting::ASYNC_WORKERS`, `lane.rs` 206-208), and this is that
+/// constant: the scene route is counted against the same cap the pin counts its
+/// bodies against, so the two cannot drift apart by a rename.
+///
+/// What takes a place is the frame, and what gives it back is the answer: a
+/// request whose lookup leaves the frame takes a place when the frame accepts
+/// it and gives it back when [`TerrainFrame::account_resolved`] lands it, and
+/// the requests past the cap wait in the FIFO below. The shape is the pin's —
+/// the queue drains in strict FIFO order and the cap is what leaves calls
+/// behind — with one difference recorded rather than hidden: the pin's six
+/// workers each *run* a body that blocks on the connector, while Ferroan's
+/// frame thread does no I/O (D39) and the region's one account worker
+/// (`crates/ferroan-region/src/account_drive.rs`) runs its lookups one at a
+/// time. Ferroan's concurrency is therefore 1, strictly inside the pin's 6, and
+/// the cap bounds what the frame holds outstanding rather than what is in
+/// flight on a worker.
+pub const NAME_REQUEST_PLACES: usize = ferroan_scripting::ASYNC_WORKERS;
+
+/// The depth of the FIFO of requests waiting for a place, past which a request
+/// is refused on `region.name-request-places` and answered the way a missing
+/// account is answered: the query key its 100 ms `SysReturn` at
+/// `LSLSystemAPI.cs` 4905 already owes it, and no event.
+///
+/// The depth is [`ACCOUNT_JOBS`], the same number the region's account queue
+/// carries, so the two bounds on this path are one number and not two. It is
+/// reachable and not a formality: a held session makes one request at a time
+/// and [`ferroan_scripting::REGION_HELD`] holds 64 of them, so 23 held scripts
+/// asking at once pass it, while the pin queues without bound and would take
+/// all 64.
+pub const NAME_REQUEST_WAITING: usize = ACCOUNT_JOBS;
+
+/// The async-cap observables of the two requests, what the recording's
+/// `async-cap` section reads and what a replay compares it against.
+///
+/// The four names are the pin's rig's, and each is read against the quantity
+/// the pin's rig read: `workers` is the count of bodies the pin's async lane
+/// holds (`AsyncWorkerCount`), `queued` the count behind them
+/// (`AsyncQueueCount`), `parked` the count of scripts each held in its own call
+/// and `entered` the count that got as far as the body (`Gate.Entered`). The
+/// last two are Ferroan's own readings of the same two quantities, and
+/// [`docs/found/Q484b.md`](../../../docs/found/Q484b.md) records why: the
+/// bridge answers the query key inside the call, so a Ferroan script is not
+/// parked in a syscall the way the pin's is, and the region's one account
+/// worker runs one lookup at a time, so Ferroan's `entered` counts the lookups
+/// the frame handed the worker and not the six the pin's six workers entered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NameRequestStats {
+    /// The places held: requests the frame accepted whose answer has not landed.
+    pub places: usize,
+    /// The requests waiting for a place, in FIFO order.
+    pub waiters: usize,
+    /// The lookups handed to the region's account worker since the frame opened.
+    pub entered: usize,
+    /// `places + waiters`: the sessions with a lookup outstanding.
+    pub outstanding: usize,
+}
 
 /// The user-account lookups the two requests and `llName2Key` read
 /// (`LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10 `7dbaf74dd6`).
@@ -163,5 +238,13 @@ impl AccountInbox {
     /// The next job, or `None` when the queue closed.
     pub async fn recv(&mut self) -> Option<AccountJob> {
         self.receiver.recv().await
+    }
+
+    /// The next job without waiting, the shape `NotecardInbox::try_recv`
+    /// carries. The region's worker awaits [`Self::recv`]; a frame-level replay
+    /// drains the queue on the test's own thread, where an empty queue must
+    /// answer rather than block it.
+    pub fn try_recv(&mut self) -> Result<AccountJob, tokio::sync::mpsc::error::TryRecvError> {
+        self.receiver.try_recv()
     }
 }

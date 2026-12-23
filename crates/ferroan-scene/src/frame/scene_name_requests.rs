@@ -42,6 +42,23 @@
 //! `region.account-lookup-jobs`; an answer that lands after the part is gone or
 //! the script is gone finds nothing to post to and goes nowhere.
 //!
+//! # The cap on concurrent async calls
+//!
+//! The pin counts every `RunAsync` body against `MAX_ASYNC_WORKERS = 6`
+//! (`PhloxExecutionScheduler.cs` 209 at Pin10) and the two requests are among
+//! those bodies (`SyscallShim.cs` 4570-4580 and 4590-4600), so the scene route
+//! is counted against the same cap: [`NAME_REQUEST_PLACES`] places, taken when
+//! the frame accepts a lookup and given back when its answer lands, and
+//! [`NAME_REQUEST_WAITING`] requests waiting for one in FIFO order past them.
+//! The recording's `async-cap` section is that cap's measurement and
+//! `TerrainFrame::name_request_stats` is what a replay reads it against. What
+//! the cap does not do is bound concurrency the way the pin's does — the pin's
+//! six workers each run a body that blocks on the connector, and this row's
+//! region has one account task that runs its lookups one at a time — and the
+//! difference is recorded in
+//! [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) and in
+//! `docs/found/Q484b.md` rather than left for a reader to find.
+//!
 //! # The two divergences this module carries
 //!
 //! The pin has a pending-query set (`m_PendingDataserver`, 843-851) and drops a
@@ -58,14 +75,19 @@
 //! own scan and before `NeedsService`'s copy of the same split at 125-126 can
 //! answer anything. This module refuses the call instead of raising, which
 //! stops the script as the pin's exception stops it, and the bug is recorded in
-//! `docs/tranquillity-bugs/llname2key-separator-only-name.md`. The recording
+//! `docs/tranquillity-bugs/tb408-llname2key-separator-only-name.md`. The recording
 //! cannot carry the case: the harness's run helper requires every script to
 //! reach `Waiting` and to say every case, and a script the pin faults does
 //! neither.
 
 use super::*;
 
-use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountJob, AccountQuery, NamePresence};
+use std::sync::atomic::Ordering;
+
+use crate::name_requests::{
+    ACCOUNT_JOBS, AccountAnswer, AccountJob, AccountQuery, NamePresence, NAME_REQUEST_PLACES,
+    NAME_REQUEST_WAITING,
+};
 
 /// The pause the pin's `SysReturn` leaves on the call at 4905: the query key
 /// comes back a tenth of a second after the call was made, whatever the lookup
@@ -175,8 +197,82 @@ impl Scene {
             part,
             asker,
         };
+        // The cap, and the only part of the leg that is not the pin's: the
+        // request takes a place under the pin's `MAX_ASYNC_WORKERS` or waits for
+        // one, and the place is given back when the answer lands
+        // ([`Self::account_resolved`]). Whichever it did, the call owes the key
+        // now and raises no event until the answer comes.
+        self.name_request_enqueue(job);
+        owed()
+    }
+
+    /// The account leg's entry into the cap (Q484b): the request takes a place
+    /// or waits for one, and the waiting requests drain in FIFO order as places
+    /// come back.
+    ///
+    /// The pin's body runs on the async lane's worker, so its cap is the worker
+    /// count and the queue behind it is unbounded
+    /// (`PerformAsyncCall`/`EnsureAsyncWorker` 3480-3500, `DrainAsyncQueue`
+    /// 3503-3523 at Pin10). Ferroan's frame thread does no I/O (D39), so the
+    /// place is what the frame holds for an outstanding lookup and the queue is
+    /// [`NAME_REQUEST_WAITING`] deep, past which a request is refused on
+    /// `region.name-request-places` and answered the way a missing account is:
+    /// the key its 100 ms already owes and no event. The refusal is reachable
+    /// and not a formality — 64 held sessions each ask once — while the pin
+    /// would queue all 64.
+    fn name_request_enqueue(&mut self, job: AccountJob) {
+        if self.name_waiters.load(Ordering::Acquire) >= NAME_REQUEST_WAITING {
+            let cap = (NAME_REQUEST_PLACES + NAME_REQUEST_WAITING) as u64;
+            refuse(
+                REGION_NAME_REQUEST_PLACES,
+                Kind::Hard,
+                cap,
+                cap.saturating_add(1),
+                "name-request",
+            );
+            log::warn!(
+                "ferroan-scene: a name request arrived with every place held and the waiting \
+                 queue full; the request keeps its key and raises no event"
+            );
+            return;
+        }
+        self.name_queue.push_back(job);
+        self.name_waiters.fetch_add(1, Ordering::AcqRel);
+        self.name_fill();
+    }
+
+    /// Hands as many waiting requests to the region's account worker as there
+    /// are places for, which is the pin's `EnsureAsyncWorker` in the frame's own
+    /// terms: a worker starts only while the cap is under, and the queue keeps
+    /// the rest.
+    fn name_fill(&mut self) {
+        while self.name_places.load(Ordering::Acquire) < NAME_REQUEST_PLACES {
+            let Some(job) = self.name_queue.pop_front() else {
+                return;
+            };
+            self.name_waiters.fetch_sub(1, Ordering::AcqRel);
+            self.name_places.fetch_add(1, Ordering::AcqRel);
+            if !self.name_send(job) {
+                // The worker could not take it, so no answer will come to give
+                // the place back: return it here and let the next waiting
+                // request run in its place, the pin's own `finally` giving its
+                // slot back when a body cannot run (`DrainAsyncQueue`
+                // 3516-3522 at Pin10).
+                self.name_places.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    /// One job to the region's account worker, and whether it took it. A
+    /// refusal reports on `region.account-lookup-jobs` and a closed queue logs
+    /// its own line, both as they were before the cap; the cap's own readout is
+    /// `region.name-request-places`.
+    fn name_send(&mut self, job: AccountJob) -> bool {
         match self.account_tx.try_send(job) {
-            Ok(()) => {}
+            Ok(()) => {
+                self.name_entered.fetch_add(1, Ordering::AcqRel);
+                true
+            }
             Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
                 refuse(
                     REGION_ACCOUNT_LOOKUP_JOBS,
@@ -188,14 +284,34 @@ impl Scene {
                 log::warn!(
                     "ferroan-scene: an account lookup was refused at the queue's depth; the request keeps its key and raises no event"
                 );
+                false
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
                 log::warn!(
                     "ferroan-scene: an account lookup was dropped; no account worker holds the queue"
                 );
+                false
             }
         }
-        owed()
+    }
+
+    /// Gives back the place a `ByKey` lookup held, and runs the next request
+    /// waiting for one.
+    ///
+    /// Only the two requests' lookups hold a place: the pin routes
+    /// `llName2Key` to the service lane and not to the async lane
+    /// (`Shim_llName2Key` is `Defer`, `SyscallShim.cs` 6286-6290 at Pin10), so
+    /// its lookup is counted against `ServiceCallThreads` there and against the
+    /// bridge's one-call-in-flight rule here, which is the stricter of the two.
+    fn name_place_freed(&mut self) {
+        // A place the frame never took cannot be given back: a duplicate answer
+        // would drive the count negative and free a place that was never held.
+        let _ = self.name_places.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |held| held.checked_sub(1),
+        );
+        self.name_fill();
     }
 
     /// `llName2Key` (`LSLSystemAPI.cs` 5169-5192): the name→key lookup.
@@ -375,6 +491,15 @@ impl Scene {
     /// can no longer place is dropped, which ends the wait with the bridge's own
     /// refusal rather than a hang, as Q376's dropped reply does.
     pub(super) fn account_resolved(&mut self, job: AccountJob, answer: AccountAnswer) {
+        // The place the lookup held comes back before the answer is delivered,
+        // so a request waiting for it runs while the fan-out is posted and not
+        // after it: the pin's worker gives its slot back in the `finally` that
+        // carries the return whatever the body answered (`DrainAsyncQueue`
+        // 3516-3522 at Pin10). Only the two requests' lookups hold one; see
+        // [`Self::name_place_freed`].
+        if matches!(job.query, AccountQuery::ByKey(_)) {
+            self.name_place_freed();
+        }
         match (job.query, answer) {
             (AccountQuery::ByKey(_), AccountAnswer::Name(account)) => {
                 let Some((first, last)) = account else {

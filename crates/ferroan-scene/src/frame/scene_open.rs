@@ -290,6 +290,9 @@ impl TerrainFrame {
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        let name_places = Arc::new(AtomicUsize::new(0));
+        let name_waiters = Arc::new(AtomicUsize::new(0));
+        let name_entered = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
         let scene = Scene {
             presences: HashMap::new(),
@@ -429,6 +432,10 @@ impl TerrainFrame {
             account_names: None,
             account_tx: account_tx.clone(),
             _account_hold: None,
+            name_places: Arc::clone(&name_places),
+            name_waiters: Arc::clone(&name_waiters),
+            name_entered: Arc::clone(&name_entered),
+            name_queue: std::collections::VecDeque::new(),
             notecard_asset_tx,
             _notecard_asset_hold: None,
             appearance: HashMap::new(),
@@ -521,6 +528,9 @@ impl TerrainFrame {
             take_waiting,
             buy_waiting,
             notecard_waiting,
+            name_places,
+            name_waiters,
+            name_entered,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
@@ -600,6 +610,25 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(AccountInbox::new)
+    }
+
+    /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places
+    /// held for their outstanding account lookups, the requests waiting for one,
+    /// the lookups handed to the region's account worker, and the sessions with
+    /// a lookup outstanding. The frame thread writes all four and no production
+    /// reader takes them; a replay reads them to compare the recording's
+    /// `async-cap` section against the cap it describes, which is the same
+    /// reason [`Self::wall_override`] exists on this side.
+    pub fn name_request_stats(&self) -> crate::name_requests::NameRequestStats {
+        use std::sync::atomic::Ordering;
+        let places = self.name_places.load(Ordering::Acquire);
+        let waiters = self.name_waiters.load(Ordering::Acquire);
+        crate::name_requests::NameRequestStats {
+            places,
+            waiters,
+            entered: self.name_entered.load(Ordering::Acquire),
+            outstanding: places.saturating_add(waiters),
+        }
     }
 
     /// The region's asset worker takes this once and stores each admitted

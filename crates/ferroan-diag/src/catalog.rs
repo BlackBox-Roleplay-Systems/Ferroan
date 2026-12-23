@@ -623,6 +623,16 @@ pub const REGION_NOTECARD_WALK_TIMEOUT: &str = "region.notecard-walk-timeout";
 /// the query key with no event for the two requests, the zero key for
 /// `llName2Key` — and reports here.
 pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
+
+/// The places the frame holds for `llRequestUsername` and
+/// `llRequestDisplayName`'s outstanding account lookups, and the depth of the
+/// queue of requests waiting for one (Q484b). The pin counts every `RunAsync`
+/// body against `MAX_ASYNC_WORKERS` and queues the rest without bound; Ferroan's
+/// scene route takes a place when the frame accepts a lookup and gives it back
+/// when the answer lands, and a request past both bounds is answered the way a
+/// missing account is — the query key its 100 ms already owes and no event — and
+/// reports here.
+pub const REGION_NAME_REQUEST_PLACES: &str = "region.name-request-places";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";

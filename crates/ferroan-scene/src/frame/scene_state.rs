@@ -23,6 +23,8 @@
 
 use super::*;
 
+use std::collections::VecDeque;
+
 use ferroan_scripting::ListenManager;
 
 /// The presences, the attached viewers and the board their blocks read.
@@ -731,6 +733,25 @@ pub(super) struct Scene {
     /// Keeps the account channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _account_hold: Option<tokio::sync::mpsc::Receiver<crate::name_requests::AccountJob>>,
+    /// The places Q484b's two requests hold for their outstanding account
+    /// lookups, of at most [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) —
+    /// the pin's `MAX_ASYNC_WORKERS`. A request takes a place when the frame
+    /// accepts its lookup and gives it back when the answer lands; the requests
+    /// past the cap wait in [`Self::name_queue`]. Shared with the frame's handle
+    /// side, as `buy_waiting` and `notecard_waiting` are, so a reader can watch
+    /// the cap fill and drain without a round trip through the request loop.
+    pub(super) name_places: Arc<AtomicUsize>,
+    /// The count of requests waiting for a place. [`Self::name_queue`] holds the
+    /// jobs and the two move together at its only two ends, the push in
+    /// `name_request_enqueue` and the pop in `name_fill`.
+    pub(super) name_waiters: Arc<AtomicUsize>,
+    /// The lookups handed to the region's account worker since the frame opened,
+    /// the count the recording's `entered` line reads.
+    pub(super) name_entered: Arc<AtomicUsize>,
+    /// The jobs waiting for a place, in the FIFO order the pin's async queue
+    /// drains (`DrainAsyncQueue` 3503-3523), bounded by
+    /// [`NAME_REQUEST_WAITING`](crate::name_requests::NAME_REQUEST_WAITING).
+    pub(super) name_queue: VecDeque<crate::name_requests::AccountJob>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,

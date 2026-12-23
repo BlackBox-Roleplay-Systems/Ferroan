@@ -79,7 +79,8 @@ use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_ITEM_DELETE_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
+    REGION_ITEM_DELETE_JOBS, REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS,
+    REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
     REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS,
     SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
@@ -4219,6 +4220,20 @@ pub struct TerrainFrame {
     /// with the frame's [`Scene::notecard_waiting`] and handed to
     /// [`Self::notecard_inbox`].
     notecard_waiting: Arc<AtomicUsize>,
+    /// The async-cap cell Q484b's two requests keep on this side
+    /// ([`Self::name_request_stats`]): the places held for outstanding account
+    /// lookups, of at most
+    /// [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES), shared
+    /// with the frame's [`Scene::name_places`]. The frame writes it and the
+    /// production code reads none of the three; they exist so a replay can watch
+    /// the cap fill and drain, as [`Self::wall_override`] exists for the clock.
+    name_places: Arc<AtomicUsize>,
+    /// The count of name requests waiting for a place, shared with the frame's
+    /// [`Scene::name_waiters`].
+    name_waiters: Arc<AtomicUsize>,
+    /// The lookups handed to the region's account worker since the frame opened,
+    /// shared with the frame's [`Scene::name_entered`].
+    name_entered: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
     /// The wall-clock verification cell (Q510) shared with the frame's
@@ -33805,6 +33820,7 @@ mod tests {
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
+    mod name_requests_async_cap_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod notecard_sync_oracle_replay;
@@ -34065,6 +34081,10 @@ mod tests {
             account_names: None,
             account_tx,
             _account_hold: Some(account_rx),
+            name_places: Arc::new(AtomicUsize::new(0)),
+            name_waiters: Arc::new(AtomicUsize::new(0)),
+            name_entered: Arc::new(AtomicUsize::new(0)),
+            name_queue: std::collections::VecDeque::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -57874,6 +57894,10 @@ mod tests {
             account_names: None,
             account_tx,
             _account_hold: Some(account_rx),
+            name_places: Arc::new(AtomicUsize::new(0)),
+            name_waiters: Arc::new(AtomicUsize::new(0)),
+            name_entered: Arc::new(AtomicUsize::new(0)),
+            name_queue: std::collections::VecDeque::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
