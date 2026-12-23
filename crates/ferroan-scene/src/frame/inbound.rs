@@ -639,6 +639,28 @@ impl AttachmentList {
         Ok(())
     }
 
+    /// The same bound read without the append (Q571c): `Ok(())` while the list
+    /// holds fewer than `max`, `Err` with the count the lock found when it does
+    /// not.
+    ///
+    /// [`Self::add_within`] is the test that **holds**, because it reads and
+    /// appends under one hold of the lock and no other thread can seat between
+    /// the two. This is that read taken earlier, for a caller with a side
+    /// effect it cannot take back: `AttachObjectInternal`'s 725–726 leg posts a
+    /// take-copy job for a group with no item id and writes an appearance row
+    /// and arms the save for one with, and it runs before the seat, so a refusal
+    /// at the seat would leave both behind. It cannot be the only test — P2.13f's
+    /// crossing receiver can seat between this read and the append — and the
+    /// seat's own refusal answers false through `attach_to_agent`, so no save is
+    /// armed behind that one either. (Q571c)
+    pub(super) fn room(&self, max: usize) -> Result<(), usize> {
+        let list = self.lock();
+        if list.len() >= max {
+            return Err(list.len());
+        }
+        Ok(())
+    }
+
     /// `ScenePresence.GetAttachmentsCount` (5873). The C# reads `Count` outside
     /// the lock; the frame loop is single-threaded, so the lock is unobservable.
     pub(super) fn count(&self) -> usize {

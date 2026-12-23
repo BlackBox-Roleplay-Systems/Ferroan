@@ -282,14 +282,19 @@ fn attachment_point_hits() -> u64 {
         .unwrap_or(0)
 }
 
-/// The guard the two tests that read [`attachment_hits`]'s delta take.
+/// The guard every test that drives a `region.attachments` refusal takes,
+/// because three of them do and two of them read [`attachment_hits`]'s delta.
 ///
 /// The counter is process-wide and `ferroan-scene`'s lib test binary runs
-/// `#[test]` fns in parallel, so the bound's own test and the oracle replay —
-/// which drives a refusal at 38 and the temp shape at 39 — can interleave and
-/// read the delta as two where one happened. The guard serialises exactly those
-/// two; nothing else in the file reaches the bound, and no other test module in
-/// the binary seats thirty-eight attachments.
+/// `#[test]` fns in parallel, so a test that only *causes* a refusal disturbs a
+/// test that measures one: the bound's own test and the oracle replay — which
+/// drives a refusal at 38 and the temp shape at 39 — can interleave with
+/// `a_refused_attach_writes_neither_the_copy_nor_the_appearance_row` and read
+/// the delta as two where one happened. That is not a theory here: the third
+/// test landed without the guard and `the_bound_admits_the_38th_and_refuses_the_39th`
+/// went red on one run of the suite and green on the next. The guard
+/// serialises all three; nothing else in the file reaches the bound, and no
+/// other test module in the binary seats thirty-eight attachments.
 static BOUND_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -748,6 +753,110 @@ fn two_attaches_racing_for_the_last_place_leave_the_bound_holding() {
     // A third arrival is refused on the re-read alone, with the count the lock
     // found and not one it inferred.
     assert_eq!(list.add_within(seat(1002), MAX), Err(38));
+}
+
+/// Thirty-eight temp groups worn at Chest and a thirty-ninth asked at the same
+/// point with `WearReplacesAll` on — the shape [TB408](../../../../../docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
+/// records and `attach-bound-temp-at-point-exceeds-38` captures at the pin,
+/// where the mirror reads 38 − 38 = 0 because the wear-replace set collected
+/// all of them, 720's guard lifts none because a temp group carries no item id,
+/// and the pin's 1152 then makes the list 39. Ferroan refuses at the seat.
+///
+/// The refusal has to leave the wearer's inventory and the appearance record
+/// alone as well, and 725–726 runs *before* the seat: it runs `derez_objects`
+/// with a TakeCopy action for a group with no item id, and writes an appearance
+/// row and arms the save for one with, and neither can be taken back once the
+/// seat has refused. Both legs are read here, because a refusal that wrote the
+/// root and then refused was the defect `edd1e29928` closed and this is its
+/// other half.
+///
+/// Measured before the fix, one leg per run on this same scene: the item-id leg
+/// failed at "no appearance row was written, with an item id" and the temp leg
+/// at "no save is armed behind a refusal, temp", each after the count and the
+/// worn mark had already answered correctly. The feed reading below was never
+/// reached on either leg before the fix, so it is asserted of the fixed path
+/// and not quoted from a failure. The take slot is not asserted at all: the
+/// temp leg's slot count was measured not to move across the refused attach,
+/// which makes that reading a witness of nothing rather than of the job, and
+/// Q212's take tests carry the job itself.
+#[test]
+fn a_refused_attach_writes_neither_the_copy_nor_the_appearance_row() {
+    // This test causes two refusals of the id the bound's own test measures, so
+    // it takes the guard even though it reads no delta.
+    let _guard = bound_guard();
+    for asked_from_item in [Uuid::nil(), worn_item()] {
+        let (mut scene, feed, _save, asked) = scene_at_the_bound(asked_from_item);
+        let label = if asked_from_item.is_nil() {
+            "temp"
+        } else {
+            "with an item id"
+        };
+        drain(&feed);
+        attach_post(&mut scene, wearer(), asked, 1);
+
+        assert_eq!(
+            scene.attachments_count(wearer()),
+            38,
+            "the thirty-ninth is refused, {label}"
+        );
+        assert!(
+            !scene.objects.is_attachment(asked),
+            "and it is not marked worn, {label}"
+        );
+        assert!(
+            scene.presences[&wearer()]
+                .appearance_attachments
+                .get_attachment_for_item(asked_from_item)
+                .is_none(),
+            "no appearance row was written, {label}"
+        );
+        assert!(
+            !scene
+                .appearance
+                .get(&wearer())
+                .is_some_and(|timing| timing.save.is_some()),
+            "no save is armed behind a refusal, {label}"
+        );
+        assert!(
+            packets_of(&feed).is_empty(),
+            "and nothing left the feed, {label}"
+        );
+    }
+}
+
+/// Thirty-eight temp groups at Chest and one more group to ask for, the last
+/// carrying `asked_from_item` so the test can reach both of 725's legs: the
+/// take-copy one at a nil item id and the appearance one at a set one.
+fn scene_at_the_bound(
+    asked_from_item: Uuid,
+) -> (
+    Scene,
+    Arc<ViewerFeed>,
+    tokio::sync::mpsc::Receiver<AppearanceSave>,
+    u32,
+) {
+    let mut groups = Vec::with_capacity(39);
+    let mut uuids = Vec::with_capacity(39);
+    for index in 0..38 {
+        let uuid = 0x3333_3333_4444_5555_6666_7777_7777_0000 + u128::from(index as u32) * 4;
+        uuids.push(uuid);
+        // Temp: no item id, which is what 720's guard and TB408 turn on.
+        groups.push(attach_group(uuid, Uuid::nil()));
+    }
+    let asked = 0x3333_3333_4444_5555_6666_7777_ffff_0000;
+    uuids.push(asked);
+    groups.push(attach_group(asked, asked_from_item));
+    let (scene, feed, save) = attach_scene(groups);
+    for (index, uuid) in uuids.iter().enumerate().take(38) {
+        let local = root_of_uuid(&scene, Uuid::from_u128(*uuid));
+        assert!(
+            scene.add_attachment(wearer(), local, 1).is_some(),
+            "the pre-worn temp group {index} seated at Chest"
+        );
+    }
+    assert_eq!(scene.attachments_count(wearer()), 38);
+    let asked_local = root_of_uuid(&scene, Uuid::from_u128(asked));
+    (scene, feed, save, asked_local)
 }
 
 const MAX: usize = crate::attachments::MAX_AGENT_ATTACHMENTS;

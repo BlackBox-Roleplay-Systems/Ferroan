@@ -80,6 +80,18 @@ and `docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-
 names the bug; Ferroan refuses where the pin admits, and lifting the temp instead
 would owe a decision of its own.
 
+The seat is not the only read of the bound. 725–726's inventory leg runs before
+it and posts a take-copy job for a group with no item id, or writes an appearance
+row and arms the save for one with, and neither can be taken back once the seat
+has refused — so `AttachmentList::room` reads the same count under the same lock
+immediately before that leg and refuses there, and `AttachToAgent` answers
+whether its seat landed so that `AttachObjectInternal` answers false and the
+caller queues no save even in the window between the two reads, which P2.13f's
+crossing receiver can open. `a_refused_attach_writes_neither_the_copy_nor_the_appearance_row`
+holds both halves on the temp-at-the-bound shape: the appearance row and the save
+arm were measured present before the fix on an asked group carrying an item id,
+and the save arm on a temp one, and both are absent after it.
+
 `AttachToAgent`'s writes land in one pass through
 `StoredScene::attach_to_agent` — the parent 1144 gives the root, the group
 position 1148, `AttachedPos` 1147 and the `TemporaryOnRez` clear 1180 — as

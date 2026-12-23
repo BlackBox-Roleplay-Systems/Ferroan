@@ -736,6 +736,27 @@ impl Scene {
             }
         }
 
+        // The bound is read once more here, before the first leg on this path
+        // whose effect the frame cannot take back. 725–726 posts a take-copy job
+        // for a group with no item id and writes an appearance row and arms the
+        // save for one with, and the seat at 728 can still refuse — which it
+        // does on the temp-at-the-point shape TB408 records, where 703's mirror
+        // is credited the whole wear-replace set and 720's guard lifts none of
+        // it, so the list still holds 38 when the append reads it. This is the
+        // same read [`AttachmentList::room`] makes and the append's is still the
+        // one that holds: P2.13f's crossing receiver can seat between the two,
+        // and the seat's refusal then answers false through
+        // [`Self::attach_to_agent`] so no save is armed behind that one either.
+        // (Q571c)
+        if let Some(Err(observed)) = self.presences.get(&agent).map(|avatar| {
+            avatar
+                .attachments
+                .room(crate::attachments::MAX_AGENT_ATTACHMENTS)
+        }) {
+            refuse_attachment_bound(agent, observed);
+            return false;
+        }
+
         // 725–726: the inventory add, skipped for an NPC presence.
         let is_npc = self
             .presences
@@ -745,19 +766,24 @@ impl Scene {
             self.update_user_inventory_with_attachment(agent, root, point, append);
         }
 
-        // 728: `AttachToAgent`.
-        self.attach_to_agent(agent, root, point, attach_pos, silent);
-
+        // 728: `AttachToAgent`. Its answer is this one's: the caller queues the
+        // appearance save behind a true, and a refusal in the window between the
+        // read above and the append must not queue one.
+        //
         // 730–743: `resumeScripts` is false on this path, so the pin fires the
         // `attach` event and not the script instances. Ferroan holds no script
         // event trigger for the frame thread to call (the ground detach records
         // the same gap for 895), so neither half lands and the comment is here
         // for the row that does.
-        true
+        self.attach_to_agent(agent, root, point, attach_pos, silent)
     }
 
     /// `AttachmentsModule.AttachToAgent` (1122–1181), in the pin's order except
     /// for 1152's seat, which comes first here and why is the comment under it.
+    /// It answers whether the seat landed, and that answer is
+    /// [`Self::attach_object_internal`]'s: the caller queues the appearance save
+    /// behind a true, and the pin's 1152 cannot refuse so its counterpart is
+    /// unconditional there and not here.
     ///
     /// 1130's `DeleteFromStorage` is the scene's own storage-delete queue, which
     /// the region's store worker drains; 1131's `TriggerParcelPrimCountTainted`
@@ -768,7 +794,14 @@ impl Scene {
     /// `AttachedAvatar` and 1150's `AttachedExperienceID` have no field: the
     /// group side carries no wearer (Q571a) and the only caller passes
     /// `UUID.Zero` (1489).
-    fn attach_to_agent(&mut self, agent: Uuid, root: u32, point: u8, pos: [f32; 3], silent: bool) {
+    fn attach_to_agent(
+        &mut self,
+        agent: Uuid,
+        root: u32,
+        point: u8,
+        pos: [f32; 3],
+        silent: bool,
+    ) -> bool {
         // 1152's seat comes first here, and 1146's and 1149's writes with it,
         // because `Scene::add_attachment` is Q571a's one writer of both halves
         // and its append carries the bound's re-test: a refusal writes neither
@@ -784,7 +817,7 @@ impl Scene {
         // order against the pin's for that reason, and nothing between the two
         // can observe the difference.
         if self.add_attachment(agent, root, point).is_none() {
-            return;
+            return false;
         }
 
         // 1130: the group leaves the store, and the parcel prim count's taint
@@ -821,6 +854,7 @@ impl Scene {
             // (3636–3700) reads.
             self.offer_attached(root);
         }
+        true
     }
 
     /// `AttachmentsModule.UpdateUserInventoryWithAttachment` (748–756).
