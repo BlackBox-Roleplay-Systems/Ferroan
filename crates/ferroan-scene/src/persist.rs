@@ -45,7 +45,10 @@
 //! replaces each part's prim, shape and task-inventory rows by UUID, and
 //! leaves a part that left the group. [`remove_group`] deletes one group.
 //! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
-//! region has no land row, and no other land.
+//! region has no land row, and no other land. [`store_land_object`] refills one
+//! stored parcel's land row and rewrites its access rows the way
+//! `StoreLandObject` does (Q648); the frame queues it for a stored edit of the
+//! default parcel.
 //!
 //! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
 //! runs the same batch through [`crate::persist_mysql`], which ports
@@ -67,6 +70,7 @@ use crate::error::ObjectError;
 use crate::objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, MAX_TASK_ITEMS, ObjectGroup, ObjectPart,
 };
+use crate::parcels::Parcel;
 
 /// `Scene.cs` `DEFAULT_MIN_TIME_FOR_PERSISTENCE`, in seconds.
 pub const DEFAULT_MIN_SECONDS: i64 = 60;
@@ -126,11 +130,58 @@ pub struct BackupBatch {
 
 /// One backup the region task writes, in queue order. `done` is the shutdown
 /// ack. A periodic backup leaves it empty. `finish` tells the writer to exit
-/// after this batch, while the circuit may still hold a sender.
+/// after this batch, while the circuit may still hold a sender. `land` is a
+/// default-parcel store write (Q648) riding the same channel: the writer runs
+/// it before the batch, and an edit queues it alone.
 pub struct QueuedBackup {
     pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
     pub done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     pub finish: bool,
+}
+
+/// One parcel's land-row store as `StoreLandObject` takes it (Q648): the stored
+/// parcel with its edited fields, and the `Bitmap` column bytes its land row
+/// arrived with. A generated default parcel has no row and no bytes; the writer
+/// then stores the same 256 m whole-region bitmap
+/// [`store_default_parcel_if_absent`] writes. The pin's `CreateDefaultParcel`
+/// (LandManagementModule.cs 312-318) encodes the region's own cell grid, which
+/// at 256 m — the only region size the config admits, the region refusing any
+/// other `SizeX`/`SizeY` — is exactly this bitmap: every cell claimed, 512
+/// bytes of `0xFF`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredLand {
+    pub parcel: Parcel,
+    pub bitmap: Option<Vec<u8>>,
+}
+
+/// The `Backup(true)` answer (Q648): the batch the frame collected and the
+/// default-parcel store write that was still pending when the shutdown flush
+/// found the writer's channel full. The region task writes the batch and
+/// carries `land` on that same message: its blocking send puts the write on
+/// the channel before the finish message, and the writer exits on finish
+/// without ever seeing the frame's pending slot. When the flush had room, the
+/// write is already on the channel ahead of the batch and `land` is `None`.
+#[derive(Debug)]
+pub struct ForcedBackupAnswer {
+    pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
+}
+
+/// The frame's one pending default-parcel store write (Q648). The frame holds
+/// at most this: while the writer's channel is full the latest edit replaces
+/// the pending one — a row upsert is idempotent and the newer parcel already
+/// carries the older edit's fields — and a closed channel drops it once, with
+/// the warning [`dropped_warned`] records, because no writer is left to take
+/// it. C#'s `StoreLandObject` is the synchronous call on the edit's own thread;
+/// the frame runs no SQL (D39, Q74), so the write trails the edit by however
+/// long the writer takes. At shutdown the flush either puts the write on the
+/// channel ahead of the region's messages, or — channel full — hands it back
+/// in the [`ForcedBackupAnswer`] the region carries before the finish message.
+#[derive(Debug, Default)]
+pub struct LandQueue {
+    pub pending: Option<StoredLand>,
+    pub dropped_warned: bool,
 }
 
 /// What [`crate::stored_scene::StoredScene::collect_backup`] selected.
@@ -486,6 +537,176 @@ pub async fn store_default_parcel_if_absent(
     tx.commit().await.map_err(store)?;
     Ok(())
 }
+
+/// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) for one stored parcel,
+/// and the write a default-parcel edit reaches through the pin's event chain:
+/// `LandObject.UpdateLandProperties` ends at `m_scene.LandChannel.UpdateLandObject`
+/// (LandObject.cs 719), `LandManagementModule.UpdateLandObject` (252-275) fires
+/// `TriggerLandObjectUpdated`, which fires `TriggerLandObjectAdded`
+/// (EventManager.cs 2057-2060), and `Scene.cs` 953 wires that to
+/// `simDataService.StoreLandObject`.
+///
+/// The `land` row is one upsert on its `UUID` primary key — the pin's
+/// `Rows.Find(GlobalID)` answers the same row — refilled column for column as
+/// `fillLandRow` (2439-2508) fills it, and the parcel's access rows are deleted
+/// and re-added from the stored list in first-occurrence order, exact
+/// `(agent, flags)` duplicates dropped as the pin's `HashSet` drops them
+/// (1103-1119). One transaction, as the pin's single `Commit()` is. The UUID
+/// match is the primary key's, exact and case-sensitive as the pin's ordinal
+/// `ToString()` comparison is; both servers write lower-case hyphenated UUIDs.
+///
+/// `Dwell` follows the pin's float-into-Int32-column assignment (the schema
+/// column is `INTEGER`, LandData.cs 117 is a float): .NET converts with
+/// banker's rounding, so `round_ties_even` matches. A value that arrives from
+/// the store is always integral, and no parcel edit on this row's paths moves
+/// it (the UDP args carry none; `SetParcelOtherCleanTime` stores the clean
+/// time), so the rounding is only ever exact.
+pub async fn store_land_object(
+    pool: &Pool,
+    region: Uuid,
+    land: &StoredLand,
+) -> Result<(), ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let parcel = &land.parcel;
+    let region_text = uuid_text(region);
+    let bitmap = land
+        .bitmap
+        .clone()
+        .unwrap_or_else(|| vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    sqlx::query(LAND_UPSERT)
+        .bind(uuid_text(parcel.id))
+        .bind(&region_text)
+        .bind(i64::from(parcel.local_id))
+        .bind(&bitmap)
+        .bind(&parcel.name)
+        .bind(&parcel.description)
+        .bind(uuid_text(parcel.owner))
+        .bind(if parcel.group_owned { "True" } else { "False" })
+        .bind(i64::from(parcel.area))
+        .bind(i64::from(parcel.auction))
+        .bind(i64::from(parcel.category))
+        .bind(i64::from(parcel.claim_date))
+        .bind(i64::from(parcel.claim_price))
+        .bind(uuid_text(parcel.group))
+        .bind(i64::from(parcel.sale_price))
+        .bind(i64::from(parcel.status))
+        .bind(i64::from(parcel.flags))
+        .bind(i64::from(parcel.landing_type))
+        .bind(i64::from(parcel.media_auto_scale))
+        .bind(uuid_text(parcel.media_id))
+        .bind(&parcel.media_url)
+        .bind(&*parcel.music_url)
+        .bind(f64::from(parcel.pass_hours))
+        .bind(i64::from(parcel.pass_price))
+        .bind(uuid_text(parcel.snapshot))
+        .bind(f64::from(parcel.location[0]))
+        .bind(f64::from(parcel.location[1]))
+        .bind(f64::from(parcel.location[2]))
+        .bind(f64::from(parcel.look_at[0]))
+        .bind(f64::from(parcel.look_at[1]))
+        .bind(f64::from(parcel.look_at[2]))
+        .bind(uuid_text(parcel.auth_buyer))
+        .bind(i64::from(parcel.other_clean_time))
+        // The rounded float always holds an integral value from the store's
+        // INTEGER column here, so the saturating cast cannot move it.
+        .bind(parcel.dwell.round_ties_even() as i64)
+        .bind(&parcel.media_type)
+        .bind(&parcel.media_description)
+        .bind(format!("{},{}", parcel.media_size[0], parcel.media_size[1]))
+        .bind(bit(parcel.media_loop))
+        .bind(bit(parcel.obscure_music))
+        .bind(bit(parcel.obscure_media))
+        .bind(bit(parcel.see_avs))
+        .bind(bit(parcel.any_av_sounds))
+        .bind(bit(parcel.group_av_sounds))
+        .bind(parcel.environment.as_deref().unwrap_or(""))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM landaccesslist WHERE LandUUID = ?1")
+        .bind(uuid_text(parcel.id))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    let mut stored = std::collections::HashSet::new();
+    for entry in &parcel.access {
+        if !stored.insert((entry.agent, entry.flags)) {
+            continue;
+        }
+        sqlx::query("INSERT INTO landaccesslist (LandUUID, AccessUUID, Flags) VALUES (?1, ?2, ?3)")
+            .bind(uuid_text(parcel.id))
+            .bind(uuid_text(entry.agent))
+            .bind(i64::from(entry.flags))
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?;
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// The `fillLandRow` column list (2439-2508) as one upsert: insert the row when
+/// the file holds none for the parcel's `UUID`, refill every column when it
+/// holds one. The column order is the port of `fillLandRow`'s assignment order.
+const LAND_UPSERT: &str = "INSERT INTO land (
+            UUID, RegionUUID, LocalLandID, Bitmap, Name, Desc, OwnerUUID, IsGroupOwned, Area,
+            AuctionID, Category, ClaimDate, ClaimPrice, GroupUUID, SalePrice, LandStatus, LandFlags,
+            LandingType, MediaAutoScale, MediaTextureUUID, MediaURL, MusicURL, PassHours, PassPrice,
+            SnapshotUUID, UserLocationX, UserLocationY, UserLocationZ, UserLookAtX, UserLookAtY,
+            UserLookAtZ, AuthbuyerID, OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize,
+            MediaLoop, ObscureMusic, ObscureMedia, SeeAVs, AnyAVSounds, GroupAVSounds, environment
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34,
+            ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44
+        )
+        ON CONFLICT(UUID) DO UPDATE SET
+            RegionUUID = excluded.RegionUUID,
+            LocalLandID = excluded.LocalLandID,
+            Bitmap = excluded.Bitmap,
+            Name = excluded.Name,
+            Desc = excluded.Desc,
+            OwnerUUID = excluded.OwnerUUID,
+            IsGroupOwned = excluded.IsGroupOwned,
+            Area = excluded.Area,
+            AuctionID = excluded.AuctionID,
+            Category = excluded.Category,
+            ClaimDate = excluded.ClaimDate,
+            ClaimPrice = excluded.ClaimPrice,
+            GroupUUID = excluded.GroupUUID,
+            SalePrice = excluded.SalePrice,
+            LandStatus = excluded.LandStatus,
+            LandFlags = excluded.LandFlags,
+            LandingType = excluded.LandingType,
+            MediaAutoScale = excluded.MediaAutoScale,
+            MediaTextureUUID = excluded.MediaTextureUUID,
+            MediaURL = excluded.MediaURL,
+            MusicURL = excluded.MusicURL,
+            PassHours = excluded.PassHours,
+            PassPrice = excluded.PassPrice,
+            SnapshotUUID = excluded.SnapshotUUID,
+            UserLocationX = excluded.UserLocationX,
+            UserLocationY = excluded.UserLocationY,
+            UserLocationZ = excluded.UserLocationZ,
+            UserLookAtX = excluded.UserLookAtX,
+            UserLookAtY = excluded.UserLookAtY,
+            UserLookAtZ = excluded.UserLookAtZ,
+            AuthbuyerID = excluded.AuthbuyerID,
+            OtherCleanTime = excluded.OtherCleanTime,
+            Dwell = excluded.Dwell,
+            MediaType = excluded.MediaType,
+            MediaDescription = excluded.MediaDescription,
+            MediaSize = excluded.MediaSize,
+            MediaLoop = excluded.MediaLoop,
+            ObscureMusic = excluded.ObscureMusic,
+            ObscureMedia = excluded.ObscureMedia,
+            SeeAVs = excluded.SeeAVs,
+            AnyAVSounds = excluded.AnyAVSounds,
+            GroupAVSounds = excluded.GroupAVSounds,
+            environment = excluded.environment";
 
 pub(crate) fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
     let mut prims = 0u64;
@@ -1323,6 +1544,293 @@ mod tests {
                 .await
                 .unwrap();
         (dir, pool)
+    }
+
+    /// The persist fixture's environment text, in the notation the regionstore
+    /// fixture's parcel carries: the loader keeps it when it parses a version.
+    const ENVIRONMENT: &str = "<? llsd/notation ?>{\"env_version\":i7}";
+
+    /// The seeded row loaded the way the region loads it: the 256 m
+    /// whole-region default parcel at local id 1, with its stored bitmap.
+    async fn seeded_land(connection: &str, region: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::open_stored_parcels_at(
+            Some(connection),
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            uuid::uuid!("00000000-0000-0000-0000-000000000210"),
+            1_700_000_000,
+        )
+        .await
+        .expect("the seeded row loads")
+    }
+
+    /// Q648: `store_land_object` is the write a default-parcel edit queues and
+    /// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) answers: one
+    /// upsert on the `UUID` primary key (`createLandTable` sets it, and
+    /// `Rows.Find` answers the same row), the row refilled column for column,
+    /// and the access rows rewritten in first-occurrence order with exact
+    /// `(agent, flags)` duplicates dropped once — the pin's `HashSet`
+    /// behaviour, which its own comment says keeps the next save's delete
+    /// from missing a row.
+    #[tokio::test]
+    async fn the_store_write_refills_the_row_and_rewrites_the_access_list() {
+        let (dir, pool) = open_copy("land-refill").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Renamed by the edit".into();
+            parcel.category = 3;
+            parcel.group_owned = true;
+            parcel.media_size = [1024, 768];
+            parcel.other_clean_time = 99;
+            parcel.dwell = 3.5;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Two bytes the row did not arrive with: the write returns the bytes
+        // it is given, not the writer's 512-byte fallback.
+        let bitmap = vec![0x82u8, 0x01];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let land_id = "00000000-0000-0000-0000-0000000000c1";
+        let name: String =
+            sqlx::query_scalar("SELECT Name FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(name, "Renamed by the edit");
+        let category: i64 =
+            sqlx::query_scalar("SELECT Category FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(category, 3);
+        let group_owned: String =
+            sqlx::query_scalar("SELECT IsGroupOwned FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(group_owned, "True", "the pin writes bool.ToString()");
+        let media_size: String =
+            sqlx::query_scalar("SELECT MediaSize FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            media_size, "1024,768",
+            "the pin's comma-joined width,height"
+        );
+        let environment: String =
+            sqlx::query_scalar("SELECT environment FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(environment, ENVIRONMENT);
+        let clean: i64 =
+            sqlx::query_scalar("SELECT OtherCleanTime FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(clean, 99);
+        let dwell: i64 =
+            sqlx::query_scalar("SELECT Dwell FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            dwell, 4,
+            "the float lands in an Int32 column (createLandTable, line 1518): \
+             banker's rounding as Convert.ToInt32 does, 3.5 to 4"
+        );
+        let stored_bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(stored_bitmap, bitmap);
+        let agents: Vec<String> = sqlx::query_scalar(
+            "SELECT AccessUUID FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            agents,
+            vec![
+                agent_a.to_string(),
+                agent_b.to_string(),
+                agent_a.to_string()
+            ],
+            "first-occurrence order"
+        );
+        let flags: Vec<i64> = sqlx::query_scalar(
+            "SELECT Flags FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(flags, vec![1, 2, 2], "the exact duplicate is dropped once");
+        pool.close().await;
+    }
+
+    /// A row the file never held: the pin's `Rows.Find` answers null and the
+    /// write takes the Add branch. With no stored bytes — what the generated
+    /// default parcel of a fresh region carries before Q74's first write —
+    /// the writer supplies the 256 m whole-region bitmap.
+    #[tokio::test]
+    async fn the_store_write_inserts_a_missing_row_with_the_whole_region_bitmap() {
+        let (dir, pool) = open_copy("land-insert").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.id = uuid::uuid!("00000000-0000-0000-0000-0000000000d2");
+            parcel.name = "Written into an empty file".into();
+            parcel
+        };
+        let sqlite = pool.sqlite().unwrap();
+        sqlx::query("DELETE FROM land WHERE UUID = ?1 COLLATE NOCASE")
+            .bind("00000000-0000-0000-0000-0000000000c1")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: None,
+            },
+        )
+        .await
+        .unwrap();
+        let bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind("00000000-0000-0000-0000-0000000000d2")
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(bitmap, vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE RegionUUID = ?1 COLLATE NOCASE")
+                .bind(uuid_text(region))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(count, 1, "the Add branch added one row, not two");
+        pool.close().await;
+    }
+
+    /// The write reads back through the loader the region itself uses: the
+    /// edited fields arrive as the writer stored them, the access list keeps
+    /// its order and deduplication, and the bitmap comes back as stored.
+    #[tokio::test]
+    async fn the_store_write_round_trips_through_the_loader() {
+        let (dir, pool) = open_copy("land-roundtrip").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Round tripped".into();
+            parcel.flags = 12_345_678;
+            parcel.category = 4;
+            parcel.pass_hours = 1.5;
+            parcel.other_clean_time = 321;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Eight bytes, distinct from the 512-byte fallback: what the writer
+        // stores is what the loader reads back.
+        let bitmap = vec![0x42u8; 8];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let map = seeded_land(&connection, region).await;
+        let loaded = map.default_parcel().cloned().expect("the rewritten row");
+        assert_eq!(loaded.name, "Round tripped");
+        assert_eq!(loaded.flags, 12_345_678);
+        assert_eq!(loaded.category, 4);
+        assert_eq!(loaded.pass_hours, 1.5, "the REAL column holds 1.5 exactly");
+        assert_eq!(loaded.other_clean_time, 321);
+        assert_eq!(loaded.environment.as_deref(), Some(ENVIRONMENT));
+        assert_eq!(loaded.environment_version, 7);
+        let agents: Vec<Uuid> = loaded.access.iter().map(|entry| entry.agent).collect();
+        assert_eq!(agents, vec![agent_a, agent_b]);
+        let flags: Vec<u32> = loaded.access.iter().map(|entry| entry.flags).collect();
+        assert_eq!(flags, vec![1, 2]);
+        assert_eq!(map.stored_bitmap(1).map(<[u8]>::to_vec), Some(bitmap));
     }
 
     #[tokio::test]

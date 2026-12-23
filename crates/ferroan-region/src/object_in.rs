@@ -1204,7 +1204,7 @@ mod tests {
         let answer = post_object(&client, &base, body).await;
         assert_eq!(answer.text().await.unwrap(), "True");
 
-        let batch = frame.force_backup().unwrap().wait().await.unwrap();
+        let batch = frame.force_backup().unwrap().wait().await.unwrap().batch;
         assert_eq!(batch.save.len(), 1);
         assert!(batch.delete.is_empty());
         assert_eq!(
