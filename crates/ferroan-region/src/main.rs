@@ -776,10 +776,11 @@ async fn send_shutdown_backup(
     let mut failure = None;
     if let Some(answer) = answer {
         // Every removal ahead of every store, the pin's order for a join and
-        // the one `write_land` runs inside a message carrying both.
+        // the one `write_land` runs inside a message carrying both. Guard and
+        // send share one condition: no removals puts no message on the channel.
         let mut removals_failed = false;
-        if !answer.removals.is_empty() {
-            if let Err(error) = send_backup(
+        if !answer.removals.is_empty()
+            && let Err(error) = send_backup(
                 live,
                 ferroan_scene::BackupBatch::default(),
                 None,
@@ -787,11 +788,10 @@ async fn send_shutdown_backup(
                 false,
             )
             .await
-            {
-                tracing::error!("ferroan-region: shutdown parcel removal failed: {error}");
-                remember(&mut failure, error);
-                removals_failed = true;
-            }
+        {
+            tracing::error!("ferroan-region: shutdown parcel removal failed: {error}");
+            remember(&mut failure, error);
+            removals_failed = true;
         }
         if removals_failed {
             // Said once: the reason is one, and the list is one answer's.
