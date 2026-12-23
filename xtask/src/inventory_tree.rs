@@ -41,15 +41,15 @@
 //! both servers serve (`POST /xinventory`):
 //!
 //! 1. **the skeleton** — one `GETINVENTORYSKELETON`, the folder tree with no
-//!    items (`XInventoryInConnector.cs` 252-277);
+//!    items (`XInventoryInConnector.cs` 252-278);
 //! 2. **the folder contents** — one `GETFOLDERCONTENT` per folder, 240 of them,
 //!    which between them return every folder row under the root and every item;
 //! 3. **the region's fetch path** — `GETMULTIPLEFOLDERSCONTENT`, the batched read
-//!    the region issues through `RemoteXInventoryServicesConnector.cs` 209 and
+//!    the region issues through `RemoteXInventoryServiceConnector.cs` 209 and
 //!    `FetchInvDescHandler.cs` 353, over the 200 leaves in chunks of
 //!    `TREE_BATCH_LEAVES`.
 //!
-//! The region's own capability handler (`fetch_inventory2`,
+//! The region's own capability handler (`FetchInventory2`,
 //! `crates/ferroan-region/src/fetch_caps.rs`, bounded by `inventory.fetch-folders`,
 //! `inventory.fetch-items` and `inventory.fetch-llsd`) is a different surface: it
 //! needs a region and a client, and this command starts neither, as Q28g2's does
@@ -1171,7 +1171,7 @@ fn bounds(tree: &Tree, forms: &TreeForms, check: &ContentCheck) -> String {
          inventory client, which is why the tree is nested and the batch is chunked. The region's \
          other inventory bounds — its 10000-row inventory.content-rows on one folder read, and \
          its 256-item inventory.fetch-items and 64-folder inventory.fetch-folders on the \
-         fetch_inventory2 capability — are not on this path either: the command posts to the \
+         FetchInventory2 capability — are not on this path either: the command posts to the \
          service and reads the reply itself. The C# side caps none of these.",
         check.largest_reply,
         check.largest_by_class[0],
