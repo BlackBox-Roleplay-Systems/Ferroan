@@ -121,6 +121,7 @@ jobs:
           set -euo pipefail
           cargo xtask oar verify
           cargo xtask oar-owners verify
+          cargo xtask oar-objects verify
           cargo xtask oar-parcels verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
