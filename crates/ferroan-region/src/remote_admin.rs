@@ -2450,12 +2450,15 @@ fn parse_float(members: &[(String, Value)], key: &str, default: f32) -> Result<f
     // `agents.json`'s "lookat_y is a grouped double" records `1,024` reaching
     // `EntityTransferModule.Teleport` as 1024, under the culture its own
     // `culture` member names. The region-info parser this row reuses skips a
-    // comma inside the integer part and only after a digit, which is the same
-    // reading for a well-formed group. The two differ where the group size is
-    // not three: the invariant `NumberFormatInfo` carries group sizes of three,
-    // so the pin refuses `1,00` and this parser reads it as 100. That case is
-    // not in the recording and docs/found/Q693.md names it as a reading of the
-    // styles rather than a measurement.
+    // comma inside the integer part and only after a digit, and a `float.TryParse`
+    // probe on the runtime the oracles build against reads `1,00`, `1,0000` and
+    // `12,34` as 100, 10000 and 1234 under that same culture, so the two agree
+    // on every group the probe reached and neither enforces a group size. They
+    // do differ on the culture's symbol words, which docs/found/Q693.md records:
+    // `float.TryParse` takes the ASCII words `Infinity` and `-Infinity` in any
+    // case and refuses U+221E, where the coercion parser takes U+221E and
+    // refuses the words, so this function throws on a text the pin reads as an
+    // infinite coordinate and would read one the pin refuses.
     match parse_double_en_us(raw) {
         // `float.TryParse` parses to a `Single` where the region-info writer
         // parses to a `Double`; the cast is the only difference and the
