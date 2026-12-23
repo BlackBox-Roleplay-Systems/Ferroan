@@ -626,17 +626,37 @@ fn wear_replaces_all_lifts_every_group_at_the_point() {
     assert!(!scene.objects.is_attachment(b), "the second left");
 }
 
-/// 697–698 with the option off: the check stops at the first match, so one
-/// group leaves and the other stays worn.
+/// 697–698 with the option off: the check stops at the first match, so the
+/// first group at the point leaves and the second stays worn. Which one is
+/// first is the seat order — 681's `attachments_of` reads
+/// [`AttachmentList::snapshot`], which clones the list the seat appended to, so
+/// the group seated first is the one 697 stops on — and both groups carry an
+/// item id, so 720's guard lifts the one it stops on.
+///
+/// The two ends are named rather than joined by a disjunction. The count above
+/// already rules out lifting neither or both, but a disjunction also holds when
+/// the check stops at the wrong end and lifts the second group instead, which is
+/// the one wrong implementation this test exists to catch.
 #[test]
 fn wear_without_replaces_all_lifts_only_the_first() {
     let (mut scene, _feed, _save, a, b, c) = two_worn_at_chest(false, second_item());
     attach_post(&mut scene, wearer(), c, 1);
     assert_eq!(scene.attachments_count(wearer()), 2, "one left, one stays");
     assert!(
-        scene.presences[&wearer()].attachments.holds(a)
-            || scene.presences[&wearer()].attachments.holds(b),
-        "one of the two is still worn"
+        !scene.presences[&wearer()].attachments.holds(a),
+        "697–698 stopped at the first match, so the first left the list"
+    );
+    assert!(
+        scene.presences[&wearer()].attachments.holds(b),
+        "the second stayed worn"
+    );
+    assert!(
+        !scene.objects.is_attachment(a),
+        "and it left the registry mark, which is what makes the bound and every reader agree"
+    );
+    assert!(
+        scene.objects.is_attachment(b),
+        "the second still carries the mark"
     );
 }
 
@@ -658,6 +678,106 @@ fn a_temp_group_at_the_point_is_not_lifted() {
         "the temp group stayed, as 720's guard leaves it"
     );
     assert_eq!(scene.attachments_count(wearer()), 2);
+}
+
+/// [`attach_group`]'s box with the owner masks the take tests give their own
+/// box (`frame.rs`'s `part` helper, 73120–73129): a `blank_part` carries none,
+/// and 1198–1202's copy leg runs through `derez_objects`' `can_take`, whose
+/// `CanTakeCopyObject` arm needs `PERM_COPY` in the effective owner mask. A
+/// group the packet could not copy would answer the same "no job" as one that
+/// needed no copy, so both arms below use this shape and differ in nothing but
+/// the item id. The masks are set here and not in [`attach_group`] because
+/// twenty-odd cases read that fixture's plain part.
+fn copyable_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
+    use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+    let mut group = attach_group(uuid_tail, from_item);
+    for part in &mut group.parts {
+        part.last_owner_id = wearer();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.everyone_mask = 0;
+    }
+    group
+}
+
+/// 725–726's two legs, read off what each one writes rather than off a slot
+/// count. A group the packet carries no item id for is a temp attachment, and
+/// 1198–1202's `CopyToInventory(DeRezAction.TakeCopy, …)` sends the job and no
+/// appearance row; one that carries an item id needs no copy and goes to 1414's
+/// appearance write instead, so no job is posted and the row lands.
+///
+/// Both legs run before 728's seat, so the group is not yet an attachment when
+/// `derez_objects` reads `facts.attachment` and admits it. Each arm reads the
+/// other leg's write too, so neither half of the comparison rests on an absence
+/// alone: the job's own action, taker, destination and admitted root witness the
+/// temp arm, and the appearance row witnesses the worn one. The refusal case at
+/// the bound measures the slot not moving and says why; this is the admitted
+/// case, where it must move.
+#[test]
+fn the_copy_leg_posts_a_take_copy_job_only_for_a_group_with_no_item_id() {
+    for (from_item, expects_job) in [(Uuid::nil(), true), (worn_item(), false)] {
+        let label = if from_item.is_nil() {
+            "temp, no item id"
+        } else {
+            "carrying an item id"
+        };
+        let uuid = 0x1111_1111_2222_4333_8444_5555_5555_5551;
+        let (mut scene, feed, _save) = attach_scene(vec![copyable_group(uuid, from_item)]);
+        let local = root_of_uuid(&scene, Uuid::from_u128(uuid));
+        drain(&feed);
+
+        attach_post(&mut scene, wearer(), local, 1);
+        assert!(
+            scene.objects.is_attachment(local),
+            "the attach was admitted, {label}"
+        );
+
+        let posted = scene
+            ._take_hold
+            .as_mut()
+            .expect("the hold channel")
+            .try_recv()
+            .ok();
+        match posted {
+            Some(job) => {
+                assert!(expects_job, "a take job was posted, {label}");
+                assert_eq!(
+                    job.action,
+                    crate::take::DerezAction::TakeCopy,
+                    "1198–1202's action is the take-copy, {label}"
+                );
+                assert_eq!(job.agent, wearer(), "the taker is the wearer, {label}");
+                assert_eq!(
+                    job.destination,
+                    Uuid::nil(),
+                    "the packet's own zero; the worker overrides it, {label}"
+                );
+                assert_eq!(job.groups.len(), 1, "one admitted root, {label}");
+                assert_eq!(
+                    job.groups[0].parts[0].uuid,
+                    Uuid::from_u128(uuid),
+                    "the admitted root is the group the packet asked for, {label}"
+                );
+            }
+            None => assert!(
+                !expects_job,
+                "no take job was posted, {label}: 1414's appearance leg took it instead"
+            ),
+        }
+
+        let record = scene.presences[&wearer()]
+            .appearance_attachments
+            .get_attachment_for_item(from_item);
+        assert_eq!(
+            record.is_some(),
+            !expects_job,
+            "1414's appearance row is the item-id leg's alone, {label}"
+        );
+        if let Some(record) = record {
+            assert_eq!(record.point, 1, "the point the chain resolved, {label}");
+        }
+    }
 }
 
 // --- the bound (Q571c) -------------------------------------------------------
