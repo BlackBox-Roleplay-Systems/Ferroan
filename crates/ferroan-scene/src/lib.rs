@@ -321,6 +321,7 @@ pub use persist::{
     DEFAULT_MAX_SECONDS, DEFAULT_MIN_SECONDS, DefaultParcel, MAX_BACKUP_FRAMES, QueuedBackup,
     TICKS_PER_SECOND, backup_copy_crc, backup_interval, column_dump, periodic_due, persist_window,
     persists, remove_group, save_groups, stamp_backup_copy, store_default_parcel_if_absent,
+    write_backup_batch,
 };
 pub use prim_appearance::{AppearanceEdit, ShapeFields};
 pub use prim_flags::{ExtraPhysics, PrimFlagEdit};

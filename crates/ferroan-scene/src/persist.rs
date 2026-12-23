@@ -378,15 +378,31 @@ pub async fn save_groups(
             "connection is not SQLite or MySQL".to_owned(),
         ));
     };
-    let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
+    save_groups_in(&mut tx, region, groups).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`save_groups`]'s writes over a transaction the caller opens and commits.
+///
+/// The split exists for [`write_backup_batch`], which runs a batch's saves and
+/// removes in one transaction. The counts are not checked here: [`save_groups`]
+/// checks them for its own batch and [`write_backup_batch`] checks them for
+/// its, before either opens a transaction.
+async fn save_groups_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    region: Uuid,
+    groups: &[ObjectGroup],
+) -> Result<(), ObjectError> {
+    let region_text = uuid_text(region);
     for group in groups {
         let Some(root) = group.parts.first() else {
             continue;
         };
         let group_id = uuid_text(root.uuid);
         for part in &group.parts {
-            delete_part(&mut tx, &uuid_text(part.uuid)).await?;
+            delete_part(tx, &uuid_text(part.uuid)).await?;
         }
         for (index, part) in group.parts.iter().enumerate() {
             let start = if index == 0 {
@@ -394,14 +410,13 @@ pub async fn save_groups(
             } else {
                 None
             };
-            insert_prim(&mut tx, part, &group_id, &region_text, start).await?;
-            insert_shape(&mut tx, part).await?;
+            insert_prim(tx, part, &group_id, &region_text, start).await?;
+            insert_shape(tx, part).await?;
             for item in &part.items {
-                insert_item(&mut tx, part, item).await?;
+                insert_item(tx, part, item).await?;
             }
         }
     }
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 
@@ -422,6 +437,60 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
     };
     let mut tx = sqlite.begin().await.map_err(store)?;
     delete_group(&mut tx, &uuid_text(group), &uuid_text(region)).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// One prim backup batch as one transaction: every group's rows replaced and
+/// every removed group's rows deleted, or none of them.
+///
+/// [`save_groups`] and [`remove_group`] each commit their own transaction, so a
+/// writer stopped between them leaves the saves committed and the deletes rolled
+/// back or never started — a batch half written, with the store holding edited
+/// rows for a group the region no longer has and holding the removed group's
+/// rows as though it still did. That is not a hypothetical stopping point: the
+/// region's backup writer is aborted whenever a runtime stop's `save-join` wait
+/// is cut short or its caller is abandoned inside it
+/// (`crates/ferroan-region/src/region_stop.rs`), because dropping a `JoinHandle`
+/// detaches the task behind it and the writer would go on holding the region's
+/// object store with nothing able to observe or stop it. The abort lands at the
+/// writer's next await point, which is inside whichever call is running.
+///
+/// So the batch is one transaction on either backend, and an abort rolls the
+/// whole batch back instead of splitting it. D72's write rule is one transaction
+/// per store call; this is the one caller whose call *is* the batch. The counts
+/// are checked here as [`save_groups`] checks them, before any row is written,
+/// so a batch over a linkset or task-item bound refuses without opening a
+/// transaction.
+pub async fn write_backup_batch(
+    pool: &Pool,
+    region: Uuid,
+    batch: &BackupBatch,
+) -> Result<(), ObjectError> {
+    check_counts(&batch.save)?;
+    if batch.save.is_empty() && batch.delete.is_empty() {
+        return Ok(());
+    }
+    if let Some(mysql) = pool.mysql() {
+        let mut tx = mysql.begin().await.map_err(store)?;
+        crate::persist_mysql::save_groups_in(&mut tx, region, &batch.save).await?;
+        for group in &batch.delete {
+            crate::persist_mysql::remove_group_in(&mut tx, *group).await?;
+        }
+        tx.commit().await.map_err(store)?;
+        return Ok(());
+    }
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store(
+            "connection is not SQLite or MySQL".to_owned(),
+        ));
+    };
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    save_groups_in(&mut tx, region, &batch.save).await?;
+    let region_text = uuid_text(region);
+    for group in &batch.delete {
+        delete_group(&mut tx, &uuid_text(*group), &region_text).await?;
+    }
     tx.commit().await.map_err(store)?;
     Ok(())
 }
