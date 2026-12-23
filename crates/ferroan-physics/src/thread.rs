@@ -27,10 +27,10 @@
 //! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
 //! and 3107–3118). The stock scenario places the drop box and caches the pose
 //! read after the backend step (P3.64). An ordinary region leaves that box
-//! absent. A zero-step reply keeps the cached pose. A frame whose region ini
-//! says `[Startup] physics = Jolt` puts its walking avatars on Jolt characters
-//! and reads the drain off that same heartbeat post; every other frame stays on
-//! the walking stand-in until P3.76 (Q153c, D38).
+//! absent. A zero-step reply keeps the cached pose. Avatars stay on the
+//! stand-in until P3.76. A frame whose region ini says `[Startup] physics = Jolt`
+//! puts its walking avatars on Jolt characters and reads the drain off that same
+//! heartbeat post instead (Q153c, D38).
 
 use std::cell::Cell;
 use std::error::Error;
@@ -330,7 +330,7 @@ pub struct CharacterMovement {
 pub struct CharacterWork {
     /// Avatars to create, in the order the frame walked them. Each descriptor's
     /// `user_data` is that avatar's local id, which the pin's `CreateAvatar`
-    /// puts on the record as `LocalID` (`JoltCharacter.cs` 168) and the drain
+    /// puts on the record as `LocalID` (`JoltCharacter.cs` 100, 165) and the drain
     /// echoes back (`SceneCharacterState::user_data`).
     pub create: Vec<crate::MarkerDesc>,
     /// Handles to remove. A handle the scene does not hold is reported, not

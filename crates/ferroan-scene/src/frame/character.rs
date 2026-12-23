@@ -112,7 +112,7 @@ const ARRIVAL_LIFT: f32 = 0.01;
 const FEET_OFFSET: f32 = 0.0;
 
 /// `JoltCharacter._subscribedMs` at construction, which `CreateCharacterInternal`
-/// passes to the descriptor (`JoltCharacter.cs` 155-176). Zero means
+/// passes to the descriptor (`JoltCharacter.cs` 164). Zero means
 /// `wants_contact_events` is false, so a character this row creates is never
 /// sent a contact event; the subscribe is a later row.
 const SUBSCRIBED_MS: i32 = 0;
@@ -241,7 +241,7 @@ pub(crate) fn region_extent(map: Option<&Heightmap>) -> (f32, f32) {
 /// Two divergences from the pin, both recorded in docs/found/Q153c.md. The pin
 /// reads `TerrainHeightAt`, a bilinear sample of a managed `float[]` that is
 /// safe on the login thread because it makes no native call — the THREAD SAFETY
-/// comment at `JoltScene.cs` 1180-1188 forbids a native raycast there. Ferroan
+/// comment at `JoltScene.cs` 1180-1186 forbids a native raycast there. Ferroan
 /// reads [`walk::terrain_height`], the cell height the stand-in already steps
 /// against, so the region has one terrain source and the character's seat and
 /// the stand-in's ground answer the same number. And the pin's feet offset comes

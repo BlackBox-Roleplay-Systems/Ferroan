@@ -894,12 +894,12 @@ pub(super) struct Scene {
     pub(super) pose_owner: super::character::PoseOwner,
     /// The characters this region's frame thread holds, by the presence that
     /// owns each — the frame thread's half of `JoltScene._avatars`
-    /// (`JoltScene.cs` 1201), and empty on every frame the stand-in owns.
+    /// (`JoltScene.cs` 1196-1197), and empty on every frame the stand-in owns.
     /// Bounded by [`Self::presences`]: a seat is inserted for a stepping
     /// presence, and only the post's answer lets one go, either arm.
     pub(super) characters: HashMap<Uuid, super::character::CharacterSeat>,
     /// The region's extent in metres, which `KeepInRegion` clamps an arrived
-    /// pose to (`JoltCharacter.cs` 189-193) and the stand-in's border fail reads.
+    /// pose to (`JoltCharacter.cs` 221-234) and the stand-in's border fail reads.
     /// Set once from the heightmap when the frame thread starts, because `run`
     /// never replaces its map; the default extent stands for a region with no
     /// terrain, as [`crate::walk::DEFAULT_EXTENT`] does for the stand-in.
