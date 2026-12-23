@@ -453,13 +453,24 @@ pub(crate) fn work_for(
 ///
 /// Every write comes from the one [`SceneCharacterState`] the worker drained:
 /// the position through `KeepInRegion` (`JoltCharacter.cs` 221-234, called from
-/// the drain at 187), the
-/// velocity into both the pose and the body's own copy, and the ground contact
-/// into the body's `colliding`, which is what the animator's `Actor` reads. So
-/// "on ground" for an animation and the pose the terse update carries are one
-/// fact from one source, which is what the row asks for. The delayed stop runs
-/// here as it runs at the tail of [`super::Body::step_physics`], so the two legs
-/// stop an avatar the same way.
+/// the drain at 187), the velocity into both the pose and the body's own copy,
+/// and the ground contact into the body's `colliding`, which is what the
+/// animator's `Actor` reads. So "on ground" for an animation and the pose the
+/// terse update carries are one fact from one source, which is what the row asks
+/// for. The delayed stop runs here as it runs at the tail of
+/// [`super::Body::step_physics`], so the two legs stop an avatar the same way.
+///
+/// `Body::step_physics` leaves one field of the body this leg does not write:
+/// `last_finite`, whose only reader is the finite guard in `handle_movement`
+/// (`motion.rs` 1052-1060), which restores it when the pose handed to it is not
+/// finite. That guard cannot fire for an avatar this leg owns, because a drained
+/// state whose position or velocity is not finite never reaches the pose;
+/// [`state_is_usable`] refuses it. The inbound path that reaches the guard is
+/// not gated on the pose owner either (`frame/inbound.rs` 891 calls
+/// `Body::apply` for every presence), so it records the drained position into
+/// `last_finite` at `motion.rs` 1059 on every update whose movement half runs.
+/// The field can therefore lag only across the frames an update carries no
+/// significant movement, and nothing reads it there.
 ///
 /// A create the worker refused leaves its seat unplaced and is not asked again:
 /// the pin's `CreateAvatar` answers `PhysicsActor.Null` when the backend cannot
