@@ -438,12 +438,18 @@ const SEEDED_CREATION: i64 = 1700000000;
 const ZERO: &str = "00000000-0000-0000-0000-000000000000";
 /// What a cell or a reply field holding an id no seed wrote renders as, in the
 /// dump and in the fold alike.
-#[cfg(any(target_os = "linux", test))]
+///
+/// `cell` is its only reader and `cell` is Linux-only, so this gate is the
+/// narrow one and not `any(target_os = "linux", test)` like the helpers the
+/// unit tests reach: a constant a test build compiles with nothing left to read
+/// it is dead code on Windows and macOS, and both `checks` jobs there deny
+/// warnings. The two column lists below carry the same gate for the same reason.
+#[cfg(target_os = "linux")]
 const GENERATED: &str = "generated";
 
 /// The `inventoryfolders` and `inventoryitems` columns, in the order the
 /// recording's own seed writes them.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const FOLDER_COLUMNS: &[&str] = &[
     "folderName",
     "type",
@@ -452,7 +458,7 @@ const FOLDER_COLUMNS: &[&str] = &[
     "agentID",
     "parentFolderID",
 ];
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const ITEM_COLUMNS: &[&str] = &[
     "assetID",
     "assetType",
