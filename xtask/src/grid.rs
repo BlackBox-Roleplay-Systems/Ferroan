@@ -177,8 +177,10 @@ pub fn memory(bulk: bool) -> std::process::ExitCode {
     }
 }
 
-pub fn up(bind: Ipv4Addr) -> std::process::ExitCode {
-    live::finish(persistent::up(bind))
+/// The persistent grid. `rust_login` is Q815's `--rust login`: the seven
+/// services it subsumes run on `ferroan-robust` and the grid is left up.
+pub fn up(bind: Ipv4Addr, rust_login: bool) -> std::process::ExitCode {
+    live::finish(persistent::up(bind, rust_login))
 }
 
 #[path = "ferrobot_capture.rs"]
@@ -2663,8 +2665,10 @@ fn capture_missing_presence(upstream: SocketAddr, root: &Path) -> Result<(), Str
     }
 }
 
+/// A bounded HTTP GET: five seconds to connect and to read, one megabyte of
+/// response. `grid_smoke`'s grid-info probe (Q815) reads through it too.
 #[cfg(target_os = "linux")]
-fn http_get_url(base: &str, path: &str) -> Result<(u16, String), String> {
+pub(crate) fn http_get_url(base: &str, path: &str) -> Result<(u16, String), String> {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::time::Duration;
