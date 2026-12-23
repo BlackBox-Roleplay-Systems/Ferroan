@@ -2470,9 +2470,13 @@ fn parse_float(members: &[(String, Value)], key: &str, default: f32) -> Result<f
     // infinite coordinate and would read one the pin refuses.
     match parse_double_en_us(raw) {
         // `float.TryParse` parses to a `Single` where the region-info writer
-        // parses to a `Double`; the cast is the only difference and the
-        // recording's nine position and look members carry exponents far below
-        // either formatter's threshold, so the probe is the authority there.
+        // parses to a `Double`, and for a text that parses that width is the
+        // whole of it: the recording's nine position and look members carry
+        // exponents far below either formatter's threshold, so the probe is the
+        // authority there. The width is not the whole of it for a text that does
+        // not parse — the symbol words diverge, as the paragraph above says and
+        // docs/found/Q693.md records, and this arm's `None` is where that
+        // divergence answers.
         Some(parsed) => Ok(parsed as f32),
         None => Err(format!("{key} {raw} is not a valid float")),
     }
@@ -2768,6 +2772,34 @@ fn write_value(out: &mut String, value: &Value) {
         }
         Value::Endpoint => out.push_str("<nil/>"),
     }
+}
+
+/// A thread-local sink subscriber, held by a test that dispatches a request.
+///
+/// `tracing-core` caches each callsite's `Interest` and recomputes it when a
+/// dispatch registers, so a callsite two tests share can be answered from a
+/// registration made on a thread holding none, and a capture test then loses
+/// its line. The callsite this protects is this file's own
+/// `Method {name} failed.` `tracing::error!` at 576, which every thrown or
+/// refused body reaches. A capture test needs one guard of its own and keeps
+/// its writer; the tests that only dispatch need a sink, so that no request in
+/// this crate is dispatched on a thread holding no dispatcher however the
+/// harness orders them.
+///
+/// This is thread-local and deliberately not a process-wide default. A global
+/// one was built and measured: `cargo xtask check` reddened on
+/// `status::tests::the_monitor_report_command_answers_through_the_console_router`,
+/// because `ferroan_log::install` there answers `AlreadyInstalled` once any
+/// global default stands and the two cannot share one test binary.
+/// docs/found/Q693.md records that measurement.
+#[cfg(test)]
+fn sink_guard() -> tracing::subscriber::DefaultGuard {
+    tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::io::sink)
+            .finish(),
+    )
 }
 
 #[cfg(test)]
@@ -3237,6 +3269,10 @@ mod p575b_rules {
     }
 
     pub(crate) async fn call(admin: &RemoteAdmin, body: &[u8]) -> String {
+        // Every request through this helper is dispatched, and a throw or a
+        // refusal reaches the callsite the reset capture in `tests` reads, so the
+        // test holds a dispatcher for the duration of the call.
+        let _sink = sink_guard();
         let Reply::Xml { body, .. } = admin
             .handle(body, "127.0.0.1".parse().expect("a caller"), false)
             .await
@@ -4027,6 +4063,9 @@ mod p576_rules {
     /// half, and it is the half an outside caller meets.
     #[tokio::test]
     async fn a_call_without_the_checks_is_refused_before_either_body() {
+        // The denied-address face below dispatches through `handle` directly and
+        // not through `call`, so the test holds the dispatcher itself.
+        let _sink = sink_guard();
         let admin = listener().with_region(region(None));
         for method in [ADMIN_GET_AGENTS, ADMIN_TELEPORT_AGENT] {
             // No password member at all: 2435's `Contains` guard.
@@ -4189,6 +4228,10 @@ mod p576_rules {
     /// parameter at all" is the same throw from the other side.
     #[tokio::test]
     async fn a_listener_without_a_region_lists_nothing() {
+        // This one dispatches through `handle` directly too, and the region miss
+        // is a throw at the same `Method {name} failed.` callsite the capture
+        // reads.
+        let _sink = sink_guard();
         let admin = listener();
         let request = b"<methodCall><methodName>admin_get_agents</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member><member><name>region_name</name><value><string>Ferroan Agents</string></value></member></struct></value></param></params></methodCall>";
         let Reply::Xml { body, .. } = admin
@@ -4250,21 +4293,13 @@ mod p576_rules {
         // reset capture in `tests` above requires, and `tracing-core` caches each
         // callsite's interest once per process, from the dispatchers live at its
         // first use. This test holds a subscriber of its own, so that cache is
-        // never computed on a thread holding none.
-        //
-        // A process-wide default standing in for this test-local guard was tried
-        // and is not available here: `ferroan_log::install`, which `status.rs`'s
-        // console test expects to succeed, answers `AlreadyInstalled` once any
-        // global default stands, and `cargo xtask check` reddened on
-        // `the_monitor_report_command_answers_through_the_console_router` with
-        // one installed. docs/found/Q693.md records the measurement and the
-        // review finding this answers.
-        let _capture = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(std::io::sink)
-                .finish(),
-        );
+        // never computed on a thread holding none. The guard is thread-local and
+        // not a process-wide default: a global one was built and `cargo xtask
+        // check` reddened on `status.rs`'s console test, which needs
+        // `ferroan_log::install` to be the process's only global default.
+        // `sink_guard` carries that measurement and docs/found/Q693.md records
+        // it.
+        let _capture = sink_guard();
         let (frame, root, child) = seated_frame().await;
         let seen: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
         let recorder = Arc::clone(&seen);
