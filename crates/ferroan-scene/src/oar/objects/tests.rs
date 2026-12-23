@@ -362,6 +362,85 @@ async fn an_object_outside_the_bounding_cube_is_ignored_and_the_load_goes_on() {
     assert!(placed(&load).is_empty());
 }
 
+/// `with_bounding_size` is `ArchiveReadRequest.cs` 262-281 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, read at that pin: a side that is
+/// not positive (266, 271) or is larger than the box the constructor built at 250
+/// becomes that box's side, on X and Y only; `m_boundingBox` takes the option when
+/// what is left differs from it (276-280); and the clip's own line is 281. No
+/// recorded case trips it — the oracle's two bounding cubes are 256 and 128 against
+/// a 256 m region, and its `bounding-size` reaches the pin through the options
+/// dictionary at `Program.cs` 696 — so the branch is witnessed here against the
+/// pin's source, and `docs/found/Q219a.md` records the gap.
+#[test]
+fn a_bounding_side_the_region_cannot_hold_is_clipped_on_x_and_y_only() {
+    // X over the region's side and Y not positive: both become the region's, and
+    // Z is not one of the two axes the pin adjusts.
+    let clipped = ObjectOptions::new([256, 256]).with_bounding_size([512.0, 0.0, 51_100.0]);
+    assert_eq!(clipped.bounding_size, [256.0, 256.0, 51_100.0]);
+    assert!(
+        clipped.bounding_box,
+        "what is left differs from the box the constructor built at 250"
+    );
+    // A negative side is clipped the same way, and Z keeps `float.MaxValue`.
+    let negative = ObjectOptions::new([256, 256]).with_bounding_size([-4.0, -9.0, f32::MAX]);
+    assert_eq!(negative.bounding_size, [256.0, 256.0, f32::MAX]);
+    // NaN is neither not-positive nor larger, so both of the pin's comparisons are
+    // false for it and it stays; the oversized neighbour on Y still clips.
+    let nan = ObjectOptions::new([256, 256]).with_bounding_size([f32::NAN, 512.0, f32::NAN]);
+    assert!(nan.bounding_size[0].is_nan(), "NaN is neither bound");
+    assert_eq!(nan.bounding_size[1], 256.0);
+    // Inside the region on both clipped axes: kept as given, and still different
+    // from the constructor's box, so the option raises the flag.
+    let inside = ObjectOptions::new([256, 256]).with_bounding_size([64.0, 64.0, f32::MAX]);
+    assert_eq!(inside.bounding_size, [64.0, 64.0, f32::MAX]);
+    assert!(inside.bounding_box, "64 differs from the 256 built at 250");
+    // Exactly the box the constructor built: nothing differs, so 276 leaves the
+    // flag as it was. 50 100 is 50 000 − (−100), the constructor's own Z.
+    let same = ObjectOptions::new([256, 256]).with_bounding_size([256.0, 256.0, 50_100.0]);
+    assert_eq!(same.bounding_size, [256.0, 256.0, 50_100.0]);
+    assert!(
+        !same.bounding_box,
+        "the option is the box the constructor built"
+    );
+}
+
+/// The clip decides placements, so it is witnessed through the load as well: an
+/// unclipped Y of 0 puts `bounding_extent[1]` at the origin, and `LoadObjects`'
+/// own test at 736-740 then skips every object at or past it, which is what
+/// `an_object_outside_the_bounding_cube_is_ignored_and_the_load_goes_on` measures
+/// with a 64 m cube. Both fixture documents sit at Y ≥ 0 and inside the region's
+/// 256, so the clipped cube holds them and the unclipped one holds neither.
+#[tokio::test]
+async fn a_clipped_bounding_cube_places_the_objects_an_unclipped_one_would_skip() {
+    let documents = objects();
+    let owned: Vec<(String, Vec<u8>)> = documents
+        .iter()
+        .enumerate()
+        .map(|(index, text)| (format!("objects/{index}.xml"), text.clone().into_bytes()))
+        .collect();
+    let root = region();
+    let bytes = archive(&owned);
+    let mut live = scene_state(Uuid::nil(), &[], 0);
+    let options = ObjectOptions::new([256, 256])
+        .with_bounding_origin([0.0, 0.0, 0.0])
+        .with_bounding_size([512.0, 0.0, 51_100.0]);
+    assert_eq!(options.bounding_size, [256.0, 256.0, 51_100.0]);
+    let load = load_oar_objects(
+        &mut resolver(),
+        &root,
+        &[root],
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &options,
+    )
+    .await;
+    assert!(load.report.error.is_none(), "{:?}", load.report.error);
+    assert_eq!(load.loaded, 2, "the clipped cube holds both objects");
+    assert_eq!(load.ignored, 0);
+    assert_eq!(placed(&load).len(), 2);
+}
+
 #[tokio::test]
 async fn a_displacement_past_the_region_is_ignored() {
     let documents = objects();
