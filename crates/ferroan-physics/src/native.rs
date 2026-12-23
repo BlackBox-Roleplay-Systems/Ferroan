@@ -56530,17 +56530,30 @@ mod tests {
             .iter()
             .filter(|sample| mouselook_steady(&run, sample.time))
             .count();
-        // The bank run's airborne span holds no steady window: the pin's is the
-        // last two seconds of a fifteen second run (`mouselook_steady`) and its
-        // airplane lands at 11.09 s, so both sides measure none of it and the two
-        // NaNs `within` compares exactly above are what the empty window leaves.
-        assert!(
-            steady_expected > 0 || channel == "mouselook-bank",
-            "the scenario's steady window is not empty"
-        );
+        // The window's length is pinned to a literal measured off the recording,
+        // the way Q167's airplane channel pins its own, and the assert that used
+        // to sit here - `trace.steady_samples` against this same `steady_expected`
+        // - is gone because it could not fail: `mouselook_trace` counts
+        // `run.samples` against `mouselook_steady(&run, ..)`, which is the
+        // expression above, so the two were one value set beside itself. The
+        // literals are the counts the recording's own times fall inside the
+        // channel's window, measured and not derived here: 11 samples across the
+        // last second before the turn's release at 16 s, 55 across the last five
+        // seconds of the 25 s holds, and none across the bank run's cut, where the
+        // airplane has not yet landed and the pin's window is the last two seconds
+        // of its fifteen. A window of the wrong length would also move the mean
+        // speed over it, and that mean is compared bit for bit against the
+        // recording's own `steady_speed` above and inside the envelope below, so
+        // the length is witnessed twice over and not by a tautology.
+        let window: usize = match channel {
+            "mouselook-turn" => 11,
+            "mouselook-hold" | "mouselook-hold-out" => 55,
+            "mouselook-bank" => 0,
+            other => panic!("unknown mouselook channel {other}"),
+        };
         assert_eq!(
-            trace.steady_samples, steady_expected,
-            "the steady window's length"
+            steady_expected, window,
+            "the steady window's length in samples"
         );
         assert_eq!(
             trace.active_at_end, run.active_at_end,
