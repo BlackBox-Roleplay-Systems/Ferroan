@@ -1020,9 +1020,14 @@ fn log_since(path: &Path, offset: u64, cap: u64) -> Result<String, String> {
 
 /// The listener that never answers: it accepts and holds the connection
 /// open without writing a byte, so the caller's side is the connector's
-/// ten-second `HttpClient` timeout. Bounded: at most four held connections
-/// and a five-minute life; [`StallListener::drop`] stops the thread and
-/// joins it, so the port is released on every path.
+/// ten-second `HttpClient` timeout. Bounded: at most four held connections,
+/// a past-fourth one refused by closing it so the run fails loudly instead
+/// of piling up threads. A holder carries no deadline of its own — it lives
+/// exactly as long as the listener does, and [`StallListener::drop`] sets
+/// the stop flag the acceptor sees within 50 ms and the holders within
+/// 100 ms, so the port is released on every path. What bounds the wait for a
+/// held connection is the run's own 60-second console budget, not a life the
+/// thread ends by itself.
 struct StallListener {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     acceptor: Option<std::thread::JoinHandle<()>>,
@@ -1090,6 +1095,62 @@ impl Drop for StallListener {
     }
 }
 
+/// Drain one pipe to EOF while keeping at most `keep` bytes of it. A
+/// truncating read leaves the rest in the pipe, and a child blocked writing
+/// into a pipe nobody reads never exits, so the reader has to reach EOF even
+/// once its bound is full; what it keeps is bounded and what it reads is not.
+fn drain_capped<R: Read>(mut reader: R, keep: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                let room = keep.saturating_sub(kept.len());
+                if room > 0 {
+                    kept.extend_from_slice(&chunk[..read.min(room)]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    kept
+}
+
+/// The dump's reap half, and the reason it is its own function: a bound
+/// refusal leaves the child's stdout unread, and `mysql --batch` writing a
+/// dump larger than the pipe buffer then blocks into a pipe no reader will
+/// drain, so a plain `wait` hangs with the dump process alive — the exact
+/// case the bound exists for. The child is therefore stopped before it is
+/// waited on, and the refusal is reported ahead of the exit status so a bound
+/// hit names its limit id rather than a killed child's signal.
+fn reap_dump(
+    mut child: std::process::Child,
+    out: Result<Vec<u8>, String>,
+    stderr: std::thread::JoinHandle<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    if out.is_err() {
+        let _ = child.kill();
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("could not wait for the dump: {error}"))?;
+    let kept = stderr
+        .join()
+        .map_err(|_| "the dump's stderr reader stopped".to_string())?;
+    let bytes = out?;
+    if !status.success() {
+        return Err(format!(
+            "the regions dump failed: {}",
+            String::from_utf8_lossy(&kept)
+                .chars()
+                .take(500)
+                .collect::<String>()
+        ));
+    }
+    Ok(bytes)
+}
+
 /// One `regions` dump through the schema server's `mysql` client, capped at
 /// `live.hg-dump-bytes` before the read allocates: the dump is outside
 /// input like any query's, and a store full of rows is refused under its
@@ -1122,33 +1183,14 @@ fn dump_regions(database: &str) -> Result<String, String> {
         .stderr
         .take()
         .ok_or_else(|| "the dump command has no stderr".to_string())?;
-    let err_thread = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.take(64 * 1024).read_to_end(&mut bytes);
-        bytes
-    });
+    let err_thread = std::thread::spawn(move || drain_capped(stderr, 64 * 1024));
     let out = read_capped(
         stdout,
         DUMP_BYTES,
         ferroan_diag::LIVE_HG_DUMP_BYTES,
         "hypergrid pair regions dump",
     );
-    let status = child
-        .wait()
-        .map_err(|error| format!("could not wait for the dump: {error}"))?;
-    let stderr = err_thread
-        .join()
-        .map_err(|_| "the dump's stderr reader stopped".to_string())?;
-    if !status.success() {
-        return Err(format!(
-            "the regions dump failed: {}",
-            String::from_utf8_lossy(&stderr)
-                .chars()
-                .take(500)
-                .collect::<String>()
-        ));
-    }
-    let bytes = out?;
+    let bytes = reap_dump(child, out, err_thread)?;
     Ok(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
@@ -2048,6 +2090,91 @@ mod tests {
         .unwrap_err();
         assert!(over.contains(ferroan_diag::LIVE_HG_REPLY_BYTES), "{over}");
         assert!(over.contains("16 bytes"), "{over}");
+    }
+
+    /// Run one piece of work in a thread and answer inside `budget`, so a
+    /// test of a shape that can hang fails red on its own instead of taking
+    /// the suite with it. The two tests below are exactly that shape: both
+    /// fail by a child blocking into a pipe nobody reads, and a test that
+    /// hangs cannot report the hang.
+    fn within<T: Send + 'static>(budget: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver
+            .recv_timeout(budget)
+            .expect("the work finished inside its budget instead of hanging")
+    }
+
+    /// The dump's bound refusal has to stop the child it refuses, not wait
+    /// on it: `mysql --batch` writing past the pipe buffer blocks into a pipe
+    /// `read_capped` has abandoned, and a `wait` behind that never returns.
+    /// The child here is dump-shaped — 200 KiB of stdout past a 1 KiB bound,
+    /// then a sleep only a kill ends — and the refusal has to name its id.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bound_refusal_stops_the_child_instead_of_hanging() {
+        let outcome = within(Duration::from_secs(30), || {
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg("dd if=/dev/zero bs=1024 count=200 status=none 2>/dev/null; exec sleep 600")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("the dump-shaped child");
+            let stdout = child.stdout.take().expect("stdout");
+            let stderr = child.stderr.take().expect("stderr");
+            let drain = std::thread::spawn(move || drain_capped(stderr, 1024));
+            let out = read_capped(
+                stdout,
+                1024,
+                ferroan_diag::LIVE_HG_DUMP_BYTES,
+                "the test dump",
+            );
+            reap_dump(child, out, drain)
+        });
+        let error = outcome.expect_err("200 KiB of stdout past a 1 KiB bound is refused");
+        assert!(
+            error.contains(ferroan_diag::LIVE_HG_DUMP_BYTES),
+            "the refusal names its limit id: {error}"
+        );
+    }
+
+    /// The other half of the same hang: stdout inside the bound and stderr
+    /// larger than the pipe holds. A drain that stopped at its bound would
+    /// leave the writer blocked, so `wait` behind it never returns; the
+    /// drain has to reach EOF while keeping no more than its bound.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_large_stderr_never_blocks_a_child_under_its_bound() {
+        let (kept, answered) = within(Duration::from_secs(30), || {
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                // 60000 lines of `seq -w 1 60000` is about 350 KiB, past
+                // the 64 KiB a Linux pipe holds.
+                .arg("echo stdout-ok; seq -w 1 60000 >&2")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("the stderr-shaped child");
+            let stdout = child.stdout.take().expect("stdout");
+            let stderr = child.stderr.take().expect("stderr");
+            let kept = drain_capped(stderr, 1024);
+            let out = read_capped(
+                stdout,
+                1024,
+                ferroan_diag::LIVE_HG_DUMP_BYTES,
+                "the test dump",
+            );
+            let waited = child.wait().map(|status| status.success());
+            (kept.len(), out.is_ok() && waited.unwrap_or(false))
+        });
+        assert_eq!(
+            kept, 1024,
+            "the drain keeps its bound and reads to EOF past it"
+        );
+        assert!(answered, "the child exited and both pipes drained");
     }
 
     #[test]
