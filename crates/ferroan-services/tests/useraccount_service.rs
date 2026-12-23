@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use ferroan_services::account::{
     Account, AccountPlugins, AccountService, AccountStore, NewAccount, PluginFuture, SystemClock,
     UserAvatar, UserInventory,
@@ -472,7 +472,10 @@ struct Run {
     /// A second inventory service over its own copy of the schema with its pool
     /// closed, for the recording's `stub-throws` case. See [`StubbedInventory`].
     throwing: Arc<InventoryService>,
-    throwing_dir: ferroan_testkit::TempDir,
+    /// The scratch directory that copy lives in, and the only field the two
+    /// constructors do not both fill: the SQL leg's throwing store is a second
+    /// open over the database the replay already uses, so it owns no directory.
+    throwing_dir: Option<ferroan_testkit::TempDir>,
 }
 
 fn inventory_config(connection: &str) -> Config {
@@ -506,6 +509,47 @@ fn avatar_config(connection: &str) -> Config {
     );
     config.set("AvatarService", "ConnectionString", connection);
     config
+}
+
+/// The `StorageProvider` spelling `ferroan-services`' two opens read, the same
+/// three the inventory replay's `sql_config` states.
+const fn provider(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Sqlite => "OpenSim.Data.SQLite.dll",
+        Backend::Mysql => "OpenSim.Data.MySQL.dll",
+        Backend::Postgres => "OpenSim.Data.PGSQL.dll",
+    }
+}
+
+/// [`inventory_config`] with the provider moved to the named engine.
+fn sql_inventory_config(backend: Backend, connection: &str) -> Config {
+    let mut config = inventory_config(connection);
+    config.set("InventoryService", "StorageProvider", provider(backend));
+    config
+}
+
+/// [`avatar_config`] with the provider moved to the named engine.
+fn sql_avatar_config(backend: Backend, connection: &str) -> Config {
+    let mut config = avatar_config(connection);
+    config.set("AvatarService", "StorageProvider", provider(backend));
+    config
+}
+
+/// The engine `FERROAN_USERACCOUNT_SQL_REPLAY` names, or `None` when it is unset
+/// and the replay was not run.
+fn replay_backend() -> Option<Backend> {
+    match std::env::var("FERROAN_USERACCOUNT_SQL_REPLAY")
+        .ok()
+        .as_deref()
+    {
+        None => None,
+        Some("mysql") => Some(Backend::Mysql),
+        Some("postgres") => Some(Backend::Postgres),
+        Some(other) => panic!(
+            "FERROAN_USERACCOUNT_SQL_REPLAY is {other:?}, which names neither of the two backends \
+             this replay runs on"
+        ),
+    }
 }
 
 fn copy_in(dir: &Path, name: &str) -> PathBuf {
@@ -565,7 +609,58 @@ impl Run {
             inventory_dump,
             avatar_dump,
             throwing,
-            throwing_dir,
+            throwing_dir: Some(throwing_dir),
+        }
+    }
+
+    /// The same three services with the two plugin stores on the named engine.
+    ///
+    /// The account store stays on SQLite, because `AccountStore::new` answers
+    /// `StoreError::NotSqlite` for any other pool and the pin's account plugin
+    /// for the two SQL engines is outside the recording: `docs/found/Q813.md`
+    /// records that no MySQL or PostgreSQL leg existed when the recording was
+    /// made and that the pin's other two plugins were out of its scope. So the
+    /// account rows are read from SQLite on both legs, and what moves is the
+    /// folders, the items and the appearance rows — the three tables
+    /// `InventoryData` and `AvatarStore` serve.
+    ///
+    /// The store that throws is a second open over the database this replay
+    /// already uses and not a separate schema copy, so it owns no scratch
+    /// directory. Every operation it performs fails at the closed pool, so it
+    /// writes nothing to the tables the comparison reads, and the row
+    /// comparison is what would catch it were that not so.
+    async fn open_sql(backend: Backend, connection: &str) -> Self {
+        let dir = ferroan_testkit::TempDir::new("ferroan-useraccount");
+        let account_path = copy_in(dir.path(), "UserAccount.db");
+
+        let account = ferroan_db::open_sqlite_file(&account_path, &["UserAccount"])
+            .await
+            .unwrap();
+        let inventory = InventoryHttp::open(&sql_inventory_config(backend, connection))
+            .await
+            .unwrap();
+        let avatar = AvatarHttp::open(&sql_avatar_config(backend, connection))
+            .await
+            .unwrap();
+        let inventory_dump = Pool::connect(backend, connection).await.unwrap();
+        let avatar_dump = Pool::connect(backend, connection).await.unwrap();
+
+        let throwing_http = InventoryHttp::open(&sql_inventory_config(backend, connection))
+            .await
+            .unwrap();
+        let throwing = throwing_http.service();
+        throwing_http.closer().close().await;
+
+        Self {
+            dir,
+            account,
+            account_path,
+            inventory,
+            avatar,
+            inventory_dump,
+            avatar_dump,
+            throwing,
+            throwing_dir: None,
         }
     }
 
@@ -604,13 +699,16 @@ impl Run {
     /// Close every pool, then remove both scratch directories. The two `TempDir`
     /// fields are consumed here rather than dropped: a directory that outlives
     /// its pools is what `TempDir`'s own drop warning is for, and this is the
-    /// point where both are known to be idle.
+    /// point where both are known to be idle. The SQL leg has the first and not
+    /// the second, which is why the throw's directory is an `Option`.
     async fn close(self) {
         self.inventory.closer().close().await;
         self.avatar.closer().close().await;
-        ferroan_db::close_sqlx_pool(self.inventory_dump.sqlite().unwrap()).await;
-        ferroan_db::close_sqlx_pool(self.avatar_dump.sqlite().unwrap()).await;
-        self.throwing_dir.assert_removed();
+        close_dump(&self.inventory_dump).await;
+        close_dump(&self.avatar_dump).await;
+        if let Some(throwing_dir) = self.throwing_dir {
+            throwing_dir.assert_removed();
+        }
         self.dir.assert_removed();
     }
 }
@@ -680,11 +778,38 @@ impl UserInventory for StubbedInventory {
 /// The oracle's four selects (Cases.cs 761-797) and `Dump` (823-843): every
 /// column cast to text, the `where` and the `order by` the caller names, and a
 /// bound past which a row is an error rather than a truncation.
-fn select(table: &str, columns: &[&str], where_sql: &str, order: &str) -> String {
+///
+/// The cast is `text` on SQLite and PostgreSQL and `char` on MySQL, which has
+/// no `text` type to cast to, and every identifier is quoted on PostgreSQL,
+/// which folds an unquoted one to lower case and whose schema declares the
+/// mixed-case spellings quoted. The table name needs neither: SQLite and MySQL
+/// both match `Avatars` and `UserAccounts` as written, and PostgreSQL folds
+/// them to the `avatars` and `useraccounts` its schema declares. The cast and
+/// the quoting are the two the inventory replay's own `select` states, and
+/// `docs/found/Q28c.md` carries the schema facts behind them.
+fn select(
+    backend: Backend,
+    table: &str,
+    columns: &[&str],
+    where_sql: &str,
+    order: &[&str],
+) -> String {
+    let cast = match backend {
+        Backend::Mysql => "char",
+        Backend::Sqlite | Backend::Postgres => "text",
+    };
     let lists: Vec<String> = columns
         .iter()
-        .map(|column| format!("cast({column} as text) as {column}"))
+        .map(|column| {
+            let quoted = ident(backend, column);
+            format!("cast({quoted} as {cast}) as {quoted}")
+        })
         .collect();
+    let order = order
+        .iter()
+        .map(|column| ident(backend, column))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         "select {} from {table}{where_sql} order by {order} limit {}",
         lists.join(", "),
@@ -692,27 +817,75 @@ fn select(table: &str, columns: &[&str], where_sql: &str, order: &str) -> String
     )
 }
 
-fn where_in(column: &str, values: &[Uuid]) -> String {
-    let quoted: Vec<String> = values.iter().map(|value| format!("'{value}'")).collect();
-    format!(" where {column} in ({})", quoted.join(", "))
+/// A column name as this backend reads it.
+fn ident(backend: Backend, name: &str) -> String {
+    if backend == Backend::Postgres {
+        format!("\"{name}\"")
+    } else {
+        name.to_string()
+    }
 }
 
-async fn dump(pool: &Pool, sql: &str, columns: &[&str]) -> Value {
-    let sqlite = pool.sqlite().expect("a SQLite pool");
-    let mut rows = Vec::new();
-    for row in sqlx::query(sql).fetch_all(sqlite).await.unwrap() {
-        assert_ne!(rows.len(), MAX_DUMP_ROWS, "a dump passed its row bound");
-        let mut object = serde_json::Map::new();
-        for column in columns {
-            let value: Option<String> = row.try_get(*column).unwrap();
-            object.insert(
-                (*column).to_string(),
-                value.map(Value::String).unwrap_or(Value::Null),
-            );
+fn where_in(backend: Backend, column: &str, values: &[Uuid]) -> String {
+    let quoted: Vec<String> = values.iter().map(|value| format!("'{value}'")).collect();
+    format!(
+        " where {} in ({})",
+        ident(backend, column),
+        quoted.join(", ")
+    )
+}
+
+/// Fetch every row of one statement and read it into `rows`, one JSON object per
+/// row keyed by column.
+///
+/// A macro and not one generic helper over `sqlx::Row`: the three row types are
+/// distinct, `try_get`'s `ColumnIndex` and `Decode` bounds resolve per engine and
+/// not over a type parameter, and `friends_service.rs` 283,
+/// `mutelist_service.rs` 323 and `inventory_service.rs` 1165 already solve the
+/// same problem the same way.
+macro_rules! dump_rows {
+    ($rows:expr, $executor:expr, $sql:expr, $columns:expr) => {
+        for row in sqlx::query($sql).fetch_all($executor).await.unwrap() {
+            assert_ne!($rows.len(), MAX_DUMP_ROWS, "a dump passed its row bound");
+            let mut object = serde_json::Map::new();
+            for column in $columns {
+                let value: Option<String> = row.try_get(*column).unwrap();
+                object.insert(
+                    (*column).to_string(),
+                    value.map(Value::String).unwrap_or(Value::Null),
+                );
+            }
+            $rows.push(Value::Object(object));
         }
-        rows.push(Value::Object(object));
+    };
+}
+
+/// One dumped row set, read from whichever engine the pool is on.
+async fn dump(pool: &Pool, sql: &str, columns: &[&str]) -> Value {
+    let mut rows = Vec::new();
+    match pool.backend() {
+        Backend::Sqlite => dump_rows!(rows, pool.sqlite().expect("a SQLite pool"), sql, columns),
+        Backend::Mysql => dump_rows!(rows, pool.mysql().expect("a MySQL pool"), sql, columns),
+        Backend::Postgres => dump_rows!(
+            rows,
+            pool.postgres().expect("a PostgreSQL pool"),
+            sql,
+            columns
+        ),
     }
     Value::Array(rows)
+}
+
+/// Close whichever engine the pool is on, the way [`Run::close`] closes the
+/// SQLite dumps.
+async fn close_dump(pool: &Pool) {
+    match pool.backend() {
+        Backend::Sqlite => ferroan_db::close_sqlx_pool(pool.sqlite().expect("a SQLite pool")).await,
+        Backend::Mysql => ferroan_db::close_sqlx_pool(pool.mysql().expect("a MySQL pool")).await,
+        Backend::Postgres => {
+            ferroan_db::close_sqlx_pool(pool.postgres().expect("a PostgreSQL pool")).await
+        }
+    }
 }
 
 /// One case's rows as this build wrote them.
@@ -755,6 +928,54 @@ fn counts(accounts: usize, folders: usize, items: &[DumpRow], avatars: usize) ->
 async fn the_recording_of_a_new_account_holds() {
     install_a_global_subscriber();
     let fixture = fixture();
+    let run = Run::open().await;
+    replay(&run, Backend::Sqlite, &fixture).await;
+    run.close().await;
+}
+
+/// The MySQL and PostgreSQL legs of the same replay, gated on
+/// `FERROAN_USERACCOUNT_SQL_REPLAY`, which names the engine, and
+/// `FERROAN_USERACCOUNT_SQL_CONNECTION`, the connection string the two plugin
+/// stores are opened from; unset, the test prints its reason and passes, as the
+/// crate's other database-gated tests do. `cargo xtask useraccount
+/// service-replay mysql` and `cargo xtask useraccount service-replay postgres`
+/// each start a throwaway container of that engine, load the committed schema
+/// fixture into it and run this test once.
+///
+/// The recording is the pin's answer over SQLite, so a cell whose column the two
+/// SQL schemas declare differently from the SQLite one is a difference the run
+/// observes and has to account for. [`RENDERING`] states those and the
+/// discipline is the inventory replay's: every difference the run observes must
+/// be covered by one of them and every one of them must fire, so a difference no
+/// rule covers fails and a rule that stops firing fails. A wide rule is a waiver,
+/// so each names one backend, one table, one column and the two texts.
+#[tokio::test]
+async fn the_recording_of_a_new_account_holds_on_mysql_and_postgres() {
+    install_a_global_subscriber();
+    let Some(backend) = replay_backend() else {
+        eprintln!(
+            "FERROAN_USERACCOUNT_SQL_REPLAY is unset; the MySQL and PostgreSQL replay was not run"
+        );
+        return;
+    };
+    let connection = std::env::var("FERROAN_USERACCOUNT_SQL_CONNECTION").unwrap_or_else(|_| {
+        panic!(
+            "FERROAN_USERACCOUNT_SQL_REPLAY names a backend and FERROAN_USERACCOUNT_SQL_CONNECTION is unset"
+        )
+    });
+    let fixture = fixture();
+    let run = Run::open_sql(backend, &connection).await;
+    replay(&run, backend, &fixture).await;
+    run.close().await;
+}
+
+/// Every attempt of every case against the one set of stores, then the
+/// comparison, then the god row.
+///
+/// `backend` names the engine the two plugin stores are on. The account store is
+/// SQLite on both legs — see [`Run::open_sql`] — so its dumps always read
+/// `Backend::Sqlite` and the engine reaches only the three that move.
+async fn replay(run: &Run, backend: Backend, fixture: &Value) {
     let known: Vec<String> = fixture["known_uuids"]
         .as_array()
         .unwrap()
@@ -769,13 +990,15 @@ async fn the_recording_of_a_new_account_holds() {
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 11, "the recording carries eleven cases");
 
-    let run = Run::open().await;
     // The oracle's `started` (415) is taken before the first case, and every
     // clock column in the file is compared against it.
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
+    // Every cell that differs from the recording, collected rather than asserted
+    // on the spot so the rule table below can say which rule covers it.
+    let mut differences: Vec<Difference> = Vec::new();
 
     // Pass one: run every attempt in the recording's order against the one set
     // of stores, then take that case's dumps, exactly as `RunCase` (488-571)
@@ -864,6 +1087,7 @@ async fn the_recording_of_a_new_account_holds() {
         let accounts = dump(
             &run.account,
             &select(
+                Backend::Sqlite,
                 "UserAccounts",
                 ACCOUNT_COLUMNS,
                 &format!(
@@ -871,7 +1095,7 @@ async fn the_recording_of_a_new_account_holds() {
                     first["first"].as_str().unwrap(),
                     first["last"].as_str().unwrap()
                 ),
-                "PrincipalID",
+                &["PrincipalID"],
             ),
             ACCOUNT_COLUMNS,
         )
@@ -879,10 +1103,11 @@ async fn the_recording_of_a_new_account_holds() {
         let folders = dump(
             &run.inventory_dump,
             &select(
+                backend,
                 "inventoryfolders",
                 FOLDER_COLUMNS,
-                &where_in("agentID", &principals),
-                "folderID",
+                &where_in(backend, "agentID", &principals),
+                &["folderID"],
             ),
             FOLDER_COLUMNS,
         )
@@ -890,10 +1115,11 @@ async fn the_recording_of_a_new_account_holds() {
         let items = dump(
             &run.inventory_dump,
             &select(
+                backend,
                 "inventoryitems",
                 ITEM_COLUMNS,
-                &where_in("avatarID", &principals),
-                "inventoryID",
+                &where_in(backend, "avatarID", &principals),
+                &["inventoryID"],
             ),
             ITEM_COLUMNS,
         )
@@ -901,10 +1127,11 @@ async fn the_recording_of_a_new_account_holds() {
         let avatars = dump(
             &run.avatar_dump,
             &select(
+                backend,
                 "Avatars",
                 AVATAR_COLUMNS,
-                &where_in("PrincipalID", &principals),
-                "PrincipalID, Name, Value",
+                &where_in(backend, "PrincipalID", &principals),
+                &["PrincipalID", "Name", "Value"],
             ),
             AVATAR_COLUMNS,
         )
@@ -983,10 +1210,28 @@ async fn the_recording_of_a_new_account_holds() {
             case["counts"],
             "{name}: the counts"
         );
-        compare_rows(name, "accounts", &case["accounts"], &accounts);
-        compare_rows(name, "folders", &case["folders"], &folders);
-        compare_rows(name, "items", &case["items"], &items);
-        compare_rows(name, "avatars", &case["avatars"], &avatars);
+        compare_rows(
+            name,
+            "accounts",
+            &case["accounts"],
+            &accounts,
+            &mut differences,
+        );
+        compare_rows(
+            name,
+            "folders",
+            &case["folders"],
+            &folders,
+            &mut differences,
+        );
+        compare_rows(name, "items", &case["items"], &items, &mut differences);
+        compare_rows(
+            name,
+            "avatars",
+            &case["avatars"],
+            &avatars,
+            &mut differences,
+        );
     }
     assert_eq!(cursor, 12, "the recording carries twelve attempts");
 
@@ -1011,10 +1256,11 @@ async fn the_recording_of_a_new_account_holds() {
     let god_rows = dump(
         &run.account,
         &select(
+            Backend::Sqlite,
             "UserAccounts",
             ACCOUNT_COLUMNS,
             &format!(" where PrincipalID = '{god}'"),
-            "PrincipalID",
+            &["PrincipalID"],
         ),
         ACCOUNT_COLUMNS,
     )
@@ -1041,10 +1287,63 @@ async fn the_recording_of_a_new_account_holds() {
         "the god row differs"
     );
 
-    run.close().await;
+    // The rule table over every cell that differed. A rule is narrow on purpose —
+    // one backend, one table, one column and the two texts — because a wide one
+    // is a waiver. Every difference must be covered by exactly one rule and
+    // every rule of this backend must fire, the discipline the inventory replay
+    // states: a difference no rule covers fails, and a rule that stops firing
+    // fails too, because it then waives a difference this run does not have.
+    let name = backend.as_str();
+    let mut fired = vec![false; RENDERING.len()];
+    let mut uncovered: Vec<String> = Vec::new();
+    for difference in &differences {
+        let hits: Vec<usize> = RENDERING
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.backend == name && rule.covers(difference))
+            .map(|(index, _)| index)
+            .collect();
+        match hits.as_slice() {
+            [index] => fired[*index] = true,
+            [] => uncovered.push(format!("{difference}, which no rule covers")),
+            _ => uncovered.push(format!(
+                "{difference}, which {} rules cover, so the table is not narrow",
+                hits.len()
+            )),
+        }
+    }
+    assert!(
+        uncovered.is_empty(),
+        "{name}: {} cells differ from the recording with no declared reason for them:\n{}",
+        uncovered.len(),
+        uncovered.join("\n")
+    );
+    for (index, rule) in RENDERING.iter().enumerate() {
+        if rule.backend != name {
+            continue;
+        }
+        assert!(
+            fired[index],
+            "{name}: the rule for {} {} is declared and never fired, so it waives a difference \
+             this run does not have: {}",
+            rule.table, rule.column, rule.why
+        );
+    }
 }
 
-fn compare_rows(case: &str, what: &str, recorded: &Value, mine: &[DumpRow]) {
+/// Compare one of the recording's four tables with what this build wrote, and
+/// report every cell that differs rather than asserting on the spot, so the rule
+/// table at the end of [`replay`] can name the column a difference is in. The
+/// row count is still asserted here: a table one row short is a different
+/// failure from a cell one column off, and reporting it as the latter would hide
+/// it behind rules no schema fact covers.
+fn compare_rows(
+    case: &str,
+    what: &'static str,
+    recorded: &Value,
+    mine: &[DumpRow],
+    differences: &mut Vec<Difference>,
+) {
     let recorded = ordered_rows(recorded);
     assert_eq!(
         recorded.len(),
@@ -1054,9 +1353,127 @@ fn compare_rows(case: &str, what: &str, recorded: &Value, mine: &[DumpRow]) {
         mine.len()
     );
     for (index, (want, got)) in recorded.into_iter().zip(mine.iter()).enumerate() {
-        assert_eq!(want, *got, "{case}: {what} row {index} differs");
+        if want == *got {
+            continue;
+        }
+        // The union of the two key sets, so a column one side lacks is a
+        // difference and not an absent comparison. `DumpRow` is a `BTreeMap`, so
+        // both sides are already in the same order and the union is sorted by
+        // construction on either side alone.
+        let mut columns: Vec<&str> = want.keys().map(String::as_str).collect();
+        for column in got.keys() {
+            let name = column.as_str();
+            if !columns.contains(&name) {
+                columns.push(name);
+            }
+        }
+        for column in columns {
+            if want.get(column) != got.get(column) {
+                differences.push(Difference {
+                    what,
+                    row: index,
+                    column: column.to_string(),
+                    recorded: text(want.get(column)),
+                    mine: text(got.get(column)),
+                });
+            }
+        }
     }
 }
+
+/// A cell as the rule table spells it: its text, or the JSON of a cell that is
+/// not one, so a null on either side is reported and has to be covered rather
+/// than read as an empty string.
+fn text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        other => other.cloned().unwrap_or(Value::Null).to_string(),
+    }
+}
+
+/// One cell of one row that differs from the recording.
+#[derive(Debug)]
+struct Difference {
+    /// The comparison's name for the table: `accounts`, `folders`, `items` or
+    /// `avatars`.
+    what: &'static str,
+    row: usize,
+    /// Owned rather than borrowed from the row: the row is dropped at the end of
+    /// the loop iteration that found the difference, and the rule table is
+    /// applied after every case has run.
+    column: String,
+    recorded: String,
+    mine: String,
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{what} row {row}, column {column}: the recording carries {recorded:?} and this \
+             build {mine:?}",
+            what = self.what,
+            row = self.row,
+            column = self.column,
+            recorded = self.recorded,
+            mine = self.mine
+        )
+    }
+}
+
+/// A declared difference between what one engine's schema renders for a cell and
+/// what the SQLite schema the recording was made over renders for it: the
+/// backend, the table, the column, the text the recording carries, the text this
+/// engine answers, and the reason.
+struct Rule {
+    backend: &'static str,
+    table: &'static str,
+    column: &'static str,
+    recorded: &'static str,
+    mine: &'static str,
+    why: &'static str,
+}
+
+impl Rule {
+    /// Whether this rule is about this cell. The backend is matched by the
+    /// caller, so a rule of one engine cannot cover another's difference.
+    fn covers(&self, difference: &Difference) -> bool {
+        self.table == difference.what
+            && self.column == difference.column.as_str()
+            && self.recorded == difference.recorded
+            && self.mine == difference.mine
+    }
+}
+
+/// The cells the two SQL engines render differently from the SQLite fixture the
+/// recording was made over, each with its reason.
+///
+/// Both rows were measured, not guessed. `cargo xtask useraccount service-replay
+/// mysql` passed with this table filtered to nothing by the backend, so MySQL
+/// renders every cell of every table the recording carries and needs no rule at
+/// all; `... postgres` answered exactly one difference, 72 cells — six cases of
+/// twelve items each — and nothing else.
+///
+/// The inventory replay states its one boolean fact differently, by rewriting the
+/// spelling in the dump (`inventory_service.rs` 1211-1225), because its recording
+/// stores `GroupOwned=1` and so has a *value* to reconcile. This recording stores
+/// `groupOwned` 0 on every item, so what is left is the rendering of one bit and a
+/// rule names it where a rewrite would hide it.
+const RENDERING: &[Rule] = &[Rule {
+    backend: "postgres",
+    table: "items",
+    column: "groupOwned",
+    recorded: "0",
+    mine: "false",
+    why: "TB275. `fixtures/db/postgres/schema.sql` 460 declares `inventoryitems.groupOwned` \
+          `boolean` where `fixtures/db/sqlite/XInventoryStore.db` declares it `integer \
+          default 0` and `fixtures/db/mysql/schema.sql` 576 `tinyint NOT NULL DEFAULT '0'`, \
+          so `cast(... as text)` renders the cell `false` on PostgreSQL and `0` on the other \
+          two. The pin stores false for every value an `int` can hold: `PGSQLManager.cs` \
+          223-226 binds a boolean column from `value.ToString() == \"true\"` and \
+          `XInventoryItem.groupOwned` is an `int` (`IXInventoryData.cs` 63). `pgsql.rs` \
+          matches the pin rather than fixing it, which `docs/found/Q28c.md` and D164 record.",
+}];
 
 fn compare_outcome(case: &str, attempt: &Value, outcome: &Outcome, started: i64) {
     let recorded = &attempt["outcome"];
@@ -1310,10 +1727,11 @@ async fn two_creations_of_one_name_leave_a_row_and_its_tree_together() {
     let rows = dump(
         &run.account,
         &select(
+            Backend::Sqlite,
             "UserAccounts",
             ACCOUNT_COLUMNS,
             " where FirstName = 'Race' and LastName = 'Creations'",
-            "PrincipalID",
+            &["PrincipalID"],
         ),
         ACCOUNT_COLUMNS,
     )
@@ -1343,7 +1761,13 @@ async fn two_creations_of_one_name_leave_a_row_and_its_tree_together() {
     let folder_rows = ordered_rows(
         &dump(
             &run.inventory_dump,
-            &select("inventoryfolders", FOLDER_COLUMNS, "", "folderID"),
+            &select(
+                Backend::Sqlite,
+                "inventoryfolders",
+                FOLDER_COLUMNS,
+                "",
+                &["folderID"],
+            ),
             FOLDER_COLUMNS,
         )
         .await,
@@ -1351,7 +1775,13 @@ async fn two_creations_of_one_name_leave_a_row_and_its_tree_together() {
     let item_rows = ordered_rows(
         &dump(
             &run.inventory_dump,
-            &select("inventoryitems", ITEM_COLUMNS, "", "inventoryID"),
+            &select(
+                Backend::Sqlite,
+                "inventoryitems",
+                ITEM_COLUMNS,
+                "",
+                &["inventoryID"],
+            ),
             ITEM_COLUMNS,
         )
         .await,
@@ -1359,7 +1789,13 @@ async fn two_creations_of_one_name_leave_a_row_and_its_tree_together() {
     let avatar_rows = ordered_rows(
         &dump(
             &run.avatar_dump,
-            &select("Avatars", AVATAR_COLUMNS, "", "PrincipalID"),
+            &select(
+                Backend::Sqlite,
+                "Avatars",
+                AVATAR_COLUMNS,
+                "",
+                &["PrincipalID"],
+            ),
             AVATAR_COLUMNS,
         )
         .await,
@@ -1460,10 +1896,11 @@ async fn a_crash_between_the_account_row_and_the_folders_leaves_the_account() {
     let rows = dump(
         &run.account,
         &select(
+            Backend::Sqlite,
             "UserAccounts",
             ACCOUNT_COLUMNS,
             " where FirstName = 'Crash' and LastName = 'Between'",
-            "PrincipalID",
+            &["PrincipalID"],
         ),
         ACCOUNT_COLUMNS,
     )
@@ -1513,10 +1950,11 @@ async fn a_crash_between_the_account_row_and_the_folders_leaves_the_account() {
     let rows = dump(
         &run.account,
         &select(
+            Backend::Sqlite,
             "UserAccounts",
             ACCOUNT_COLUMNS,
             " where FirstName = 'Crash' and LastName = 'Between'",
-            "PrincipalID",
+            &["PrincipalID"],
         ),
         ACCOUNT_COLUMNS,
     )
@@ -1534,22 +1972,35 @@ async fn a_crash_between_the_account_row_and_the_folders_leaves_the_account() {
 /// The three stores carry nothing at all: no folder, no item, no appearance row.
 /// Used where a crash must leave the account and nothing else.
 async fn assert_empty_stores(run: &Run) {
-    for (pool, table, columns, order) in [
+    // Annotated so the three `order` literals coerce to the slice `select` takes
+    // rather than staying three one-element arrays.
+    let stores: [(&Pool, &str, &[&str], &[&str]); 3] = [
         (
             &run.inventory_dump,
             "inventoryfolders",
             FOLDER_COLUMNS,
-            "folderID",
+            &["folderID"],
         ),
         (
             &run.inventory_dump,
             "inventoryitems",
             ITEM_COLUMNS,
-            "inventoryID",
+            &["inventoryID"],
         ),
-        (&run.avatar_dump, "Avatars", AVATAR_COLUMNS, "PrincipalID"),
-    ] {
-        let rows = dump(pool, &select(table, columns, "", order), columns).await;
+        (
+            &run.avatar_dump,
+            "Avatars",
+            AVATAR_COLUMNS,
+            &["PrincipalID"],
+        ),
+    ];
+    for (pool, table, columns, order) in stores {
+        let rows = dump(
+            pool,
+            &select(pool.backend(), table, columns, "", order),
+            columns,
+        )
+        .await;
         assert_eq!(
             rows.as_array().unwrap().len(),
             0,
