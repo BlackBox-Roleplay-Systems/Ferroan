@@ -32305,11 +32305,11 @@ impl Scene {
         //
         // Dropping the superseded store leaves the same net state the pin's own
         // sequence does — `Subdivide` stores the cut at 1316 and
-        // `performFinalLandJoin` removes it at 916 — and it keeps the property
-        // `write_land`'s doc rests on: inside one message the stored and removed
-        // sets are disjoint, so the order there is unobservable. A parcel would
-        // have to be stored *after* its own removal to need the store kept, and
-        // neither mutation re-adds a parcel it removed.
+        // `performFinalLandJoin` removes it at 916. The pairing is across
+        // messages and not the order inside one: `write_land` runs a message's
+        // removals before its store, which no later message reaches back into.
+        // A parcel would have to be stored *after* its own removal to need the
+        // store kept, and neither mutation re-adds a parcel it removed.
         self.land_queue
             .pending
             .retain(|land| !incoming.contains(&land.parcel.id));
@@ -61091,8 +61091,8 @@ mod tests {
     /// `StoreLandObject` — `UpdateLandObject` reaching `TriggerLandObjectAdded`
     /// (`EventManager.cs` 2015) as the join's master does. The two stores leave
     /// as two messages, parent first, which is what the pin's own order is; a
-    /// single message could not carry them, because the writer stores before it
-    /// removes and the two parcels are disjoint.
+    /// single message could not carry them, because `write_land` takes one
+    /// store and a list of removals, so two stores never share a message.
     ///
     /// Each payload carries that parcel's own cells. `SetLandBitmap` at 1284
     /// builds the cut's array over the selection and at 1295 takes the selection

@@ -331,8 +331,8 @@ async fn the_first_gate_reads_the_region_setting_for_a_join() {
 /// then stores the master (917, `UpdateLandObject` → `TriggerLandObjectAdded` →
 /// `StoreLandObject` through `Scene.cs` 953). The frame answers those two events
 /// with two messages on the persistence channel, removals first, which is the
-/// pin's own order; a store and a removal in one message would run the other way
-/// round, because the writer stores before it removes.
+/// pin's own order; behind a full writer channel the two arrive on **one**
+/// message, where `write_land` still runs every removal before the store.
 ///
 /// The store's payload is the union. `JoinLand` sets the master's bitmap to the
 /// merged one at 1400-1401, inside the land list's lock and before
@@ -504,8 +504,8 @@ async fn a_full_channel_hands_a_join_s_removals_back_once() {
     );
 
     // The channel is drained, so the next flush delivers both halves in one
-    // message. The writer stores before it removes and a join's master and its
-    // slaves are disjoint parcels, so one message can carry them both.
+    // message. The writer runs a message's removals before its store, so one
+    // message can carry the master and its slaves in the pin's order.
     for _ in 0..4 {
         scene
             ._backup_hold
