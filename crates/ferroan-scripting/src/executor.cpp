@@ -2426,6 +2426,22 @@ void ferroan_scene_key_refuse(uint64_t observed);
 /// the host and the session's own record for one without
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
 int32_t ferroan_scene_has_host();
+/// Releases one script item's listen registrations at a script end the pin
+/// releases on (Q366's review FIX): `forget` is 0 for the pin's
+/// `PhloxListenManager.Remove(UUID)` (415-423), which the pin reaches from
+/// `OnScriptReset`, `OnFreshStart` and `OnStateChange` (`LSLSystemAPI.cs` 693,
+/// 703, 704 through `ReleaseScriptResources` 807-811), and 1 for `Forget`
+/// (429-439), the unload end, which also frees the item's listen-rate record.
+/// A stop is not one of the four (`OnScriptStopped` 720-725 releases nothing).
+/// Ferroan's drive runs two of them, the reset and the state change, and no
+/// caller runs `forget`: Ferroan holds no path that unloads a held session, and
+/// a fresh start has no item that can hold registrations, the script thread
+/// refusing a second start of one it already holds. The item is the calling
+/// drive's own, read on the Rust side from this thread's scene context, so no
+/// pointer crosses the boundary. The answer is 1 when the thread runs no drive
+/// and 0 otherwise; the drive discards it, because the pin's release cannot
+/// fail and the script carries on either way.
+int32_t ferroan_scene_release_listens(int32_t forget);
 }
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
@@ -11196,21 +11212,6 @@ struct StartRecord : HostRecord {
     // host applies this one after the drive.
     bool timer_requested = false;
     double timer_seconds = 0.0;
-    // The handles llListen has handed out in this session. The pin's listen
-    // manager hands the lowest handle the script does not hold, counting from
-    // 1 (PhloxListenManager.cs 272-276), and a reset or a state change
-    // releases every listen the script holds — OnScriptReset and OnStateChange
-    // both run ReleaseScriptResources, whose Remove(itemID) drops the item's
-    // whole dictionary (LSLSystemAPI.cs 691-704, 807-811,
-    // PhloxListenManager.cs 371-373) — so the next handle is again 1 and this
-    // counter goes back to 0 with active_listens at both of those points
-    // (Q245's review fix). With no per-handle registry in this seam the
-    // counter is that lowest free handle while nothing is removed on its own;
-    // llListenRemove and the duplicate-filter reuse are the later listen
-    // row's. The filters, caps and rate are the listen row's (P4.7's manager,
-    // P4.F3.3's builtins); this binding records the registration only, so the
-    // recording's script runs.
-    int32_t listen_handles = 0;
     // The events this drive ran to completion, as ran-event codes, in order:
     // the recording's event trace. At most one per slice, so at most
     // FERROAN_EXECUTOR_RAN_EVENTS.
@@ -11253,7 +11254,10 @@ struct StartRecord : HostRecord {
     // handler that requested the change completed, as a negative ran code.
     // `active_listens` is the session's live llListen registrations: a state
     // change and a reset release them (OnStateChange and OnScriptReset), and
-    // the report copies it out. Per-session, so `begin_drive` keeps it.
+    // the report copies it out. Per-session, so `begin_drive` keeps it. Q366
+    // retired P4.6's counting seam and the count is fed from the answer the
+    // region frame's own manager gave instead — see
+    // `ferroan_session_listen_armed` below.
     bool reset_requested = false;
     bool reset = false;
     bool timer_carried = false;
@@ -12021,66 +12025,6 @@ int ll_set_timer_event(lua_State *L) {
     return 0;
 }
 
-// The per-script listen cap this seam's count stops at: the pin's
-// `PhloxListenManager.DefaultMaxListensPerScript` — 65 with no
-// `[LL-Functions] max_listens_per_script` (the shipped ini sets 64) — which
-// src/listens.rs carries as DEFAULT_MAX_LISTENS_PER_SCRIPT. Keep this equal
-// to it. The configured ini value reaches the ListenManager with the config
-// read; until then the manager and this seam both run the code default, and
-// the seam's count stops at the cap the way the manager's registrations do,
-// so a looping script cannot grow it past the cap (Q245's review fix).
-constexpr int32_t LISTEN_PER_SCRIPT_CAP = 65;
-
-// llListen (P4.6's seam for the recording's script): the registration, the
-// handle and the cap. The pin's llListen hands the registration to the listen
-// manager and returns the lowest free handle, or -1 once the script already
-// holds the per-script cap (LSLSystemAPI.cs 5324-5353 returns what
-// PhloxListenManager Add answers, and Add refuses the one past
-// MaxListensPerScript with -1 and no script error, PhloxListenManager.cs
-// 255-261); the filters, the rate and the self-mute are P4.7's (Q241's
-// manager, Q366's builtins). This binding exists so `timers.lsl` runs: the
-// recording's drives are posted to the session the way the region's chat
-// delivery would post them once the wiring rows land.
-int ll_listen(lua_State *L) {
-    Script *script = Script::fromLuaState(L);
-    if (script == nullptr) {
-        return 0;
-    }
-    auto *record = static_cast<StartRecord *>(script->getHostContext());
-    if (record == nullptr) {
-        return 0;
-    }
-    if (std::this_thread::get_id() != record->owner) {
-        record->off_thread = true;
-        return 0;
-    }
-    if (record->active_listens >= LISTEN_PER_SCRIPT_CAP) {
-        // The pin refuses the listen past the cap with -1 and no script
-        // error, and consumes no handle (the cap check precedes the handle
-        // scan, PhloxListenManager.cs 255-261); the count stays where it is,
-        // and the refusal reports under the manager's own limit id with the
-        // count the listen would have made.
-        ferroan_limit_refuse("script.listen-per-script",
-                             static_cast<unsigned long long>(LISTEN_PER_SCRIPT_CAP),
-                             static_cast<unsigned long long>(record->active_listens) + 1,
-                             "script listen");
-        luaSL_pushnativeinteger(L, -1);
-        return 1;
-    }
-    int32_t handle = record->listen_handles;
-    if (handle < std::numeric_limits<int32_t>::max()) {
-        record->listen_handles = handle + 1;
-        handle += 1;
-    }
-    // The registration is live until a state change or a reset releases it
-    // (OnStateChange and OnScriptReset, Q245): the drive loop zeroes the
-    // count there and the report copies it out, so the recording's
-    // "listens armed" and "listens after" read the live count.
-    record->active_listens += 1;
-    luaSL_pushnativeinteger(L, handle);
-    return 1;
-}
-
 void register_start_say(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -12294,16 +12238,21 @@ void register_url(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The timer row's two bindings, in the region-start environment: the
-// llSetTimerEvent request the host applies after the drive, and the llListen
-// registration seam (P4.6, Q240).
+// The timer row's binding in the region-start environment: the
+// llSetTimerEvent request the host applies after the drive. P4.6 (Q240) also
+// registered an `llListen` seam here — the counter that handed out the
+// session's handles so `timers.lsl` could run before the listen manager
+// existed — and P4.F3.3 (Q366) retired it with the four generated bindings,
+// which `register_scene` above registers beside this and which answer from the
+// region's own listen manager. Registered after `register_scene` as it was,
+// the seam held `ll.Listen` over the generated entry and a region start's
+// `llListen` never reached the frame (docs/found/Q240.md 8 names Q366 as the
+// row that owns the `llListen` route).
 void register_start_timer(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
         lua_pushcfunction(L, ll_set_timer_event, "SetTimerEvent");
         lua_rawsetfield(L, -2, "SetTimerEvent");
-        lua_pushcfunction(L, ll_listen, "Listen");
-        lua_rawsetfield(L, -2, "Listen");
     }
     lua_pop(L, 1);
 }
@@ -12359,8 +12308,8 @@ void register_start_reset(lua_State *L, const char *table) {
 // P4.F2.7, the list accessors of P4.F2.1 (Q354), the scene-call
 // bindings of Q432c and the four URL calls (P4.F3.9,
 // Q373) — the same bindings the
-// default-script run installs beside the sleep — plus the timer row's two
-// bindings the region-start environment adds and the service-call lane's
+// default-script run installs beside the sleep — plus the timer row's binding
+// the region-start environment adds and the service-call lane's
 // host functions. The sleep and the minimum event delay bindings are the
 // region start's own, and the default-script and quanta environments do not
 // carry `llMinEventDelay` until a row that needs it there says so
@@ -13617,13 +13566,20 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.state_changed = 0;
             session.record.state_exit_dropped = 0;
             // OnScriptReset releases the script's listens
-            // (LSLSystemAPI.cs 691-697, 807-811): the count starts again
-            // with the fresh state's own registrations, and so does the
-            // handle numbering — the manager dropped the item's whole
-            // dictionary, so its next Add numbers from 1 again
-            // (PhloxListenManager.cs 272-276, 371-373).
+            // (LSLSystemAPI.cs 691-697, 807-811): the item's registrations
+            // leave the region's manager here, on the frame's thread, and the
+            // count starts again with the fresh state's own. The release is a
+            // call and not an assumption about the manager: it has to land
+            // before this drive's next slice runs the default state's
+            // state_entry, whose own llListen would otherwise be dropped with
+            // the old registrations by a release made after the drive. The
+            // manager's Add then numbers from 1 again, by the reuse branch
+            // for filters the fresh state repeats and by the free-handle scan
+            // for filters it does not (PhloxListenManager.cs 241-276,
+            // 369-374). Q366 feeds the count from the answer the manager
+            // gave.
+            ferroan_scene_release_listens(0);
             session.record.active_listens = 0;
-            session.record.listen_handles = 0;
             session.record.reset = true;
             // The reset reloaded the default state, which zeroes the sleep
             // (Script.cpp loadDefaultState): no host sleep stands, and the
@@ -13677,12 +13633,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // The change releases the script's listens: Op_StateChg runs the
             // API's OnStateChange at the `state` statement, and the statement
             // ends the handler — nothing it registers survives, and the new
-            // state's own state_entry registers anew (Q245). The handle
-            // numbering goes back to 1 with them, as the manager's
-            // Remove(itemID) and its next Add do (LSLSystemAPI.cs 704,
-            // PhloxListenManager.cs 272-276, 371-373).
+            // state's own state_entry registers anew (Q245). The release is
+            // the same call the reset makes and for the same ordering reason:
+            // it has to land on the frame's thread before this drive's next
+            // slice arms the new state's own registrations (LSLSystemAPI.cs
+            // 704, 807-811; PhloxListenManager.cs 415-423). The session's
+            // count goes back to 1 with them, as the manager's next Add does
+            // (PhloxListenManager.cs 241-276).
+            ferroan_scene_release_listens(0);
             session.record.active_listens = 0;
-            session.record.listen_handles = 0;
             // The pin posts STATE_EXIT unconditionally and its delivery drops
             // it when the departing state has no handler (FindEventHandler's
             // null, the Completed firing). The engine pends StateExit only
@@ -13866,6 +13825,50 @@ void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap,
 }
 
 } // namespace
+
+// The session's live listen count, fed by the answer (Q366).
+//
+// P4.6 (Q240) stood a counting `llListen` seam beside the timer binding — a
+// handle per call in call order, never a refusal — and Q366 retired it with
+// the four generated listen bindings, which answer from the region frame's own
+// `ListenManager` on the frame's thread (D39). Q245's observation of that seam
+// is this row's to re-home: `SessionState.listens`, which
+// `fixtures/script-oracle/reset.txt` records as "listens armed" and "listens
+// after" and the reset and the state change release, now counts the
+// registrations the manager actually answered rather than the calls the script
+// made. A positive handle is one the script holds; the -1 a per-script cap, a
+// text bound or a refused pattern answers counts for nothing, and the cap the
+// seam stopped at is the manager's own, reported under the same
+// `script.listen-per-script` id. The manager's state stays the truth on the
+// frame's thread and this is the session's mirror of it on the script thread's
+// side of D6; the two ends that release the count are the ones Q245 releases
+// it on, and the pin's per-script saved record and the manager's own release
+// are P4.13c (Q249) and P4.11 (Q245).
+//
+// Placed below the inner anonymous namespace's close and not beside the
+// code it belongs to because the generated bindings' include site sits in
+// the outer one, and an unnamed namespace nested in an unnamed namespace
+// introduces a namespace of its own: a definition in the inner one leaves
+// the outer one's declaration undefined at link, and the two fragments'
+// forward declarations resolve in the outer one. This is where the session
+// helpers the generated code calls already live, and `StartRecord` is
+// visible here through that namespace's implicit using-directive.
+void ferroan_session_listen_armed(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        return;
+    }
+    if (record->active_listens < std::numeric_limits<int32_t>::max()) {
+        record->active_listens += 1;
+    }
+}
 
 // Copies a drive's ran list into the caller's array, at the array's cap.
 // *ran_count arrives as the caller's array length — the capacity crosses the

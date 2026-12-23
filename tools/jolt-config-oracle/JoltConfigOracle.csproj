@@ -90,6 +90,11 @@
          scenario and reads the run's Summary, the scene's gravity and the
          controller's effective parameter set. -->
     <Compile Remove="BalloonOracle.cs" />
+    <!-- The motorcycle recorder (Q171). Same reason: it runs a motorcycle
+         scenario of its own over the harness's Run API and reads the run's
+         Summary, the scene's gravity and the controller's effective parameter
+         set. The pin's harness has no motorcycle scenario of its own. -->
+    <Compile Remove="MotorcycleOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />
