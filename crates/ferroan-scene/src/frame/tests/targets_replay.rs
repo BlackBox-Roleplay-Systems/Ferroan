@@ -595,7 +595,10 @@ fn targets_sha256(bytes: &[u8]) -> String {
 /// One stored part at the sections' start pose: a non-physical root — the pin's
 /// oracle harness makes no physics actors, its `BasicScene` hands every part a
 /// `BasicPhysicsPrim` whose position is a settable auto-property — and the running
-/// LSL item the region start rezzes.
+/// LSL item the region start rezzes. `TARGETS_PHYSICS` is the bit that turns the
+/// first half of that clause into a physical root, and
+/// `the_four_calls_on_a_physical_part_read_the_stored_pose` is the run that
+/// drives it.
 fn targets_part() -> ObjectPart {
     let mut part = crate::xml::blank_part();
     part.uuid = Uuid::from_u128(TARGETS_ROOT_UUID);
@@ -609,13 +612,25 @@ fn targets_part() -> ObjectPart {
     part
 }
 
+/// `PrimFlags.Physics` (`stored_scene.rs` 132, the bit `root_uses_physics` reads
+/// through `root_flag_bit`), named here as the other frame replays name their own.
+const TARGETS_PHYSICS: u32 = 1;
+
 fn targets_frame() -> TerrainFrame {
+    targets_frame_with(0)
+}
+
+/// The same frame with the root's `PrimFlags` set, for the run that needs a
+/// physical root and nothing else changed.
+fn targets_frame_with(flags: u32) -> TerrainFrame {
+    let mut part = targets_part();
+    part.flags = flags;
     TerrainFrame::with_objects(
         None,
         Arc::new(vec![ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
-            parts: vec![targets_part()],
+            parts: vec![part],
         }]),
         None,
     )
@@ -1096,7 +1111,22 @@ fn start_rule_to_end(
     mpsc::Receiver<RegionNote>,
     Arc<ScriptThread>,
 ) {
-    let frame = targets_frame();
+    start_rule_to_end_on(targets_frame(), source, to_end)
+}
+
+/// The same start on a frame the caller built, for the run whose root differs
+/// from every other's in one stored fact and in nothing else.
+fn start_rule_to_end_on(
+    frame: TerrainFrame,
+    source: &str,
+    to_end: bool,
+) -> (
+    TerrainFrame,
+    u32,
+    Vec<HostSay>,
+    mpsc::Receiver<RegionNote>,
+    Arc<ScriptThread>,
+) {
     let root = targets_root(&frame);
     frame.seed_local_ids(720000);
     frame
@@ -1454,5 +1484,149 @@ fn a_handler_for_one_kind_takes_that_kind_and_leaves_the_other_out() {
         rule_queue(&thread),
         vec!["AT_TARGET"],
         "the walk did not queue the one event the script declares"
+    );
+}
+
+/// How many times the walk's non-finite refusal has been reported, read off the
+/// counter `ferroan_diag` keeps for the id. The counter moves even when the log
+/// line is suppressed, which is the minute's second and later hits, so this is a
+/// count of refusals and not of log lines.
+fn nonfinite_post_drops() -> u64 {
+    let prefix =
+        "ferroan_limit_hits_total{limit=\"script.targets-nonfinite-post\",action=\"drop\"} ";
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The bound the walk reports when the check reaches a waypoint whose target
+/// holds a non-finite component (Q466, `script.targets-nonfinite-post`). The pin
+/// serves that event: `inf <= inf` is true at `SceneObjectGroup.cs` 6401, so the
+/// check reaches the waypoint and the reach posts the pair the registry holds,
+/// non-finite and all. Ferroan turns the post away at
+/// [`ferroan_scripting::ScriptThread::post_target`], because the head carries the
+/// pair into the engine's vector and rotation pushes, and reports the turning
+/// away through the bound rather than logging it at the walk — the walk runs
+/// every frame and a line per frame per target would be unbounded and would
+/// carry no id.
+///
+/// The infinite waypoint goes into the store directly and the finite one through
+/// the script's own `llTarget`, because the front end's literal table was not
+/// proved to carry an infinity and the bound is the walk's and not the bridge's.
+/// The two together are the discriminator: a check that computed nothing answers
+/// an empty queue and no counter, and one that served the infinite pair answers
+/// two queued events and no counter.
+#[test]
+fn an_infinite_waypoint_is_refused_at_the_post_and_reported() {
+    let source = rule_script_with(
+        RULE_AT_TARGET,
+        "        integer h = llTarget(<101.0,100.0,20.0>, 1.0);\n\
+         llSay(0, \"reg \" + (string)h);\n\
+         llSleep(60.0);\n",
+    );
+    let (frame, root, says, _rx, thread) = start_rule_to_end(&source, false);
+    assert_eq!(
+        rule_handles(&says),
+        vec![720001],
+        "the seeded counter did not answer 720001"
+    );
+
+    let before = nonfinite_post_drops();
+    // The store squares the tolerance as `llTarget` does (6322), so the range
+    // goes in raw and both the squared distance and the squared tolerance are
+    // infinite and the pin's `<=` answers true. The handle is past the one the
+    // script holds and inside the eight-per-script cap.
+    frame.objects.register_pos_target(
+        root,
+        Uuid::from_u128(TARGETS_ITEM),
+        [f32::INFINITY, 0.0, 0.0],
+        f32::INFINITY,
+        720009,
+    );
+    rule_walk(&frame);
+
+    assert_eq!(
+        nonfinite_post_drops(),
+        before + 1,
+        "the walk did not report the refused non-finite post"
+    );
+    assert_eq!(
+        rule_queue(&thread),
+        vec!["AT_TARGET"],
+        "the queue did not hold the finite reach and only it"
+    );
+}
+
+/// The four calls on a **physical** root, and the walk that root answers from
+/// (Q466, the row's "each call on a physical and a non-physical prim" clause).
+///
+/// This run and every rule run above are the same script on two frames differing
+/// in one stored fact: the root's `PrimFlags`. On the pin the fact is not inert.
+/// A root holding a physics actor takes its rotation from the actor and not from
+/// the stored part — `SceneObjectPart.RotationOffset`'s getter reads `actor
+/// .Orientation` when `PhysActor != null && _parentID == 0` and the shape is not
+/// a script-controlled one (`SceneObjectPart.cs` 1004-1008) — so the pin's
+/// `m_rootPart.RotationOffset` at `CheckAtTargets` 6438 answers something a
+/// stored rotation does not. `StoredScene::part_pose_of` has no physics branch,
+/// and this is the evidence of that: the flag changes nothing, the two registers
+/// answer the seeded handles on both kinds, the two removes answer the pin's
+/// void and take their registrations, and the check reaches and misses from the
+/// stored pose.
+///
+/// The rotation target is what makes the pose load-bearing. `<0,0,1,0>` against
+/// the stored identity is a quarter turn: the dot is 0, `2 * acos(0)` is π, π is
+/// not greater than π and is not below a 0.1 radian tolerance, so the kind
+/// misses. A walk that read the rotation off anything but the stored part — an
+/// actor's, or a zeroed one — answers a different queue.
+///
+/// The two removes are load-bearing and not decoration. `<500,500,500>` misses
+/// and would post `NOT_AT_TARGET`; `<0,0,0,1>` **is** the stored rotation, would
+/// reach, and a reach by the same script cancels that script's miss
+/// (`crate::targets::check`'s `notat.retain`, the pin's `HashSet<UUID>
+/// notatTargets` at 6395). Leaving `y` in would therefore empty the queue of its
+/// `NOT_AT_ROT_TARGET` and leaving `x` in would add a third event, so the
+/// assertion is on the exact queue and both removes have to have run.
+///
+/// What the run does not carry is the pin's own answer for a root its harness
+/// gave an actor. The recording set cannot: a physical section in
+/// `tools/script-oracle/Sets/Targets.cs` needs a recorder stub for the actor and
+/// a regeneration of every set, and that deferral is recorded at
+/// `docs/decisions/D-Q466-targets-physical-recording-deferred.md` rather than
+/// claimed here.
+#[test]
+fn the_four_calls_on_a_physical_part_read_the_stored_pose() {
+    let source = rule_script_with(
+        RULE_HANDLERS,
+        "        integer h = llTarget(<101.0,100.0,20.0>, 1.0);\n\
+         integer r = llRotTarget(<0.0,0.0,1.0,0.0>, 0.1);\n\
+         integer x = llTarget(<500.0,500.0,500.0>, 1.0);\n\
+         integer y = llRotTarget(<0.0,0.0,0.0,1.0>, 0.1);\n\
+         llSay(0, \"reg \" + (string)h + \" \" + (string)r);\n\
+         llTargetRemove(x);\n\
+         llRotTargetRemove(y);\n\
+         llSay(0, \"removed\");\n\
+         llSleep(60.0);\n",
+    );
+    // The two-way reading of the start — its says against what the sink carried —
+    // is the helper's, and `to_end` false parks the session so the queue read
+    // below holds exactly what the post gate let through.
+    let (frame, root, says, _rx, thread) =
+        start_rule_to_end_on(targets_frame_with(TARGETS_PHYSICS), &source, false);
+    assert_eq!(
+        rule_handles(&says),
+        vec![720001, 720002],
+        "the physics-flagged root did not answer the seeded handles"
+    );
+    assert_eq!(
+        rule_registries(&frame, root),
+        (vec![720001], vec![720002]),
+        "the physics-flagged root's two removes did not take the two extra registrations"
+    );
+    rule_walk(&frame);
+    assert_eq!(
+        rule_queue(&thread),
+        vec!["AT_TARGET", "NOT_AT_ROT_TARGET"],
+        "the physics-flagged root's walk did not answer from the stored pose"
     );
 }
