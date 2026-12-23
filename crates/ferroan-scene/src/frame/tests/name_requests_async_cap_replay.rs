@@ -528,9 +528,9 @@ fn the_async_cap_section_replays_against_the_frame() {
     // each script keeps is its own, ask before event, and the waits below prove
     // one pair at a time.
     cap.step_to(CAP_T0 + 100);
-    for index in 0..CAP_SCRIPTS {
+    for (index, name) in names.iter().enumerate().take(CAP_SCRIPTS) {
         cap.wait_say(&format!("ask {index} key"));
-        cap.wait_say(&format!("ds {index} {}", names[index]));
+        cap.wait_say(&format!("ds {index} {name}"));
     }
     for line in &recorded {
         if line.starts_with("ask ") || line.starts_with("ds ") {
