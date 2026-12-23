@@ -692,6 +692,39 @@ fn refuse_sdk_bytes(route: &str, observed: u64) -> String {
     )
 }
 
+/// Read a file the `live.sdk-bytes` bound covers, refusing **before** it
+/// allocates: the reader stops one byte past the bound, so an oversized file
+/// costs that one byte and nothing more. The harness's other bounded reads are
+/// shaped the same way, and the bound's own file says so — every read in the
+/// hypergrid baselines is bounded before it allocates.
+///
+/// The readout carries the file's own length rather than the truncated read's,
+/// taken from the open handle so it describes the same file the bytes came
+/// from, and never reported smaller than what was read.
+#[cfg(target_os = "linux")]
+fn read_bounded_sdk(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut file =
+        File::open(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut observed = file
+        .metadata()
+        .map(|meta| meta.len())
+        .unwrap_or(SDK_BYTES + 1);
+    let mut bytes: Vec<u8> = Vec::new();
+    // `File` implements both `Read` and `Write` and this module imports the
+    // latter, so the borrow is named by trait rather than left to resolve.
+    Read::by_ref(&mut file)
+        .take(SDK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > SDK_BYTES {
+        observed = observed.max(bytes.len() as u64);
+        return Err(refuse_sdk_bytes(&path.display().to_string(), observed));
+    }
+    Ok(bytes)
+}
+
 /// The pin's `global.json`, read out of the read-only reference checkout at
 /// the pin's own revision.
 ///
@@ -709,6 +742,31 @@ fn refuse_sdk_bytes(route: &str, observed: u64) -> String {
 /// overriding it cannot change what the recorded surfaces answer.
 #[cfg(target_os = "linux")]
 fn pin_sdk_stanza(reference: &Path, pin: &str) -> Result<Vec<u8>, String> {
+    // The bound is enforced before the blob is fetched, not after it: the size
+    // is asked for first, so an oversized file costs a refusal and one number
+    // rather than an allocation of the whole file. An object's size is a
+    // property of the content-addressed object, so the same
+    // `<pin>:global.json` spec cannot answer two sizes and there is no window
+    // between the two commands in which the fetched blob could be a different
+    // object than the one sized.
+    //
+    // A spec that does not resolve — the path is absent at that revision, or
+    // the reference does not carry the object — falls through to `git show`,
+    // which carries the precise "has no global.json" error and its tail; the
+    // length check below stays as the assertion that what arrived is the object
+    // the size promised.
+    let route = format!("{}:global.json", reference.display());
+    let sized = git(
+        reference,
+        &["cat-file", "-s", &format!("{pin}:global.json")],
+    )
+    .ok()
+    .and_then(|text| text.parse::<u64>().ok());
+    if let Some(bytes) = sized {
+        if bytes > SDK_BYTES {
+            return Err(refuse_sdk_bytes(&route, bytes));
+        }
+    }
     let output = Command::new("git")
         .arg("-C")
         .arg(reference)
@@ -723,10 +781,7 @@ fn pin_sdk_stanza(reference: &Path, pin: &str) -> Result<Vec<u8>, String> {
         ));
     }
     if output.stdout.len() as u64 > SDK_BYTES {
-        return Err(refuse_sdk_bytes(
-            &format!("{}:global.json", reference.display()),
-            output.stdout.len() as u64,
-        ));
+        return Err(refuse_sdk_bytes(&route, output.stdout.len() as u64));
     }
     Ok(output.stdout)
 }
@@ -827,14 +882,7 @@ fn assert_single_stanza_diff(src: &Path, revision: &str, stanza: &[u8]) -> Resul
         ));
     }
     let held = src.join("global.json");
-    let on_disk =
-        fs::read(&held).map_err(|error| format!("could not read {}: {error}", held.display()))?;
-    if on_disk.len() as u64 > SDK_BYTES {
-        return Err(refuse_sdk_bytes(
-            &held.display().to_string(),
-            on_disk.len() as u64,
-        ));
-    }
+    let on_disk = read_bounded_sdk(&held)?;
     if on_disk != stanza {
         return Err(format!(
             "{} is not the pin's global.json: the clone holds {} bytes and the pin's blob is {} bytes",
@@ -2812,6 +2860,164 @@ mod tests {
             assert_single_stanza_diff(&src, &head, &stanza),
             Ok(()),
             "an ignored build output is not drift"
+        );
+    }
+
+    /// The bound and the shape, each refusal pinned. `live.sdk-bytes` caps both
+    /// reads of the override — the one out of the pin and the one back from the
+    /// clone — and `require_sdk_shape` is what makes the one file the clone may
+    /// differ in still a `sdk` stanza; neither had a test, so the refusals are
+    /// driven here case by case and every one is compared to the whole message
+    /// rather than to a fragment of it. Each shape case carries exactly one
+    /// defect, because `require_sdk_shape` reports the first member it fails on
+    /// in `rollForward`, `version` order: a case missing both names the first
+    /// and would pin the iteration order rather than the message it is there
+    /// to pin.
+    ///
+    /// What is *not* witnessed here is the ordering: that the size is asked for
+    /// before the blob is fetched, and that the read stops one byte past the
+    /// bound, leaves no trace in a return value, and a test asserting the same
+    /// message either way would prove nothing. Those two properties are in the
+    /// source and in the bound's own file, and the tests below pin what a
+    /// reverted bound would change — the refusal itself, and that an oversized
+    /// clone file refuses on the bound rather than on the byte comparison.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sdk_bound_and_the_stanza_shape_refuse_what_they_advertise() {
+        let stanza = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestMajor\",\n    \"version\": \"10.0.113\"\n  }\n}\n"
+            .to_vec();
+        let length = SDK_BYTES + 904;
+
+        // The shape: the pin's stanza passes, and every way of not being one
+        // refuses with the message it carries.
+        assert_eq!(require_sdk_shape(&stanza), Ok(()));
+        for (bytes, expected) in [
+            (b"{ not json".to_vec(), "is not JSON"),
+            (b"[]".to_vec(), "is not a JSON object"),
+            (
+                br#"{"sdk":{"rollForward":"a","version":"b"},"extra":1}"#.to_vec(),
+                "has 2 top-level members",
+            ),
+            (br#"{"sdk":"latestMajor"}"#.to_vec(), "has no `sdk` object"),
+            (
+                br#"{"sdk":{"rollForward":7,"version":"b"}}"#.to_vec(),
+                "has no string `rollForward`",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"","version":"b"}}"#.to_vec(),
+                "`rollForward` is empty",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"a"}}"#.to_vec(),
+                "has no string `version`",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"a","version":""}}"#.to_vec(),
+                "`version` is empty",
+            ),
+        ] {
+            let error = require_sdk_shape(&bytes).unwrap_err();
+            assert!(
+                error.contains(expected),
+                "{error} does not carry {expected:?}"
+            );
+        }
+
+        // The read back from the clone: exactly at the bound is read, one byte
+        // past it refuses, and the refusal names the file's own length rather
+        // than the truncated read's.
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-bytes");
+        let exact = dir.path().join("exact.json");
+        fs::write(&exact, vec![b' '; SDK_BYTES as usize]).unwrap();
+        assert_eq!(
+            read_bounded_sdk(&exact).unwrap().len(),
+            SDK_BYTES as usize,
+            "a file exactly at the bound is read"
+        );
+        let big = dir.path().join("big.json");
+        fs::write(&big, vec![b' '; length as usize]).unwrap();
+        assert_eq!(
+            read_bounded_sdk(&big).unwrap_err(),
+            format!(
+                "{} is {length} bytes, past the live.sdk-bytes bound",
+                big.display()
+            )
+        );
+
+        // A repository to build the two clone cases over: the revision ships
+        // the stanza, and the worktree then holds an oversized file as its only
+        // difference.
+        let repo_dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-stanza");
+        let src = repo_dir.path().to_path_buf();
+        let at = |args: &[&str]| git(&src, args).unwrap();
+        at(&["init", "-b", "main"]);
+        at(&["config", "user.email", "ferroan@example.invalid"]);
+        at(&["config", "user.name", "Ferroan"]);
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        at(&["add", "global.json"]);
+        at(&["-c", "commit.gpgsign=false", "commit", "-m", "the revision"]);
+        let revision = at(&["rev-parse", "HEAD"]);
+        fs::write(src.join("global.json"), vec![b' '; length as usize]).unwrap();
+        let held = src.join("global.json");
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err(),
+            format!(
+                "{} is {length} bytes, past the live.sdk-bytes bound",
+                held.display()
+            ),
+            "an oversized clone file refuses on the bound, not on the byte comparison"
+        );
+
+        // The read out of the pin. The reference carries one commit with no
+        // `global.json`, one with the stanza and one with an oversized file, so
+        // the fall-through, the read and the refusal are all witnessed over real
+        // objects.
+        let pin_dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-pin");
+        let reference = pin_dir.path().to_path_buf();
+        let pin_at = |args: &[&str]| git(&reference, args).unwrap();
+        pin_at(&["init", "-b", "main"]);
+        pin_at(&["config", "user.email", "ferroan@example.invalid"]);
+        pin_at(&["config", "user.name", "Ferroan"]);
+        fs::write(reference.join("README.md"), "the pin\n").unwrap();
+        pin_at(&["add", "README.md"]);
+        pin_at(&[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "no global.json",
+        ]);
+        let absent = pin_at(&["rev-parse", "HEAD"]);
+        fs::write(reference.join("global.json"), &stanza).unwrap();
+        pin_at(&["add", "global.json"]);
+        pin_at(&["-c", "commit.gpgsign=false", "commit", "-m", "the stanza"]);
+        let pin = pin_at(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            pin_sdk_stanza(&reference, &pin).unwrap(),
+            stanza,
+            "a revision carrying the stanza reads it"
+        );
+        fs::write(reference.join("global.json"), vec![b' '; length as usize]).unwrap();
+        pin_at(&["add", "global.json"]);
+        pin_at(&["-c", "commit.gpgsign=false", "commit", "-m", "oversized"]);
+        let oversized = pin_at(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            pin_sdk_stanza(&reference, &oversized).unwrap_err(),
+            format!(
+                "{}:global.json is {length} bytes, past the live.sdk-bytes bound",
+                reference.display()
+            )
+        );
+        // A revision without the file still reports that, with git's own tail:
+        // the size probe failing is not the bound, and the precise error the
+        // fall-through keeps is what an operator reads.
+        let error = pin_sdk_stanza(&reference, &absent).unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{} has no global.json at {absent}",
+                reference.display()
+            )),
+            "{error}"
         );
     }
 
