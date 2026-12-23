@@ -282,13 +282,26 @@ mod scene_prim_media;
 // methods here and nowhere else, and this file carries only the one `mod` line
 // and the one dispatch arm below that reaches them.
 mod scene_identity_getters;
+// Q440's new scene methods live in their own child module, per the row's
+// busy-file rule: this file carries only the `mod` line, the `SCENE_*`
+// imports and the five dispatch arms below.
+mod scene_linkset_data_write_read;
 mod scene_state;
+// Q653: the ban and access enforcement's frame half, in its own file per the
+// row's busy-file rule, beside the scene's own state it reads.
+mod scene_ban_enforcement;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
 // Q569d: the capability word and the light-share push's frame half, in its
 // own file per the row's busy-file rule, as Q618's is.
 mod scene_capability_light_share;
+// Q549's bot create, remove and identity handlers, one `impl Scene` block in
+// its own file beside the Q795c modules rather than inside this file's: the
+// nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
+// Q795 move — nothing left this file — so the map above does not name it, and
+// docs/found/Q549.md records what it holds.
+mod scene_bot_identity;
 // Q618: the estate ban delta's frame half, in its own file per the row's
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
@@ -327,6 +340,7 @@ mod scene_attachments;
 // docs/found/Q795.md.
 mod scene_animation;
 mod scene_bot_nav;
+mod scene_camera_getters;
 mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_edits;
@@ -2080,6 +2094,14 @@ pub(crate) enum Request {
         agent: Uuid,
         viewer: u32,
         ray: ferroan_physics::CameraReply,
+    },
+    /// One presence's kept camera words — the center and the rotation the
+    /// camera getters answer — for the camera getters' scene-call replay
+    /// test (Q480b). Test-only.
+    #[cfg(test)]
+    CameraState {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<scene_camera_getters::AvatarCameraState>>,
     },
     /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
     /// the frame reads the region's two stored terraforming limits and runs the
@@ -5271,6 +5293,73 @@ impl TerrainFrame {
         self.push(Inbound::ObjectSelect { agent, local_ids })
     }
 
+    /// `IXfer.Initialise` (`XferModule.cs` 68-72, Q735): open the download
+    /// machine's two clocks at region open, as the pin's module load does.
+    /// The frame thread reads its own clock; the first tick then waits about
+    /// 30.75 s and the first expiry sweep about 330 s (70-71).
+    pub fn xfer_initialise(&self) -> Result<(), TerrainError> {
+        self.push(Inbound::XferInitialise)
+    }
+
+    /// [`Inbound::XferAddFile`] (`XferModule.cs` 155, Q735): the producer
+    /// seam — a file the region will answer a viewer's request with. The pin
+    /// returns true unconditionally and its three callers ignore the answer;
+    /// a Ferroan bound refusal surfaces through the diagnostics, not through
+    /// this post, and the viewer's request then answers not found (286).
+    pub fn xfer_add_file(&self, file_name: String, data: Vec<u8>) -> Result<(), TerrainError> {
+        self.push(Inbound::XferAddFile { file_name, data })
+    }
+
+    /// [`Inbound::XferRequest`] (`XferModule.cs` 258, Q735): the viewer asked
+    /// for a registered file. `task_throttle` and `ping_ms` are the circuit's
+    /// readings at arrival; the chunks the request started ride the agent's
+    /// viewer feed as [`AvatarPacket::Xfer`].
+    pub fn xfer_request(
+        &self,
+        agent: Uuid,
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::XferRequest {
+            agent,
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        })
+    }
+
+    /// [`Inbound::XferConfirm`] (`XferModule.cs` 290, Q735): the viewer acked
+    /// a packet of a transfer; the chunks the ack sent ride the feed of the
+    /// transfer's own agent.
+    pub fn xfer_confirm(&self, xfer_id: u64, packet: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::XferConfirm { xfer_id, packet })
+    }
+
+    /// [`Inbound::XferAbort`] (`XferModule.cs` 302, Q735): the viewer ended
+    /// a transfer.
+    pub fn xfer_abort(&self, xfer_id: u64) -> Result<(), TerrainError> {
+        self.push(Inbound::XferAbort { xfer_id })
+    }
+
+    /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
+    /// the module forward by `ms`, so a stalled transfer's resend fires on the
+    /// very next frame instead of after the wall clock's waits — the pin's 30 s
+    /// first tick (70), the 750 ms gate (119) and `checkTime`'s deadline
+    /// (457-486) against the real-time stamp `SendBurst` (403) left it. The
+    /// gate math is the module's; only the reading moves, and the request's
+    /// own stamps stay at real time, which is what puts the shifted reading
+    /// past them. Keep the shift under the expiry sweep's 330 s (71 plus the
+    /// 120 s gate, 184) or that sweep opens with it;
+    /// `expire_files_gates_at_120_seconds_and_no_reference_reaches_zero` and
+    /// the fixture's `expiry_sweep_refs_survive` cover that gate as it stands.
+    #[cfg(test)]
+    pub fn xfer_clock_shift(&self, ms: i64) -> Result<(), TerrainError> {
+        self.push(Inbound::XferClockShift { ms })
+    }
+
     /// `DeRezObject` Delete for roots this agent may delete. With trash the
     /// admitted groups join the copy queue and their store rows go with the
     /// copy; without it they are removed and their rows deleted at once.
@@ -5932,6 +6021,13 @@ impl TerrainFrame {
             local_id,
             seconds,
         })
+    }
+
+    /// `ParcelObjectOwnersRequest` (Q655). One inbound slot, no answer: the
+    /// reply goes to the requester's own feed, and a refused caller gets
+    /// nothing.
+    pub fn parcel_object_owners(&self, agent: Uuid, local_id: i32) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelObjectOwners { agent, local_id })
     }
 
     /// `ParcelDwellRequest` (Q654). One inbound slot; the frame answers the
@@ -8002,6 +8098,22 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's kept camera words — the center and the rotation the
+    /// two camera getters answer — read the way the recording's direct
+    /// camera reads carry them (Q480b). Tests only: the camera getters'
+    /// replay drives the camera updates through the frame's own inbound and
+    /// compares the kept words back through the frame, on the frame thread,
+    /// after the script's run landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn camera_state(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<scene_camera_getters::AvatarCameraState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::CameraState { agent, reply })?;
+        Ok(answer)
+    }
+
     /// The script thread's handle, for the Time row's replay (Q510): the
     /// frozen-clock seam (`set_region_clock`) and the posted listen events
     /// (`post_listen`) run on the thread, and the test drives a session as
@@ -8619,6 +8731,17 @@ fn answer(
             }
         }
         Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
+        #[cfg(test)]
+        Request::CameraState { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| {
+                let motion = avatar.body.view();
+                scene_camera_getters::AvatarCameraState {
+                    camera_center: motion.camera_center,
+                    camera_rotation: motion.camera_rotation,
+                }
+            });
+            let _ = reply.send(state);
+        }
         Request::ChangeWaterHeight { height, reply } => {
             // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
             // and `…TerrainLowerLimit`, read off the live model the same way
@@ -14244,6 +14367,21 @@ impl Scene {
         }
     }
 
+    /// The feed half of the Xfer machine (Q735): every chunk the module
+    /// produced rides the feed of the agent the transfer belongs to — the
+    /// request's agent for an ack's chunks too, because the pin's
+    /// `AckPacket` (290-300) ignores which client acked
+    /// ([docs/found/Q735.md](../../../docs/found/Q735.md)). A viewer
+    /// whose circuit is gone leaves its chunks with the feed, as the pin's
+    /// sends to a closed client leave them: the transfer lives on its resend
+    /// until the expiry drops it (`checkTime` 457-486).
+    fn deliver_xfer_chunks(&self, chunks: Vec<crate::xfer::XferChunk>) {
+        for chunk in chunks {
+            let agent = chunk.agent;
+            self.send(&agent, AvatarPacket::Xfer(chunk));
+        }
+    }
+
     /// `ScenePresence.HandleAgentRequestSit` (3569-3605): the viewer asks to sit
     /// on the part `target` at `offset`. The child guard, the part lookup, the
     /// scripted-sit-only refusal and the already-seated stand run in the pin's
@@ -15543,12 +15681,21 @@ impl Scene {
         parcels.parcel_properties(local_id, &self.parcel_region.element(prims))
     }
 
-    fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
-        let Some(parcels) = &self.parcels else {
-            return HashMap::new();
-        };
+    /// The four inputs the parcel walks read off the runtime set: the selection,
+    /// the prims rezzed since startup, the admitted roots the runtime set has
+    /// shadowed and the roots the attachment registry carries. One read of the
+    /// registry, so the prim tally, the forced selection (Q705) and the
+    /// object-owners recount cannot disagree about what the region holds.
+    fn tally_inputs(
+        &self,
+    ) -> (
+        HashSet<u32>,
+        Vec<crate::parcels::LivePrim>,
+        HashSet<u32>,
+        HashSet<u32>,
+    ) {
         let (selected, live, shadowed, attached) = self.objects.count_inputs();
-        let live: Vec<crate::parcels::LivePrim> = live
+        let live = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
                 root: prim.root,
@@ -15561,6 +15708,26 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
+        (selected, live, shadowed, attached)
+    }
+
+    /// The posed overlay as positions alone, the shape the forced selection
+    /// (Q705) reads: `posed_roots` also carries the owner and group an admitted
+    /// root moved to, which [`Self::prim_tally`] and [`Self::owner_tally`]
+    /// overlay and this walk places by position only.
+    fn posed_positions(&self) -> HashMap<u32, [f32; 3]> {
+        self.objects
+            .posed_roots()
+            .into_iter()
+            .map(|(root_id, posed_root)| (root_id, posed_root.position))
+            .collect()
+    }
+
+    fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
+        let Some(parcels) = &self.parcels else {
+            return HashMap::new();
+        };
+        let (selected, live, shadowed, attached) = self.tally_inputs();
         let posed = self.objects.posed_roots();
         let sitting = self.sitting_roots();
         crate::parcels::prim_counts(
@@ -15572,6 +15739,43 @@ impl Scene {
             &shadowed,
             &sitting,
             &attached,
+        )
+    }
+
+    /// The recount `ClientOnParcelObjectOwnerRequest` triggers at
+    /// `LandManagementModule.cs` 1725, before the reply: every parcel's owner
+    /// map rebuilt from the region's objects. The filters are the recount's own
+    /// (1205), not `PrimCountModule`'s, so a `TemporaryOnRez` group counts
+    /// here and not in [`Self::prim_tally`]; [`crate::parcels::object_owners`]
+    /// carries that difference and cites it, as the `select_over` walk the
+    /// forced selection reads does for the same two filters. The overlay is the
+    /// whole [`StoredScene::posed_roots`] record and not
+    /// [`Self::posed_positions`], because the reply's owner is the one a buy
+    /// left on the group (Q656) and its group bit reads the group beside it.
+    ///
+    /// Both of the recount's predicates read the store, keyed on the root's
+    /// local id: `attached` and, new with the deleted test, `deleted`. The pin's
+    /// walk meets no deleted group at all —
+    /// `UnlinkSceneObject` (`Scene.cs` 2992-3015) takes it out of the
+    /// `Entities` the recount walks and marks it `IsDeleted` (3009), and
+    /// `TriggerObjectBeingRemovedFromScene` (2971-2974) has already dropped it
+    /// from every parcel's record — while Ferroan's admitted snapshot keeps the
+    /// group after [`StoredScene::remove_group`] marked it, so
+    /// [`StoredScene::is_removed`] answers 1205's `!IsDeleted` here (Q655).
+    fn owner_tally(&self) -> HashMap<Uuid, crate::parcels::ParcelOwners> {
+        let Some(parcels) = &self.parcels else {
+            return HashMap::new();
+        };
+        let (_selected, live, shadowed, _attached) = self.tally_inputs();
+        let posed = self.objects.posed_roots();
+        crate::parcels::object_owners(
+            parcels,
+            &self.groups,
+            &live,
+            &posed,
+            &shadowed,
+            &|local_id| self.objects.is_attachment(local_id),
+            &|local_id| self.objects.is_removed(local_id),
         )
     }
 
@@ -16617,26 +16821,8 @@ impl Scene {
         // (`select_over`) — and sorted by local id so a replay is
         // deterministic (the pin's `primsOverMe` is an insertion-ordered list
         // a rebuild reshuffles).
-        let (_, live, shadowed, _) = self.objects.count_inputs();
-        let live: Vec<crate::parcels::LivePrim> = live
-            .into_iter()
-            .map(|prim| crate::parcels::LivePrim {
-                root: prim.root,
-                local_id: prim.local_id,
-                position: prim.position,
-                owner: prim.owner,
-                group: prim.group,
-                parts: prim.parts,
-                temporary: prim.temporary,
-                selected: prim.selected,
-            })
-            .collect();
-        let posed: HashMap<u32, [f32; 3]> = self
-            .objects
-            .posed_roots()
-            .into_iter()
-            .map(|(root_id, posed_root)| (root_id, posed_root.position))
-            .collect();
+        let (_, live, shadowed, _) = self.tally_inputs();
+        let posed = self.posed_positions();
         let mut roots = crate::parcels::select_over(
             &map,
             &self.groups,
@@ -16809,6 +16995,71 @@ impl Scene {
         if let Some(element) = self.parcel_element_with(local_id, seq, snap) {
             self.emit_parcel(agent, &element);
         }
+    }
+
+    /// `ClientOnParcelObjectOwnerRequest` (`LandManagementModule.cs`
+    /// 1711-1727), Q655: the parcel's local id, the LandOptions gate the pin's
+    /// call site passes `true` to and the helper drops (1722, TB233), then the
+    /// recount the trigger at 1725 runs, then
+    /// `LandObject.SendLandObjectOwners` (`LandObject.cs` 1792-1840) to the
+    /// requester alone.
+    ///
+    /// An unknown local id is silence, as `m_landList.TryGetValue`'s false
+    /// branch is (1716-1717); so is a caller the check refuses (1722-1723). The
+    /// pin asks the same question twice, here at 1722 and again inside
+    /// `SendLandObjectOwners` (`LandObject.cs` 1794), and one answer decides
+    /// both: nothing between them changes the caller or the parcel.
+    ///
+    /// The recount's effect stops at the owner map. The trigger's handler ends
+    /// with `FinalizeLandPrimCountUpdate` (1157-1192), which writes
+    /// `LandData.SimwideArea` and `LandData.SimwidePrims` onto every parcel of
+    /// an owner; the parcel prim counts and the two simwide fields are P5.12f's
+    /// (Q656), which owns them and their evidence. This row sends the reply and
+    /// nothing else.
+    fn apply_parcel_object_owners(&mut self, agent: Uuid, local_id: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        // Key presence is membership, as `apply_parcel_properties` reads it
+        // (docs/found/Q647.md).
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate, resell) = self.edit_answers(&map, agent);
+        let allowed = crate::parcels::edit::can_edit_parcel_properties(
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate.tax_free,
+                deny_minors: estate.deny_minors,
+                deny_anonymous: estate.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+            current,
+            crate::parcels::edit::powers::LAND_OPTIONS,
+            // The pin's call site passes true (1722) and
+            // `CanEditParcelProperties` drops it (`PermissionsModule.cs`
+            // 1410), so an estate manager who is not the parcel owner and not
+            // an administrator is refused here too. The argument is kept so
+            // this line reads as the pin's does (TB233, section 5 question 11).
+            true,
+        );
+        if !allowed {
+            return;
+        }
+        // A parcel with nothing over it still answers: the pin sends the packet
+        // whatever the map holds (`LandObject.cs` 1838, and
+        // `LLClientView.cs` 6999-7003 builds the empty array).
+        let owners = self.owner_tally().remove(&current.id).unwrap_or_default();
+        self.send(
+            &agent,
+            AvatarPacket::ParcelObjectOwners(crate::parcels::object_owner_reply(current, &owners)),
+        );
     }
 
     /// `LandManagementModule.UpdateLandProperties` (1648-1680): to every
@@ -19016,6 +19267,25 @@ impl Scene {
             SCENE_NPC_MOVE_TO_TARGET => self.scene_npc_move_to_target(call, map),
             SCENE_NPC_SET_ROT => self.scene_npc_set_rot(call),
             SCENE_NPC_STOP_MOVE_TO_TARGET => self.scene_npc_stop_move_to_target(call),
+            // Q549's nine `bot*` bodies (P4.G26.1), each one the pin's Phlox
+            // body over the session this crate's `BotSession` port carries.
+            // Two are deferred returns — `SysReturn(m_itemID, retVal, 2000)`
+            // at `LSLSystemAPI.cs` 18580 for the create and the null with
+            // 1000 at 18599 for the remove — and the other seven answer
+            // inline. None runs `scene_gate`: no `OsslCheck` sits in any of
+            // the pin's `bot*` bodies (18558-22470), so the nine entries of
+            // the `bot` table carry no gate key and the frame refuses none of
+            // them on a master switch. The handlers are in
+            // `scene_bot_identity.rs`.
+            SCENE_BOT_CREATE_BOT => self.scene_bot_create_bot(call),
+            SCENE_BOT_REMOVE_BOT => self.scene_bot_remove_bot(call),
+            SCENE_BOT_GET_OWNER => self.scene_bot_get_owner(call),
+            SCENE_BOT_IS_BOT => self.scene_bot_is_bot(call),
+            SCENE_BOT_GET_POS => self.scene_bot_get_pos(call),
+            SCENE_BOT_GET_NAME => self.scene_bot_get_name(call),
+            SCENE_BOT_CHANGE_OWNER => self.scene_bot_change_owner(call),
+            SCENE_BOT_GET_ALL_BOTS_IN_REGION => self.scene_bot_get_all_bots(call),
+            SCENE_BOT_GET_ALL_MY_BOTS_IN_REGION => self.scene_bot_get_all_my_bots(call),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -19030,6 +19300,13 @@ impl Scene {
             SCENE_GET_LOCAL_ROT => self.scene_get_local_rot(call),
             SCENE_GET_ROOT_POSITION => self.scene_get_root_position(call),
             SCENE_GET_ROOT_ROTATION => self.scene_get_root_rotation(call),
+            // Q480b's two camera getters (P4.G9.6b): the granting viewer's
+            // camera, behind the item's own grant gate. The bodies are the
+            // Phlox faces in `LSLSystemAPI.cs` 2155-2170 and 2171-2186, ported
+            // in `scene_camera_getters.rs`; the camera words they read are the
+            // frame's own kept camera state (`motion.rs`'s `handle_camera`).
+            SCENE_GET_CAMERA_POS => self.scene_get_camera_pos(call),
+            SCENE_GET_CAMERA_ROT => self.scene_get_camera_rot(call),
             SCENE_SET_POS => self.scene_set_pos(call),
             SCENE_SET_ROT => self.scene_set_rot(call),
             SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
@@ -19254,6 +19531,16 @@ impl Scene {
             }
             SCENE_OS_GET_LINK_INVENTORY_NAMES => self.scene_os_get_link_inventory_names(call),
             SCENE_OS_REMOVE_LINK_INVENTORY => self.scene_os_remove_link_inventory(call),
+            // Q440's five linkset data calls (P4.G4.1): the store's rules
+            // are the Q440 block in `crate::stored_scene`, and the bodies
+            // and the `linkset_data` fan-out are the row's own child
+            // module, per the busy-file rule this file's `mod` line, the
+            // five imports above and these arms are the whole of its edit.
+            SCENE_LINKSETDATA_AVAILABLE => self.scene_linksetdata_available(call),
+            SCENE_LINKSETDATA_COUNT_KEYS => self.scene_linksetdata_count_keys(call),
+            SCENE_LINKSETDATA_READ => self.scene_linksetdata_read(call),
+            SCENE_LINKSETDATA_WRITE => self.scene_linksetdata_write(call),
+            SCENE_LINKSETDATA_RESET => self.scene_linksetdata_reset(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -32310,6 +32597,17 @@ fn heartbeat_end(scene: &mut Scene) {
     }
 }
 
+/// One `OnTimeTick` (`XferModule.cs` 111-144, Q735) on the frame thread: the
+/// module's own 750 ms gate and idle skip decide whether the sweep runs, and
+/// the resends it answers with ride the feeds the same way the request's
+/// chunks do. The dropped ids and the expired names are the module's
+/// readouts; the pin logs neither (240-247, 193-194), so nothing logs them
+/// here either.
+fn xfer_tick(scene: &mut Scene) {
+    let outcome = scene.xfer.on_time_tick(scene_now_ms());
+    scene.deliver_xfer_chunks(outcome.chunks);
+}
+
 /// `ScenePresence.MOVEMENT`: more than half a metre, as a squared length.
 const MOVEMENT_SQ: f32 = 0.25;
 
@@ -32392,6 +32690,23 @@ fn note_parcel_crossings(scene: &mut Scene) {
             scene.parcel_cross_check(agent, id, previous, hide, previous_hide);
         }
     }
+    // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
+    // once and wrote it to `posLastMove` *ahead of* the trigger that may force
+    // the avatar, so an enforcement's own move never becomes the anchor. The
+    // ban pass runs before this one (`run.rs` 507, then 510) and the loop above
+    // wrote the post-force pose in, which would close the next frame's 0.5 m
+    // test on an avatar standing still where the pin's opens and re-enters
+    // `EnforceBans` — the forced set would stay taken, the next entry's alert
+    // would be suppressed by it (387, 397), and a deep force landing on the
+    // same parcel would never retry the walk. The ban pass left the pre-force
+    // position on the presence; take it here for every avatar it moved, whether
+    // or not the gate above admitted this one, and drop it so the next tick
+    // starts clean.
+    for avatar in scene.presences.values_mut() {
+        if let Some(before) = avatar.forced_from.take() {
+            avatar.last_move = before;
+        }
+    }
 }
 
 fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) {
@@ -32418,8 +32733,12 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod attachments;
+    mod ban_enforcement;
+    mod ban_enforcement_replay;
+    mod bot_create_remove_identity_replay;
     mod buy_parcel_pass_replay;
     mod cache_states;
+    mod camera_getters_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
@@ -32467,6 +32786,7 @@ mod tests {
     mod link_object_message_replay;
     mod link_replay;
     mod link_unlink_replay;
+    mod linkset_data_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
@@ -32477,6 +32797,7 @@ mod tests {
     mod npc_movement_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    mod object_owners_replay;
     mod object_rez_replay;
     mod onrez_replay;
     mod ossl_info_replay;
@@ -32506,6 +32827,7 @@ mod tests {
     mod time_replay;
     mod vehicle_replay;
     mod viewer_cache_fixture;
+    mod xfer_wiring;
     use std::time::Duration;
 
     use super::*;
@@ -32587,6 +32909,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
@@ -32604,6 +32927,7 @@ mod tests {
             region_info: crate::region_info::RegionInfoModel::default(),
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -54378,7 +54702,7 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update, region-info and parcel-info replies, in the order a
+    /// create-update, region-info, parcel-info and Xfer chunks, in the order a
     /// feed holds them. A parcel overlay chunk reports its sequence number
     /// under `O`, a triggered sound and a gain change the part's own uuid
     /// under `S` and `G`, an access-list reply reports its bucket flag
@@ -54422,6 +54746,9 @@ mod tests {
                 AvatarPacket::AccessListReply(packet) => {
                     Some(('L', u128::from(packet.data.flags)))
                 }
+                // An Xfer chunk (Q735) falls on the viewer's own request,
+                // ack or the module's resend, never on an arrival.
+                AvatarPacket::Xfer(chunk) => Some(('X', chunk.agent.as_u128())),
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
                 // The money answers (Q614, Q615), the sit response (Q198a),
@@ -54468,6 +54795,9 @@ mod tests {
                 // the media and the command's three name the play.
                 | AvatarPacket::ParcelMediaUpdate(_)
                 | AvatarPacket::ParcelMediaCommandMessage(_)
+                // An admitted caller's object-owner reply (Q655) falls on the
+                // one viewer whose request produced it, never on an arrival.
+                | AvatarPacket::ParcelObjectOwners(_)
                 // `SendTakeControls` (Q475) falls on the controlling viewer's
                 // own `llTakeControls`, never on an arrival, and reports no
                 // agent id: the packet's one DataBlock names the controls
@@ -56362,6 +56692,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
@@ -56379,6 +56710,7 @@ mod tests {
             region_info: crate::region_info::RegionInfoModel::default(),
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -80901,6 +81233,454 @@ mod tests {
             east_after.contains("<key>OwnerPrims</key><integer>2</integer>"),
             "{east_after}"
         );
+    }
+
+    /// The object-owners recount reads `IsAttachment` off the registry
+    /// `StoredScene::is_attachment` answers — for a runtime record's root as
+    /// for an admitted group's (Q655): a runtime linkset the wearer has on is
+    /// dropped from the owners tally, and the same linkset before it is on is
+    /// counted. The pin's test is `LandManagementModule.cs` 1205's
+    /// `!sog.IsAttachment`, and `PrimCountModule.AddObject` 169-170 drops one
+    /// too. Without this the only coverage of that read is the hand-built
+    /// predicate in `parcels::owners`' own tests, and a recount that never
+    /// consulted the registry at all would leave every test green while
+    /// attachments counted.
+    #[test]
+    fn the_owners_recount_drops_a_runtime_attachment() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(95);
+        let root = link_part(51, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(52, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        // `link_parcels` covers the region with one parcel, local id 1.
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+        let _ = wire_fulls_and_kills(&feed);
+
+        // One ask through the door the region's `SceneCall::ParcelObjectOwners`
+        // reaches, and the replies the owner's own feed carries.
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+
+        // The control: the two admitted solos are shadowed by the runtime
+        // linkset, so the recount holds the runtime record alone — one row for
+        // the owner, its two prims.
+        let before = ask();
+        assert_eq!(before.len(), 1, "the owner hears one reply");
+        let rows: Vec<(Uuid, i32)> = before[0]
+            .data
+            .iter()
+            .map(|block| (block.owner_id, block.count))
+            .collect();
+        assert_eq!(rows, vec![(owner, 2)], "the linkset counts while unworn");
+
+        frame.objects.set_attachment(root_id, 4);
+        wait_frames(&frame, 2);
+        assert!(
+            frame.objects.is_attachment(root_id),
+            "the registry holds it"
+        );
+
+        // `LandManagementModule.cs` 1205's `!sog.IsAttachment`, read off the
+        // registry `StoredScene::is_attachment` answers: the worn linkset
+        // belongs to no parcel's owners and the shadowed stored groups stay
+        // skipped, so the reply is the admitted-caller-over-an-empty-parcel
+        // shape — a packet with no blocks (6999-7003), not the silence a
+        // refusal gives.
+        let after = ask();
+        assert_eq!(after.len(), 1, "an admitted caller still hears a reply");
+        assert!(after[0].data.is_empty(), "{:?}", after[0]);
+    }
+
+    /// A buy moves the owners reply's owner, end to end through the production
+    /// path and not through a hand-built overlay: `object_buy` into
+    /// `buy_sell_object`'s original branch into `StoredScene::buy_original`,
+    /// which leaves the buyer on the posed overlay and writes no taint
+    /// (`SceneObjectGroup.SetOwner` 3918-3944 assigns `part.OwnerID` and
+    /// `part.GroupID` and nothing marks the stored part), and out again through
+    /// `posed_roots`, `owner_tally` and `object_owners` to the packet. The pin
+    /// reads `obj.OwnerID` off the group `primsOverMe` holds (`LandObject.cs`
+    /// 1811, 1822), so the reply names the buyer; a recount that read the
+    /// stored snapshot would still name the seller. `parcels::owners`' own test
+    /// builds its `PosedRoot` by hand and cannot show that the buy leaves the
+    /// owner where `owner_tally` reads it (Q656, Q655).
+    #[test]
+    fn a_buy_moves_the_owner_in_the_owners_reply() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(103);
+        let stranger = Uuid::from_u128(104);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(105);
+        part.name = "stranger's box".to_owned();
+        part.owner_id = stranger;
+        part.group_id = Uuid::nil();
+        part.group_position = [130.0, 130.0, 30.0];
+        part.shape.pcode = 9;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        part.sale_price = 0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        frame
+            .set_money_config(crate::money::MoneyModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.set_propagate_permissions(false);
+        frame.set_bypass_permissions(true);
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([130.0, 130.0, 25.0]));
+        // The rooted gate reads the arrival: without it the block answers the
+        // not-found alert and the buy never runs.
+        frame
+            .arrive(owner, pose_at([130.0, 130.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        // `test_cover` holds the one parcel of the region, local id 1.
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .map(|reply| {
+                    reply
+                        .data
+                        .iter()
+                        .map(|block| (block.owner_id, block.is_group_owned, block.count))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Before the buy the stranger owns the only prim on the parcel, and a
+        // solo deeded to nobody is not in the pin's group list (1828-1829), so
+        // the bit is false on both sides of the buy.
+        let before = ask();
+        assert_eq!(before, vec![vec![(stranger, false, 1)]], "{before:?}");
+
+        frame
+            .object_buy(
+                owner,
+                Uuid::nil(),
+                vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            frame.objects.parts_of(root).unwrap().0.owner_id,
+            owner,
+            "the transfer moved the owner to the buyer"
+        );
+
+        // `SetOwner` wrote no taint, so the buyer is only on the posed overlay
+        // — and the recount reads it. One row, the buyer's, and the seller has
+        // none left on the parcel.
+        let after = ask();
+        assert_eq!(after, vec![vec![(owner, false, 1)]], "{after:?}");
+    }
+
+    /// A delete takes the group out of the recount, through the production path
+    /// and not through the store's own door: `DeRezObject`'s Delete arm into
+    /// `derez_objects`, its no-trash branch into `delete_without_trash` and
+    /// `StoredScene::remove_group`, which marks the group's part ids and drops
+    /// its runtime parts and posed overlay while the admitted snapshot keeps the
+    /// group. The pin's recount walks `m_scene.Entities`
+    /// (`LandManagementModule.cs` 1202), where `UnlinkSceneObject`
+    /// (`Scene.cs` 2992-3015) has already taken the group out and marked it
+    /// `IsDeleted` (3009), and `TriggerObjectBeingRemovedFromScene`
+    /// (2971-2974) has dropped it from every parcel's `primsOverMe`
+    /// (1146-1154); 1205's `!sog.IsDeleted` is the test that would still catch
+    /// it. A recount over the snapshot with no such test answers the gone group's
+    /// owner and its parts again, so the reply carries a row for an object no
+    /// viewer can see and a count no parcel holds.
+    #[test]
+    fn a_delete_takes_the_group_out_of_the_owners_reply() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(111);
+        let stranger = Uuid::from_u128(112);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![link_part(113, owner, [120.0, 128.0, 30.0])],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![link_part(114, owner, [130.0, 128.0, 30.0])],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![link_part(115, stranger, [140.0, 128.0, 30.0])],
+                },
+            ],
+        );
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        // `link_parcels` is `test_cover`, which holds the one parcel of the
+        // region, local id 1.
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+        let roots: Vec<u32> = frame
+            .stored_groups()
+            .iter()
+            .map(|group| group.parts[0].local_id)
+            .collect();
+        // The trash setting off is what makes this the pin's plain delete: with
+        // it on the group joins the copy queue and leaves by the copy's own
+        // removal (`Scene.m_useTrashOnDelete`, `Scene.cs` 1069, read at 272).
+        frame.set_use_trash_on_delete(false).unwrap();
+        wait_frames(&frame, 3);
+
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .map(|reply| {
+                    reply
+                        .data
+                        .iter()
+                        .map(|block| (block.owner_id, block.is_group_owned, block.count))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The premise: two of the three solos are the caller's, so their one row
+        // holds two prims and the stranger's holds one.
+        let before = ask();
+        assert_eq!(
+            before,
+            vec![vec![(owner, false, 2), (stranger, false, 1)]],
+            "{before:?}"
+        );
+
+        // The caller deletes one of their own two, through the door the region's
+        // `DeRezObject` arm reaches.
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![roots[0]])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(
+            frame.objects.view(roots[0]).is_none(),
+            "the group left the scene"
+        );
+        assert!(
+            frame.objects.is_removed(roots[0]),
+            "and the store marks it deleted, as `IsDeleted` is"
+        );
+        assert!(
+            frame.objects.parts_of(roots[0]).is_none(),
+            "the parts answer nothing either"
+        );
+
+        // The recount answers the survivor alone: the caller's row holds one prim
+        // and not two, and the stranger's row is untouched.
+        let after = ask();
+        assert_eq!(
+            after,
+            vec![vec![(owner, false, 1), (stranger, false, 1)]],
+            "{after:?}"
+        );
+
+        // And the last of the caller's two: their row leaves the parcel whole,
+        // which is the shape `deleted-object-leaves-an-empty-parcel` records.
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![roots[1]])
+            .unwrap();
+        wait_frames(&frame, 3);
+        let last = ask();
+        assert_eq!(last, vec![vec![(stranger, false, 1)]], "{last:?}");
+    }
+
+    /// The delete of a bought root is the same hole with the seller's name in
+    /// it. The buy leaves the buyer on the posed overlay and the stored part on
+    /// the seller (`StoredScene::buy_original`, Q656), and `remove_group`'s
+    /// stored branch drops that overlay with the rest of the group's, so a
+    /// recount with no deleted test falls back to the stored part and answers
+    /// the seller for a group that is gone. The buy runs through production
+    /// here, `object_buy` into `buy_original`, and the removal is the one both
+    /// production paths call; why the viewer's Delete arm cannot run this second
+    /// half is the comment beside it.
+    #[test]
+    fn a_delete_after_a_buy_answers_neither_the_buyer_nor_the_seller() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(116);
+        let stranger = Uuid::from_u128(117);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(118);
+        part.name = "stranger's box".to_owned();
+        part.owner_id = stranger;
+        part.group_id = Uuid::nil();
+        part.group_position = [130.0, 130.0, 30.0];
+        part.shape.pcode = 9;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        part.sale_price = 0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        frame
+            .set_money_config(crate::money::MoneyModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.set_propagate_permissions(false);
+        frame.set_bypass_permissions(true);
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([130.0, 130.0, 25.0]));
+        frame
+            .arrive(owner, pose_at([130.0, 130.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .map(|reply| {
+                    reply
+                        .data
+                        .iter()
+                        .map(|block| (block.owner_id, block.is_group_owned, block.count))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The seller's row, then the buyer's once the buy has moved it onto the
+        // overlay (`a_buy_moves_the_owner_in_the_owners_reply` reads that half).
+        let before = ask();
+        assert_eq!(before, vec![vec![(stranger, false, 1)]], "{before:?}");
+        frame
+            .object_buy(
+                owner,
+                Uuid::nil(),
+                vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        let bought = ask();
+        assert_eq!(bought, vec![vec![(owner, false, 1)]], "{bought:?}");
+
+        // The group leaves through the store's own door and not through the
+        // viewer's, for a reason this row does not own. `CanDeleteObject`'s
+        // target read (`StoredScene::link_children`, and `describe` beside it)
+        // answers the stored snapshot, so after the buy — which leaves the buyer
+        // only on the posed overlay, `SetOwner` writing no taint — the buyer is
+        // refused and the seller admitted, where the pin reads the live group
+        // `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
+        // docs/found/Q655.md records that divergence. `remove_group` is the
+        // removal both production paths call (`delete_without_trash` and the
+        // copy path's), so the state the recount has to survive is the real one.
+        assert!(
+            frame.objects.remove_group(root),
+            "the group was there to leave"
+        );
+        wait_frames(&frame, 3);
+        assert!(frame.objects.view(root).is_none(), "the group left");
+        assert!(
+            frame.objects.is_removed(root),
+            "and it carries the pin's `IsDeleted` mark"
+        );
+
+        // Neither name. The buyer owns nothing on the parcel now, and the seller
+        // is left only in the snapshot the buy never wrote and the delete does
+        // not shrink — the reply is the admitted-caller-over-an-empty-parcel
+        // shape at 6999-7003, a packet with no blocks and not the silence a
+        // refusal gives.
+        let gone = ask();
+        assert_eq!(gone, vec![vec![]], "{gone:?}");
     }
 
     /// A stranger holding transferable copy duplicates into their own object:

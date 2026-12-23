@@ -2361,6 +2361,17 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::GenericMessage(message) => {
                     out.push(ferroan_client::AvatarPacket::GenericMessage(message));
                 }
+                // The frame's download machine produced the chunk (Q735); the
+                // circuit frames it into the message `SendXferPacket` writes,
+                // plain and not reliable as the pin's hand-built header is.
+                ferroan_scene::AvatarPacket::Xfer(chunk) => {
+                    out.push(ferroan_client::AvatarPacket::Xfer(
+                        ferroan_scene::xfer::send_xfer_packet(&chunk),
+                    ));
+                }
+                ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
+                }
             }
         }
         out
@@ -6600,6 +6611,66 @@ mod tests {
             config.root_reprioritization_distance,
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
+
+    /// One stage's own text in `startup.rs`, from its signature to the brace at
+    /// column zero that closes it: the slice this file's other source
+    /// assertions read.
+    fn startup_stage<'a>(source: &'a str, name: &str) -> &'a str {
+        let open = source
+            .find(&format!("async fn {name}("))
+            .unwrap_or_else(|| panic!("{name}: the startup does not hold it"));
+        let after = &source[open..];
+        let close = after.find("\n}\n").expect("the stage's close");
+        &after[..close + 3]
+    }
+
+    /// Q646's two wiring changes live in the stages Q795d split `serve` into,
+    /// and no test drives `serve`: the endpoint test builds its own
+    /// `CapsRegistry` over the grant set `caps_policy::cap_grants` builds and
+    /// its own `RegionImage`, so neither line is observed by anything that runs
+    /// the region. Deleting either would leave the suite green while a shipped
+    /// region refused `MapLayer` on every agent and answered 404 for every
+    /// `regionImage`. The source assertion is what reddens on that deletion, in
+    /// the shape this file's other source assertions already use; the compiler
+    /// cannot stand in for it, because a wholesale deletion removes the binding
+    /// with the use.
+    #[test]
+    fn serve_grants_the_map_layer_cap_and_registers_the_region_image_route() {
+        let source = include_str!("startup.rs");
+
+        let caps = startup_stage(source, "stage_caps");
+        let built = caps
+            .find("ferroan_region::world_map::map_layer_service()")
+            .expect(
+                "stage_caps must build the MapLayer service the pin's OnRegisterCaps \
+                 (272) registers",
+            );
+        let registry = caps
+            .find("CapsRegistry::with_grants(")
+            .expect("stage_caps builds the region's cap registry");
+        assert!(
+            built < registry,
+            "the service is built at {built} and the registry opens at {registry}, so \
+             the registry cannot be the one answering with it"
+        );
+        assert!(
+            caps[registry..].contains("map_layer,"),
+            "the service must be composed into the chain the registry answers from and \
+             not only bound beside it"
+        );
+
+        let http = startup_stage(source, "stage_http");
+        assert!(
+            http.contains("ferroan_region::world_map::RegionImage::new("),
+            "stage_http must build the region image the pin's AddHandlers (235) \
+             registers, from the stored settings row's tile id"
+        );
+        assert!(
+            http.contains("app.merge(region_image.routes())"),
+            "stage_http must merge the regionImage route into the region's server; \
+             without it the name the pin registers is not served"
+        );
     }
 
     /// The attachments wiring (Q571b), both halves: `load_terrain` installs
@@ -14068,6 +14139,136 @@ mod tests {
         assert_eq!(
             packets_for(other),
             (vec![(stand.animation, 1), (held.animation, 9)], Vec::new())
+        );
+    }
+
+    /// Q735's region-binary path: `scene_call` hands the circuit's three xfer
+    /// posts to the frame, and the `SceneFeed` turns the chunks the frame's
+    /// machine answers with into the wire message. The circuit-side tests
+    /// walk the same machine through their own feed adapter; this one walks
+    /// the production conversion, so a dropped arm in either match fails
+    /// here rather than at a viewer.
+    #[tokio::test]
+    async fn the_xfer_posts_reach_the_viewer_through_scene_call_and_the_feed() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(99);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+
+        let bytes: Vec<u8> = (0..2_500).map(|i| (i % 251) as u8).collect();
+        frame
+            .xfer_add_file("terrain-ish".to_owned(), bytes.clone())
+            .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+
+        // The request answers applied, and the start packet rides the feed.
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferRequest {
+                xfer_id: 100,
+                file_name: "terrain-ish".to_owned(),
+                task_throttle: 18_500,
+                ping_ms: 20,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the stop-and-wait start burst");
+        let ferroan_client::AvatarPacket::Xfer(message) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(message.xfer_id.id, 100);
+        assert_eq!(message.xfer_id.packet, 0);
+        assert_eq!(
+            message.data_packet.data,
+            [&2_500_u32.to_le_bytes(), &bytes[0..1_000]].concat(),
+            "the first packet carries the total length"
+        );
+
+        // The confirm walks the next packet out the same way.
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferConfirm {
+                xfer_id: 100,
+                packet: 0,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Xfer(message) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(message.xfer_id.id, 100);
+        assert_eq!(message.xfer_id.packet, 1);
+        assert_eq!(message.data_packet.data, bytes[1_000..2_000].to_vec());
+
+        // The abort ends the transfer: the ack that follows finds nothing
+        // and nothing rides the feed.
+        let reply = scene_call(&frame, agent, SceneCall::XferAbort { xfer_id: 100 })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferConfirm {
+                xfer_id: 100,
+                packet: 1,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        assert!(
+            adapter.take_avatar_packets(usize::MAX).is_empty(),
+            "the aborted transfer sends nothing"
         );
     }
 

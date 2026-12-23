@@ -69,12 +69,15 @@ for a count at or below zero, so `sub_list(-1, 2)` answers the first two keys an
 `sub_list(int.MinValue, 2)` the same ([docs/found/Q601.md](../../../docs/found/Q601.md)).
 A `count` below 1 means every key, as 210–211 and 236–237 do.
 
-`Count` 52–58 is not ported here and no one row owns it: three of its four
-callers at the pin are the `llLinksetData*` functions and the `linkset_data`
-event's own rows, P4.G4.1, P4.G4.2 and P4.G4.3, at `LSL_Api.cs` 21354 and
-`LSLSystemAPI.cs` 17123 and 17248, and the fourth is the link-merge path at
-`SceneObjectGroup.cs` 4335, in the same block that calls `MergeLinksetData`
-321–355 and so belonging to P5.50 with it.
+`Count` 52–58 had no one row owning it: three of its four callers at the pin
+are the `llLinksetData*` functions and the `linkset_data` event's own rows,
+P4.G4.1, P4.G4.2 and P4.G4.3, at `LSL_Api.cs` 21354 and `LSLSystemAPI.cs`
+17123 and 17248, and the fourth is the link-merge path at `SceneObjectGroup.cs`
+4335, in the same block that calls `MergeLinksetData` 321–355 and so belonging
+to P5.50 with it. P4.G4.1 (Q440), the row both Phlox call sites belong to,
+ports it as `count`, and the fixture replay answers the pin's recorded
+`store.Data.Count` (`tools/linkset-data-oracle/Program.cs` 1266, 1324, 1357
+and 1475) through it.
 
 `merge` is `MergeLinksetData` 321–355 (Q667), and it keeps four things that
 are easy to lose: the copy `break`s at the cap rather than continuing, so a
@@ -124,9 +127,34 @@ pin's figure. [D195](../../../docs/DECISIONS.md) claimed the opposite and was
 withdrawn when the compiled pin measured it.
 
 `Clear`, the delete, find, list and count-matches methods are P5.49, and the
-`llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and P4.G4.2,
-which are also the rows that put a store on a part: nothing in this crate holds
-one yet, so `merge`, `to_column` and `from_column` have no caller outside the
-recording. The [linkset data oracle](../../../tools/linkset-data-oracle/README.md)
+`llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and
+P4.G4.2 — and P4.G4.1 (Q440) is the row that put a store on a part: the
+stored scene's runtime overlay (`stored_scene.rs`) holds one `LinksetStore`
+per root prim whose scripts wrote to it, keyed by the root's local id, absence
+being the pin's null store. The five bindings (`linksetdata_*.cpp`, ids
+44000-44004) reach it through the frame's handlers
+(`frame/scene_linkset_data_write_read.rs`), which post `linkset_data` on a
+write that answered 0 and on a reset of a store that held keys, to every LSL
+item of every part of the group. The pin caps no fan-out count — it walks
+`group.Parts` and posts to every LSL item of each (`PhloxEngine.cs`
+2070-2088 at Pin10) — while Ferroan's own caps bound the walk's two factors
+separately, `region.linkset-prims` 10,000 prims and `object.task-items`
+10,000 items, with nothing on their product, so the walk's reach is bounded
+here at 4,096 items, one refusal for the event before its first post and
+before its texts are copied, on
+[`script.linkset-data-fanout`](../../../docs/limits/script.linkset-data-fanout.md):
+64 held scripts times the 64 events one held script queues, the posts the
+region can hold at one instant. The event is dropped rather than cut, as the
+oversized text is, and a group exactly at the bound is posted to in full; the
+two texts keep their own bound
+([`script.linkset-data-bytes`](../../../docs/limits/script.linkset-data-bytes.md))
+beside it. The link commit runs the pin's
+`LinkPartsToGroup` 4335-4350 against the live overlay — `merge`'s first
+production caller — and a group's removal retires its entry beside the rest of
+its runtime state. `to_column` and `from_column` still have no caller outside
+the recording: bridging a live store into the `prims.linksetdata` cell is the
+column work [Q667's note](../../../docs/found/Q667.md) records, and the
+save-and-reopen check is P5.50's live check, not these rows'. The
+[linkset data oracle](../../../tools/linkset-data-oracle/README.md)
 records thirty-three cases under `fixtures/linkset-data`, and `cargo xtask
 linkset-data generate|verify` rebuilds and compares them.

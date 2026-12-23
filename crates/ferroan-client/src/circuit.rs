@@ -100,22 +100,24 @@ use ferroan_diag::{
     UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
-    AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
-    DisableSimulator, EconomyDataRequest, EstateCovenantRequest, EstateOwnerMessage,
-    ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest,
-    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate,
-    ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
-    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
-    ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RezObject, SetAlwaysRun,
-    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, force_object_select, logout_reply, packet_ack, start_ping_check,
+    AbortXfer, AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest,
+    AgentPause, AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle,
+    AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
+    ConfirmXferPacket, DeRezObject, DisableSimulator, EconomyDataRequest, EstateCovenantRequest,
+    EstateOwnerMessage, ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData,
+    LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
+    MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
+    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
+    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer, RezObject,
+    SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -595,6 +597,14 @@ pub enum SceneCall {
     /// frame sees it, because the account service and the groups connector are
     /// not the frame's to call.
     ParcelGodMark { local_id: i32 },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. One post, no
+    /// answer on the circuit — the reply is the requester's own avatar packet,
+    /// and a refused caller gets nothing. The pin registers this handler
+    /// `doasync` (`LLClientView.cs` 8630), so a post off the packet thread is
+    /// the same shape; the general id check already covered the agent and the
+    /// session, which the packet's `AgentData` carries at the two offsets the
+    /// template marks.
+    ParcelObjectOwners { local_id: i32 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -758,6 +768,28 @@ pub enum SceneCall {
         position: [f32; 3],
         handle: u64,
     },
+    /// `RequestXfer` (Q735): the viewer asked for a registered Xfer file by
+    /// name. `HandleRequestXfer` (`LLClientView.cs` 10348-10352) reads the
+    /// id and the name through `Util.FieldToString`, and the burst the module
+    /// sizes (`XferModule.cs` 269-273) reads this circuit's live task drip
+    /// and ping — `GetAgentThrottleSilent(Task)` and `PingTimeMS`, which the
+    /// frame thread cannot read — so both readings ride the post. One post,
+    /// no answer: the chunks the request started come back on the viewer's
+    /// feed as `AvatarPacket::Xfer`.
+    XferRequest {
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    },
+    /// `ConfirmXferPacket` (Q735): the viewer acked an Xfer packet.
+    /// `HandleConfirmXferPacket` (10360-10364) reads the id and the packet
+    /// number with its high bit still on; `XferDownLoad.AckPacket` (441)
+    /// masks it. One post, no answer.
+    XferConfirm { xfer_id: u64, packet: u32 },
+    /// `AbortXfer` (Q735): the viewer ended an Xfer transfer.
+    /// `HandleAbortXfer` (10366-10370) reads the id. One post, no answer.
+    XferAbort { xfer_id: u64 },
     /// `EstateOwnerMessage` with the method `getinfo` (Q715,
     /// LLClientView.cs 11024–11029): the viewer opened the region's estate
     /// floater and asks for its detail. `invoice` is the packet's
@@ -1869,6 +1901,16 @@ impl State {
                 // while leaving `Zerocoded` clear, so `encode_payload`'s
                 // defaults are the pin's.
                 AvatarPacket::TriggeredSound(sound) => encode_payload(sound)?,
+                // `SendXferPacket` (Q735) hand-builds the datagram with the
+                // flag byte clear — "Xfer control must provide reliabialty"
+                // (`LLClientView.cs` 2991–2996) — and writes it on the task
+                // category (3037), so the payload is plain coding with the
+                // reliable flag off, as `SimStats` above. The frame built the
+                // message from the chunk through `xfer::send_xfer_packet`.
+                AvatarPacket::Xfer(packet) => Payload {
+                    reliable: false,
+                    ..encode_payload(packet)?
+                },
                 // `SendLandAccessListData` (Q651): `LLClientView.cs` 6916-6917
                 // zero-codes the packet and writes it on the task category;
                 // the packet class defaults the reliable flag (probed from
@@ -1947,6 +1989,14 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload
                 }
+                // `SendLandObjectOwners` (Q655) ends with
+                // `OutPacket(pack, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 7006) after setting
+                // `pack.Header.Zerocoded = true` (7005), and the template marks
+                // 57 `Trusted Zerocoded`, so `encode_payload`'s two rules both
+                // apply as written. The packet carries no AgentData, so there
+                // is no session for this side to stamp.
+                AvatarPacket::ParcelObjectOwners(packet) => encode_payload(packet)?,
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -3214,6 +3264,20 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelObjectOwnersRequest::ID {
+            // `HandleParcelObjectOwnersRequest` (LLClientView.cs 10951-10955)
+            // reads only `ParcelData.LocalID` and passes the client itself, so
+            // the general id check above is the whole of the session gate — as
+            // the pin's own table entry marks this handler `doasync` (8630),
+            // the post below is the queue.
+            if let Ok(request) = packet.decode::<ParcelObjectOwnersRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelObjectOwners {
+                        local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
         } else if packet.id == ParcelPropertiesRequest::ID {
             if let Ok(request) = packet.decode::<ParcelPropertiesRequest>() {
                 self.forward_parcel_request(expect, &request).await?;
@@ -4011,6 +4075,59 @@ impl State {
             // LogoutHandler sends a reliable reply then CloseWithoutChecks
             // closes without waiting for an acknowledgement.
             return Ok(true);
+        } else if packet.id == RequestXfer::ID {
+            // HandleRequestXfer (LLClientView.cs 10348-10352) reads the id
+            // and the name through Util.FieldToString, and nothing else: the
+            // path, the delete flag and the VFile fields belong to the
+            // upload direction. The template marks the message NotTrusted and
+            // it carries no AgentData, so no id check ran above and none runs
+            // here, as in the pin. The burst's two readings are this
+            // circuit's at arrival — the task bucket's requested drip
+            // (GetThrottleSetting(4), LLUDPClient.cs 771-777) and the ping
+            // the EMA tracks — because the frame thread cannot read them
+            // (XferModule.cs 269-270).
+            if let Ok(request) = packet.decode::<RequestXfer>() {
+                let task_throttle = self
+                    .throttle
+                    .requested_drips()
+                    .map_or(0, |drips| drips[TASK] as i64);
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::XferRequest {
+                        xfer_id: request.xfer_id.id,
+                        file_name: ferroan_protocol::field_to_string(&request.xfer_id.filename),
+                        task_throttle,
+                        ping_ms: i64::from(self.ping_ms),
+                    },
+                );
+            }
+        } else if packet.id == ConfirmXferPacket::ID {
+            // HandleConfirmXferPacket (10360-10364) reads the id and the
+            // packet number with its high bit still on; the module masks it
+            // (XferModule.cs 441).
+            if let Ok(confirm) = packet.decode::<ConfirmXferPacket>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::XferConfirm {
+                        xfer_id: confirm.xfer_id.id,
+                        packet: confirm.xfer_id.packet,
+                    },
+                );
+            }
+        } else if packet.id == AbortXfer::ID {
+            // HandleAbortXfer (10366-10370) reads the id. The pin queues this
+            // one and RequestXfer on its async packet processor (8590-8592)
+            // and runs ConfirmXferPacket on the packet thread (8521); every
+            // post here rides to the frame thread the same way, so the
+            // distinction carries nothing observable.
+            if let Ok(abort) = packet.decode::<AbortXfer>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::XferAbort {
+                        xfer_id: abort.xfer_id.id,
+                    },
+                );
+            }
         }
         Ok(false)
     }
@@ -7307,6 +7424,7 @@ mod tests {
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ParcelGodForceOwner { .. }
                 | SceneCall::ParcelGodMark { .. }
+                | SceneCall::ParcelObjectOwners { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
@@ -7337,6 +7455,9 @@ mod tests {
                 | SceneCall::EstateInfoRequest { .. }
                 | SceneCall::SimulatorBlueBox(_)
                 | SceneCall::EstateBlueBox(_)
+                | SceneCall::XferRequest { .. }
+                | SceneCall::XferConfirm { .. }
+                | SceneCall::XferAbort { .. }
                 | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

@@ -18,6 +18,7 @@ mod redact_scan;
 pub mod register;
 pub mod scenario;
 pub mod session;
+pub mod session_ledger;
 pub mod throttle;
 pub mod trace;
 mod world;
