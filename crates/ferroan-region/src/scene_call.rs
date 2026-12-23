@@ -275,6 +275,9 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelObjectOwners { local_id } => {
+            queued(frame.parcel_object_owners(agent, local_id))
+        }
         SceneCall::ParcelDwellRequest { local_id } => {
             queued(frame.parcel_dwell_request(agent, local_id))
         }

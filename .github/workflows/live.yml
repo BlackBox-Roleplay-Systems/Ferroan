@@ -234,6 +234,7 @@ jobs:
           cargo xtask skywater verify
           cargo xtask linkset-data verify
           cargo xtask parcel-props verify
+          cargo xtask object-owners verify
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
           cargo xtask parcel-divide verify
@@ -249,6 +250,7 @@ jobs:
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
           cargo xtask remote-admin verify
+          cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify
       - name: Upload live logs and diagnostic dumps
         if: always()

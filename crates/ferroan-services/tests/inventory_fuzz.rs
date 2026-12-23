@@ -2622,7 +2622,7 @@ async fn the_inventory_store_row_decoding_answers_structured_results() {
             .await
             .expect("the service pool connects");
         let service_store = InventoryStore::open(service_pool).expect("the service store opens");
-        let service = InventoryService::new(service_store, true);
+        let service = InventoryService::new(std::sync::Arc::new(service_store), true);
         let root = service.get_root_folder(seeded.principal).await;
         match (&root, seeded.mode) {
             (Ok(Some(view)), Mode::Clean) => {
