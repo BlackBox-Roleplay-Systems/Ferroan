@@ -76,6 +76,10 @@ internal static partial class Program
         List<RecordingSet> sets;
         var files = new List<(string Name, byte[] Bytes)>();
         var kept = new HashSet<string>(StringComparer.Ordinal);
+        // The files of the sets whose recording carries the clock's own words
+        // (`ClockRecorded`). Their comparison is masked, not skipped: see
+        // SameClockMasked and CommittedDigest.
+        var clocked = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             sets = RecordingSet.Discover();
@@ -116,6 +120,14 @@ internal static partial class Program
                 files.Add((stem + ".txt", recording));
                 foreach (var (name, text) in set.Inputs) files.Add((name, utf8.GetBytes(text)));
                 files.Add((stem + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
+                // Both halves of the pair are clock-borne: the recording carries
+                // the instants, and its digest is the digest of a recording this
+                // run cannot reproduce.
+                if (set.ClockRecorded)
+                {
+                    clocked.Add(stem + ".txt");
+                    clocked.Add(stem + ".sha256");
+                }
             }
         }
         catch (Exception e)
@@ -151,9 +163,30 @@ internal static partial class Program
         foreach (var (name, bytes) in files)
         {
             string path = Path.Combine(directory, name);
-            if (!SameBytes(path, bytes))
+            bool same;
+            string problem = "differs from this run";
+            if (!clocked.Contains(name))
             {
-                Console.Error.WriteLine($"script oracle: {name} differs from this run");
+                same = SameBytes(path, bytes);
+            }
+            else if (name.EndsWith(".txt", StringComparison.Ordinal))
+            {
+                // The clock's own words move with every run, so they are masked
+                // on both sides and every other line is compared byte for byte.
+                same = SameClockMasked(path, bytes);
+            }
+            else
+            {
+                // The digest of a clock recording cannot be compared against
+                // this run's either: this run's clock words are not the
+                // committed recording's. What the pair owes is its own
+                // consistency, which is the digest of the recording on disk.
+                same = CommittedDigest(path, directory);
+                problem = "is not the digest of the recording beside it";
+            }
+            if (!same)
+            {
+                Console.Error.WriteLine($"script oracle: {name} {problem}");
                 failures++;
             }
         }
@@ -185,6 +218,128 @@ internal static partial class Program
                 filled += n;
             }
             return filled == want.Length && got.AsSpan(0, filled).SequenceEqual(want);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The largest clock-bearing file the tool will read whole. Every recording
+    /// under `fixtures/script-oracle` is a few hundred kilobytes at most; the
+    /// cap is why a wrong path or a substituted file is a mismatch and never a
+    /// read of the whole disk, the same reason <see cref="SameBytes"/> reads at
+    /// most one byte more than it wants.
+    /// </summary>
+    private const long ClockMaskCap = 16L * 1024 * 1024;
+
+    private static readonly byte[] ClockLinePrefix = Encoding.ASCII.GetBytes("clock ");
+
+    private static readonly byte[] ClockMaskedLine = Encoding.ASCII.GetBytes("clock *");
+
+    /// <summary>Whether <paramref name="bytes"/> holds <paramref name="prefix"/> at <paramref name="offset"/>.</summary>
+    private static bool HoldsAt(byte[] bytes, int offset, byte[] prefix)
+    {
+        if (bytes.Length - offset < prefix.Length) return false;
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            if (bytes[offset + i] != prefix[i]) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the file at <paramref name="path"/> holds the same recording as
+    /// <paramref name="want"/> once every line that begins `clock ` is replaced
+    /// by `clock *` on both sides.
+    /// <para>
+    /// The mask keeps the line's place and nothing of its content. What the
+    /// comparison still proves is every other line — the sections, the case
+    /// names, the deterministic answers and the ids — in order, and that the
+    /// clock lines are there at all: the same number of them, at the same
+    /// positions in the file. What it cannot prove is the shape of one or the
+    /// numbers inside it, and both are the replay's: the recorded instants are
+    /// what let a port recompute the arithmetic at the pin's own time, and the
+    /// replay parses each line strictly, which a byte comparison of two runs
+    /// taken minutes apart never could.
+    /// </para>
+    /// </summary>
+    private static bool SameClockMasked(string path, byte[] want)
+    {
+        byte[] got;
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length > ClockMaskCap) return false;
+            got = new byte[file.Length];
+            int filled = 0;
+            while (filled < got.Length)
+            {
+                int n = file.Read(got, filled, got.Length - filled);
+                if (n == 0) break;
+                filled += n;
+            }
+            if (filled != got.Length) return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        return MaskClockLines(got).SequenceEqual(MaskClockLines(want));
+    }
+
+    /// <summary>
+    /// The recording with every line that begins `clock ` replaced by
+    /// `clock *`, newlines kept exactly where they were. A line is bounded by
+    /// the next newline, so the mask cannot run past one, and a recording that
+    /// begins some other line with those six bytes is masked the same way on
+    /// both sides and still compares.
+    /// </summary>
+    private static byte[] MaskClockLines(byte[] bytes)
+    {
+        var masked = new List<byte>(bytes.Length + 16);
+        int start = 0;
+        for (int i = 0; i <= bytes.Length; i++)
+        {
+            if (i < bytes.Length && bytes[i] != (byte)'\n') continue;
+            int length = i - start;
+            if (HoldsAt(bytes, start, ClockLinePrefix)) masked.AddRange(ClockMaskedLine);
+            else masked.AddRange(bytes[start..(start + length)]);
+            if (i < bytes.Length) masked.Add((byte)'\n');
+            start = i + 1;
+        }
+        return masked.ToArray();
+    }
+
+    /// <summary>
+    /// Whether the `<set>.sha256` at <paramref name="path"/> is the SHA-256 of
+    /// the recording beside it in <paramref name="directory"/>. A clock
+    /// recording's digest cannot be compared against this run's, because this
+    /// run's clock words are not the committed recording's; what the pair owes
+    /// is its own consistency, which is also what
+    /// `crates/ferroan-scripting/tests/script_oracle_digests.rs` walks and what
+    /// this checks at the tool's end.
+    /// </summary>
+    private static bool CommittedDigest(string path, string directory)
+    {
+        try
+        {
+            string recording = Path.Combine(directory, Path.GetFileNameWithoutExtension(path) + ".txt");
+            if (!File.Exists(recording)) return false;
+            byte[] bytes = File.ReadAllBytes(recording);
+            if (bytes.Length > ClockMaskCap) return false;
+            byte[] want = Encoding.ASCII.GetBytes(Hex(SHA256.HashData(bytes)) + "\n");
+            byte[] got = File.ReadAllBytes(path);
+            return got.Length == want.Length && got.SequenceEqual(want);
         }
         catch (IOException)
         {
