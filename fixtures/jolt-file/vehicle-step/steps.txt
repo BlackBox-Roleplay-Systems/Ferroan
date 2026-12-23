@@ -776,4 +776,97 @@ show ground_factor 3E4CCCCD
 show ground_contact 1
 show ground_share 3F800000
 show ground_multiplier 3F800000
-digest 704C3DA953710EA01B139D6F60BAD30F84BAAA82943B26ACB7932B3E107F71B8
+case mouselook-hold-below-inworldz
+op rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); driver camera along the heading (1,0,0), in mouselook; 8x StepUpdate(Update,1)
+access 24C4F24B9D4916749BFECA89395DC51A2644CA0E0034101594DB1E4E9B8D2046
+trace 6D9EFE110272CEF08D2981BA65C33944282D25363454FA5885E11E1F25D7DB4B
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 00000000 42C80000 3F800000
+show mouselook_azimuth 3F490FDB
+show mouselook_altitude 3F490FDB
+show mouselook_direction_in_effect 00000000 00000000 00000000
+show mouselook_decay_index 7F800000
+show mouselook_angular_z 00000000
+case mouselook-steer-mid-inworldz
+op rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); driver camera (1,0.06,0) just outside the dead zone, in mouselook; 8x StepUpdate(Update,1)
+access 74054E2D175BA19E90712F7BCD18476B3C8C80795A48E9FC65FFB93E5FDA2537
+trace 8DC3DD048A49B737FAFEDCE28F61D4386D5081AA104D06FB26A56D3D2CDF773E
+final 00000000 00000000 3BE73CB7 3F7FFE5F 00000000 00000000 3DB96060 00000000 00000000 00000000 42C80000 3F800000
+show mouselook_direction_in_effect 00000000 00000000 3DBB4DCE
+show mouselook_decay_index 3BC9D080
+show mouselook_angular_z 3DB96060
+show mouselook_angular_y 00000000
+case mouselook-steer-above-inworldz
+op rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); driver camera 90 degrees left of the heading (0,1,0), in mouselook; 8x StepUpdate(Update,1)
+access 7D2C1AF99E74BFB9ED3EB454FD715974D15DF767CF1B49A85AFFE85345F7E891
+trace F5E6E6FD70192390C3BF2CC58AEE648625E3F6A947858A714E2BE3DF039FF4CC
+final 00000000 00000000 3D62F322 3F7F9B53 00000000 00000000 3FA0918C 00000000 00000000 00000000 42C80000 3F800000
+show mouselook_direction_in_effect 00000000 00000000 3FC00000
+show mouselook_decay_index BC839741
+show mouselook_angular_z 3FA0918C
+case mouselook-bank-above-inworldz
+op rig car inworldz legacy gravity=false; MOUSELOOK_BANK; ANGULAR_MOTOR_DIRECTION=(0.5,0,0); driver camera (1,-2,0) on the bank side, in mouselook; 8x StepUpdate(Update,1)
+access D43061C1E8B9C8C408B17EA1C67D332B6840405BCCA930236A16051AE6D6E81D
+trace 4D62E2FBBB3C24B8B88998A1F2EF916CB095100FF5F869EFD27541A1378FC872
+final 3C156F3F 00000000 00000000 3F7FFD47 3E27A984 00000000 00000000 00000000 00000000 00000000 42C80000 3F800000
+show mouselook_direction_in_effect 3F000000 00000000 00000000
+show mouselook_decay_index BC839741
+show mouselook_angular_x 3E27A984
+show mouselook_angular_z 00000000
+case mouselook-transition-inworldz
+op rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); driver camera (1,0.06,0) just outside the dead zone; 4x StepUpdate(Update,1) with the driver out of mouselook, then InMouselook true and 4x more
+access 9765A9EE8ECCA818C326E5D5F898FB6A4E9D26E8BD2934EA8B92FF2A819B4999
+trace 461AF3326BAC82374D2AAFFF55B0CFF919CF9BB303DC8BAE56A4488ED39D379D
+final 00000000 00000000 3D491F6C 3F7FB0F3 00000000 00000000 3F8B78F6 00000000 00000000 00000000 42C80000 3F800000
+show outside_direction_in_effect 00000000 00000000 3FC00000
+show outside_decay_index 3D4F4571
+show inside_direction_in_effect 00000000 00000000 3FC00000
+show inside_decay_index 3E0ED70D
+show final_angular_z 3F8B78F6
+case mouselook-release-inworldz
+op rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); engine-side angular=(0,0,0.4); driver camera (1,0.06,0) just outside the dead zone, in mouselook, 4x StepUpdate(Update,1), then the camera to (1,0,0) (inside the dead zone) and 8x more
+access 7EC832789414D868896B200248A8F63129A15FDBD6B2B20F554A7AD06DF35EB5
+trace CFC3198C21C6FC229A1B29D22A5B046A8EC7A9A36B67A09EFBD2411F1ECDE910
+final 00000000 00000000 3C8A45D1 3F7FF6AA 00000000 00000000 3DDAA94E 00000000 00000000 00000000 42C80000 3F800000
+show set_direction_in_effect 00000000 00000000 3DBDBF45
+show set_decay_index 3BC9D080
+show set_target_z 3DE90608
+show released_direction_in_effect 00000000 00000000 3DBDBF45
+show released_decay_index 3E3C59E5
+show released_angular_z 3DDAA94E
+case mouselook-sweep-inworldz
+op rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); driver camera heading, inside, outside, wide, saturated, wide, outside, inside - one StepUpdate(Update,1) each, in mouselook throughout
+access 272A38326B719F4491E1FE2230A4EA8E24E763A17D0E5E02EE249C2108EC6313
+trace 7384F34E46D59619F4C1A2D5BC1716D7B8444D5EFC4AAFD0CE9740F06190BE48
+final 00000000 00000000 3CB9D35C 3F7FEF24 00000000 00000000 3F1BC6BA 00000000 00000000 00000000 42C80000 3F800000
+show far_direction_in_effect 00000000 00000000 3FC00000
+show far_decay_index BC839741
+show end_direction_in_effect 00000000 00000000 3F488352
+show end_decay_index 3CE87F81
+show end_angular_z 3F1BC6BA
+case mouselook-sl-bank
+op rig car documented secondlife gravity=false; MOUSELOOK_BANK; ANGULAR_MOTOR_DIRECTION=(0.5,0.4,0.2); driver camera (1,-2,0) on the bank side, in mouselook; 8x StepUpdate(Update,1)
+access 6A74818A993089C2F000F70AFE988BF2ED6138FAD2A5D453EB5C4E7BFADC59ED
+trace AC0C41C5C26192E7282C41D5C31044D4063BDB80412CFB1C7F41CC5CB04D835C
+final 3B7ED660 B69C63AE 3ACBDE4E 3F7FFF6D 3D96E408 B9701DFB 3CF16A30 00000000 00000000 00000000 42C80000 3F800000
+show sl_direction_in_effect 3F000000 3ECCCCCD 3E4CCCCD
+show sl_angular_x 3D96E408
+show sl_angular_z 3CF16A30
+case mouselook-sl-gate
+op gated: rig car documented secondlife gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0.6,0.4,0.2); driver camera (1,0.06,0) just outside the dead zone, out of mouselook; 8x StepUpdate(Update,1). plain: the same rig with no flag and no camera, 8x StepUpdate(Update,1)
+access F0A604CD850D8E1A75249DAE79F8C3064F299F8E7934F1D37A419BE132AC878B
+trace 801F2E710259BFE5414D6F2F9D3D30F01D0A7E703A02009A10E1A8728D73C45C
+final 3B98E6E1 3B4BDE7E 3ACBDE7F 3F7FFEE4 3DB5115E 3D716C7B 3CF16C7B 00000000 00000000 00000000 42C80000 3F800000
+show gated_direction_in_effect 3F19999A 3ECCCCCD 3E4CCCCD
+show plain_direction_in_effect 3F19999A 3ECCCCCD 3E4CCCCD
+show gated_angular_z 3CF16C7B
+show plain_angular_z 3CF16C7B
+case mouselook-never-idle
+op four rigs, car gravity=true ContactMu=0.8, not stepped: documented and inworldz legacy, plain and with MOUSELOOK_STEER; plus an inworldz legacy rig with MOUSELOOK_BANK. IsIdle read on each
+access E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 00000000 42C80000 3F800000
+show documented_plain_is_idle 1
+show documented_flagged_is_idle 0
+show inworldz_plain_is_idle 1
+show inworldz_flagged_is_idle 0
+show inworldz_banked_is_idle 0
+digest 82F3A0452E8EADD1D164B83F6281BB5EF40DAA1E07CC3E11F50D8F89A333EDD4

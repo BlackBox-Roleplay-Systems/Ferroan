@@ -69,6 +69,7 @@
 pub(crate) mod assets;
 pub(crate) mod console;
 mod control;
+mod objects;
 mod save;
 // `pub(crate)` since Q685: the IAR save gathers with this module's
 // `UuidGatherer`, `AssetData` and `asset_member_path` (row P5.68a's brief names
@@ -86,6 +87,10 @@ pub use assets::{
     load_oar_assets,
 };
 pub use console::{LoadOarOptions, LoadOarParse, LoadOarRegion, parse_load_oar};
+pub use objects::{
+    MAX_OAR_OBJECT_XML_BYTES, MAX_OAR_OBJECTS, OarObject, ObjectEvent, ObjectLoad, ObjectOptions,
+    SceneObjects, load_oar_objects, reset_group_ids,
+};
 pub use save::{
     ASSETS_PATH, CONTROL_FILE_PATH, LANDDATA_PATH, MemberKind, OBJECTS_PATH, REGIONS_PATH,
     SETTINGS_PATH, SaveError, SaveMember, SaveObject, SaveRegion, SaveReport, ScenesGroup,
