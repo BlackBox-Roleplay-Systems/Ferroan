@@ -34,7 +34,7 @@ use ferroan_diag::{
     Kind, SCRIPT_TARGETS_NONFINITE_POST, SCRIPT_TARGETS_PER_OBJECT, SCRIPT_TARGETS_PER_REGION,
     SCRIPT_TARGETS_PER_SCRIPT, drop_bound, observe,
 };
-use ferroan_scripting::{TargetEvent, TargetPost};
+use ferroan_scripting::{ScheduleError, TargetEvent, TargetPost};
 
 /// The two cardinalities the walk reports (Q466), and what each one is. The
 /// per-object figure is the pin's own eight-per-script cap times the task rows
@@ -384,12 +384,29 @@ impl Scene {
                         },
                     ),
                 };
-                // A post the script thread refuses is a non-finite pair, and
-                // the refusal is reported through the bound and not logged
-                // here: the walk runs every frame, so a line per frame per
-                // target would be unbounded and would carry no id.
-                if thread.post_target(script, post).is_err() {
-                    Self::report_nonfinite_post();
+                // `post_target` refuses a non-finite pair itself and hands every
+                // other outcome to `submit`, which answers only `Backlog` or
+                // `Closed` (4444-4455). Only the first is what
+                // `script.targets-nonfinite-post` means, so the two are told
+                // apart here and the bound is raised for the refusal alone. The
+                // refusal goes through the bound and not through a line here:
+                // the walk runs every frame, so a line per frame per target
+                // would be unbounded and would carry no id, while `hit` already
+                // suppresses the rest of the minute under the id. A `Backlog` is
+                // the scripting layer's own condition and it reports that there,
+                // under `script.command-queue` (4516), so counting it here
+                // would report one refusal twice. A stopped thread has no bound
+                // of its own, and is named so the loss is not silent.
+                if let Err(error) = thread.post_target(script, post) {
+                    match error {
+                        ScheduleError::Engine(_) => Self::report_nonfinite_post(),
+                        ScheduleError::Backlog => {}
+                        other => {
+                            log::warn!(
+                                "ferroan-scene: a target post did not reach {script}: {other}"
+                            )
+                        }
+                    }
                 }
             }
         }
