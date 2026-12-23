@@ -20,7 +20,11 @@
 //! its process-wide caches, 102-121 deletes from the store and returns the
 //! store's verdict), and an 8-hex session prefix cannot say whose row that
 //! was. The ledger now keeps each login's time so the settle's failure can
-//! name every session this run logged the user in with and when.
+//! name the sessions this run logged the user in with and when — at most the
+//! newest `grid.recovery-candidates` (64) of them, which is the window the
+//! recovery walks and the bound `docs/limits/grid.recovery-candidates.md`
+//! documents; the ledger's whole length reaches that failure text only as the
+//! total figure the probed count is read against, never as a list.
 
 use std::{
     collections::{HashMap, HashSet},
