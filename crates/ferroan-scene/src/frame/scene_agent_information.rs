@@ -130,7 +130,7 @@ impl Scene {
             return absent;
         };
         // The pin's `UUID.TryParse` is the grammar [`crate::omv_uuid`] ports
-        // (`objects.rs` 1201): dashed or compact hex with ASCII space
+        // (`objects.rs` 1270): dashed or compact hex with ASCII space
         // padding, and nil for what it refuses. An unparsable key answers no
         // presence, and the zero key's `GetScenePresence` is null too — the
         // same 0 the pin answers for both.
@@ -439,8 +439,8 @@ impl Scene {
         // Sized from the incoming list, which the scene boundary has already
         // charged before it copies: a 64-byte block per element against
         // `script.scene-list-bytes` (`crates/ferroan-scripting/src/scene.rs`
-        // 40 and 62, the walk at `executor.cpp` 2499), so the count cannot
-        // pass 16,384 and no new bound is owed here.
+        // 42 and 64, the walk's charge call at `executor.cpp` 2897), so the
+        // count cannot pass 16,384 and no new bound is owed here.
         let mut out: Vec<ListValue> = Vec::with_capacity(indices.len());
         for index in indices {
             let value = Self::visual_param_index(index);
