@@ -641,6 +641,28 @@ mod tests {
             [100u32, 200, 255, 256, 300].into_iter().collect(),
             "the recorded overflow values"
         );
+        // The constants this crate reads off the enum are bound to that recorded
+        // table here, where they are declared, and not only repeated as literals
+        // beside the behavior they drive: the loop above ties each recorded
+        // number to the pin's name, so these three tie each name to the constant.
+        // `AttachmentPoint` lives in the OpenMetaverse build and not in the pin's
+        // source tree, which is why the table is the witness for all three.
+        assert_eq!(
+            attachment_point_name(HUD_FIRST_POINT),
+            "HUDCenter2",
+            "SceneObjectGroup.cs's HasPrivateAttachmentPoint 467–473 opens at the pin's HUDCenter2"
+        );
+        assert_eq!(
+            attachment_point_name(HUD_LAST_POINT),
+            "HUDBottomRight",
+            "and closes at the pin's HUDBottomRight"
+        );
+        assert_eq!(
+            LAST_VALID_POINT,
+            *defined.iter().max().expect("the table records a defined value"),
+            "671's bound is the pin's highest defined member, and 55 is that \
+             member rather than a number typed here"
+        );
     }
 
     /// The gate warning is the pin's verbatim (the fixture records it from
