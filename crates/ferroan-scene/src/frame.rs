@@ -9835,6 +9835,15 @@ fn answer(
             // no worker to ask.
             let _ = reply.send(Err(Refusal::Stopped));
         }
+        Request::SaveRegionSettings {
+            use_estate_sun,
+            done,
+        } => {
+            // The admit, on the frame thread: the job goes to the region's
+            // write worker and the answer goes back with it, so the frame never
+            // waits on the row (Q803).
+            scene.admit_settings_save(use_estate_sun, done);
+        }
         #[cfg(test)]
         Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
             // The frame loop answers these with the worker. A direct call has
@@ -9846,15 +9855,6 @@ fn answer(
             scene.rez_follow_hold = false;
             scene.schedule_rez_follow_ups(true);
             let _ = reply.send(());
-        }
-        Request::SaveRegionSettings {
-            use_estate_sun,
-            done,
-        } => {
-            // The admit, on the frame thread: the job goes to the region's
-            // write worker and the answer goes back with it, so the frame never
-            // waits on the row (Q803).
-            scene.admit_settings_save(use_estate_sun, done);
         }
         #[cfg(test)]
         Request::ScriptBrushProbe {
