@@ -102,6 +102,12 @@ pub(super) async fn dispatch_circuits(
     // connector and the account service, not the frame. With the module off —
     // the shipped config — the bridge answers no group and no 387 goes out.
     let groups = config.groups.clone();
+    // The same module gates the 207 `ParcelDeedToGroup` packet one layer
+    // earlier: `HandleParcelDeedToGroup` (LLClientView.cs 12126-12133)
+    // returns before decoding while `m_GroupsModule is null`, so the circuit
+    // drops the deed packet unless the module is registered. The flag rides
+    // every later serve; the shipped config leaves it off.
+    circuit.set_groups_module(groups.registered());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
