@@ -370,7 +370,7 @@ fn run() -> Result<(), String> {
                 &log_guard,
                 login_service.clone(),
             );
-            // `LLLoginServiceInConnector.cs` 110-112's three registrations,
+            // `LLLoginServiceInConnector.cs` 111–113's three registrations,
             // into the one table and the one LLSD default.
             let login_http = LoginHttp::new(login_service, setup.proxy);
             root = root

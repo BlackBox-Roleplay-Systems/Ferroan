@@ -485,7 +485,7 @@ pub fn mount_root_and_status(router: Router, config: &Config, root: RootDispatch
 /// canonicalization `fixtures/grid/gridinfo.json` records; `grid_info` builds
 /// that pair list once, at assembly, and the entry clones it into every call.
 /// The handler reads none of the three params `BaseHttpServer` appends and
-/// cannot throw, so neither the `-32603` branch (1247-1262) nor the appended
+/// cannot throw, so neither the `-32603` branch (1247-1261) nor the appended
 /// values have a case here; the `false` is the `Connection: close`
 /// [`ferroan_services::root`] puts on every answer, and the capture records it
 /// on the 200 and not only on the 404s.

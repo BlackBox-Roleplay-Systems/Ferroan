@@ -52,7 +52,7 @@
 //! A content type the switch does not name, a body that is not parseable, a
 //! method nobody registered and a method registered twice each answer as the
 //! pin answers them, per arm: the XML-RPC arm's unknown method is the
-//! `-32601` fault with no CORS header (1264–1271), its unparseable body the
+//! `-32601` fault with no CORS header (1262–1269), its unparseable body the
 //! logged 404 (1176–1198), its blank method name the 404 (1201–1202) and its
 //! empty stream the 404 (1143–1147); the JSON-RPC arm's unknown, blank and
 //! missing method are the `-32600` `No handler defined for` the profiles
@@ -157,8 +157,8 @@ impl RootCall {
 /// One registered XML-RPC method. `Err` carries the exception text the pin's
 /// handler throws, which the dispatch answers with the `-32603` fault whose
 /// address is the connection's own and never the forwarded-for one
-/// (1247–1262); a handler that answers a value gets the 200 with the CORS
-/// header (1261).
+/// (1247–1261); a handler that answers a value gets the 200 with the CORS
+/// header (1260).
 pub type RootXmlRpcMethod = Arc<
     dyn Fn(RootCall) -> Pin<Box<dyn Future<Output = Result<XmlValue, String>> + Send>>
         + Send
@@ -386,21 +386,21 @@ async fn xml_rpc_arm(
     match table.handlers.get(&method) {
         Some(handler) => match handler(call).await {
             Ok(value) => root_reply(ReplyBody::Param(value), true),
-            // 1247–1262: the handler's throw, whose address is the connection's
+            // 1247–1261: the handler's throw, whose address is the connection's
             // own (RemoteIPEndPoint.Address), never the forwarded-for one.
             Err(message) => root_reply(
                 ReplyBody::handler_fault(&method, &peer.ip().to_string(), &message),
                 true,
             ),
         },
-        // 1264–1271: the not-found fault, and no CORS header with it.
+        // 1262–1269: the not-found fault, and no CORS header with it.
         None => root_reply(ReplyBody::method_not_found(&method), false),
     }
 }
 
 /// The 200 reply: `text/xml`, the connection closed as the registration's
 /// `keepAlive: false` closes it, and the CORS header on the found branch only
-/// (1261).
+/// (1260).
 fn root_reply(body: ReplyBody, cors: bool) -> Response {
     let mut response = typed(StatusCode::OK, "text/xml", serialize_reply(&body));
     if cors {

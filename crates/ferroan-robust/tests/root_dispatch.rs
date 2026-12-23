@@ -19,9 +19,9 @@
 //! that routes by section order instead of by content type, reddens. The
 //! three arms are told apart by their own spellings — the found XML-RPC
 //! branch carries `Access-Control-Allow-Origin: *` and the not-found branch
-//! does not (`BaseHttpServer.cs` 1497-1521), JSON-RPC always answers HTTP
-//! 200 with `-32600` for a method the registry does not carry, and the LLSD
-//! arm answers `application/llsd+xml`.
+//! does not (`BaseHttpServer.cs` 1260, 1262-1269); JSON-RPC always answers
+//! HTTP 200 with `-32600` for a method the registry does not carry, and the
+//! LLSD arm answers `application/llsd+xml`.
 //!
 //! The spawn and poll pattern is `login_mount.rs`'s, the stores are copies
 //! of the committed SQLite fixtures, and grid and presence run on the Null
@@ -301,9 +301,9 @@ fn the_mixed_setup_answers_every_arm_on_the_one_root() {
         reply.contains("<name>platform</name>") && reply.contains("OpenSim"),
         "the grid-info reply lost the pin's own platform member: {reply:?}"
     );
-    // The found branch of the switch adds the CORS header
-    // (`BaseHttpServer.cs` 1497-1521); the grid-info registrations pass
-    // `keepAlive: false`, so the connection closes on a 200 too.
+    // The found branch of the switch adds the CORS header (`BaseHttpServer.cs`
+    // 1260); the grid-info registrations pass `keepAlive: false`, so the
+    // connection closes on a 200 too.
     assert_eq!(
         header(&head, "access-control-allow-origin").as_deref(),
         Some("*"),
@@ -380,7 +380,7 @@ fn the_mixed_setup_answers_every_arm_on_the_one_root() {
     );
 
     // The LLSD arm, which the login connector holds as the root's default
-    // handler (`LLLoginServiceInConnector.cs` 110-112).
+    // handler (`LLLoginServiceInConnector.cs` 113).
     let llsd = "<llsd><map><key>first</key><string>Fixture</string><key>last</key>\
                 <string>Resident</string><key>passwd</key><string>secret</string>\
                 </map></llsd>";
@@ -399,8 +399,8 @@ fn the_mixed_setup_answers_every_arm_on_the_one_root() {
 /// The two answers the pin tells apart inside the XML-RPC arm: a method the
 /// table carries and one it does not. The not-found branch answers
 /// `SERVER_ERROR_METHOD` with **no** CORS header, the found branch with it
-/// (`BaseHttpServer.cs` 1497-1521), so a merge that answered every root call
-/// the same way reddens here.
+/// (`BaseHttpServer.cs` 1260 and 1262-1269), so a merge that answered every
+/// root call the same way reddens here.
 #[test]
 fn the_found_and_the_not_found_branches_are_told_apart() {
     let dir = TempDir::new("branches");

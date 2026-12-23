@@ -51,11 +51,11 @@
 //! `X-Content-Encoding` header equal to `gzip` selects the decompressor
 //! (1156–1173), a body the deserializer refuses is the logged 404 (1176–1198),
 //! a whitespace method name is the 404 (1201–1202), a method nobody registered
-//! is the `-32601` fault with no CORS header (1264–1271), and a handler that
+//! is the `-32601` fault with no CORS header (1262–1269), and a handler that
 //! throws is the `-32603` fault whose address is the connection's own, never
-//! the forwarded-for one (1247–1262). A reply the handler answers is
+//! the forwarded-for one (1247–1261). A reply the handler answers is
 //! `text/xml`, 200, and carries `Access-Control-Allow-Origin: *` — the found
-//! branch adds that header whether the reply is a value or a fault (1261). The
+//! branch adds that header whether the reply is a value or a fault (1260). The
 //! LLSD mode is the pin's catch-all: a body that does not decode, a request
 //! that is not a map, and a handler that throws all answer 400 with no body
 //! (1497–1521); a reply is 200 `application/llsd+xml` with the informal LLSD
@@ -175,7 +175,7 @@ impl LoginHttp {
         table
     }
 
-    /// `SetDefaultLLSDHandler(HandleLLSDLogin)` (112): the one handler the
+    /// `SetDefaultLLSDHandler(HandleLLSDLogin)` (113): the one handler the
     /// `application/llsd+xml` arm reaches, and the reason a dispatch with no
     /// LLSD handler answers that content type the pin's default 404.
     pub fn root_llsd(&self) -> RootLlsdMethod {
