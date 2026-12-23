@@ -29,7 +29,9 @@
 // slots 1, 2 and 3 schedule the root's full update and slots 0 and 4 do not.
 // The frame offers nothing on any of the five, and that is a recorded
 // divergence and not a match — Ferroan caches no effective permissions to
-// compare against — and `docs/found/Q448.md` carries it.
+// compare against — and
+// `docs/decisions/D-Q448-inventory-perm-mask-schedule.md` carries it, with
+// `docs/found/Q448.md` beside it for the measurement.
 // YEngine ANDs the mask against the item's current permission bits instead
 // (`LSL_Api.cs` 13648-13653), and the pin's own doc comment at 5519-5524
 // records that limit as not carried; the decision entry names the reading.
