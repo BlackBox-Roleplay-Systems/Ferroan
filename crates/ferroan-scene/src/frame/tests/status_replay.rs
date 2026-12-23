@@ -1336,6 +1336,19 @@ fn ran_name(event: RanEvent) -> &'static str {
         // carries for it, so the two vocabularies agree, as the third break's
         // arm did.
         RanEvent::LinksetData => "LINKSET_DATA",
+        // Q474's two damage events, which arrived on the merge this round lands
+        // on. Unlike the control, http-response and object-rez variants above —
+        // which main grew between rounds — these two are the merging row's own,
+        // and they leave the match non-exhaustive for the same reason the rest
+        // were added: an arm is here so a variant the engine grows cannot reach
+        // a trace comparison unnamed, and this row's own scripts never post a
+        // damage event. The words are the pin's own —
+        // `SupportedEventList.cs` 67-68 at Pin10 7dbaf74dd6 spell the events
+        // `ON_DAMAGE` and `FINAL_DAMAGE`, which is also what `events.rs`'s
+        // `DamageEventKind::kind_names` and `executor.rs`'s `RanEvent` `Display`
+        // carry, so the two vocabularies agree, as every arm above does.
+        RanEvent::OnDamage => "ON_DAMAGE",
+        RanEvent::FinalDamage => "FINAL_DAMAGE",
     }
 }
 
