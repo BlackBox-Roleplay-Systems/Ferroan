@@ -2268,6 +2268,401 @@ mod tests {
         );
     }
 
+    /// The swap's root part: the uuid `tools/regionstore-oracle/Program.cs`
+    /// names `SwapRoot` and seeds, and the fixture's `# linksetdata` section
+    /// keys its row by.
+    const SWAP_ROOT_UUID: &str = "00000000-0000-0000-0000-00000000075a";
+
+    /// The `prims.linksetdata` cell the pin's own MySQL store path wrote for
+    /// the Q668 swap region, at Pin10 `7dbaf74dd6`: 237 bytes, read out of the
+    /// container `cargo xtask regionstore mysql-writes` starts and committed as
+    /// the root's `linksetdata` cell in
+    /// [fixtures/regionstore/object-writes-mysql.txt](../../../fixtures/regionstore/object-writes-mysql.txt).
+    /// Three keys the pin's culture-sensitive `SortedList` and Ferroan's
+    /// ordinal `BTreeMap` walk alike, one of them protected, one carrying a
+    /// value `JavaScriptEncoder.Default` escapes to `\uXXXX`, and the account
+    /// `GetCost` (`LinksetData.cs` 440–461) charged: 5+10, 4+15+32 and 5+30,
+    /// which is 101 used and 130971 free of the 131072 maximum.
+    const PIN_LINKSET_COLUMN: &str = concat!(
+        "{\"Data\":{\"alpha\":{\"Password\":\"\",\"Value\":\"swap value\"},",
+        "\"beta\":{\"Password\":\"swap pass\",\"Value\":\"protected value\"},",
+        "\"gamma\":{\"Password\":\"\",\"Value\":\"h\\u00E9llo w\\u00F6rld \\u2014 \\u65E5\\u672C\\u8A9E \\u0100\"}},",
+        "\"BytesFree\":130971,\"BytesUsed\":101}",
+    );
+
+    /// A second linkset cell, distinct from [`PIN_LINKSET_COLUMN`], for the
+    /// child part of the group the chain test drives. It is
+    /// `cases/0/log/5/document` in
+    /// [fixtures/linkset-data/cases.json](../../../fixtures/linkset-data/cases.json),
+    /// a column the linkset oracle recorded from the pin at Q667, and its
+    /// account is the pin's own: key `k` and value `v` are one UTF-8 byte each,
+    /// so `GetCost` charges 2 of the 131072 maximum.
+    ///
+    /// Provenance is not what the child's assertion claims. What it claims is
+    /// pass-through — a part that is not the root keeps the cell the load read —
+    /// and any distinct non-empty text witnesses that. The recorded document is
+    /// used so the cell is one `LinksetStore::from_column` could load, which
+    /// is the state the stamp must leave alone, and so a reader can check the
+    /// bytes rather than take them on trust.
+    const CHILD_COLUMN: &str = "{\"Data\":{\"k\":{\"Password\":\"\",\"Value\":\"v\"}},\"BytesFree\":131070,\"BytesUsed\":2}";
+
+    /// Q668: the column bridge in both directions, on the cell the C# store
+    /// wrote, through the production backup enumeration, the real writer and
+    /// the real loader (Q440's requirement: a script's write reaches the column
+    /// and a restart shows it).
+    ///
+    /// The seed is the pin's own bytes, so the first half is the read: admitting
+    /// the group reads the cell into the overlay where `BuildPrim` reads it
+    /// (`MySQLSimulationData.cs` 1286–1290), and the five `llLinksetData*`
+    /// figures answer the pin's store rather than a null one. The second half is
+    /// the write: `collect_backup` stamps the cell from the overlay the way
+    /// `FillPrimCommand` 1765–1771 binds `SerializeLinksetData`, and a write a
+    /// script made and then undid leaves the cell byte-identical to the seed —
+    /// which is the whole round trip `from_column` into `to_column` measured on
+    /// a column neither side recomputed — while a write that stands reaches the
+    /// cell and survives the reopen.
+    ///
+    /// The sibling tests plant their part and their group by hand. This one
+    /// drives the real path over the group the store loaded, through the real
+    /// writer and the real loader, as
+    /// `the_backup_chain_carries_a_stored_write_past_the_seed_blob` does for the
+    /// animation list.
+    #[tokio::test]
+    async fn the_linkset_column_carries_a_script_write_past_the_stored_cell() {
+        // The seed is tied to the capture in code and not by reading alone. The
+        // fixture's `# linksetdata` section records the swap root's cell as a
+        // length and a digest over the bytes the MySQL server stored, and a
+        // literal regenerated from Ferroan's own `to_column` would pass every
+        // other assertion in this test and fail here. `sha2` is already a
+        // dependency of this crate.
+        let dump = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/object-writes-mysql.txt"),
+        )
+        .unwrap();
+        let section = dump
+            .split("# linksetdata rows: ")
+            .nth(1)
+            .expect("the MySQL fixture carries no linksetdata section");
+        let row = section
+            .lines()
+            .map(|line| line.split('|').collect::<Vec<&str>>())
+            .find(|fields| fields.first().is_some_and(|uuid| *uuid == SWAP_ROOT_UUID));
+        let fields = row
+            .unwrap_or_else(|| panic!("the linksetdata section holds no row for {SWAP_ROOT_UUID}"));
+        assert_eq!(
+            fields.len(),
+            3,
+            "the section's row is not uuid, bytes and sha256"
+        );
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(PIN_LINKSET_COLUMN.as_bytes());
+        let seed_digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            fields[1],
+            PIN_LINKSET_COLUMN.len().to_string(),
+            "the seed literal is not the length the server stored"
+        );
+        assert_eq!(
+            fields[2], seed_digest,
+            "the seed literal is not the cell the MySQL server stored"
+        );
+
+        let (dir, pool) = open_copy("linkset-column").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let mut group = groups[0].clone();
+        let child_cell = group
+            .parts
+            .get(1)
+            .and_then(|part| part.raw.linkset_data.clone());
+        group.parts[0].raw.linkset_data = Some(PIN_LINKSET_COLUMN.to_owned());
+        // Measured, not assumed: the persist fixture's child carries no cell —
+        // `fixtures/persist/seeded.db` holds two prims and neither has a
+        // `linksetdata` — so an assertion against the loaded child would compare
+        // `None` with `None`. Giving the child a cell of its own is what makes
+        // the preserved case testable at all.
+        assert!(
+            child_cell.is_none(),
+            "the fixture's child grew a cell of its own, so this test no longer \
+             distinguishes a preserved cell from an absent one"
+        );
+        group.parts[1].raw.linkset_data = Some(CHILD_COLUMN.to_owned());
+        let scene = admit_loaded(vec![group]);
+        let root = scene.groups[0].parts[0].local_id;
+
+        // The read: the overlay holds the pin's store, not a null one.
+        assert_eq!(
+            scene.linkset_account_for_test(root),
+            Some((3, 101, 130_971)),
+            "the admitted root's cell did not load as the pin's store"
+        );
+        assert_eq!(scene.linkset_read(Some(root), "alpha"), "swap value");
+        assert_eq!(
+            scene.linkset_read(Some(root), "gamma"),
+            "h\u{e9}llo w\u{f6}rld \u{2014} \u{65e5}\u{672c}\u{8a9e} \u{0100}",
+            "the escaped value did not load as the characters it escapes to"
+        );
+        // A protected key reads empty against the empty pass the unprotected
+        // call supplies (Q440), and the password is still in the store.
+        assert_eq!(scene.linkset_read(Some(root), "beta"), "");
+
+        // The write, through the body the frame's binding calls.
+        let written = scene.linkset_write(Some(root), "delta", "written by a script");
+        assert!(
+            written.posted.is_some(),
+            "the write was refused with code {}",
+            written.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(prepared.batch.save.len(), 1);
+        let saved = prepared.batch.save[0].parts[0].raw.linkset_data.clone();
+        let saved = saved.expect("the backup carries the root's cell");
+        assert!(
+            saved.contains("\"delta\":{\"Password\":\"\",\"Value\":\"written by a script\"}"),
+            "the script's write is not in the cell: {saved}"
+        );
+        // The pin's encoder escapes a non-ASCII character as `\uXXXX` with
+        // upper-case hex (`JavaScriptEncoder.Default`), and Ferroan's
+        // `push_json_string` spells it the same way, so the value survives the
+        // re-serialisation as the same six characters rather than as the
+        // characters themselves.
+        assert!(
+            saved.contains("\\u65E5"),
+            "the escaped value did not survive the re-serialisation: {saved}"
+        );
+        // The child's cell is the load's own, byte for byte: the overlay is
+        // keyed by the root, as the pin's `SceneObjectGroup.LinksetData`
+        // re-reads off the root, so the stamp touches the root's cell and
+        // nothing else. Comparing against the bytes planted above rather than
+        // against the loaded cell is what tells a preserved cell apart from an
+        // absent one, and what reddens a stamp that wrote every part.
+        assert_eq!(
+            prepared.batch.save[0]
+                .parts
+                .get(1)
+                .and_then(|p| p.raw.linkset_data.as_deref()),
+            Some(CHILD_COLUMN),
+            "the backup did not carry the child's own cell through unchanged"
+        );
+
+        // Undo the write through the production delete, and the cell must come
+        // back byte-identical to the pin's: the account is refunded, the three
+        // original entries are re-serialised in the order both sides walk, and
+        // the escaped value is escaped the same way.
+        let deleted = scene.linkset_write(Some(root), "delta", "");
+        assert!(
+            deleted.posted.is_some(),
+            "the delete was refused with code {}",
+            deleted.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let restored = prepared.batch.save[0].parts[0]
+            .raw
+            .linkset_data
+            .clone()
+            .expect("the backup carries the root's cell");
+        assert_eq!(
+            restored, PIN_LINKSET_COLUMN,
+            "the round trip is not byte-exact"
+        );
+
+        // The write that stands, the real writer over the enumeration's output
+        // and the real loader over what the writer stored: a restart shows it.
+        let written = scene.linkset_write(Some(root), "delta", "written by a script");
+        assert!(written.posted.is_some());
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let reloaded = &stored[0].parts[0].raw.linkset_data;
+        assert!(
+            reloaded
+                .as_deref()
+                .is_some_and(|text| text.contains("delta")),
+            "the written cell did not reach the store: {reloaded:?}"
+        );
+        let reopened = admit_loaded(vec![stored[0].clone()]);
+        let root = reopened.groups[0].parts[0].local_id;
+        // `GetCost` charges the key and the value: 5 + 19 onto the 101 the
+        // pin's cell carried, leaving 131072 - 125 free.
+        assert_eq!(
+            reopened.linkset_account_for_test(root),
+            Some((4, 125, 131_072 - 125)),
+            "the restarted store is not the written one"
+        );
+        assert_eq!(
+            reopened.linkset_read(Some(root), "delta"),
+            "written by a script"
+        );
+        assert_eq!(reopened.linkset_read(Some(root), "alpha"), "swap value");
+    }
+
+    /// Q668: a store that holds no keys is the pin's null as far as the column
+    /// is concerned, and the bridge has to write it that way or it writes the
+    /// document back. `SerializeLinksetData` 60–67 answers null for
+    /// `Data.Count <= 0` exactly as it does for a null `Data`, so a root whose
+    /// store emptied binds a null parameter on MySQL and an empty string on
+    /// PostgreSQL (`PGSQLManager.cs` 269), like a root that never held a store.
+    /// Two routes reach that state and this takes both: a cell that loads as an
+    /// empty store — `{"Data":{}}`, which `DeserializeLinksetData` 69–115
+    /// answers a store for and `payloads::linkset_record` 816–820 answers an
+    /// empty entry list for, a shape no writer of the pin produces and a cell
+    /// another server wrote can carry — and a store the production write and
+    /// the production delete empty. A rule that echoed the loaded text instead
+    /// of re-serialising the overlay is green on the test above and red here.
+    #[tokio::test]
+    async fn an_empty_linkset_store_writes_no_cell() {
+        let (dir, pool) = open_copy("linkset-empty").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let mut group = groups[0].clone();
+        group.parts[0].raw.linkset_data =
+            Some("{\"Data\":{},\"BytesFree\":131072,\"BytesUsed\":0}".to_owned());
+        let scene = admit_loaded(vec![group]);
+        let root = scene.groups[0].parts[0].local_id;
+
+        // The cell loads as a store that holds nothing, and the account is the
+        // document's own rather than a recomputed one.
+        assert_eq!(scene.linkset_count_keys(Some(root)), 0);
+        assert_eq!(scene.linkset_account_for_test(root), Some((0, 0, 131_072)));
+
+        // A group no script touched is not in a backup at all — `collect_backup`
+        // enumerates `runtime.dirty` — so the empty store reaches the cell
+        // through the write and the delete, which is the route the pin's own
+        // emptying takes. The document the write binds is the shape
+        // `PIN_LINKSET_COLUMN` shows the pin's writer binding: the two members
+        // in `LinksetDataEntry`'s order and the account in `LinksetData`'s,
+        // `GetCost` charging the key's 4 and the value's 8 onto the 0 the
+        // document carried.
+        let written = scene.linkset_write(Some(root), "solo", "only key");
+        assert!(
+            written.posted.is_some(),
+            "the write was refused with code {}",
+            written.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save[0].parts[0].raw.linkset_data.as_deref(),
+            Some(
+                "{\"Data\":{\"solo\":{\"Password\":\"\",\"Value\":\"only key\"}},\
+                 \"BytesFree\":131060,\"BytesUsed\":12}"
+            ),
+            "the written cell is not the document the pin's writer binds"
+        );
+        let deleted = scene.linkset_write(Some(root), "solo", "");
+        assert!(
+            deleted.posted.is_some(),
+            "the delete was refused with code {}",
+            deleted.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save[0].parts[0].raw.linkset_data, None,
+            "an emptied store wrote a cell the pin answers null for"
+        );
+
+        // And the store itself survives the writer: the cell is absent after
+        // the round trip, which is the figure a restart shows.
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert!(stored[0].parts[0].raw.linkset_data.is_none());
+    }
+
+    /// Q668: what the backup writes for a cell the overlay did not load. The
+    /// pin answers no store for four figures: a `NULL` cell, a whitespace cell,
+    /// a document `DeserializeLinksetData` 69–115 catches, and — alone of the
+    /// four — a cell past `region.linkset-column-bytes`, which the pin bounds
+    /// nothing on and would have read and re-serialised. Three are exercised
+    /// here. The whitespace and unparseable cells the pin writes as nothing and
+    /// so the backup writes as nothing. The cell past the bound is one of the
+    /// figures where the two cannot be equal — the other is a document the pin
+    /// parses where `from_column` refuses, recorded in
+    /// [docs/found/Q668.md](../../../docs/found/Q668.md) and not closed here,
+    /// because closing it would keep a cell the pin answers null for: Ferroan
+    /// refuses it and reports,
+    /// and a refusal bounds a read and not a keep, so the text the load read
+    /// stays rather than being deleted by a bound the pin does not have. The
+    /// `NULL` cell is not a case here: it arrives as `None`, has nothing to
+    /// keep, and takes the same branch as the two refusals.
+    ///
+    /// Each case is dirtied by a plain text edit rather than by a linkset write,
+    /// because a write creates the store and takes the other branch: the state
+    /// this holds is a group whose cell Ferroan cannot read and whose scripts
+    /// never touched, backed up because something else edited it.
+    #[tokio::test]
+    async fn a_cell_ferroan_cannot_load_is_not_deleted_by_the_backup() {
+        let (_dir, pool) = open_copy("linkset-unloadable").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+
+        // 8 MiB plus one byte, the bound `from_column` measures on the text
+        // before it parses.
+        let over_bound = "x".repeat(8 * 1024 * 1024 + 1);
+        assert!(
+            crate::linkset_store::LinksetStore::column_past_bound(&over_bound),
+            "the test's cell is not past the bound"
+        );
+
+        for (cell, keeps_the_text) in [
+            (over_bound.clone(), true),
+            ("   ".to_owned(), false),
+            ("not a document".to_owned(), false),
+        ] {
+            let mut group = groups[0].clone();
+            group.parts[0].raw.linkset_data = Some(cell.clone());
+            let scene = admit_loaded(vec![group]);
+            let root = scene.groups[0].parts[0].local_id;
+            assert_eq!(
+                scene.linkset_account_for_test(root),
+                None,
+                "the cell loaded as a store, so the case tests nothing"
+            );
+            assert!(
+                scene.set_text(root, Some("renamed".to_owned()), None),
+                "the edit did not take, so the group is not in the backup"
+            );
+            let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+            assert_eq!(prepared.batch.save.len(), 1);
+            let saved = prepared.batch.save[0].parts[0].raw.linkset_data.clone();
+            if keeps_the_text {
+                // The kept cell is the 8 MiB-plus-one string above, so an
+                // equality failure would print the whole thing; compare the
+                // length and the digest instead.
+                assert_eq!(
+                    cell_fingerprint(saved.as_deref()),
+                    cell_fingerprint(Some(&cell)),
+                    "a cell past the bound was deleted by the backup"
+                );
+            } else {
+                assert_eq!(saved, None, "a cell the pin answers null for wrote a cell");
+            }
+        }
+    }
+
+    /// A cell's byte length and SHA-256, so a comparison on a cell at the size
+    /// bound reports two short figures rather than the cell.
+    fn cell_fingerprint(text: Option<&str>) -> Option<(usize, String)> {
+        let text = text?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        Some((
+            text.len(),
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        ))
+    }
+
     fn forced_policy() -> BackupPolicy {
         BackupPolicy {
             use_backup: true,
