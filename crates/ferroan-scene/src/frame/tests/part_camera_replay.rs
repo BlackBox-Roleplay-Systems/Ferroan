@@ -46,9 +46,10 @@
 //! The two absences the row names are proved here and not only in the
 //! recording, and the two readers the write has to reach are proved beside
 //! them, because a packet, a saved column and a sit response are none of them
-//! a said line and no recording can carry one. Four tests past the six
-//! sections drive them, three of them over the same four writes the bridge
-//! sends and the fourth over an owner the scene resolves no part for:
+//! a said line and no recording can carry one. Five tests past the six
+//! sections drive them: three over the same four writes the bridge sends, the
+//! fourth over an owner the scene resolves no part for, and the fifth over a
+//! range of the flag no section of the recording writes:
 //!
 //! - `a_part_camera_write_offers_the_viewer_nothing` is the packet absence. A
 //!   viewer is logged in, the arrival pass is drained, a colour write of the
@@ -91,6 +92,15 @@
 //!   reaches `GetLinkParts`, whose first statement is `m_host?.ParentGroup` with
 //!   a null break (7052-7053) and so answers Void. No section of the recording
 //!   rezzes into a part the scene let go, so nothing else holds that asymmetry.
+//! - `the_mouselook_flag_stores_every_non_zero_integer` is a range the
+//!   recording cannot carry and the handler's doc claims: `llForceMouselook`'s
+//!   body is `mouselook != 0` (`LSLSystemAPI.cs` 3693), so both ends of `i32`
+//!   and the negatives either side of zero store true and zero alone stores
+//!   false. No section writes anything but `1` and `0`, because no LSL function
+//!   reads the flag back and a section could carry the value only through the
+//!   same scene-side readback; this test drives the range over the bridge
+//!   instead and alternates true and false three times, so a one-way write, a
+//!   `> 0` or `== 1` test and a low-bit coercion each fail.
 
 use super::*;
 use crate::terse::{ViewerFeed, ViewerUpdate};
@@ -868,6 +878,9 @@ const ABSENT_AGENT: u128 = 0x480d_0043;
 /// An owner no part carries: the pin's null host.
 const ABSENT_GHOST_UUID: u128 = 0x480d_0044;
 
+/// The part the mouselook flag's range proof drives, past every id above.
+const MOUSELOOK_UUID: u128 = 0x480d_0051;
+
 /// One viewer attached to the frame and its feed returned: the same attach,
 /// seeds, handshake, login, reuse and frame wait `colour_replay.rs`'s
 /// `colour_viewer` runs. Every name it needs comes from `frame.rs` through
@@ -1309,6 +1322,61 @@ fn a_gone_host_answers_the_way_each_of_the_four_bodies_does() {
             } else {
                 "dereferences `m_host` with no check, so a gone part throws and the engine stops the script"
             },
+        );
+    }
+}
+
+/// **The flag's whole integer range.** `llForceMouselook`'s body is
+/// `m_host.SetForceMouselook(mouselook != 0)` (`LSLSystemAPI.cs` 3693 at Pin10),
+/// so the pin stores true for every non-zero integer and false for zero alone,
+/// and the handler's own doc claims that range. The recording cannot carry it:
+/// no LSL function reads the flag back, so a section could witness the value
+/// only through the same scene-side readback, and the two sections that write
+/// it say `1` and `0` because those are what a script asks for. This drives the
+/// range the bridge can send instead — both ends of `i32`, a negative and a
+/// positive either side of zero — reading each write back off the stored part.
+/// The order alternates true and false three times, so a handler that only ever
+/// stored true, one that tested `> 0` or `== 1`, and one that took the flag
+/// from its low bit each fail here rather than at one end of the range.
+#[test]
+fn the_mouselook_flag_stores_every_non_zero_integer() {
+    let uuid = Uuid::from_u128(MOUSELOOK_UUID);
+    let frame = part_camera_frame(vec![part_camera_part(uuid, 1, None)]);
+    let host = SceneOwner::Part(uuid);
+    // The pin's `!= 0`: every non-zero integer is true and zero alone is false.
+    let flags = [
+        (1, true),
+        (0, false),
+        (-1, true),
+        (0, false),
+        (i32::MIN, true),
+        (0, false),
+        (i32::MAX, true),
+        (-2, true),
+    ];
+    for (flag, want) in flags {
+        let call = SceneCall {
+            func: SCENE_FORCE_MOUSELOOK,
+            owner: host,
+            session: SessionId::Item(Uuid::nil()),
+            item: None,
+            args: SceneArgs {
+                ints: vec![flag],
+                floats: Vec::new(),
+                vectors: Vec::new(),
+                ..SceneArgs::default()
+            },
+        };
+        assert_eq!(
+            part_camera_call_answer(&frame, call),
+            SceneAnswer::Value(SceneValue::Void),
+            "llForceMouselook({flag}) does not answer the pin's void"
+        );
+        let state = read_camera(&frame, uuid);
+        assert_eq!(
+            state.force_mouselook, want,
+            "llForceMouselook({flag}) stored {}, but the pin's body is `mouselook != 0` (LSLSystemAPI.cs 3693) and {flag} != 0 is {want}",
+            state.force_mouselook
         );
     }
 }
