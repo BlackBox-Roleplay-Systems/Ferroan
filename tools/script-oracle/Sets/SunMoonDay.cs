@@ -69,11 +69,19 @@
 // is a function of the run's instant and the instant cannot be fixed, so a
 // recording cannot hold three of them; the instants it does hold are recorded
 // beside their answers and the replay — `crates/ferroan-scene/tests/
-// sun_moon_day_recording.rs` — freezes Ferroan's own clock
-// (`TerrainFrame::set_wallclock_override`) to those instants and then to three
-// named times of day over the recorded day cycle, the wrap at the end of the day
-// among them. The six position forms through `GetEnvironment(pos)` (987-994,
-// 996-1004) are the second: `m_landChannel` is declared at 58 and assigned only
+// sun_moon_day_recording.rs` — bounds the recorded answer inside Ferroan's own
+// window at those two instants, then passes three named times of day over each
+// recorded cycle to the module getters as their `now` argument. It freezes no
+// clock and needs none: `get_day_fraction_time` takes `now` as a parameter
+// precisely because the pin reads the clock inside the method, so the instant is
+// the caller's and not the process's. `TerrainFrame::set_wallclock_override` is a
+// different file's mechanism — `crates/ferroan-scene/src/frame/tests/
+// sun_moon_day_replay.rs`, which fixes the instant for the fifteen LSL handlers.
+// The wrap is asserted either side of `length - day_offset mod length` and is not
+// one of the three: the parcel's middle lands on it (43200) and the region's does
+// not (5400 against a middle of 3600). The six position forms through
+// `GetEnvironment(pos)` (987-994, 996-1004) are the second: `m_landChannel` is
+// declared at 58 and assigned only
 // at 144 inside `RegionLoaded`, which disables the module outright unless the
 // scene carries an `IEstateModule`, an `IEventQueue`, an asset service and a
 // land channel (118-152). The harness scene carries the last two

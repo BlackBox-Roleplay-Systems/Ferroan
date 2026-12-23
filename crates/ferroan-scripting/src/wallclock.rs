@@ -291,6 +291,20 @@ pub fn date_text(now: WallNow) -> String {
 /// reproduces both; the true instant would not. The two part company by well
 /// under an `f32` ulp of a day fraction anywhere but within 2.4e-7 s of a wrap,
 /// which is inside any clock window a recording can carry.
+///
+/// **Measured on the runtime, not read off its source.** .NET could compute
+/// `TotalSeconds` as `_ticks * (1.0 / TicksPerSecond)`, a rounded reciprocal,
+/// and that path lands up to 1 ulp from a division at a quarter of the tick
+/// counts a day holds, so which one it is decides the answer's bits. On the
+/// .NET 10.0.114 runtime that wrote this row's recording, `new TimeSpan(ticks)
+/// .TotalSeconds` and `.TotalHours` were compared against both paths over every
+/// count where the two disagree — 304,142 and 226,485 of them across a day's
+/// seconds at ten sub-second offsets, and 10,028 more past `2^53` for the
+/// epoch's own count — and matched the division bit for bit in all 540,655 and
+/// the multiply in none. The probe is recorded in
+/// [`docs/found/Q461.md`](../../../docs/found/Q461.md). The division below is
+/// therefore the pin's arithmetic and not an approximation of it: switching to
+/// the reciprocal would introduce a divergence rather than remove one.
 pub fn unix_time_since_epoch_secs(now: WallNow) -> f64 {
     now.ticks() as f64 / 1e7
 }
@@ -308,8 +322,10 @@ pub fn unix_time_since_epoch_secs(now: WallNow) -> f64 {
 /// the day the cast-first route loses the fraction to an ulp of 0.0078125 and
 /// answers 0.0078125 where this answers 0.004. Both read the day's ticks the
 /// same way, and a day is 8.64e11 ticks, inside an `f64`'s exact integers, so
-/// the division by `1e7` is exact here and the two share the reading and not
-/// the rounding. Neither reads an environment module, and neither has a seam:
+/// the numerator is exact and the division is one rounding of it; the quotient
+/// is not itself exact at a fraction — 72000.004 carries 8.1e-6 of a tick —
+/// and the two share the reading and not the rounding. Neither reads an
+/// environment module, and neither has a seam:
 /// `WallclockUtcNow` (1886) serves `llGetWallclock` alone, so the frame's
 /// verification cell is what fixes the instant for a replay, as it does for
 /// Q510's four unseamable "now" getters.
@@ -328,7 +344,11 @@ pub fn time_of_day_seconds(now: WallNow) -> f32 {
 /// quotient carries an ulp of 2.4e-7 s; a time of day's tick count is at most
 /// 8.64e11, inside an `f64`'s exact integers, so this division is one rounding
 /// of an exact numerator and the angle built from it lands where the pin's
-/// lands. Route the fallback through the epoch reading instead and the angle
+/// lands. That the pin takes the same single rounding is measured and not
+/// assumed: `TimeSpan.TotalHours` matched this division bit for bit in all
+/// 226,485 tick counts where a reciprocal multiply would have differed, and in
+/// none where it would not have — `unix_time_since_epoch_secs` above carries the
+/// probe. Route the fallback through the epoch reading instead and the angle
 /// moves by some 1.8e-11 rad, which is below an `f32` ulp of a cosine but not
 /// far enough below it to be provably never a tie.
 ///

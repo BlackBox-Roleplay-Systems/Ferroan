@@ -47,8 +47,19 @@
 //! the fraction at both recorded instants and requires the recorded answer inside
 //! that window, with the vacuity guard Q803's replay established — half a day of
 //! offset moved on, the answer is a different number, so the window admits nothing
-//! arbitrary — and then takes the three times of day over the recorded day cycle,
-//! the wrap among them.
+//! arbitrary — and then takes three named times of day over each recorded day
+//! cycle: the bottom of the day, its middle and one second before it ends.
+//!
+//! **No clock is frozen here, and none can be.** `get_day_fraction_time` takes
+//! `now` as an argument, because the pin reads `Util.UnixTimeSinceEpochSecs`
+//! inside the method and has no seam, so the instant is the caller's and not the
+//! process's. The `TerrainFrame::set_wallclock_override` freeze is a different
+//! file and a different question: `src/frame/tests/sun_moon_day_replay.rs` fixes
+//! the instant for the fifteen LSL handlers. The wrap is asserted on its own and
+//! is not counted among the three — either side of `length - day_offset
+//! .rem_euclid(length)` the fraction falls from above 0.99 to below 0.01 —
+//! because the parcel's middle lands exactly on its wrap point (43200 = 86400 -
+//! 43200) and the region's does not (5400 against a middle of 3600).
 //!
 //! **The six position forms are measured out of reach, not assumed.**
 //! `m_landChannel` is declared at 58 and assigned only at 144 inside
