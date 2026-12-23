@@ -87,6 +87,8 @@ pub mod types;
 pub mod userinfo;
 
 #[cfg(test)]
+mod mysql_tests;
+#[cfg(test)]
 mod tests;
 
 pub use error::StoreError;
