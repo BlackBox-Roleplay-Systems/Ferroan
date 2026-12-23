@@ -78,12 +78,12 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
-    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
+    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -183,6 +183,7 @@ use crate::instant_message::{
 };
 use crate::inventory_rez;
 use crate::inventory_transfer;
+use crate::item_delete::ItemDelete;
 use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
@@ -327,6 +328,12 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
+// appearance attachment model and the two ground-detach forms live here, and
+// this file carries the declaration, the `Inbound::ObjectDrop` post's apply
+// arm and the two viewer packets' sends. The inventory form, its two helpers
+// and the deferred tail are the row's second part.
+mod scene_detach;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -355,6 +362,11 @@ mod scene_position;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
+// Q480a's own module, not a Q795 move: the row adds no banner group to this
+// file, so the two constant-getter relays (ids 48002-48003) live in their own
+// `impl Scene` from the start and this file carries only the declaration and
+// the two dispatch arms, the shape Q528's and Q456's rows set.
+mod scene_camera_constants;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -1214,6 +1226,146 @@ const PERM_CHANGE_LINKS: i32 = 128;
 /// (`HasExperiencePermission`, 21829-21845) — has no Ferroan wiring, and a
 /// script that holds no experience never reaches it.
 const PERM_OVERRIDE_ANIMATIONS: i32 = 32768;
+/// `SlConst.PERMISSION_TELEPORT` (`SlConst.cs` 219 at Pin10): the bit
+/// `OsslAgentTeleportAllowed`'s grant leg reads off the script's own item's
+/// `PermsMask` (`LSLSystemAPI.cs` 4502 at Pin10). No production writer exists
+/// yet — P4.12's region half, which `objects.rs` 317-325 names as the row that
+/// writes the granter and the mask — so every loaded item carries the zero
+/// granter and the empty mask and the leg answers false until it lands.
+const PERM_TELEPORT: i32 = 4096;
+/// `TeleportFlags.ViaLocation` (`Constants.cs` 122 at Pin10): the flag every
+/// one of Q511's six bodies passes to `World.RequestTeleportLocation`
+/// (`LSLSystemAPI.cs` 4527, 4533, 4556, 4566, 4585 and 13150, 13158, 13166).
+/// `ferroan-client` names the same bit and cannot be read from here — the
+/// client depends on this crate, not the reverse — so the bit is spelled once
+/// more, against its own citation. `Godlike` and `IsFlying` are added
+/// downstream, as `EntityTransferModule.Teleport` and
+/// `TeleportAgentWithinRegion` add them.
+const TELEPORT_VIA_LOCATION: u32 = 1 << 4;
+/// The `ScriptSleep(500)` the pin's OSSL teleport bodies run on the refusal
+/// (`LSLSystemAPI.cs` 4527, 4551 and 4584 at Pin10) and on the within-region
+/// leg that asks for no far hop (4528, 4557).
+const OS_TELEPORT_HERE_SLEEP_MS: u32 = 500;
+/// The `ScriptSleep(5000)` the same bodies run on every far leg — the foreign
+/// region name (4534), a position outside the region (4567) and the grid
+/// coordinates (4586) — each of which the pin hands to `Util.FireAndForget`
+/// and then sleeps.
+const OS_TELEPORT_FAR_SLEEP_MS: u32 = 5000;
+
+/// One of Q511's six `os` teleport bodies (P4.G14.1). The three
+/// `osTeleportOwner` forms are the three `osTeleportAgent` bodies with
+/// `m_host.OwnerID` as the agent, so the six differ in exactly three things:
+/// the gate, where the agent comes from and how the destination is read.
+///
+/// The pin's declarations are `Defaults.cs` 4753-4759, 4775-4781, 4784-4790
+/// (`osTeleportAgent`, table indexes 672, 674, 675) and 5768-5774,
+/// 5775-5781, 5782-5788 (`osTeleportOwner`, 811, 812, 813) at Pin10
+/// `7dbaf74dd6`; the bodies are `LSLSystemAPI.cs` 4515-4590 and
+/// 13147-13168.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OsTeleportForm {
+    /// `osTeleportAgent(string agent, string region, Vector3 pos,
+    /// Vector3 lookAt)`: `OsslCheck(TlSevere)`, the agent is the first
+    /// argument, the destination is the region name (4515-4542).
+    AgentRegion,
+    /// `osTeleportAgent(string agent, Vector3 pos, Vector3 lookAt)`: no gate
+    /// at all — "ungated upstream" is the pin's own comment at 4543 — the
+    /// agent is the first argument, and the destination is a position inside
+    /// this region or an offset from its corner (4544-4570).
+    AgentPos,
+    /// `osTeleportAgent(string agent, int regionGridX, int regionGridY,
+    /// Vector3 pos, Vector3 lookAt)`: `OsslCheck(TlSevere)`, the agent is the
+    /// first argument, the destination is the grid coordinates (4573-4590).
+    AgentGrid,
+    /// `osTeleportOwner(string regionName, Vector3 position,
+    /// Vector3 lookAt)`: `OsslCheck(TlNone)`, the agent is the part's owner
+    /// (13147-13152).
+    OwnerRegion,
+    /// `osTeleportOwner(int regionGridX, int regionGridY, Vector3 position,
+    /// Vector3 lookAt)` (13155-13160).
+    OwnerGrid,
+    /// `osTeleportOwner(Vector3 position, Vector3 lookAt)` (13163-13168).
+    OwnerPos,
+}
+
+impl OsTeleportForm {
+    /// The body's `OsslCheck`, or `None` for the one body of the six that
+    /// reaches neither the gate nor a helper that does. The level and the
+    /// function name are the pin's own arguments: `TlSevere` on the two
+    /// `osTeleportAgent` forms that have a check (4516, 4574) and `TlNone` on
+    /// all three `osTeleportOwner` forms (13148, 13156, 13164).
+    fn gate(self) -> Option<(ThreatLevel, &'static str)> {
+        match self {
+            Self::AgentRegion | Self::AgentGrid => Some((ThreatLevel::Severe, "osTeleportAgent")),
+            Self::AgentPos => None,
+            Self::OwnerRegion | Self::OwnerGrid | Self::OwnerPos => {
+                Some((ThreatLevel::None, "osTeleportOwner"))
+            }
+        }
+    }
+
+    /// Whether the agent is the call's first argument or the calling part's
+    /// owner. The pin's `osTeleportOwner` bodies pass
+    /// `m_host.OwnerID.ToString()` into the `osTeleportAgent` body they
+    /// delegate to (13151, 13159, 13167), and `OsslTeleportTarget` parses that
+    /// text back, so the owner forms take the agent's own value and no
+    /// argument.
+    fn agent_is_an_argument(self) -> bool {
+        matches!(self, Self::AgentRegion | Self::AgentPos | Self::AgentGrid)
+    }
+
+    /// How the body reads its destination: the region name, a position inside
+    /// or outside the region, or the grid coordinates.
+    fn destination(self) -> OsTeleportDestination {
+        match self {
+            Self::AgentRegion | Self::OwnerRegion => OsTeleportDestination::RegionName,
+            Self::AgentPos | Self::OwnerPos => OsTeleportDestination::Position,
+            Self::AgentGrid | Self::OwnerGrid => OsTeleportDestination::GridCoordinates,
+        }
+    }
+}
+
+/// The three ways one of Q511's six bodies reads its destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OsTeleportDestination {
+    /// The first argument is a region name: empty or this region's own is
+    /// here, a foreign one is resolved by the grid (4522-4542).
+    RegionName,
+    /// A position inside this region teleports here, and one outside it is
+    /// read as an offset from this region's corner (4547-4570).
+    Position,
+    /// The two integer arguments are region grid coordinates, not metres
+    /// (4580-4590).
+    GridCoordinates,
+}
+
+/// `Util.RegionGridLocToHandle` (`Util.cs` 417-423 at Pin10
+/// `7dbaf74dd6`): the grid coordinates packed into the handle as
+/// `X << 40 | Y << 8`, both shifts unchecked, so a coordinate past 2^24 loses
+/// its high bits exactly as the pin's `ulong` and `uint` shifts do.
+/// `RegionHandleToWorldLoc` (426-430) reads the result back as world metres —
+/// `handle >> 32` and `handle & 0xffffffff` — which is why the pair agrees on
+/// 256 m to a grid cell, and why the circuit's `CompareRegionHandles`
+/// counterpart compares the unpacked pair against the region's world
+/// location.
+fn region_grid_loc_to_handle(x: u32, y: u32) -> u64 {
+    ((x as u64) << 40) | ((y << 8) as u64)
+}
+
+/// C#'s `(int)` cast of a `double` in an unchecked context, which the
+/// position form's two `(int)px / 256` reads are (`LSLSystemAPI.cs` 4562 at
+/// Pin10 `7dbaf74dd6`): the value truncated toward zero, and NaN, either
+/// infinity and every magnitude past `i32::MIN..=i32::MAX` all answering
+/// `i32::MIN` — the `cvttsd2si` result the JIT keeps for an operand outside
+/// the destination's range. Rust's own `as` saturates instead and answers 0
+/// for NaN, so the cast is spelled out rather than written as one.
+fn csharp_double_to_int(value: f64) -> i32 {
+    if !value.is_finite() || value >= 2_147_483_648.0 || value < -2_147_483_648.0 {
+        return i32::MIN;
+    }
+    value as i32
+}
+
 /// `AssetType.Animation`: the asset type an inventory animation item carries,
 /// the check `InventoryAnimation` and `llSetAnimationOverride`'s inventory leg
 /// make (`LSLSystemAPI.cs` 4724 and 4832 at Pin10).
@@ -1915,6 +2067,17 @@ fn appearance_channel() -> (
     tokio::sync::mpsc::channel(APPEARANCE_SAVE_JOBS)
 }
 
+fn item_delete_channel() -> (
+    tokio::sync::mpsc::Sender<ItemDelete>,
+    tokio::sync::mpsc::Receiver<ItemDelete>,
+) {
+    // The guard for the one delete worker, sized by
+    // [`crate::item_delete::ITEM_DELETE_JOBS`], whose full-queue drop reports
+    // `ferroan_diag::REGION_ITEM_DELETE_JOBS`
+    // (docs/limits/region.item-delete-jobs.md).
+    tokio::sync::mpsc::channel(crate::item_delete::ITEM_DELETE_JOBS)
+}
+
 fn terrain_channel() -> (
     tokio::sync::mpsc::Sender<TerrainSaveJob>,
     tokio::sync::mpsc::Receiver<TerrainSaveJob>,
@@ -2377,9 +2540,11 @@ pub(crate) enum Request {
         fly_slow: bool,
         reply: oneshot::Sender<()>,
     },
-    /// `Backup(true)`. The batch is collected here. The region task writes it.
+    /// `Backup(true)`. The batch is collected here, and a pending
+    /// default-parcel write the flush could not send rides along (Q648). The
+    /// region task writes them.
     ForcedBackup {
-        reply: oneshot::Sender<crate::persist::BackupBatch>,
+        reply: oneshot::Sender<crate::persist::ForcedBackupAnswer>,
     },
     Frames {
         reply: oneshot::Sender<u64>,
@@ -3956,6 +4121,11 @@ pub struct TerrainFrame {
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
+    /// Inventory item deletes the frame has accepted and the region's delete
+    /// worker has not taken (Q571d), bounded by
+    /// [`crate::item_delete::ITEM_DELETE_JOBS`]. Handed out once by
+    /// [`Self::item_delete_inbox`].
+    item_delete_rx: Mutex<Option<tokio::sync::mpsc::Receiver<ItemDelete>>>,
     /// Heightmaps the frame's terrain tick and bakes have handed off and
     /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
@@ -6247,6 +6417,14 @@ impl TerrainFrame {
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
+    }
+
+    /// `ObjectDrop` (114, Q571d): the local id the viewer dropped, with the
+    /// circuit's own agent as the wearer. One inbound slot, no answer, as
+    /// `Client_OnObjectDrop` (`AttachmentsModule.cs` 1537–1546) invokes the
+    /// module and returns nothing.
+    pub fn object_drop(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDrop { agent, local_id })
     }
 
     /// `ParcelSelectObjects` (Q705). One inbound slot, no answer. The owner
@@ -9159,6 +9337,13 @@ fn answer(
         }
         Request::ForcedBackup { reply } => {
             scene.backup_stopped = true;
+            // Q648: the pending default-parcel write goes on the channel when
+            // there is room. A full channel keeps it, and the answer carries
+            // it: the region's blocking sends then put it on the channel ahead
+            // of the finish message — the writer exits on finish and never
+            // sees the frame's pending slot (docs/found/Q648.md).
+            scene.flush_pending_land();
+            let land = scene.land_queue.pending.take();
             scene.note_occupancy();
             let mut clock = crate::viewer_cache::utc_ticks;
             let prepared = scene.objects.collect_backup(
@@ -9172,7 +9357,10 @@ fn answer(
                 scene.offer_edit(&[Offer::Full(*id)]);
             }
             scene.objects.commit_backup(&prepared.roots);
-            let _ = reply.send(prepared.batch);
+            let _ = reply.send(crate::persist::ForcedBackupAnswer {
+                batch: prepared.batch,
+                land,
+            });
         }
         Request::Frames { reply } => {
             let _ = reply.send(frames);
@@ -15526,16 +15714,36 @@ impl Scene {
     /// `FlushAppearanceSaveOnClose` (144) skips a child on removal as well. Both
     /// of those paths reach this function, so the guard is here.
     fn queue_save(&self, agent: Uuid) {
-        let Some(viewer) = self.viewers.get(&agent) else {
+        // `SaveAppearance`'s null-presence leg (`AvatarFactoryModule.cs`
+        // 893–899): the presence went away between queueing and firing, so
+        // the change can no longer be read and is lost. The pin's comment
+        // above it names `FlushAppearanceSaveOnClose` as what makes the leg
+        // unreachable on a normal close, and Q571d's row makes the drop a
+        // reported one and not a silent one — a `tracing::warn!` carrying the
+        // agent id and the reason, with no limit id, the decision the row
+        // gives both of its drops (docs/found/Q571d.md). The pin resolves the
+        // presence and reads the outfit from it; Ferroan's job carries the
+        // look the viewer link holds, so the presence test comes first and
+        // the viewer read stays where the payload needs it.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: dropping queued appearance save for {agent}: no presence when the save fired. The change is lost."
+            );
             return;
-        };
+        }
         if self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.body.is_child())
         {
+            // The authoritative write barrier (902–912), which the pin logs at
+            // debug level and Ferroan stays quiet about, as it does the
+            // queue-time child guard in [`Self::set_appearance`].
             return;
         }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
         let Some(tx) = &self.save_tx else {
             return;
         };
@@ -15578,9 +15786,33 @@ impl Scene {
             .appearance
             .get_mut(&agent)
             .is_some_and(|timing| timing.save.take().is_some());
-        if pending {
-            self.queue_save(agent);
+        // The `take` above is the pin's `TryRemove` (132), which takes the
+        // agent out of `m_savequeue` — a dictionary of its own, `m_sendqueue`
+        // being the other (56–57). Ferroan holds both deadlines in one entry,
+        // so the entry leaves only when the send half is not pending either:
+        // the condition [`Self::appearance_due`]'s retain (14541–14542) already
+        // applies, and nothing is kept for a later close.
+        if !self
+            .appearance
+            .get(&agent)
+            .is_some_and(|timing| timing.send.is_some() || timing.save.is_some())
+        {
+            self.appearance.remove(&agent);
         }
+        if !pending {
+            return;
+        }
+        // `FlushAppearanceSaveOnClose`'s null-presence leg (135–141): the
+        // entry was pending and the presence is already gone, so the change
+        // cannot be read and is lost. The pin's own warning, which Q571d's
+        // row decides reports as a logged loss with no limit id.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: pending appearance change for {agent} could not be flushed on close - no presence. The change is lost."
+            );
+            return;
+        }
+        self.queue_save(agent);
     }
 
     /// `CopyBundleToInventory` 623–640's reply: the deleter's own client when
@@ -16108,7 +16340,14 @@ impl Scene {
         let Some(next) = map.replaced(local_id, updated) else {
             return;
         };
+        // Q648: the stored edit reaches the store the way the pin's
+        // `UpdateLandObject` does — through the event chain to
+        // `StoreLandObject` — for the default parcel, D39's ordinary path.
+        let queued = Self::default_parcel_store_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
+        if let Some(land) = queued {
+            self.queue_land_write(land);
+        }
         self.send_land_update(local_id, outcome.need_overlay);
     }
 
@@ -16437,7 +16676,14 @@ impl Scene {
         let mut updated = current.clone();
         updated.other_clean_time = seconds;
         if let Some(next) = map.replaced(local_id, updated) {
+            // Q648: `SetParcelOtherCleanTime` stores the one field and then
+            // calls `UpdateLandObject` (LandManagementModule.cs 2387-2389),
+            // which reaches the store the same way the properties edit does.
+            let queued = Self::default_parcel_store_write(&next, local_id);
             self.parcels = Some(Arc::new(next));
+            if let Some(land) = queued {
+                self.queue_land_write(land);
+            }
         }
     }
 
@@ -19449,6 +19695,20 @@ impl Scene {
             SCENE_SET_PHYSICS_MATERIAL => self.scene_set_physics_material(call),
             SCENE_SET_SPEED => self.scene_set_speed(call),
             SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
+            // Q511's six `os` teleport bodies, one handler: the three
+            // `osTeleportAgent` forms and the three `osTeleportOwner` forms,
+            // which differ only in the gate, where the agent comes from and
+            // how the destination is read.
+            SCENE_TELEPORT_AGENT_REGION => {
+                self.scene_os_teleport(call, OsTeleportForm::AgentRegion)
+            }
+            SCENE_TELEPORT_AGENT_POS => self.scene_os_teleport(call, OsTeleportForm::AgentPos),
+            SCENE_TELEPORT_AGENT_GRID => self.scene_os_teleport(call, OsTeleportForm::AgentGrid),
+            SCENE_TELEPORT_OWNER_REGION => {
+                self.scene_os_teleport(call, OsTeleportForm::OwnerRegion)
+            }
+            SCENE_TELEPORT_OWNER_GRID => self.scene_os_teleport(call, OsTeleportForm::OwnerGrid),
+            SCENE_TELEPORT_OWNER_POS => self.scene_os_teleport(call, OsTeleportForm::OwnerPos),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             // The two `osMakeNotecard` forms share the pin's one gate name
             // and threat level — `OsslCheck(TlHigh, "osMakeNotecard")` at
@@ -19535,6 +19795,15 @@ impl Scene {
             SCENE_MODIFY_LAND => self.scene_modify_land(call),
             SCENE_SET_GROUND_TEXTURE => self.scene_set_ground_texture(call),
             SCENE_GET_GROUND_TEXTURE => self.scene_get_ground_texture(call),
+            // Q480a's two constant getters: the pin's bodies are the two
+            // literals the scripting crate's camera bodies carry, relayed
+            // over the bridge the way the wallclock's is (D181: a float
+            // answer exists only on a scene marker). The two handlers live
+            // in their own module, `frame/scene_camera_constants.rs`, as
+            // Q528's and Q456's rows' do; this file carries the declaration
+            // and the arms.
+            SCENE_GET_CAMERA_ASPECT => self.scene_get_camera_aspect(),
+            SCENE_GET_CAMERA_FOV => self.scene_get_camera_fov(),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -29505,6 +29774,345 @@ impl Scene {
         self.ossl.check_call(level, function, &caller, &NoWorld)
     }
 
+    // ---- Q511 (P4.G14.1): the six `os` teleport bodies ----
+
+    /// Q511's six bodies in one handler: the three `osTeleportAgent` forms and
+    /// the three `osTeleportOwner` forms. The pin runs each as `OsslCheck`
+    /// (where it has one), then `OsslTeleportTarget`, then
+    /// `OsslAgentTeleportAllowed`, then the destination's own leg and its
+    /// `ScriptSleep` (`LSLSystemAPI.cs` 4515-4590 and 13147-13168 at Pin10
+    /// `7dbaf74dd6`); this runs the same four in the same order and answers
+    /// with the pause the body leaves on the script.
+    ///
+    /// The destination itself is not run here. Every one of the six ends at
+    /// `World.RequestTeleportLocation`, which Q482c's door stands in for
+    /// ([`ServerTeleport`]): the frame checks the presence and queues the
+    /// spec, the region routes it to the agent's circuit seat, and the circuit
+    /// runs the checks and the sends the viewer's own `TeleportLocationRequest`
+    /// already rides. The landing rule, the `Godlike` and `IsFlying` flags and
+    /// the far hop are the circuit's and the frame's, one copy each, as D250
+    /// splits them.
+    ///
+    /// The seventh name of the row, `osLocalTeleportAgent`, is not here. It
+    /// ends at `World.RequestLocalTeleport` — `Scene.cs` 5365-5369, one line,
+    /// `sp.LocalTeleport(position, vel, lookat, flags)` — which is a presence
+    /// move with no entity-transfer module behind it, and the three gaps in
+    /// front of it are the scene block's two vector slots against the
+    /// signature's three, the local request's missing velocity field and the
+    /// land-restriction refusal Ferroan has no counterpart of.
+    /// docs/found/Q511.md records the split.
+    fn scene_os_teleport(&self, call: &SceneCall, form: OsTeleportForm) -> SceneAnswer {
+        // The pin's answer for a null host, a null target and a refused gate:
+        // nothing run and nothing slept.
+        let gone = || SceneAnswer::Value(SceneValue::Void);
+        // 1. The gate, where the body has one. `scene_ossl_check` runs the
+        //    pin's full check — the master switch, the `Allow_` and `Creators_`
+        //    lines and the threat test — and a denial stops the script with the
+        //    gate's text, as `OsslCheck` throws it. The generated arm has
+        //    already run the master-switch test in front of this for the five
+        //    gated ids; `AgentPos` carries `gate=none` and runs neither, which
+        //    is the pin's own ungated body.
+        if let Some((level, function)) = form.gate()
+            && let Err(error) = self.scene_ossl_check(level, function, call)
+        {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        // 2. The host. `OsslTeleportTarget` answers null for a null host
+        //    (4508) and the three `osTeleportOwner` bodies return on
+        //    `m_host == null` (13149, 13157, 13165), so a part the region no
+        //    longer holds runs nothing on all six. The owner and the group come
+        //    off the same part: `OsslAgentTeleportAllowed` reads
+        //    `m_host.OwnerID` (4501) and `OsslLandOwnerAllows` reads
+        //    `m_host.OwnerID` and `m_host.GroupID` (12610, 12617).
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone();
+        };
+        let Some((owner, group)) = self.with_target(local_id, |target| {
+            (target.part.owner_id, target.part.group_id)
+        }) else {
+            return gone();
+        };
+        // 3. The agent. The three `osTeleportAgent` forms take it from the
+        //    call's first text and `OsslTeleportTarget`'s `UUID.TryParse`
+        //    (4509) refuses anything that is not one, silently; the three
+        //    `osTeleportOwner` forms pass `m_host.OwnerID.ToString()` and the
+        //    same parse always admits it, so the owner's own id is used and no
+        //    text is read.
+        let agent = if form.agent_is_an_argument() {
+            let Some(text) = call.args.texts.first() else {
+                // The generated arm checked the marker's counts before the
+                // bridge ran; a call without its agent is the shape that check
+                // cannot produce.
+                return SceneAnswer::Failed("osTeleportAgent arrived without its agent".into());
+            };
+            match try_parse_uuid(&String::from_utf8_lossy(text)) {
+                Some(id) => id,
+                None => return gone(),
+            }
+        } else {
+            owner
+        };
+        // 4. `OsslTeleportTarget`'s presence leg (4510-4513): a null, deleted,
+        //    child or in-transit presence answers null and the body runs
+        //    nothing. Ferroan holds no deleted-presence state — a departure
+        //    removes the presence, so the map's membership is both of those
+        //    legs, as Q482c's door records — and it holds no in-transit flag
+        //    on the presence: D250 put that leg on the circuit, which owns the
+        //    seat state and answers the same situation with the pin's
+        //    `RequestTeleportLocation` sentence instead of this silent return.
+        //    docs/found/Q511.md records the divergence and the case that would
+        //    show it.
+        let Some(avatar) = self.presences.get(&agent) else {
+            return gone();
+        };
+        if avatar.body.is_child() {
+            return gone();
+        }
+        // `sp.AbsolutePosition`, the position the gate's land leg reads.
+        let position = avatar.pose.position;
+        // 5. `OsslAgentTeleportAllowed` (4500-4504): the part's owner, the
+        //    script's own item granted `PERMISSION_TELEPORT` by the agent, or
+        //    the land rule under the target's position. A refusal sleeps 500 ms
+        //    and returns (4526, 4550, 4583), with no destination asked for.
+        if !self.os_teleport_allowed(call, local_id, owner, group, agent, position) {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: OS_TELEPORT_HERE_SLEEP_MS,
+                shout: None,
+            };
+        }
+        // 6. The destination, the sleep and the door.
+        let (spec, sleep_ms) = self.os_teleport_destination(form, call);
+        // The pin's body reads nothing of what `RequestTeleportLocation`
+        // answers: it returns, or it hands the call to `Util.FireAndForget`
+        // and sleeps 5 s either way (4527-4535, 4556-4568, 4585-4586). The
+        // door's refusal is the frame's own — a stranger the presence rule
+        // above already refused, a region that installed no sink, a seat the
+        // circuit did not take — and the circuit reports the queue's bound
+        // itself, so the result is dropped and the sleep runs either way, as
+        // the pin's does.
+        let _ = self.server_teleport(agent, spec);
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms,
+            shout: None,
+        }
+    }
+
+    /// `OsslAgentTeleportAllowed` (`LSLSystemAPI.cs` 4500-4504 at Pin10
+    /// `7dbaf74dd6`, from `OSSL_Api.cs` 895-933's
+    /// `checkAllowAgentTPbyLandOwner`): the part's owner, the grant, or the
+    /// land. The position the land leg reads is `sp.AbsolutePosition` — the
+    /// target's, and not the calling part's (4525, 4549, 4582) — while the
+    /// owner and the group it compares against are the part's.
+    fn os_teleport_allowed(
+        &self,
+        call: &SceneCall,
+        local_id: u32,
+        owner: Uuid,
+        group: Uuid,
+        agent: Uuid,
+        position: [f32; 3],
+    ) -> bool {
+        if owner == agent {
+            return true;
+        }
+        // The grant leg: `OsslItem?.PermsGranter == agentId && (OsslItem
+        // .PermsMask & PERMISSION_TELEPORT) != 0`. The two words are the
+        // script's own inventory item's, read the way Q476's animation gates
+        // read them, and `None` for the drive without an item is the pin's
+        // null item, whose leg answers false. No production writer exists yet
+        // — P4.12's region half, which `objects.rs` 317-325 names — so every
+        // loaded item carries the zero granter and the empty mask and this leg
+        // answers false until it lands; a replay injects a grant the way the
+        // pin's own harness does.
+        if let Some(item_id) = call.item
+            && let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id)
+            && granter == agent
+            && mask & PERM_TELEPORT != 0
+        {
+            return true;
+        }
+        self.ossl_land_owner_allows(owner, group, position)
+    }
+
+    /// `OsslLandOwnerAllows` (`LSLSystemAPI.cs` 12607-12617 at Pin10
+    /// `7dbaf74dd6`, from `OSSL_Api.cs` 895-933's
+    /// `checkAllowAgentTPbyLandOwner` minus its agent branches): the land
+    /// under the position, its owner, the estate, or the land's group against
+    /// the part's. No land at all admits the call — the pin's
+    /// `landdata == null` leg (12610-12611) returns true, and a scene with no
+    /// land channel answers null there exactly.
+    ///
+    /// The lookup is `World.LandChannel.GetLandObject(pos)`, the truncating
+    /// form, which [`ParcelMap::at_metres`] is; a position outside the region
+    /// answers nothing there and so admits the call, as the pin's null land
+    /// does.
+    fn ossl_land_owner_allows(&self, owner: Uuid, group: Uuid, position: [f32; 3]) -> bool {
+        let Some(parcels) = self.parcels.clone() else {
+            return true;
+        };
+        let Some(parcel) = parcels.at_metres(position[0], position[1]) else {
+            return true;
+        };
+        if parcel.owner == owner {
+            return true;
+        }
+        // `es.IsEstateManagerOrOwner(m_host.OwnerID)` (12613-12615), which is
+        // the estate owner or one of its managers (`EstateSettings.cs`
+        // 376-379 at Pin10).
+        if self.region_info.estate.owner == owner
+            || self.region_info.estate.managers.contains(&owner)
+        {
+            return true;
+        }
+        // `!landdata.IsGroupOwned || landdata.GroupID == UUID.Zero` (12616).
+        if !parcel.group_owned || parcel.group.is_nil() {
+            return false;
+        }
+        // `landdata.GroupID == m_host.GroupID` (12617). The pin's comparison is
+        // ordinal and exact; so is this one.
+        parcel.group == group
+    }
+
+    /// The destination each of the six bodies derives, and the sleep its leg
+    /// leaves on the script. Every body passes
+    /// `TeleportFlags.ViaLocation` and none reads what the door answers.
+    fn os_teleport_destination(
+        &self,
+        form: OsTeleportForm,
+        call: &SceneCall,
+    ) -> (ServerTeleport, u32) {
+        // Every one of the six markers ends in `pos, lookAt`, so the two
+        // vectors are the position and the look in all of them whatever the
+        // integers and texts ahead of them are.
+        let pos = *call.args.vectors.first().unwrap_or(&[0.0; 3]);
+        let look_at = call.args.vectors.get(1).copied().unwrap_or([0.0; 3]);
+        let flags = TELEPORT_VIA_LOCATION;
+        match form.destination() {
+            OsTeleportDestination::RegionName => {
+                // `OsslTeleportAgent`'s name leg (4522-4542). The region name
+                // is the *second* text for `osTeleportAgent` — the first is the
+                // agent, already read above — and the first for
+                // `osTeleportOwner`'s region form, whose only text is the name
+                // (13151).
+                let slot = if form == OsTeleportForm::AgentRegion {
+                    call.args.texts.get(1)
+                } else {
+                    call.args.texts.first()
+                };
+                let name = slot
+                    .map(|text| String::from_utf8_lossy(text).into_owned())
+                    .unwrap_or_default();
+                let here = name.is_empty() || name.eq_ignore_ascii_case(&self.region_info.sim_name);
+                if here {
+                    // This region's own name, or none: the pin passes the
+                    // region's own name and `Scene.RequestTeleportLocation`
+                    // reads its handle back (5403-5404), so the door's
+                    // `WithinRegion` answers the handle from its arrival and
+                    // the caller never names one. 500 ms (4528).
+                    (
+                        ServerTeleport::WithinRegion {
+                            position: pos,
+                            look_at,
+                            flags,
+                        },
+                        OS_TELEPORT_HERE_SLEEP_MS,
+                    )
+                } else {
+                    // A foreign name: the pin fires `RequestTeleportLocation`
+                    // to another thread and sleeps 5 s (4531-4535). The grid
+                    // lookup inside it leaves the circuit's loop the same way
+                    // and the answer comes back on the agent's seat, so the
+                    // frame never blocks on it (D6); a name the grid does not
+                    // know answers the pin's own sentence from the circuit
+                    // (`Scene.cs` 5411-5417). The comparison is
+                    // `InvariantCultureIgnoreCase` at the pin and ASCII-only
+                    // here, which the two agree on for every ASCII region name
+                    // and differ on for a non-ASCII letter;
+                    // docs/found/Q511.md records it.
+                    (
+                        ServerTeleport::RegionName {
+                            name: name.into_boxed_str(),
+                            scope: self.sim_geo.scope_id,
+                            position: pos,
+                            look_at,
+                            flags,
+                        },
+                        OS_TELEPORT_FAR_SLEEP_MS,
+                    )
+                }
+            }
+            OsTeleportDestination::GridCoordinates => {
+                // `OsslTeleportAgent`'s grid leg (4580-4590): the two integer
+                // arguments are region grid coordinates, not metres, and the
+                // handle is `Util.RegionGridLocToHandle((uint)gx, (uint)gy)`,
+                // the `(uint)` cast wrapping a negative one as it does there.
+                // The position is the call's own and the pin fires and sleeps
+                // 5 s (4585-4586).
+                let (x, y) = (
+                    call.args.ints.first().copied().unwrap_or_default(),
+                    call.args.ints.get(1).copied().unwrap_or_default(),
+                );
+                (
+                    ServerTeleport::Region {
+                        handle: region_grid_loc_to_handle(x as u32, y as u32),
+                        position: pos,
+                        look_at,
+                        flags,
+                    },
+                    OS_TELEPORT_FAR_SLEEP_MS,
+                )
+            }
+            OsTeleportDestination::Position => {
+                // `OsslTeleportAgent`'s position leg (4547-4570), which the
+                // ungated `osTeleportAgent` three-argument form is and which
+                // `osTeleportOwner`'s two-argument form delegates to (13167).
+                // A position inside the region teleports here and sleeps 500 ms
+                // (4556-4558); one outside is an offset from this region's
+                // corner, read in grid cells of 256 m, and the pin fires the
+                // handle and sleeps 5 s (4560-4568).
+                let (mut px, mut py) = (f64::from(pos[0]), f64::from(pos[1]));
+                let size_x = f64::from(self.sim_geo.size.0);
+                let size_y = f64::from(self.sim_geo.size.1);
+                if px >= 0.0 && px < size_x && py >= 0.0 && py < size_y {
+                    return (
+                        ServerTeleport::WithinRegion {
+                            position: pos,
+                            look_at,
+                            flags,
+                        },
+                        OS_TELEPORT_HERE_SLEEP_MS,
+                    );
+                }
+                // The corner, then the cell, then the remainder inside it —
+                // the pin's four lines in its own order (4561-4567), with its
+                // own cast and its own truncating division: `(int)px / 256`
+                // casts first and divides as an `int`, so the division is
+                // integer and truncates toward zero, and the cell it answers is
+                // the world metres over 256 and not the double's quotient.
+                // `256 * gx` is `int * int` at the pin and wraps, so it is a
+                // wrapping multiply here; the two remainders are doubles again
+                // and cast back to the position's `f32`.
+                px += f64::from(self.sim_geo.world_loc.0);
+                py += f64::from(self.sim_geo.world_loc.1);
+                let gx = csharp_double_to_int(px) / 256;
+                let gy = csharp_double_to_int(py) / 256;
+                px -= f64::from(256i32.wrapping_mul(gx));
+                py -= f64::from(256i32.wrapping_mul(gy));
+                (
+                    ServerTeleport::Region {
+                        handle: region_grid_loc_to_handle(gx as u32, gy as u32),
+                        position: [px as f32, py as f32, pos[2]],
+                        look_at,
+                        flags,
+                    },
+                    OS_TELEPORT_FAR_SLEEP_MS,
+                )
+            }
+        }
+    }
+
     /// `osSetSpeed` (Q533, P4.G18.4): the pin's body at `LSLSystemAPI.cs`
     /// 12663-12669 — the `OsslCheck(TlModerate, "osSetSpeed")` gate, then an
     /// id the `UUID.TryParse` at 12666 refuses and an avatar the region does
@@ -31239,6 +31847,7 @@ impl Scene {
         let roots = prepared.roots.clone();
         match self.backup_tx.try_send(crate::persist::QueuedBackup {
             batch: prepared.batch,
+            land: None,
             done: None,
             finish: false,
         }) {
@@ -31248,6 +31857,75 @@ impl Scene {
                 self.objects.restore_deletes(&queued.batch.delete);
             }
         }
+    }
+
+    /// Queue one stored edit of the default parcel for the store (Q648): the
+    /// pin's `UpdateLandObject` reaches `StoreLandObject` through
+    /// `TriggerLandObjectUpdated` (LandObject.cs 719, LandManagementModule.cs
+    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring). D39's
+    /// ordinary path writes the default parcel only — the rule
+    /// [`crate::parcels::ParcelMap::default_local_id`] states — so a stored
+    /// edit of another parcel queues nothing and waits on P2.0e4.w1. The frame
+    /// posts; the region task writes (D6, Q74).
+    fn queue_land_write(&mut self, land: crate::persist::StoredLand) {
+        self.land_queue.pending = Some(land);
+        self.flush_pending_land();
+    }
+
+    /// Try the pending default-parcel write. A full channel keeps it for the
+    /// next flush — the heartbeat and `ForcedBackup` both flush, the latest
+    /// edit has already replaced anything older, the row upsert being
+    /// idempotent, and `ForcedBackup` hands back whatever is still pending in
+    /// its answer (Q648) so the region's blocking sends deliver it before the
+    /// finish message. A closed channel drops it once with a warning: no writer
+    /// is left to take it, and C#'s synchronous store has no window like this
+    /// one (docs/found/Q648.md records the difference).
+    fn flush_pending_land(&mut self) {
+        let Some(land) = self.land_queue.pending.take() else {
+            return;
+        };
+        match self.backup_tx.try_send(crate::persist::QueuedBackup {
+            batch: crate::persist::BackupBatch::default(),
+            land: Some(land),
+            done: None,
+            finish: false,
+        }) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
+                self.land_queue.pending = queued.land;
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
+                if !self.land_queue.dropped_warned {
+                    self.land_queue.dropped_warned = true;
+                    log::warn!(
+                        "ferroan-scene: dropped the pending land write for parcel {}: the backup writer is gone",
+                        queued
+                            .land
+                            .as_ref()
+                            .map_or(Uuid::nil(), |land| land.parcel.id)
+                    );
+                }
+            }
+        }
+    }
+
+    /// The default parcel's store write for one stored edit, when the edit
+    /// landed on the parcel D39's ordinary path covers. The payload is the
+    /// stored parcel as the map now holds it plus the `Bitmap` bytes its land
+    /// row arrived with (Q648); `None` for another parcel, which waits on
+    /// P2.0e4.w1.
+    fn default_parcel_store_write(
+        map: &crate::parcels::ParcelMap,
+        local_id: i32,
+    ) -> Option<crate::persist::StoredLand> {
+        if map.default_local_id() != Some(local_id) {
+            return None;
+        }
+        let parcel = map.by_local_id(local_id)?.clone();
+        Some(crate::persist::StoredLand {
+            parcel,
+            bitmap: map.stored_bitmap(local_id).map(<[u8]>::to_vec),
+        })
     }
 
     /// Full updates for parts whose wire CRC advanced. A shape-type change
@@ -32980,6 +33658,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
@@ -32991,6 +33670,7 @@ mod tests {
 
     mod creation_replay;
     mod damage_health_replay;
+    mod detach;
     mod detected_identity_replay;
     mod detected_pose_replay;
     mod dialog_replay;
@@ -33063,6 +33743,8 @@ mod tests {
     mod speed_replay;
     mod status_replay;
     mod stored_arrival;
+    mod teleports;
+    mod teleports_replay;
     mod text_replay;
     mod texture_animation_replay;
     mod texture_replay;
@@ -33235,6 +33917,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
@@ -33252,6 +33935,7 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            land_queue: crate::persist::LandQueue::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -55043,11 +55727,19 @@ mod tests {
                 // own `llTakeControls`, never on an arrival, and reports no
                 // agent id: the packet's one DataBlock names the controls
                 // word and the two flags, which the controls tests read
-                // straight off the feed. The light-share push (Q569d) falls
-                // on an environment refresh and names the method, not an
-                // agent id, in the packet's own `MethodData`.
+                // straight off the feed.
+                // The two ground-detach replies (Q571d) fall on the viewer's
+                // own `ObjectDrop`, never on an arrival, and report no agent
+                // id: 270's DataBlock names the item that left the inventory
+                // and 160's names the object whose scripted camera was
+                // cleared, which the detach tests read straight off the feed.
+                // The light-share push (Q569d) falls on an environment
+                // refresh and names the method, not an agent id, in the
+                // packet's own `MethodData`.
                 | AvatarPacket::ScriptControlChange(_)
-                | AvatarPacket::GenericMessage(_) => None,
+                | AvatarPacket::GenericMessage(_)
+                | AvatarPacket::RemoveInventoryItem(_)
+                | AvatarPacket::ClearFollowCamProperties(_) => None,
             })
             .collect()
     }
@@ -57024,6 +57716,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
@@ -57041,6 +57734,7 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            land_queue: crate::persist::LandQueue::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -61718,6 +62412,465 @@ mod tests {
             replies.is_empty(),
             "the off module sends nothing for a live parcel, the frame sent {}",
             replies.len()
+        );
+    }
+
+    /// The regionstore fixture's West parcel: local id 1, the map's default
+    /// under D39's rule, and the parcel Q648's store write covers.
+    fn west_owner() -> Uuid {
+        uuid::uuid!("00000000-0000-0000-0000-000000000001")
+    }
+
+    /// One message off the writer's hold channel, or nothing.
+    fn take_queued(scene: &mut Scene) -> Option<crate::persist::QueuedBackup> {
+        scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver")
+            .try_recv()
+            .ok()
+    }
+
+    /// Q648: a stored edit of the default parcel queues the store write the
+    /// pin's `UpdateLandObject` reaches through `TriggerLandObjectUpdated`
+    /// (LandObject.cs 719, LandManagementModule.cs 274, EventManager.cs
+    /// 2057-2060 and the `Scene.cs` 953 wiring to `StoreLandObject`). The
+    /// payload is the stored row's bytes: the two-byte `Bitmap` column the
+    /// load read for West, and the deduplicated access list the loader
+    /// attached — the fixture stores `…011,1` twice and the load's
+    /// `GROUP BY` drops the duplicate once, in first-occurrence order.
+    #[tokio::test]
+    async fn a_default_parcel_edit_queues_the_store_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = west_owner();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        assert_eq!(current.name, "West", "the fixture's default parcel");
+        // The pin's literals, not the port's constants: OpenMetaverse 1.2.9 —
+        // the package the pin references — reads ParcelFlags.SoundLocal as
+        // 32768, and the parcel-props recording (fixtures/parcel-props/
+        // observations.json, case `sound-local-change-needs-overlay`) stores
+        // the pin's own base ^ 32768. An expectation derived from the port's
+        // constants would let a divergent bit pass input and assertion alike.
+        let mut args = echo_args(&current, current.flags ^ 32768);
+        args.name = "Edited West".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: 1,
+                args,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the edit queued a land write");
+        assert!(queued.batch.save.is_empty() && queued.batch.delete.is_empty());
+        assert!(!queued.finish);
+        let land = queued.land.expect("a land write, not an object batch");
+        assert_eq!(land.parcel.id, current.id);
+        assert_eq!(land.parcel.local_id, 1);
+        assert_eq!(land.parcel.name, "Edited West");
+        assert_eq!(
+            land.parcel.flags,
+            (current.flags ^ 32768) | 1024,
+            "the stored flags are the pin's delta arithmetic: the SoundLocal \
+             toggle at the recorded 32768, plus the ban-list bit the pin's \
+             705-711 rule forces on West's ban entry — UseBanList as 1024 in \
+             the same recording (case `ban-entry-forces-use-ban-list`) and in \
+             OpenMetaverse 1.2.9"
+        );
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some([0x82u8, 0x01].as_slice()),
+            "the write returns the Bitmap bytes the row arrived with"
+        );
+        let access: Vec<(Uuid, u32)> = land
+            .parcel
+            .access
+            .iter()
+            .map(|entry| (entry.agent, entry.flags))
+            .collect();
+        assert_eq!(
+            access,
+            vec![
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 1),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000012"), 2),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 2),
+            ],
+            "the loader's deduplication, in first-occurrence order"
+        );
+        assert!(take_queued(&mut scene).is_none(), "one edit, one message");
+    }
+
+    /// The clean-time path stores through the same event (`SetParcelOtherCleanTime`
+    /// assigns the field and calls `UpdateLandObject`, LandManagementModule.cs
+    /// 2387-2389), so its edit queues the write too — with the one field moved
+    /// and the rest of the row as the map holds it.
+    #[tokio::test]
+    async fn a_clean_time_edit_of_the_default_parcel_queues_the_store_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 4242,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the clean time queued a land write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.other_clean_time, 4242);
+        assert_eq!(land.parcel.name, "West", "the rest of the row is stored");
+        assert_eq!(land.bitmap.as_deref(), Some([0x82u8, 0x01].as_slice()));
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// D39's ordinary path writes the default parcel only, so an edit that
+    /// landed on another parcel — here the generated remainder at local id 3,
+    /// which P2.0e4.w1 owns — stores in memory and queues nothing.
+    #[tokio::test]
+    async fn an_edit_of_a_non_default_parcel_queues_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let generated = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        assert_ne!(generated, 1, "the fixture's default is West");
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(generated)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(
+            &current,
+            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+        );
+        args.name = "Generated edit".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: generated,
+                args,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(generated)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.name, "Generated edit",
+            "the in-memory edit stores as Q647 does"
+        );
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// A refused edit stores nothing, so it queues nothing either: the pin's
+    /// gate returns before `UpdateLandObject`, and the store never hears the
+    /// stranger's packet.
+    #[tokio::test]
+    async fn a_refused_edit_of_the_default_parcel_queues_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let stranger = Uuid::from_u128(43);
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Stranger's name".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: stranger,
+                local_id: 1,
+                args,
+            },
+            &mut scene,
+        );
+
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .cloned()
+            .unwrap();
+        assert_eq!(after.name, "West");
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// A full writer channel keeps the write pending for the next flush —
+    /// the heartbeat and `ForcedBackup` both flush — because the latest edit
+    /// has already replaced anything older in the one slot.
+    #[tokio::test]
+    async fn a_full_channel_keeps_the_pending_land_write_for_the_next_flush() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 77,
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.land_queue.pending.is_some(),
+            "the full channel kept the write pending"
+        );
+        let rx = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver");
+        for _ in 0..4 {
+            rx.try_recv().expect("the four fillers leave");
+        }
+        assert!(rx.try_recv().is_err(), "the land write did not sneak in");
+
+        scene.flush_pending_land();
+        let queued = take_queued(&mut scene).expect("the flush delivers the pending write");
+        assert_eq!(
+            queued.land.expect("the land write").parcel.other_clean_time,
+            77
+        );
+        assert!(scene.land_queue.pending.is_none());
+        assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// The shutdown answer carries a write the full channel kept pending
+    /// (Q648): the region's blocking sends then put it on the channel before
+    /// the finish message — the writer exits on finish and never sees the
+    /// frame's pending slot.
+    #[tokio::test]
+    async fn the_shutdown_answer_carries_a_pending_land_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 66,
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.land_queue.pending.is_some(),
+            "the full channel kept the write pending"
+        );
+
+        let (reply, answer_rx) = pending();
+        assert!(answer(
+            Request::ForcedBackup { reply },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let answer = answer_rx
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        assert_eq!(
+            answer
+                .land
+                .expect("the answer carries the pending write")
+                .parcel
+                .other_clean_time,
+            66
+        );
+        assert!(
+            scene.land_queue.pending.is_none(),
+            "the answer took the pending write"
+        );
+        assert!(
+            answer.batch.save.is_empty() && answer.batch.delete.is_empty(),
+            "the test scene holds no dirty group"
+        );
+        // The fillers are still the channel's only messages: the flush could
+        // not add the write, and the answer carried it instead.
+        let rx = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver");
+        for _ in 0..4 {
+            rx.try_recv().expect("the four fillers leave");
+        }
+        assert!(rx.try_recv().is_err(), "the land write did not sneak in");
+    }
+
+    /// A closed channel — the writer is gone, as on a store the backup does
+    /// not write — drops the write once with the warning `dropped_warned`
+    /// records; there is no receiver left to retry against.
+    #[tokio::test]
+    async fn a_closed_channel_drops_the_pending_land_write_once() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        scene._backup_hold = None;
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 88,
+            },
+            &mut scene,
+        );
+        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.dropped_warned);
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 99,
+            },
+            &mut scene,
+        );
+        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.dropped_warned);
+    }
+
+    /// The generated default parcel of a fresh region — the map Q74's initial
+    /// write covers before any row exists — queues a write with no bitmap
+    /// bytes, and the writer supplies the 256 m whole-region bitmap that
+    /// initial write uses (persist.rs `StoredLand`).
+    #[tokio::test]
+    async fn the_generated_default_parcel_queues_a_write_without_bitmap_bytes() {
+        let owner = Uuid::from_u128(77);
+        let map = crate::parcels::test_parcel_cover(owner, 0);
+        let mut scene = scene_with(&Arc::new(map));
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(
+            &current,
+            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+        );
+        args.name = "Fresh region".into();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: 1,
+                args,
+            },
+            &mut scene,
+        );
+
+        let queued = take_queued(&mut scene).expect("the edit queued a land write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.name, "Fresh region");
+        assert_eq!(
+            land.bitmap, None,
+            "a generated parcel has no stored row bytes"
+        );
+    }
+
+    /// Q648: the heartbeat flushes a land write the full channel kept
+    /// pending. The edit's own flush found the writer's channel full, and
+    /// nothing else delivers the write in a region that never shuts down:
+    /// the next heartbeat puts it on the channel behind the fillers, and
+    /// the writer's FIFO runs it before anything queued after it. This
+    /// drives the real frame thread; the scene-level tests above drive the
+    /// doors' own code.
+    #[test]
+    fn the_heartbeat_flushes_a_pending_land_write() {
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_cover(owner, 0)),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let mut backup = frame.take_backup_inbox().expect("backup inbox");
+        for _ in 0..4 {
+            frame
+                .backup_sender()
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        frame.parcel_clean_time(owner, 1, 55).unwrap();
+
+        // The arrival overlay answers after the inbound drain that carries
+        // the edit, so by then the edit has applied while the fillers still
+        // hold the channel: its own flush found the channel full and the
+        // write stayed pending.
+        let members = std::collections::BTreeSet::new();
+        frame
+            .arrival_overlay(owner, [128.0, 128.0, 25.0], false, &members)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The fillers leave; only the heartbeat's flush can deliver the
+        // write now — the edit's flush already ran and failed.
+        let mut seen = None;
+        for _ in 0..200 {
+            while let Ok(job) = backup.try_recv() {
+                if job.land.is_some() {
+                    seen = Some(job);
+                    break;
+                }
+            }
+            if seen.is_some() {
+                break;
+            }
+            let _ = frames(&frame);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let job = seen.expect("the heartbeat flushed the pending land write");
+        assert_eq!(
+            job.land.expect("the land write").parcel.other_clean_time,
+            55
         );
     }
 
@@ -85294,13 +86447,16 @@ mod tests {
     fn the_server_teleport_rule_refuses_then_asks_the_sink() {
         let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
         let agent = Uuid::from_u128(482_001);
-        let spec = ServerTeleport::WithinRegion {
+        // A builder and not a value: `ServerTeleport` stopped being `Copy`
+        // when Q511 gave it a name-carrying variant, and this rule asks the
+        // sink four times over.
+        let spec = || ServerTeleport::WithinRegion {
             position: [10.0, 20.0, 30.0],
             look_at: [1.0, 0.0, 0.0],
             flags: 1 << 4,
         };
         assert_eq!(
-            scene.server_teleport(agent, spec),
+            scene.server_teleport(agent, spec()),
             Err(ServerTeleportRefusal::NoPresence)
         );
         scene.presences.insert(
@@ -85308,7 +86464,7 @@ mod tests {
             Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
         );
         assert_eq!(
-            scene.server_teleport(agent, spec),
+            scene.server_teleport(agent, spec()),
             Err(ServerTeleportRefusal::NoSender)
         );
         let seen = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, ServerTeleport)>::new()));
@@ -85319,14 +86475,14 @@ mod tests {
                 .push((agent, spec));
             true
         }));
-        assert_eq!(scene.server_teleport(agent, spec), Ok(()));
+        assert_eq!(scene.server_teleport(agent, spec()), Ok(()));
         scene.server_teleport_out = Some(Arc::new(|_agent, _spec| false));
         assert_eq!(
-            scene.server_teleport(agent, spec),
+            scene.server_teleport(agent, spec()),
             Err(ServerTeleportRefusal::NotDelivered)
         );
         let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert_eq!(seen.as_slice(), &[(agent, spec)]);
+        assert_eq!(seen.as_slice(), &[(agent, spec())]);
     }
 
     /// The request shape the region wires: the install carries the sink to
@@ -85340,7 +86496,9 @@ mod tests {
         let stranger = Uuid::from_u128(482_003);
         let (_local_id, _feed, _seeds) = attach(&frame, agent);
         login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
-        let spec = ServerTeleport::Region {
+        // A builder and not a value, for the reason the rule's own test
+        // carries: `ServerTeleport` is no longer `Copy`.
+        let spec = || ServerTeleport::Region {
             handle: (256u64 << 32) | 512,
             position: [10.0, 20.0, 30.0],
             look_at: [1.0, 0.0, 0.0],
@@ -85349,7 +86507,7 @@ mod tests {
         // Before the install the sink does not exist.
         assert_eq!(
             frame
-                .server_teleport(agent, spec)
+                .server_teleport(agent, spec())
                 .unwrap()
                 .blocking_wait()
                 .unwrap(),
@@ -85373,7 +86531,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             frame
-                .server_teleport(agent, spec)
+                .server_teleport(agent, spec())
                 .unwrap()
                 .blocking_wait()
                 .unwrap(),
@@ -85382,7 +86540,7 @@ mod tests {
         deliver.store(false, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             frame
-                .server_teleport(agent, spec)
+                .server_teleport(agent, spec())
                 .unwrap()
                 .blocking_wait()
                 .unwrap(),
@@ -85391,14 +86549,14 @@ mod tests {
         // The loop's own scene refuses a stranger on the presence leg.
         assert_eq!(
             frame
-                .server_teleport(stranger, spec)
+                .server_teleport(stranger, spec())
                 .unwrap()
                 .blocking_wait()
                 .unwrap(),
             Err(ServerTeleportRefusal::NoPresence)
         );
         let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert_eq!(seen.as_slice(), &[(agent, spec), (agent, spec)]);
+        assert_eq!(seen.as_slice(), &[(agent, spec()), (agent, spec())]);
     }
 
     // ---- Q571a: the presence attachment list and the group fields it writes ----

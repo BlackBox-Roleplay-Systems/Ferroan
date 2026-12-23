@@ -7,13 +7,16 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.AttachmentsOracle</RootNamespace>
     <AssemblyName>AttachmentsOracle</AssemblyName>
-    <Description>The pinned [Attachments] config verdicts and the attachments report formats for the Ferroan attachments module row (P2.13b, Q571b).</Description>
+    <Description>The pinned [Attachments] config verdicts, the attachments report formats (P2.13b, Q571b) and the detach outcomes and save-queue close outcomes the pinned AttachmentsModule and AvatarFactoryModule write (P2.13d, Q571d).</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <UseSharedCompilation>false</UseSharedCompilation>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- The pin's ConsoleDisplayList.cs is compiled from the checkout named
          by FerroanRef; it is not copied into this repository. -->
     <EnableDefaultItems>false</EnableDefaultItems>
+    <!-- Static graph restore drops ProjectReference items on this external tree. -->
+    <RestoreUseStaticGraphEvaluation>false</RestoreUseStaticGraphEvaluation>
     <NoWarn>CA1416</NoWarn>
   </PropertyGroup>
 
@@ -40,7 +43,29 @@
            Text="FerroanRef ('$(FerroanRef)') is not an absolute path: set FERROAN_REF to the absolute reference checkouts root." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs." />
   </Target>
+
+  <!-- The pin's own test scene infrastructure, compiled from the checkout and
+       not copied (Q571d): SceneHelpers builds the TestScene, the presence and
+       the test object the detach run drives, the setup the pin's own
+       AttachmentCameraTests.cs (60) uses — the real AttachmentsModule beside
+       BasicInventoryAccessModule. It flows in OpenSim.Region.Framework
+       (Scene, ScenePresence, SceneObjectGroup, AvatarAppearance),
+       OpenSim.Region.CoreModules (AttachmentsModule, AvatarFactoryModule,
+       BasicInventoryAccessModule), BasicPhysics (the physics scene, no native
+       loads) and the services SceneHelpers starts. The Q571b recordings need
+       no part of it and do not use it; the depth-1 concern that kept this
+       project reference-free is recorded at docs/found/Q263.md and
+       docs/found/Q336.md, and the task clone the xtask prepares carries the
+       history Nerdbank.GitVersioning walks (the take oracle builds the same
+       way). -->
+  <ItemGroup>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
 
   <ItemGroup>
     <!-- This tool's own sources. -->
@@ -66,6 +91,16 @@
          reference tree; only its bytes enter this assembly. -->
     <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs">
       <Link>AttachmentsModule.cs</Link>
+    </EmbeddedResource>
+    <!-- The pin's avatar factory source, embedded so the save queue's two
+         close-outcome warnings — FlushAppearanceSaveOnClose's "could not be
+         flushed on close - no presence. The change is lost." (138-140) and
+         SaveAppearance's "dropping queued appearance save ... The change is
+         lost." (897-899) — are read out of the pin's own bytes and not typed
+         into the program (Q571d). It stays in the reference tree; only its
+         bytes enter this assembly. -->
+    <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/AvatarFactory/AvatarFactoryModule.cs">
+      <Link>AvatarFactoryModule.cs</Link>
     </EmbeddedResource>
   </ItemGroup>
 

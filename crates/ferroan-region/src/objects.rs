@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
-    BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, remove_group,
-    save_groups, store_default_parcel_if_absent,
+    BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, StoredLand,
+    remove_group, save_groups, store_default_parcel_if_absent, store_land_object,
 };
 use uuid::Uuid;
 
@@ -96,6 +96,15 @@ async fn run_backup_writer(
         );
         while let Some(queued) = rx.recv().await {
             let finish = queued.finish;
+            if let Some(land) = queued.land {
+                // Q648: a default-parcel edit's store write. This store is not
+                // written (P2.9b is MySQL and PostgreSQL); the edit stays in
+                // memory, as a backup-off region's does.
+                tracing::warn!(
+                    "ferroan-region: default parcel {} was not stored: this store is not written",
+                    land.parcel.id
+                );
+            }
             if let Some(done) = queued.done {
                 let _ = done.send(Err("object backup does not write this store".to_owned()));
             }
@@ -109,7 +118,24 @@ async fn run_backup_writer(
         tracing::error!("ferroan-region: default parcel was not stored: {error}");
     }
     while let Some(queued) = rx.recv().await {
-        let result = write_batch(&store, region, &queued.batch).await;
+        // Q648: a land write runs before the batch in the same message; an
+        // edit queues it alone, and at shutdown the region's batch message
+        // carries whatever the frame's flush could not send (the `Backup(true)`
+        // answer's land write), ahead of the finish message this loop exits on.
+        // The batch runs even when the land write failed: the pin's
+        // `StoreLandObject` and the object backup are separate calls and one
+        // failing never stops the other. The ack keeps the first error; a
+        // batch failure that follows a land failure joins it.
+        let land_result = match queued.land {
+            Some(land) => write_land(&store, region, &land).await,
+            None => Ok(()),
+        };
+        let batch_result = write_batch(&store, region, &queued.batch).await;
+        let result = match (land_result, batch_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
+            (Err(first), Err(second)) => Err(format!("{first}; {second}")),
+        };
         let finish = queued.finish;
         if let Some(done) = queued.done {
             let _ = done.send(result);
@@ -120,6 +146,17 @@ async fn run_backup_writer(
             return;
         }
     }
+}
+
+/// Q648: one default-parcel edit's `StoreLandObject`. The frame queues the
+/// write and runs no SQL (D6, Q74); this is its statement.
+async fn write_land(store: &ObjectStore, region: Uuid, land: &StoredLand) -> Result<(), String> {
+    let pool = open_pool(store).await?;
+    let result = store_land_object(&pool, region, land)
+        .await
+        .map_err(|error| error.to_string());
+    pool.close().await;
+    result
 }
 
 async fn write_default_parcel(

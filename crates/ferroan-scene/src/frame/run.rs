@@ -413,6 +413,13 @@ pub(super) fn run(
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
     }
+    // Q571d's reaping, on both exits: a row write still pending when the
+    // region stops is dropped and reported, never kept. The pin's own
+    // equivalent is `Close` (AvatarFactoryModule.cs 159–161), which is empty
+    // and loses every pending entry silently; the row requires the report
+    // and decides it as a logged loss with no limit id
+    // (docs/found/Q571d.md).
+    scene.report_pending_saves();
 }
 
 /// The fan-out's bound check, as the thread's own `(configured, observed)`
@@ -569,6 +576,9 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }
+    // Q648: a land write the channel refused while full rides the next
+    // heartbeat; the `None` check is the whole cost when it was sent.
+    scene.flush_pending_land();
     frames
 }
 

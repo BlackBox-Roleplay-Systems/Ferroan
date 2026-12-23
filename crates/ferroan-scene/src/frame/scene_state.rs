@@ -571,6 +571,10 @@ pub(super) struct Scene {
     pub(super) _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
     /// Set by the shutdown backup so a later tick does not queue an older batch.
     pub(super) backup_stopped: bool,
+    /// The default parcel's pending store write (Q648): the latest queued edit
+    /// while the writer's channel is full, and whether its drop on a closed
+    /// channel was already reported. The frame never runs the SQL (D39, Q74).
+    pub(super) land_queue: crate::persist::LandQueue,
     /// `TerrainModule._modifyLock` (`TerrainModule.cs` 69 at Pin10, the same
     /// at the Pin8 this row cites). The pin's terrain check and tick handlers
     /// gate on `Monitor.TryEnter` (898, 951), as does the only other holder,
@@ -699,6 +703,12 @@ pub(super) struct Scene {
     /// Appearance save jobs bound for the region's save worker. `None` until the
     /// region installs it, so a bare scene queues the broadcast and drops the row.
     pub(super) save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
+    /// Inventory item deletes bound for the region's delete worker (Q571d):
+    /// `AttachmentsModule.DetachSingleAttachmentToGround`'s
+    /// `InventoryService.DeleteItems` (891 at Pin10 `7dbaf74dd6`). `None`
+    /// until the region installs it, so a bare scene logs the loss and drops
+    /// the job, the shape [`Self::save_tx`]'s closed channel takes.
+    pub(super) delete_tx: Option<tokio::sync::mpsc::Sender<crate::item_delete::ItemDelete>>,
     /// Crossings bound for the region's crossing worker.
     pub(super) cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     /// Keeps the crossing channel open when no region task has taken the
