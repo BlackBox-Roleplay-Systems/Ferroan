@@ -2477,8 +2477,12 @@ mod tests {
     /// four — a cell past `region.linkset-column-bytes`, which the pin bounds
     /// nothing on and would have read and re-serialised. Three are exercised
     /// here. The whitespace and unparseable cells the pin writes as nothing and
-    /// so the backup writes as nothing. The cell past the bound is the one
-    /// figure where the two cannot be equal: Ferroan refuses it and reports,
+    /// so the backup writes as nothing. The cell past the bound is one of the
+    /// figures where the two cannot be equal — the other is a document the pin
+    /// parses where `from_column` refuses, recorded in
+    /// [docs/found/Q668.md](../../../docs/found/Q668.md) and not closed here,
+    /// because closing it would keep a cell the pin answers null for: Ferroan
+    /// refuses it and reports,
     /// and a refusal bounds a read and not a keep, so the text the load read
     /// stays rather than being deleted by a bound the pin does not have. The
     /// `NULL` cell is not a case here: it arrives as `None`, has nothing to

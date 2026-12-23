@@ -1940,6 +1940,59 @@ mod tests {
     const REOPEN_MERGE_COLUMN_SHA256: &str =
         "d64a3a0aba07f392160e38ee947f12127ca94dafd6d5b4453b6c22eec266c21c";
 
+    /// The two figures above are the recording's, and this is the tie that says
+    /// so in code rather than by reading. The reopen tests hold the server's
+    /// column against these two constants and the oracle refuses to seed unless
+    /// what the pin's `SerializeLinksetData` answers is the same two, so the
+    /// chain the found note describes runs recording → pin → fixture → these
+    /// constants → the seeded store → the server's column, and every link in it
+    /// is enforced except the one between the fixture and the constants: a
+    /// literal restated here could drift from `cases.json` and every test would
+    /// still pass, because the oracle compares against these same literals and
+    /// not against the fixture. This test is that link.
+    ///
+    /// The step is selected by being the only one in the case that carries a
+    /// numeric `root_column_length`, which is a measurement rather than an
+    /// index: `merge-near-cap` records its column on its `merge` step and
+    /// carries no text for it, the way Q667's note records.
+    #[test]
+    fn the_merge_column_figures_are_the_recording_s() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/linkset-data/cases.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+        let recording: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("{} is not the recording: {error}", path.display()));
+        let case = recording["cases"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recording holds no cases"))
+            .iter()
+            .find(|case| case["name"].as_str() == Some("merge-near-cap"))
+            .unwrap_or_else(|| panic!("the recording holds no merge-near-cap case"));
+        let steps: Vec<&serde_json::Value> = case["log"]
+            .as_array()
+            .unwrap_or_else(|| panic!("merge-near-cap holds no log"))
+            .iter()
+            .filter(|step| step["root_column_length"].is_number())
+            .collect();
+        assert_eq!(
+            steps.len(),
+            1,
+            "merge-near-cap records its column on {} steps, not one",
+            steps.len()
+        );
+        assert_eq!(
+            steps[0]["root_column_length"].as_u64(),
+            Some(REOPEN_MERGE_COLUMN_LENGTH),
+            "the reopen tests hold a length that is not the recording's"
+        );
+        assert_eq!(
+            steps[0]["root_column_sha256"].as_str(),
+            Some(REOPEN_MERGE_COLUMN_SHA256),
+            "the reopen tests hold a digest that is not the recording's"
+        );
+    }
+
     fn apply_fixture() -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/regionstore/environment-apply.json");

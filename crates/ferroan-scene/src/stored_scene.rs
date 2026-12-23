@@ -9325,7 +9325,9 @@ impl StoredScene {
                 // a document `DeserializeLinksetData` 69–115 catches are all
                 // null at the pin, which writes nothing for them and so does
                 // this. A cell past [`LinksetStore::column_past_bound`] is the
-                // one figure where the two cannot be equal, because the pin bounds
+                // one figure where the two cannot be equal (the other is a
+                // document the pin parses where `from_column` refuses, recorded
+                // in docs/found/Q668.md), because the pin bounds
                 // nothing and would load it and re-serialise it; Ferroan cannot
                 // load it, and deleting it would turn a bound on a read into a
                 // loss of the cell, so the text the load read stays (Q668).

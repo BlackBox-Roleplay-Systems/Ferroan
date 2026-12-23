@@ -177,7 +177,12 @@ a script's write on such a group still takes the pin's `??=` path and stamps a
 fresh store over the text; the divergence is recorded in
 [docs/found/Q668.md](../../../docs/found/Q668.md) and the API cannot reach it,
 `GetCost` 440–461 capping the account at 131072 and this entry sizing a cell at
-that account at most forty times it. Only the root is stamped, the
+that account at most forty times it. A second figure is the two parsers'
+boundary and is recorded rather than closed: a document the pin's deserialiser
+accepts where `from_column` refuses is written back as nothing, because the keep
+guards the bound alone, and no recording carries a `DeserializeLinksetData`
+parse-failure verdict to narrow that with ([docs/found/Q668.md](../../../docs/found/Q668.md)).
+Only the root is stamped, the
 overlay being keyed by the root's local id and a child's own cell being
 addressable by no `llLinksetData*` call, so a child keeps the text the load
 read and writes it back byte for byte. And the pin re-serialises the store it
