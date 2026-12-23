@@ -2406,14 +2406,23 @@ fn dotnet_to_string(value: &Value) -> Result<String, String> {
     }
 }
 
-/// `bool.TryParse` (2153): `True` or `False` in any case with white space
-/// around, and nothing else. A refusal writes false to the out parameter, so
-/// the caller's default stands rather than the call failing, and
-/// `agents.json`'s four cases that answer false record the rule beside the one
-/// that answers true from a padded member — "the region with a child and
+/// `bool.TryParse` (2153): `True` or `False` in any case, with white space
+/// around it, and nothing else. The white space is the runtime's own and not
+/// the deserializer's, and both halves are measured rather than read. On the
+/// .NET 10.0.15 runtime every oracle under `tools/` builds against, the
+/// one-argument `bool.TryParse` answers true for `" true "`, `"true "`,
+/// `" true"`, a tab and a line feed, and a pair of U+00A0, and false for `""`,
+/// `" "`, `"yes"`, `"1"` and `"0"`. And the pinned `Nwc.XmlRpc` 1.10.0.4 does
+/// not trim: one methodCall whose `password`, `region_name` and
+/// `include_children` members are all padded comes back out of
+/// `XmlRpcRequestDeserializer.Deserialize` at the padded lengths — 13, 16 and 6
+/// — so no other member the pin reads is trimmed and none of Ferroan's should
+/// be. docs/found/Q693.md records both probes. A refusal writes false to the
+/// out parameter, so the caller's default stands rather than the call failing,
+/// and `agents.json`'s four cases that answer false record the rule beside the
+/// one that answers true from a padded member — "the region with a child and
 /// include_children is surrounded by white space" — which is the case the
-/// reading of the styles alone predicts the other way. docs/found/Q693.md
-/// records that the trim is the measurement's and not the styles'.
+/// reading of the styles alone predicts the other way.
 fn dotnet_bool_parse(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed.eq_ignore_ascii_case("true")
@@ -2759,6 +2768,41 @@ fn write_value(out: &mut String, value: &Value) {
         }
         Value::Endpoint => out.push_str("<nil/>"),
     }
+}
+
+/// One default subscriber for the whole test binary: the first dispatch to ask
+/// for it installs it, and every later one is a no-op.
+///
+/// `tracing-core` caches each callsite's `Interest` and recomputes it when a
+/// dispatch registers, so a callsite two tests share can be answered from a
+/// registration made on a thread holding none, and a capture test then loses
+/// its line. The callsite this protects is this file's own
+/// `Method {name} failed.` `tracing::error!` at 576, which every thrown or
+/// refused body reaches, and a test-local guard fixes only the test that takes
+/// it: `a_listener_without_a_region_lists_nothing` and the
+/// denied-address face in `p575b_rules` dispatch it through `handle` with no
+/// guard of their own, so whichever the harness reaches first would still freeze
+/// the interest and `a_frame_gone_reset_answers_the_pins_throw_shape` in `tests`
+/// could still lose the error line it asserts. A process-wide default makes the
+/// guarantee independent of the order the harness runs the tests in, and a
+/// thread-local guard still takes precedence over it, so that capture test keeps
+/// its own writer. It sits here and not inside one test module because three
+/// modules dispatch requests — `tests`, `p575b_rules` and `p576_rules` — and
+/// each already does `use super::*`. Every test that dispatches a request calls
+/// this before it dispatches; a test that adds a dispatch must call it too.
+#[cfg(test)]
+fn sink_subscriber() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // A second `set_global_default` in one process answers `Err`; the first
+        // stands, so the result is dropped rather than unwrapped.
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
 }
 
 #[cfg(test)]
@@ -3228,6 +3272,7 @@ mod p575b_rules {
     }
 
     pub(crate) async fn call(admin: &RemoteAdmin, body: &[u8]) -> String {
+        sink_subscriber();
         let Reply::Xml { body, .. } = admin
             .handle(body, "127.0.0.1".parse().expect("a caller"), false)
             .await
@@ -4018,6 +4063,9 @@ mod p576_rules {
     /// half, and it is the half an outside caller meets.
     #[tokio::test]
     async fn a_call_without_the_checks_is_refused_before_either_body() {
+        // The denied-address face below dispatches through `handle` directly and
+        // not through `call`, so the test installs the default itself.
+        sink_subscriber();
         let admin = listener().with_region(region(None));
         for method in [ADMIN_GET_AGENTS, ADMIN_TELEPORT_AGENT] {
             // No password member at all: 2435's `Contains` guard.
@@ -4180,6 +4228,10 @@ mod p576_rules {
     /// parameter at all" is the same throw from the other side.
     #[tokio::test]
     async fn a_listener_without_a_region_lists_nothing() {
+        // This one dispatches through `handle` directly too, and the region miss
+        // is a throw at the same `Method {name} failed.` callsite the reset
+        // capture reads.
+        sink_subscriber();
         let admin = listener();
         let request = b"<methodCall><methodName>admin_get_agents</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member><member><name>region_name</name><value><string>Ferroan Agents</string></value></member></struct></value></param></params></methodCall>";
         let Reply::Xml { body, .. } = admin
@@ -4239,15 +4291,12 @@ mod p576_rules {
     async fn the_teleport_answers_each_destination_as_the_pin_answers_it() {
         // A throw in this body is dispatched at the same callsite as the one the
         // reset capture in `tests` above requires, and `tracing-core` caches each
-        // callsite's interest once per process, from the dispatchers live at its
-        // first use. This test holds a subscriber of its own, so that cache is
-        // never computed on a thread holding none.
-        let _capture = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(std::io::sink)
-                .finish(),
-        );
+        // callsite's interest from the dispatchers live when it is recomputed.
+        // The process-wide default `sink_subscriber` installs is what covers it
+        // here; this test asks for it before it seats a frame, so the cache is
+        // never computed on a thread holding no dispatcher whichever order the
+        // harness runs the tests in.
+        sink_subscriber();
         let (frame, root, child) = seated_frame().await;
         let seen: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
         let recorder = Arc::clone(&seen);
