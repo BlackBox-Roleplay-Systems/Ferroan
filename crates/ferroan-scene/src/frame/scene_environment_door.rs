@@ -98,8 +98,10 @@ impl TerrainFrame {
     /// a frame that has stopped. A refused *queue* is the `Err` above, and only
     /// the full one also reports `region.settings-saves`: that arm meets the
     /// bound and says so, while the closed one has no bound to report — a queue
-    /// with no receiver is not a queue at [`SETTINGS_SAVE_JOBS`] — so it logs
-    /// the loss and answers, and leaves the readout to the log.
+    /// with no receiver is not a queue at [`SETTINGS_SAVE_JOBS`] — so it warns
+    /// on the `tracing` registry and answers, and the caller's `Err` is the
+    /// readout while the line is the operator's. The facade is `tracing` and
+    /// not `log` for the reason the comment at the arm gives.
     pub fn save_region_settings(
         &self,
         use_estate_sun: bool,
@@ -166,7 +168,19 @@ impl Scene {
                     .map(|done| done.send(Err("the settings-save queue is full".to_owned())));
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
-                log::warn!(
+                // The `tracing` facade and not `log`: `ferroan_log::install`
+                // builds a tracing registry and nothing else, `ferroan-log`
+                // depends on neither `log` nor `tracing-log`, and no `log`
+                // logger is installed anywhere in the workspace, so a `log::`
+                // record is emitted to nobody — the note `frame.rs` carries at
+                // the closed give queue's own drop (Q625), and the reason that
+                // drop's line is pinned by a capturing test rather than left in
+                // a document. This one cannot be pinned that way: the arm runs
+                // on the frame thread, and the frame thread's emission is the
+                // wall Q665's note describes, which no test-thread subscriber
+                // reaches. The region half of this same row warns on `tracing`
+                // throughout, 253 lines against none on `log`.
+                tracing::warn!(
                     "ferroan-scene: no settings-save worker; the region's sun settings were not saved"
                 );
                 let _ = job

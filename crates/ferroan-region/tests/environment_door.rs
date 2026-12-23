@@ -779,7 +779,7 @@ async fn the_settings_save_queue_is_bounded_and_reports() {
 /// worker once, at startup (`startup.rs` 1572-1583), so taking it with
 /// [`TerrainFrame::settings_save_inbox`] and dropping it without spawning a
 /// worker is the frame in that state. The admit then meets
-/// `TrySendError::Closed` at `scene_environment_door.rs` 168-175 — the log line
+/// `TrySendError::Closed` at `scene_environment_door.rs` 170-189 — the log line
 /// and the caller's `Err` — and neither is the bounded test's, because a full
 /// queue is a queue that is still open and a closed one has nobody on the other
 /// end at all.
