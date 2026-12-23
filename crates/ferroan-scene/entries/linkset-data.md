@@ -151,10 +151,45 @@ two texts keep their own bound
 beside it. The link commit runs the pin's
 `LinkPartsToGroup` 4335-4350 against the live overlay — `merge`'s first
 production caller — and a group's removal retires its entry beside the rest of
-its runtime state. `to_column` and `from_column` still have no caller outside
-the recording: bridging a live store into the `prims.linksetdata` cell is the
-column work [Q667's note](../../../docs/found/Q667.md) records, and the
-save-and-reopen check is P5.50's live check, not these rows'. The
+its runtime state. `to_column` and `from_column` have their callers now (Q668,
+P5.50a): `StoredScene::admit` reads every admitted root's `prims.linksetdata`
+cell into the overlay, and `stamp_linkset_column` stamps it back as
+`collect_backup` prepares a group — the two ends the pin reads and writes the
+cell at. `BuildPrim` assigns `DeserializeLinksetData` of the cell on MySQL
+(`MySQLSimulationData.cs` 1286–1290, which nulls the field first), on
+PostgreSQL (`PGSQLSimulationData.cs` 1484–1491) and on SQLite
+(`SQLiteSimulationData.cs` 1952–1958), and the write binds `prim.LinksetData`
+and nothing else at `MySQLSimulationData.cs` 1765–1771 and
+`PGSQLSimulationData.cs` 1982–1985. Three figures follow from those lines. The
+stamp is the whole figure, so a cell this bridge did not read into a store —
+NULL, whitespace, or one `DeserializeLinksetData` 69–115 answers no store for —
+is written back as nothing, which is what the pin writes for a null or empty
+store (`SerializeLinksetData` 60–67) and what MySQL's
+`AddWithValue("linksetdata", null)` records; the two backends keep their own
+spelling of that absence, PostgreSQL's `CreateParameter` turning a null
+argument into empty text (`PGSQLManager.cs` 269). One further figure is where the
+two sides cannot be equal: a cell past the bound above is *kept* rather than
+written back as nothing, because `from_column` refuses it before it parses and
+deleting a cell Ferroan cannot read is not parity with a pin whose deserialiser
+carries no size limit and would have read it. `stamp_linkset_column` tells the
+bound apart from the three refusals with `LinksetStore::column_past_bound`, and
+a script's write on such a group still takes the pin's `??=` path and stamps a
+fresh store over the text; the divergence is recorded in
+[docs/found/Q668.md](../../../docs/found/Q668.md) and the API cannot reach it,
+`GetCost` 440–461 capping the account at 131072 and this entry sizing a cell at
+that account at most forty times it. A second figure is the two parsers'
+boundary and is recorded rather than closed: a document the pin's deserialiser
+accepts where `from_column` refuses is written back as nothing, because the keep
+guards the bound alone, and no recording carries a `DeserializeLinksetData`
+parse-failure verdict to narrow that with ([docs/found/Q668.md](../../../docs/found/Q668.md)).
+Only the root is stamped, the
+overlay being keyed by the root's local id and a child's own cell being
+addressable by no `llLinksetData*` call, so a child keeps the text the load
+read and writes it back byte for byte. And the pin re-serialises the store it
+loaded rather than echoing the cell, so a store that lost a key writes a
+shorter cell. Admission reads a cell the load already bounded, so no new size
+arrives from outside and no new limit id is owed: the bound above already
+covers it ([docs/found/Q668.md](../../../docs/found/Q668.md)). The
 [linkset data oracle](../../../tools/linkset-data-oracle/README.md)
 records thirty-three cases under `fixtures/linkset-data`, and `cargo xtask
 linkset-data generate|verify` rebuilds and compares them.

@@ -703,6 +703,12 @@ pub(super) struct Scene {
     /// Appearance save jobs bound for the region's save worker. `None` until the
     /// region installs it, so a bare scene queues the broadcast and drops the row.
     pub(super) save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
+    /// Inventory item deletes bound for the region's delete worker (Q571d):
+    /// `AttachmentsModule.DetachSingleAttachmentToGround`'s
+    /// `InventoryService.DeleteItems` (891 at Pin10 `7dbaf74dd6`). `None`
+    /// until the region installs it, so a bare scene logs the loss and drops
+    /// the job, the shape [`Self::save_tx`]'s closed channel takes.
+    pub(super) delete_tx: Option<tokio::sync::mpsc::Sender<crate::item_delete::ItemDelete>>,
     /// Crossings bound for the region's crossing worker.
     pub(super) cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     /// Keeps the crossing channel open when no region task has taken the
