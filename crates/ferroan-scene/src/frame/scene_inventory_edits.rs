@@ -358,6 +358,15 @@ impl Scene {
             // `asset.remote-body` (16 MiB) before the region's worker reads it,
             // so this bounds the work and not the memory. A body past the ceiling
             // is not walked, and posts the empty text the null-asset branch posts.
+            //
+            // Neither `u64::try_from` in the report below is an outside input on
+            // a path that can fail: the first converts `LANDMARK_TEXT_BYTES`, a
+            // compile-time `usize` constant of 65,536, and the second converts
+            // `data.len()`, a `Vec`'s own length. `usize` to `u64` is exact on
+            // every target Rust supports, so both `unwrap_or(u64::MAX)` fallbacks
+            // are unreachable and no value from outside is unwrapped — the body's
+            // own bound is the comparison at the arm's head, which refuses before
+            // either number is built.
             LandmarkFetch::Data(data)
                 if data.len() > crate::inventory_edits::LANDMARK_TEXT_BYTES =>
             {

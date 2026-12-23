@@ -102,6 +102,20 @@ pub fn spawn(
     })
 }
 
+/// The drain loop: one job at a time, the fetch and the post-back both on this
+/// task's thread (D6), ending when the frame drops its sender as every drive's
+/// does.
+///
+/// **This loop's seam is untested, and that is recorded rather than overlooked.**
+/// [`fetch_landmark`] is witnessed below and not here. The frame-side end to end
+/// in `crates/ferroan-scene/src/frame/tests/inventory_edits_replay.rs` hand-posts
+/// the fetch, because ferroan-scene does not depend on ferroan-region and cannot
+/// spawn this worker at all; and driving `run` from this crate needs a
+/// `TerrainFrame` whose request channel has registered the job's query, which is
+/// the teardown seam `TerrainFrame` does not expose and which the row's second
+/// review round already weighed and set aside (`docs/found/Q448.md`). So the
+/// chain is witnessed frame→inbox and fetch→answer, and these nine lines between
+/// them are the uncovered span.
 async fn run(frame: Arc<TerrainFrame>, mut inbox: Receiver<LandmarkJob>, assets: AssetClient) {
     while let Some(job) = inbox.recv().await {
         let asset = job.asset;
