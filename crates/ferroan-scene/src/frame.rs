@@ -60413,6 +60413,125 @@ mod tests {
         );
     }
 
+    /// Q224, the same divide under a **full** writer channel. Both stores are
+    /// handed back, and the frame's one pending slot carries one at a time, so
+    /// the cut's store replaces the parent's: what leaves on the next flush is
+    /// the cut alone.
+    ///
+    /// That is Q648's coalescing rule — while the channel is full the latest
+    /// edit replaces the pending one, the row upsert being idempotent — and this
+    /// row did not change it. The rule's reason holds for two edits of **one**
+    /// parcel, where the newer row already carries the older edit's fields. A
+    /// divide's two parcels are not one parcel, so in this window the parent's
+    /// shrunken row is not stored: the store keeps the whole-region area and the
+    /// cut's cells, which a reload reads as an overlap and drops. docs/found/Q224.md
+    /// records that, and the report's open question names the fix (a bounded
+    /// pending list rather than one slot) without taking it, because the slot and
+    /// its rule are Q648's and its entry file states them.
+    ///
+    /// What the test pins is the mechanism, so a divide that ever queues a third
+    /// parcel, or one that starts refusing a full channel, reddens here.
+    #[tokio::test]
+    async fn a_full_channel_lets_the_divide_keep_only_the_latest_store() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the test above does.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        // The four-slot channel is full before the divide runs, so both of its
+        // stores are handed back rather than delivered.
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            (parent.id, created.id)
+        };
+        // Nothing reached the channel: the divide queued two stores and both
+        // were refused by a full one. The receiver is reached through the scene
+        // at each use rather than held in a binding, so the flush below can take
+        // `&mut scene`.
+        for _ in 0..4 {
+            scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .expect("the fillers are still there");
+        }
+        assert!(
+            scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .is_err(),
+            "no store sneaked past a full channel"
+        );
+        assert!(
+            scene.land_queue.removals.is_empty(),
+            "a divide removes no parcel, full channel or not"
+        );
+
+        // The slot holds the latest store, the cut's, and not the parent's.
+        let pending = scene
+            .land_queue
+            .pending
+            .as_ref()
+            .expect("the full channel kept the latest write pending");
+        assert_eq!(
+            pending.parcel.id, created,
+            "the cut replaced the parent's store in the one slot"
+        );
+        assert_ne!(pending.parcel.id, parent, "and not the parent's");
+
+        // Draining the fillers and flushing delivers that one store.
+        for _ in 0..4 {
+            scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .expect("the four fillers leave");
+        }
+        scene.flush_pending_land();
+        let queued = take_queued(&mut scene).expect("the flush delivers the pending write");
+        assert_eq!(queued.land.expect("the cut").parcel.id, created);
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "one slot, one message: the parent's store was replaced, not queued twice"
+        );
+        assert!(scene.land_queue.pending.is_none());
+    }
+
     /// Q649: a selection the pin refuses stores nothing and sends nothing, and
     /// sends no alert. The whole parcel (1264-1269), a selection across a
     /// border (1245-1262) and a selection with no whole cell (1288-1289) are

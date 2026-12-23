@@ -2337,6 +2337,251 @@ mod tests {
         pool.close().await;
     }
 
+    /// The Q224 leg's ids, mirrored from `tools/regionstore-oracle/ParcelLegs.cs`
+    /// and from `xtask/src/regionstore.rs`.
+    const Q224_REGION: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0771";
+    const Q224_OWNER: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee022a";
+    const Q224_CUT: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0224";
+    const Q224_REMOVED: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0225";
+    /// The three agents the leg's access list names, in the order it writes them.
+    const Q224_ALLOWED: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0226";
+    const Q224_BANNED: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0227";
+    const Q224_EXPIRING: &str = "eeeeeeee-eeee-eeee-eeee-eeeeeeee0228";
+
+    /// Q224's read side, on the three backends. Every expected value comes from
+    /// the committed fixture, which is the pin's own `LoadLandObjects` reading of
+    /// the store its `StoreLandObject` and `RemoveLandObject` wrote — not from a
+    /// transcription of it and not from a Ferroan round trip.
+    ///
+    /// `area` is the one field not compared, and the reason is this crate's own
+    /// rule rather than a gap: once the pin has removed its second parcel the
+    /// region holds one stored parcel, and [`ParcelMap::fill_unclaimed`]'s D80
+    /// branch rewrites a lone parcel's area to the whole region so the area and
+    /// the live cell map agree. The leg's raw-cell comparison is what holds that
+    /// cell — Ferroan writes the parcel back while both are still stored, where
+    /// the branch does not run, and the pin's cells of the two stores must be
+    /// equal. [`Parcel::stored_bitmap`] is compared here because `insert` carries
+    /// the row's bytes on the parcel and no rule rewrites them.
+    async fn expect_q224_leg(connection: &str, kind: ObjectStoreKind, fixture: &str) {
+        let dump: serde_json::Value = serde_json::from_str(fixture).expect("the fixture is JSON");
+        assert_eq!(
+            dump["pin"].as_str().unwrap(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the fixture is recorded at the pin this row follows"
+        );
+        assert_eq!(dump["region"].as_str().unwrap(), Q224_REGION);
+        // The two members the pin's `AccessList` carries. The pinned tree does
+        // not declare the enum — it comes from the OpenMetaverse package — so
+        // these are measured through it by the leg, and `Flags` below is the
+        // column the measured value landed in.
+        assert_eq!(dump["access_enum"]["access"]["value"].as_u64(), Some(1));
+        assert_eq!(dump["access_enum"]["ban"]["value"].as_u64(), Some(2));
+        assert_eq!(
+            dump["access_enum"]["access"]["name"].as_str().unwrap(),
+            "Access"
+        );
+        assert_eq!(dump["access_enum"]["ban"]["name"].as_str().unwrap(), "Ban");
+
+        let map = open_stored_parcels(
+            Some(connection),
+            kind,
+            Uuid::parse_str(Q224_REGION).unwrap(),
+            [256, 256],
+            Uuid::parse_str(Q224_OWNER).unwrap(),
+        )
+        .await
+        .expect("the pin's store loads");
+        let wanted = dump["parcels"]
+            .as_array()
+            .expect("the fixture carries the pin's parcels");
+        assert_eq!(
+            wanted.len(),
+            1,
+            "the pin stored two parcels and removed one, so one is left"
+        );
+        let cut_id = Uuid::parse_str(Q224_CUT).unwrap();
+        assert_eq!(wanted[0]["id"].as_str().unwrap(), Q224_CUT);
+        let found = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.id == cut_id)
+            .unwrap_or_else(|| panic!("Ferroan's load has no parcel {Q224_CUT}"));
+        assert_eq!(
+            found.local_id,
+            wanted[0]["local_id"].as_i64().unwrap() as i32,
+            "the local id the pin stored"
+        );
+        assert_eq!(found.name, wanted[0]["name"].as_str().unwrap());
+        assert_eq!(
+            found.owner.to_string(),
+            wanted[0]["owner"].as_str().unwrap()
+        );
+        assert_eq!(
+            found.claim_date,
+            wanted[0]["claim_date"].as_i64().unwrap() as i32
+        );
+        assert_eq!(
+            found.dwell,
+            wanted[0]["dwell"].as_f64().unwrap() as f32,
+            "the float a LandData carries and an integer column stores"
+        );
+        let stored = found
+            .stored_bitmap
+            .as_deref()
+            .unwrap_or_else(|| panic!("the parcel carries its row's bitmap"));
+        assert_eq!(
+            stored
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            wanted[0]["bitmap"].as_str().unwrap(),
+            "the stored bitmap bytes, cell for cell"
+        );
+
+        // The access list, entry for entry and in the order the pin wrote it:
+        // one allowed agent, one banned agent, and one allowed agent whose entry
+        // carries an expiry. SQLite's `landaccesslist` has no `Expires` column,
+        // so its three entries all read back 0 there and the expiry survives only
+        // on the two servers — the pin's own asymmetry, not a Ferroan choice.
+        let access: Vec<(String, u32, i32)> = found
+            .access
+            .iter()
+            .map(|entry| (entry.agent.to_string(), entry.flags, entry.expires))
+            .collect();
+        let expected: Vec<(String, u32, i32)> = wanted[0]["access"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["agent"].as_str().unwrap().to_owned(),
+                    entry["flags"].as_u64().unwrap() as u32,
+                    entry["expires"].as_i64().unwrap() as i32,
+                )
+            })
+            .collect();
+        assert_eq!(access, expected, "the access list the pin stored");
+        // What the three backends can hold is not the same, and each fixture
+        // carries its own answer rather than a shared expectation. The leg asks
+        // all three for the same list — one allowed agent, one banned agent and
+        // one allowed agent whose entry carries an expiry.
+        match kind {
+            // TB98: `CreateLandAccessParameters` hands the `AccessList` enum to
+            // a parameter `DbtypeFromType` declares varchar, and Npgsql refuses
+            // the write, so the pin's PostgreSQL store holds no access row.
+            ObjectStoreKind::Postgres => assert!(
+                expected.is_empty(),
+                "the pin cannot store an access list on PostgreSQL, so its load has none"
+            ),
+            _ => {
+                assert_eq!(expected.len(), 3, "the leg's list is not empty");
+                assert_eq!(access[0].1, 1, "AccessList.Access");
+                assert_eq!(access[1].1, 2, "AccessList.Ban");
+                assert_eq!(access[0].0, Q224_ALLOWED.to_owned(), "the allowed agent");
+                assert_eq!(access[1].0, Q224_BANNED.to_owned(), "the banned agent");
+                assert_eq!(
+                    access[2].0,
+                    Q224_EXPIRING.to_owned(),
+                    "the expiring entry's agent"
+                );
+            }
+        }
+        if matches!(kind, ObjectStoreKind::Sqlite) {
+            // SQLite's `landaccesslist` has no `Expires` column, so the expiry
+            // the pin wrote reads back 0 there and survives only on the servers.
+            assert!(
+                expected.iter().all(|entry| entry.2 == 0),
+                "SQLite's table cannot carry an expiry"
+            );
+        } else if !expected.is_empty() {
+            assert_eq!(
+                expected[2].2, 1700000600,
+                "the expiring entry's expiry is the one the leg wrote"
+            );
+        }
+
+        // The removed parcel is gone from the load on every backend. Its access
+        // rows are gone with it on SQLite and PostgreSQL; MySQL's removal leaves
+        // them standing, and no backend's load ever returns an orphan, because
+        // each selects the region's `land` rows first and reads access rows only
+        // for a parcel that is there. The dumps are where that difference shows.
+        let removed_id = Uuid::parse_str(Q224_REMOVED).unwrap();
+        assert!(
+            map.parcels().iter().all(|parcel| parcel.id != removed_id),
+            "the parcel the pin removed is not in the load"
+        );
+    }
+
+    /// Q224's SQLite leg: `cargo xtask regionstore parcels-sqlite` writes the
+    /// store through the pin and sets `FERROAN_PARCEL_SQLITE_DB` to it, then runs
+    /// this. Like the family's other cross tests it prints a reason and returns
+    /// when the variable is unset, because the store comes from the .NET oracle
+    /// and no ordinary test starts it.
+    #[tokio::test]
+    async fn regionstore_parcels_sqlite_store_and_removal() {
+        let Some(path) = std::env::var_os("FERROAN_PARCEL_SQLITE_DB") else {
+            eprintln!("regionstore sqlite parcels skipped");
+            return;
+        };
+        let connection = format!(
+            "Data Source={};Version=3",
+            std::path::PathBuf::from(path).display()
+        );
+        expect_q224_leg(
+            &connection,
+            ObjectStoreKind::Sqlite,
+            include_str!("../../../fixtures/regionstore/parcels-sqlite.json"),
+        )
+        .await;
+    }
+
+    /// The same leg's two server backends. `cargo xtask regionstore cross` runs
+    /// the parcel leg before these, so the pin's parcels are in the store the
+    /// test is handed; outside that command each prints a reason and returns.
+    ///
+    /// The three fixtures differ in one field and the tests say so rather than
+    /// papering over it: MySQL's `RemoveLandObject` leaves the removed parcel's
+    /// access rows standing, so its dump carries a row the other two do not, and
+    /// PostgreSQL's `Flags` parameter is declared varchar by the pin's
+    /// `DbtypeFromType`, which has no arm for an enum. What lands in the column
+    /// is recorded in each fixture and compared here through Ferroan's loader.
+    #[tokio::test]
+    async fn regionstore_mysql_parcels_match_the_pin() {
+        let Some(connection) = q224_cross_connection("FERROAN_REGIONSTORE_MYSQL") else {
+            eprintln!("regionstore mysql parcels skipped");
+            return;
+        };
+        expect_q224_leg(
+            &connection,
+            ObjectStoreKind::Mysql,
+            include_str!("../../../fixtures/regionstore/parcels-mysql.json"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn regionstore_postgres_parcels_match_the_pin() {
+        let Some(connection) = q224_cross_connection("FERROAN_REGIONSTORE_POSTGRES") else {
+            eprintln!("regionstore postgres parcels skipped");
+            return;
+        };
+        expect_q224_leg(
+            &connection,
+            ObjectStoreKind::Postgres,
+            include_str!("../../../fixtures/regionstore/parcels-postgres.json"),
+        )
+        .await;
+    }
+
+    /// The connection a `regionstore cross` handed to this process, or `None`
+    /// when no cross run is going on.
+    fn q224_cross_connection(variable: &str) -> Option<String> {
+        if std::env::var("FERROAN_REGIONSTORE_CROSS").ok().as_deref() != Some("1") {
+            return None;
+        }
+        std::env::var(variable).ok()
+    }
+
     fn assemble(
         size: [u32; 2],
         estate: Uuid,

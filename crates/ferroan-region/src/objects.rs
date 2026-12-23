@@ -317,4 +317,200 @@ mod tests {
         let missing = load_stored_objects(None, region).await.unwrap();
         assert!(missing.groups.is_empty());
     }
+
+    /// The persist fixture's region: the one land row `fixtures/persist/seeded.db`
+    /// carries is the default whole-region parcel in it.
+    const SEEDED_REGION: &str = "00000000-0000-0000-0000-000000000074";
+    /// One entry the phase writes and the removal takes with its row.
+    const ACCESS_AGENT: u128 = 0x224;
+
+    /// Q224's `write_land` glue, executed. The recipe docs/found/Q224.md
+    /// recorded: `ferroan_testkit::TempDir`, a copy of a fixture store that
+    /// carries the `RegionStore` schema, `spawn_backup_writer`, and a
+    /// `QueuedBackup` whose `done` is the ack — the pairing
+    /// `take_drive.rs`'s writer test shows.
+    ///
+    /// The parcel is the store's own row read through
+    /// `open_stored_parcels`, not a literal: a literal written by both sides
+    /// would compare a copy of itself with itself, and what the glue owes is
+    /// that the phase runs the statement `store_land_object` and
+    /// `remove_land_object` are, over one pool, in the order the pin gives.
+    struct LandWriter {
+        _dir: ferroan_testkit::TempDir,
+        connection: String,
+        tx: tokio::sync::mpsc::Sender<QueuedBackup>,
+        _writer: tokio::task::JoinHandle<()>,
+    }
+
+    impl LandWriter {
+        /// Sends one message and answers with what the writer's `done` carried.
+        async fn send(&self, land: Option<StoredLand>, removals: Vec<Uuid>) -> Result<(), String> {
+            let (done, ack) = tokio::sync::oneshot::channel();
+            self.tx
+                .send(QueuedBackup {
+                    batch: BackupBatch::default(),
+                    land,
+                    removals,
+                    done: Some(done),
+                    finish: false,
+                })
+                .await
+                .expect("the writer takes the message");
+            ack.await.expect("the writer answers every message")
+        }
+
+        /// What the store holds for the region, read back through the public
+        /// loader the region's startup uses.
+        async fn parcels(&self) -> Vec<ferroan_scene::parcels::Parcel> {
+            ferroan_scene::parcels::open_stored_parcels(
+                Some(&self.connection),
+                ObjectStoreKind::Sqlite,
+                Uuid::parse_str(SEEDED_REGION).unwrap(),
+                [256, 256],
+                Uuid::nil(),
+            )
+            .await
+            .expect("the store loads")
+            .parcels()
+            .to_vec()
+        }
+    }
+
+    /// A temp copy of the persist fixture and a writer over it.
+    fn land_writer() -> LandWriter {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-objects-land");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).expect("the fixture store copied");
+        let connection = format!("Data Source={};Version=3", path.display());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let writer = spawn_backup_writer(
+            rx,
+            ObjectStore {
+                connection: connection.clone(),
+                kind: ObjectStoreKind::Sqlite,
+            },
+            Uuid::parse_str(SEEDED_REGION).unwrap(),
+            DefaultParcel {
+                id: Uuid::nil(),
+                owner: Uuid::nil(),
+                claim_date: 0,
+                local_id: 1,
+            },
+        );
+        LandWriter {
+            _dir: dir,
+            connection,
+            tx,
+            _writer: writer,
+        }
+    }
+
+    /// The fixture's parcel as Ferroan's loader reads it, plus the stored bitmap
+    /// bytes a `StoredLand` carries, and one access entry added to it.
+    async fn seeded_land(writer: &LandWriter) -> StoredLand {
+        let map = ferroan_scene::parcels::open_stored_parcels(
+            Some(&writer.connection),
+            ObjectStoreKind::Sqlite,
+            Uuid::parse_str(SEEDED_REGION).unwrap(),
+            [256, 256],
+            Uuid::nil(),
+        )
+        .await
+        .expect("the fixture store loads");
+        let mut parcel = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 1)
+            .cloned()
+            .expect("the fixture's default parcel");
+        assert!(
+            parcel.access.is_empty(),
+            "the fixture's parcel has no access row to build on"
+        );
+        parcel.access.push(ferroan_scene::parcels::LandAccess {
+            agent: Uuid::from_u128(ACCESS_AGENT),
+            flags: 1,
+            expires: 0,
+        });
+        StoredLand {
+            parcel,
+            bitmap: map.stored_bitmap(1).map(<[u8]>::to_vec),
+        }
+    }
+
+    /// The phase stores: one `QueuedBackup` with a land write and no removals
+    /// leaves the row and its access entry in the store, and the ack answers.
+    #[tokio::test]
+    async fn the_land_phase_stores_the_parcel_and_answers() {
+        let writer = land_writer();
+        let land = seeded_land(&writer).await;
+        let id = land.parcel.id;
+        writer
+            .send(Some(land), Vec::new())
+            .await
+            .expect("the store wrote");
+        let held = writer.parcels().await;
+        let stored = held
+            .iter()
+            .find(|parcel| parcel.id == id)
+            .unwrap_or_else(|| panic!("the phase stored parcel {id}"));
+        assert_eq!(
+            stored
+                .access
+                .iter()
+                .map(|entry| entry.agent)
+                .collect::<Vec<_>>(),
+            vec![Uuid::from_u128(ACCESS_AGENT)],
+            "the access entry rode the store"
+        );
+        assert_eq!(stored.area, 65536, "the bitmap came back whole");
+    }
+
+    /// A message naming **one** parcel in both lists. The store runs first and
+    /// the removal after it, so the row the message wrote is the row the removal
+    /// deletes, access rows included, and the ack still answers `Ok` because
+    /// neither statement failed.
+    ///
+    /// `write_land`'s doc states the pairing cannot arise from the frame — every
+    /// mutation splits into one message per order the pin gives, and the frame's
+    /// `queue_land_write` flushes on its own, so the two orders leave as two
+    /// messages. This is what a message carrying both would do, and the reason
+    /// the order inside one message is the order the pin's `Clear` gives rather
+    /// than one anyone chose.
+    #[tokio::test]
+    async fn a_message_naming_one_parcels_in_both_lists_leaves_no_row() {
+        let writer = land_writer();
+        let land = seeded_land(&writer).await;
+        let id = land.parcel.id;
+        writer
+            .send(Some(land), vec![id])
+            .await
+            .expect("the phase ran: a store and a removal of the same row");
+        let held = writer.parcels().await;
+        assert!(
+            held.iter().all(|parcel| parcel.id != id),
+            "the removal ran after the store, so the row it wrote is gone"
+        );
+    }
+
+    /// The removals run in the order the message names, and a removal of a parcel
+    /// the store does not hold is not an error: the pin's `RemoveLandObject`
+    /// finds no row and returns, and so does this phase.
+    #[tokio::test]
+    async fn a_removal_of_a_parcel_nothing_stored_is_not_an_error() {
+        let writer = land_writer();
+        let land = seeded_land(&writer).await;
+        let absent = Uuid::from_u128(0xBEEF);
+        writer
+            .send(None, vec![absent, land.parcel.id])
+            .await
+            .expect("an absent removal is not a failure");
+        let held = writer.parcels().await;
+        assert!(
+            held.iter().all(|parcel| parcel.id != land.parcel.id),
+            "the second removal took the stored parcel"
+        );
+    }
 }
