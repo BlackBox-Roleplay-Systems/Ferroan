@@ -278,6 +278,9 @@ impl Facts {
                         .expect("item permissions")
                         .parse()
                         .expect("item permissions"),
+                    // The recording carries no experience column: the gate
+                    // reads none, and Q445's bodies read the fact elsewhere.
+                    experience_id: Uuid::nil(),
                 });
             }
         } else if let Some(rest) = line.strip_prefix("land ") {
