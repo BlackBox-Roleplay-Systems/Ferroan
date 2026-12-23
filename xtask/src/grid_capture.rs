@@ -2622,7 +2622,7 @@ mod tests {
     /// One captured presence request carrying `form` as its body, over the
     /// path and content type the pin's recording names.
     fn http_request(form: &[u8], time_ms: u64) -> Record {
-        let mut bytes = Vec::from(b"POST /presence HTTP/1.1\r\n".to_vec());
+        let mut bytes = b"POST /presence HTTP/1.1\r\n".to_vec();
         bytes.extend_from_slice(b"Content-Type: application/x-www-form-urlencoded\r\n");
         bytes.extend_from_slice(format!("Content-Length: {}\r\n\r\n", form.len()).as_bytes());
         bytes.extend_from_slice(form);
