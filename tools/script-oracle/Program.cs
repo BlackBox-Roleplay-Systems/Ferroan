@@ -271,12 +271,32 @@ internal static partial class Program
     /// </summary>
     private static bool SameClockMasked(string path, byte[] want)
     {
-        byte[] got;
+        byte[] got = ReadBounded(path);
+        return got != null && MaskClockLines(got).SequenceEqual(MaskClockLines(want));
+    }
+
+    /// <summary>
+    /// The whole of the file at <paramref name="path"/>, or null when it is
+    /// missing, longer than <see cref="ClockMaskCap"/>, or shorter than the
+    /// length the open stream reported.
+    /// <para>
+    /// The length is read off the stream before the buffer is allocated,
+    /// which is the whole point of the cap. `File.ReadAllBytes` sizes its own
+    /// buffer from the file, so a length tested after it has run would not stop
+    /// a substituted multi-gigabyte recording from being read whole — the bound
+    /// would document a protection it did not give. Both of this guard's two
+    /// reads go through here, so the mask and the digest are bounded the same
+    /// way and <see cref="SameBytes"/>'s "reads at most one byte more than it
+    /// wants" habit is kept rather than imitated.
+    /// </para>
+    /// </summary>
+    private static byte[] ReadBounded(string path)
+    {
         try
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (file.Length > ClockMaskCap) return false;
-            got = new byte[file.Length];
+            if (file.Length > ClockMaskCap) return null;
+            byte[] got = new byte[file.Length];
             int filled = 0;
             while (filled < got.Length)
             {
@@ -284,17 +304,16 @@ internal static partial class Program
                 if (n == 0) break;
                 filled += n;
             }
-            if (filled != got.Length) return false;
+            return filled == got.Length ? got : null;
         }
         catch (IOException)
         {
-            return false;
+            return null;
         }
         catch (UnauthorizedAccessException)
         {
-            return false;
+            return null;
         }
-        return MaskClockLines(got).SequenceEqual(MaskClockLines(want));
     }
 
     /// <summary>
@@ -328,27 +347,20 @@ internal static partial class Program
     /// is its own consistency, which is also what
     /// `crates/ferroan-scripting/tests/script_oracle_digests.rs` walks and what
     /// this checks at the tool's end.
+    /// <para>
+    /// Both files go through <see cref="ReadBounded"/>, so a missing recording,
+    /// a substituted one and one longer than <see cref="ClockMaskCap"/> are each
+    /// a mismatch rather than an allocation.
+    /// </para>
     /// </summary>
     private static bool CommittedDigest(string path, string directory)
     {
-        try
-        {
-            string recording = Path.Combine(directory, Path.GetFileNameWithoutExtension(path) + ".txt");
-            if (!File.Exists(recording)) return false;
-            byte[] bytes = File.ReadAllBytes(recording);
-            if (bytes.Length > ClockMaskCap) return false;
-            byte[] want = Encoding.ASCII.GetBytes(Hex(SHA256.HashData(bytes)) + "\n");
-            byte[] got = File.ReadAllBytes(path);
-            return got.Length == want.Length && got.SequenceEqual(want);
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return false;
-        }
+        string recording = Path.Combine(directory, Path.GetFileNameWithoutExtension(path) + ".txt");
+        byte[] bytes = ReadBounded(recording);
+        byte[] got = ReadBounded(path);
+        if (bytes == null || got == null) return false;
+        byte[] want = Encoding.ASCII.GetBytes(Hex(SHA256.HashData(bytes)) + "\n");
+        return got.Length == want.Length && got.SequenceEqual(want);
     }
 
     private static TestClient Viewer(SchedulerHarness h, UUID id, Vector3 at)
