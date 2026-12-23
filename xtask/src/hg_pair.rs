@@ -2137,6 +2137,16 @@ mod tests {
 
     #[test]
     fn the_dump_sql_folds_the_per_process_columns() {
+        // The fold's *spellings*, which is all a `contains` can witness. These
+        // needles survive the text being moved around them, so measured:
+        // exchanging the two `CASE` blocks, and reordering two arms inside one
+        // of them, each left every needle present and this test green. What an
+        // arm then does to a row is witnessed by the live verify run, which
+        // runs the statement against the pair's real MySQL stores at the pin
+        // and compares both dumps to the committed fixture byte for byte; the
+        // shape the spellings must keep is witnessed by
+        // `the_dump_sql_folds_bind_each_case_to_its_own_column` below.
+        //
         // `regionSecret`: a hyperlink row's decimal handle stays, the
         // region's own random UUID folds, and the zero UUID names itself.
         for needle in [
@@ -2163,6 +2173,52 @@ mod tests {
             DUMP_SQL.matches(';').count(),
             1,
             "the dump statement carries one semicolon"
+        );
+    }
+
+    /// The fold's shape, which the spellings above cannot see. Each `CASE`
+    /// binds only its own column — no arm of one reaches into the other — and
+    /// the two blocks do not interleave, so each closes before the other
+    /// opens. Those two assertions are what turn the exchange red, and the
+    /// cross-binding one is what turns a map-texture arm copied into the
+    /// `regionSecret` fold red. The arm order *inside* one block is not
+    /// asserted: each block's conditions are mutually exclusive for the values
+    /// this dump carries — a zero UUID, an all-digit hyperlink handle and a
+    /// random UUID match exactly one arm each — so a reorder there changes no
+    /// row and there is no behaviour to witness.
+    #[test]
+    fn the_dump_sql_folds_bind_each_case_to_its_own_column() {
+        const FOLDED: [&str; 2] = ["regionSecret", "regionMapTexture"];
+        for column in FOLDED {
+            let open = format!("CASE WHEN {column} =");
+            let start = DUMP_SQL
+                .find(&open)
+                .unwrap_or_else(|| panic!("{column} carries no fold: {open:?}"));
+            let close = format!("END AS {column}");
+            let end = DUMP_SQL
+                .find(&close)
+                .unwrap_or_else(|| panic!("{column}'s fold never closes: {close:?}"));
+            assert!(end > start, "{column}'s fold does not close after it opens");
+            let block = &DUMP_SQL[start..end];
+            for other in FOLDED {
+                if other != column {
+                    assert!(
+                        !block.contains(other),
+                        "{column}'s fold reaches into {other}: {block}"
+                    );
+                }
+            }
+        }
+        let secret_close = DUMP_SQL
+            .find("END AS regionSecret")
+            .expect("the regionSecret fold closes");
+        let map_open = DUMP_SQL
+            .find("CASE WHEN regionMapTexture =")
+            .expect("the regionMapTexture fold opens");
+        assert!(
+            secret_close < map_open,
+            "the two folds interleave: exchanging them puts `END AS regionMapTexture` \
+             ahead of `CASE WHEN regionMapTexture`"
         );
     }
 
