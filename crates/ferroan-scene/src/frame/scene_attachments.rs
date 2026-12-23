@@ -725,7 +725,8 @@ impl Scene {
         true
     }
 
-    /// `AttachmentsModule.AttachToAgent` (1122–1181), in the pin's order.
+    /// `AttachmentsModule.AttachToAgent` (1122–1181), in the pin's order except
+    /// for 1152's seat, which comes first here and why is the comment under it.
     ///
     /// 1130's `DeleteFromStorage` is the scene's own storage-delete queue, which
     /// the region's store worker drains; 1131's `TriggerParcelPrimCountTainted`
@@ -737,6 +738,24 @@ impl Scene {
     /// group side carries no wearer (Q571a) and the only caller passes
     /// `UUID.Zero` (1489).
     fn attach_to_agent(&mut self, agent: Uuid, root: u32, point: u8, pos: [f32; 3], silent: bool) {
+        // 1152's seat comes first here, and 1146's and 1149's writes with it,
+        // because `Scene::add_attachment` is Q571a's one writer of both halves
+        // and its append carries the bound's re-test: a refusal writes neither
+        // and the group is left exactly as it arrived. The pin's order is the
+        // reverse — the root's five writes at 1144–1150 and the seat at 1152 —
+        // and it cannot be otherwise, because its own test at 703 runs before
+        // both and its list cannot fill between them on a single-threaded
+        // frame. Ferroan's re-test can refuse after the 703 mirror passed,
+        // which is the temp-group shape TB407 records, and a refusal that had
+        // already written the parent, the offset and the point byte would leave
+        // a group the scene calls an attachment and the presence's list does not
+        // hold, with its stored row deleted at 1130 on top. The row decides the
+        // order against the pin's for that reason, and nothing between the two
+        // can observe the difference.
+        if self.add_attachment(agent, root, point).is_none() {
+            return;
+        }
+
         // 1130: the group leaves the store, and the parcel prim count's taint
         // at 1131 is the "not fired" stance Q649 records.
         if let Some((root_part, _)) = self.objects.group_parts(root) {
@@ -744,26 +763,17 @@ impl Scene {
         }
         self.flush_storage_deletes();
 
-        // 1144–1150 and 1180: the parent, the point, the offset, the group
-        // position and the `TemporaryOnRez` clear, in one pass. 1144's
-        // `sp.LocalId` is the presence's own local id, which the viewer link
-        // carries; a presence with no link has none to give and the root keeps
-        // the zero it arrived with.
+        // 1144–1150 and 1180: the parent, the offset, the group position and
+        // the `TemporaryOnRez` clear, in one pass. 1144's `sp.LocalId` is the
+        // presence's own local id, which the viewer link carries; a presence
+        // with no link has none to give and the root keeps the zero it arrived
+        // with. 1146's point byte and 1149's group-side flag went with the
+        // seat above.
         let parent = self
             .viewers
             .get(&agent)
             .map_or(0, |viewer| viewer.local_id);
         self.objects.attach_to_agent(root, pos, parent);
-        // 1146 and 1149: the point byte and the group-side flag, which is the
-        // registry entry every reader queries.
-        self.objects.set_attachment(root, point);
-
-        // 1152: the seat, whose append carries the bound's re-test. A refusal
-        // here leaves the group in the scene unworn and unlisted, as the pin's
-        // own 703 refusal leaves it, and reports `region.attachments`.
-        if self.add_attachment(agent, root, point).is_none() {
-            return;
-        }
 
         if !silent {
             // 1154–1169: a private HUD leaves the awareness of every other

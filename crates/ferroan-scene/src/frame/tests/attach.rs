@@ -668,3 +668,428 @@ fn the_wear_writes_the_appearance_record_and_arms_the_save() {
         "the save queue is armed behind the changed answer"
     );
 }
+
+// --- the oracle's own recording (Q571c) --------------------------------------
+
+/// The header lines the fixture carries before and between the cases, which name
+/// sources and harness decisions rather than any case's answer.
+const ATTACH_HEADER_KEYS: [&str; 7] = [
+    "pin",
+    "openmetaverse",
+    "env",
+    "source",
+    "harness",
+    "sender",
+    "case",
+];
+
+/// The sixteen cases `tools/attachments-oracle` records over a real pinned
+/// scene, in the fixture's own order.
+const ATTACH_CASES: [&str; 16] = [
+    "attach-chest",
+    "attach-zero-left-hand",
+    "attach-zero-restores-last-point",
+    "attach-different-point-zeroes-offset",
+    "attach-same-point-restores-offset",
+    "attach-append-two-at-one-point",
+    "attach-wear-replaces-all-on",
+    "attach-wear-replaces-all-off",
+    "attach-refusal-disabled",
+    "attach-actor-other-wears-the-group",
+    "attach-refusal-duplicate-worn-group",
+    "attach-refusal-missing-object",
+    "attach-bound-37-admits-38",
+    "attach-bound-38-refuses-39",
+    "attach-bound-wear-replace-frees-a-slot",
+    "attach-bound-temp-at-point-exceeds-38",
+];
+
+/// The keys this replay compares. Every one of them must be carried by the
+/// fixture, so a key the oracle drops reddens here rather than turning the
+/// comparison vacuous. The converse holds too: a key this side cannot observe
+/// belongs in [`ATTACH_SKIPPED`] or [`ATTACH_INPUTS`], not here, because a
+/// comparison whose answer is read back out of the fixture agrees with it under
+/// every mutation.
+const ATTACH_COMPARED: [&str; 5] = [
+    "after is-attachment",
+    "after shape-state",
+    "after attached-pos",
+    "after attachment-count",
+    "after save-queue",
+];
+
+/// The keys the fixture carries and this replay does not read, each with the
+/// reason it cannot be read. The list is the row's divergences in one place; a
+/// key the oracle adds that neither list names reddens the coverage assertion
+/// below instead of being skipped silently.
+const ATTACH_SKIPPED: [(&str, &str); 11] = [
+    (
+        "after last-attach-point",
+        "the pin's value is 528's write inside `InventoryAccessModule.CopyBundleToInventory`, reached only on the leg whose `FromItemID` is nil and whose inventory copy runs; Ferroan's copy is Q212's take job and `TakeJob` carries no reply channel, so this side writes neither the item id nor the point there — docs/found/Q571c.md",
+    ),
+    (
+        "after parent-id",
+        "1144 writes the wearer's own local id, which the fixture records by role because the scene's allocation counter is seeded from `Random.Shared`; the role is `own` on both sides for a seated wearer, and this side's number is the viewer link's local id rather than the pin's, so `a_packet_at_chest_wears_the_groups_own_root` reads the root it gave instead",
+    ),
+    (
+        "after group-position",
+        "the fixture reads `128 128 25.960001` in every case that attaches, including the ones whose offset 637–640 zeroed and whose `after attached-pos` reads `0 0 0`, so it tracks the wearer's position and is not a reading of 1148's write; this side stores the write and `attach_band` compares the offset, not this",
+    ),
+    (
+        "after from-item-id",
+        "1205 writes the copy's new item id and this side's copy answers the region and not the frame, so every case whose group starts with no item id ends `zero` here and `set` at the pin; the leg that carries one needs no copy and both agree",
+    ),
+    (
+        "after appearance",
+        "the record is written from the copy's item id at 1414, which the take job cannot return; `the_wear_writes_the_appearance_record_and_arms_the_save` reads the record this side does write and asserts its nil asset",
+    ),
+    (
+        "after appearance-entry",
+        "the same as `after appearance`, and the pin's `asset-set` is the `GetItem` lookup at 1409–1411, for which the scene holds no inventory rows and the frame thread does not block on the service",
+    ),
+    (
+        "alerts",
+        "the fixture records zero in all sixteen cases, because the harness installs no permissions module and `ScenePermissions.CanTakeObject` (323–340) answers true with no handler subscribed, so 1479–1483's refusal and its alert never run; this side sends the alert and `the_refusals_send_nothing_but_the_take_alert` is the witness",
+    ),
+    (
+        "alert",
+        "the text of `alerts`, which is zero in every case for the reason above",
+    ),
+    (
+        "kills",
+        "1164's kill goes out through `Scene.ForEachClient`, which is `m_clientManager.ForEach` (`Scene.cs` 5957–5960), and the harness's manager holds the client registered at the emulated login while the rig wraps its proxy onto `presence.ControllingClient` afterwards, so a private-HUD case recorded zero and was dropped from the fixture; `a_private_hud_is_killed_for_every_client_but_the_wearer` is the witness",
+    ),
+    (
+        "kill",
+        "one line per `kills`, by ordinal and not by local id for the same reason `parent-id` is; the counts are zero in every case for the reason above",
+    ),
+    (
+        "deletes",
+        "the fixture counts the inventory deletes the lift's tail makes at 891 through a proxy over the inventory service; this side's 1130 `DeleteFromStorage` is the scene's own storage-delete queue and `flush_storage_deletes`, a different channel over a different fact",
+    ),
+];
+
+/// The keys that name the scenario rather than answer from it: the wear the rig
+/// made, the door, the module's section, the caller, the ground the caller stood
+/// on, the point asked, the pre-worn groups and their shape, the option 697
+/// reads, and the two labels the oracle reads off the call — which id was asked
+/// for and the group's own uuid and prim count, neither of which is a value this
+/// side reproduces. The scenario comes from these lines and the answers are
+/// compared below, so a key that names the setup is not compared against itself.
+const ATTACH_INPUTS: [&str; 12] = [
+    "wear",
+    "call",
+    "enabled",
+    "actor",
+    "pre",
+    "asked-point",
+    "append",
+    "pre-worn",
+    "wear-replaces-all",
+    "asked-local-id",
+    "group",
+    "prim-count",
+];
+
+/// The cases this replay does not drive, each with the reason. A case named here
+/// is still checked against the fixture's case list and its keys against the
+/// coverage assertion; it is the driving and the comparing that are skipped.
+const ATTACH_UNDRIVEN: [(&str, &str); 1] = [
+    (
+        "attach-actor-other-wears-the-group",
+        "the fixture's stranger wears the wearer's group, because the harness installs no permissions module and 1479 always succeeds; a Ferroan stranger is refused by `can_take` and told, which is the behaviour the source gives and the fixture cannot record, so driving it would compare a refusal against an admission and prove nothing about either",
+    ),
+];
+
+/// Whether the fixture carries `key` and this replay has no answer for it.
+fn attach_skipped(key: &str) -> bool {
+    key.starts_with("before ")
+        || ATTACH_INPUTS.contains(&key)
+        || ATTACH_SKIPPED.iter().any(|(name, _)| *name == key)
+}
+
+/// The `pre-worn N at P temp|from-inventory` line, split the way the oracle
+/// wrote it.
+fn attach_pre_worn(value: &str) -> (usize, u8, bool) {
+    let mut fields = value.split_whitespace();
+    let count: usize = fields.next().expect("a pre-worn count").parse().expect("a count");
+    let at = fields.next().expect("the point's label");
+    assert_eq!(at, "at", "the pre-worn line's shape moved");
+    let point: u8 = fields.next().expect("a pre-worn point").parse().expect("a point");
+    let from_inventory = fields.next();
+    assert!(
+        matches!(from_inventory, Some("temp") | Some("from-inventory")),
+        "the pre-worn line's shape moved"
+    );
+    (count, point, from_inventory == Some("from-inventory"))
+}
+
+/// The fixture's floats, parsed the way it wrote them: space separated,
+/// invariant, round-trippable.
+fn attach_floats(text: &str) -> Vec<f32> {
+    text.split(' ')
+        .map(|part| part.parse().expect("a float the oracle wrote"))
+        .collect()
+}
+
+/// A vector of floats in the shape this side compares in: three decimal places,
+/// space separated, because the fixture's own three are `0 0 0` everywhere and
+/// a comparison in round-trip digits would read the last bit of a write this
+/// path does not make.
+fn attach_band(values: &[f32]) -> String {
+    values
+        .iter()
+        .map(|value| format!("{value:.3}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The group under test's uuid tail, the same one `one_group_scene` admits, and
+/// the base the pre-worn groups count up from as `scene_with_worn` does.
+const ATTACH_TEST_TAIL: u128 = 0x1111_1111_2222_4333_8444_5555_5555_5551;
+const ATTACH_PRE_TAIL: u128 = 0x2111_1111_2222_4333_8444_5555_5555_0000;
+
+/// The sixteen cases `tools/attachments-oracle` records over the pin's own
+/// scene, replayed through the frame's own door.
+///
+/// The tests above read literals transcribed from the pin, so a transcription
+/// and the implementation can agree with each other and both be wrong. This one
+/// reads the pin's own recording: the scenario comes from the fixture's `wear`,
+/// `pre`, `enabled`, `actor`, `asked-point`, `asked-local-id`, `pre-worn` and
+/// `wear-replaces-all` lines rather than from literals here, and every answer
+/// key in [`ATTACH_COMPARED`] is compared against the fixture's. The eleven keys
+/// it cannot answer are named in [`ATTACH_SKIPPED`] with the reason, and the one
+/// case it does not drive is named in [`ATTACH_UNDRIVEN`]; the coverage
+/// assertion below reddens on a key the fixture carries that neither list
+/// accounts for, so a growing fixture cannot slip past a shrinking comparison.
+#[test]
+fn the_attach_outcomes_match_the_attach_oracle() {
+    let table = include_str!("../../../../../fixtures/attachments/attach.txt");
+    let mut cases: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for line in table.lines() {
+        if let Some(id) = line.strip_prefix("case ") {
+            cases.push((id.to_owned(), Vec::new()));
+            continue;
+        }
+        let Some((head, rest)) = line.split_once(' ') else {
+            continue;
+        };
+        if ATTACH_HEADER_KEYS.contains(&head) {
+            continue;
+        }
+        // `before` and `after` are half a key: the line is `<side> <field>
+        // <value…>`, so the key is the first two words and every other line's
+        // key is its first.
+        let (key, value) = match (matches!(head, "before" | "after"), rest.split_once(' ')) {
+            (true, Some((field, tail))) => (format!("{head} {field}"), tail.to_owned()),
+            (true, None) => (line.to_owned(), String::new()),
+            (false, _) => (head.to_owned(), rest.to_owned()),
+        };
+        let (_, lines) = cases.last_mut().expect("a case line before the first case");
+        lines.push((key, value));
+    }
+
+    assert_eq!(
+        cases.len(),
+        ATTACH_CASES.len(),
+        "the fixture's case count moved"
+    );
+    for required in ATTACH_CASES {
+        assert!(
+            cases.iter().any(|(id, _)| id == required),
+            "the fixture lost {required}"
+        );
+    }
+
+    // Coverage both ways: every key the fixture carries is compared or named as
+    // skipped, and every key compared is one the fixture still carries.
+    let mut carried: Vec<&str> = Vec::new();
+    for (_, lines) in &cases {
+        for (key, _) in lines {
+            if !carried.contains(&key.as_str()) {
+                carried.push(key.as_str());
+            }
+            assert!(
+                ATTACH_COMPARED.contains(&key.as_str()) || attach_skipped(key),
+                "the fixture carries {key:?} and this replay neither compares nor skips it"
+            );
+        }
+    }
+    for key in ATTACH_COMPARED {
+        assert!(
+            carried.contains(&key),
+            "this replay compares {key:?} and the fixture no longer carries it"
+        );
+    }
+
+    for (id, lines) in &cases {
+        let get = |key: &str| {
+            lines
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        if ATTACH_UNDRIVEN.iter().any(|(name, _)| name == id) {
+            continue;
+        }
+
+        let wear = get("wear").unwrap_or("unworn");
+        let pre = get("pre").unwrap_or("none");
+        let enabled = get("enabled") != Some("false");
+        let wear_replaces_all = get("wear-replaces-all") != Some("off");
+        let miss = get("asked-local-id") == Some("miss");
+        let asked: u8 = get("asked-point")
+            .and_then(|text| text.parse().ok())
+            .expect("an asked point");
+        let (pre_worn, pre_point, pre_from_inventory) =
+            attach_pre_worn(get("pre-worn").expect("a pre-worn line"));
+        assert_eq!(
+            get("call"),
+            Some("attach"),
+            "the fixture's case {id} does not call the door this replay drives"
+        );
+
+        let test_uuid = Uuid::from_u128(ATTACH_TEST_TAIL);
+        let mut groups = vec![attach_group(
+            ATTACH_TEST_TAIL,
+            if wear == "worn" { worn_item() } else { Uuid::nil() },
+        )];
+        for index in 0..pre_worn {
+            let tail = ATTACH_PRE_TAIL + u128::from(index as u32) * 4;
+            // A distinct item id per group, because 720's guard reads each one
+            // and the appearance record is keyed by the item.
+            let item = if pre_from_inventory {
+                Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_b000 + u128::from(index as u32))
+            } else {
+                Uuid::nil()
+            };
+            groups.push(attach_group(tail, item));
+        }
+        let (mut scene, feed, _save) = attach_scene(groups);
+        let active = install_attach_module(&mut scene, attach_config(enabled, wear_replaces_all));
+        assert_eq!(active, enabled, "the module's active state follows the section");
+
+        // The pre-worn groups, each seated through Q571a's door and not through
+        // this path, so the case's own call is the only thing under test. The
+        // bound admits all of them: the counts here stop at 38 and `add_within`
+        // refuses at 38, so the thirty-eighth sees 37.
+        for index in 0..pre_worn {
+            let tail = ATTACH_PRE_TAIL + u128::from(index as u32) * 4;
+            let local = root_of_uuid(&scene, Uuid::from_u128(tail));
+            assert!(
+                scene.add_attachment(wearer(), local, pre_point).is_some(),
+                "the pre-worn group {index} seated at point {pre_point}"
+            );
+        }
+        let test_local = root_of_uuid(&scene, test_uuid);
+        if wear == "worn" {
+            assert!(
+                scene.add_attachment(wearer(), test_local, 1).is_some(),
+                "the group under test seated at Chest"
+            );
+            if pre == "detach-ground" {
+                // 863's write and the lift, through the frame's own drop door.
+                apply(
+                    Inbound::ObjectDrop {
+                        agent: wearer(),
+                        local_id: test_local,
+                    },
+                    &mut scene,
+                );
+            }
+        }
+        assert_eq!(
+            scene.attachments_count(wearer()),
+            usize::from(wear == "worn" && pre != "detach-ground") + pre_worn,
+            "the case's setup left the list where the fixture's `before` says"
+        );
+        drain(&feed);
+
+        let before = attachment_hits();
+        let local_id = if miss { 1000 } else { test_local };
+        attach_post(&mut scene, wearer(), local_id, asked);
+
+        // TB407: the fixture records the pin wearing a thirty-ninth, because 703
+        // credits the temp group 720 will not lift. This side refuses instead, so
+        // the three keys a wear would have written are the divergence and the
+        // count the fixture carries is the evidence of it.
+        if id == "attach-bound-temp-at-point-exceeds-38" {
+            assert_eq!(
+                get("after attachment-count"),
+                Some((MAX + 1).to_string()).as_deref(),
+                "the pin's own recording is the reference exceeding its bound"
+            );
+            assert_eq!(
+                scene.attachments_count(wearer()),
+                MAX,
+                "Ferroan refused the thirty-ninth"
+            );
+            assert!(
+                !scene.objects.is_attachment(test_local),
+                "and the group is not worn"
+            );
+            assert!(
+                attachment_hits() > before,
+                "the refusal reported through the limit"
+            );
+            continue;
+        }
+
+        let root = root_part(&scene, test_local);
+        let mut out: Vec<(&str, String)> = Vec::new();
+        out.push((
+            "after is-attachment",
+            scene.objects.is_attachment(test_local).to_string(),
+        ));
+        out.push((
+            "after shape-state",
+            scene.objects.attachment_point(test_local).to_string(),
+        ));
+        out.push(("after attached-pos", attach_band(&root.attached_pos)));
+        out.push((
+            "after attachment-count",
+            scene.attachments_count(wearer()).to_string(),
+        ));
+        out.push((
+            "after save-queue",
+            if scene
+                .appearance
+                .get(&wearer())
+                .is_some_and(|timing| timing.save.is_some())
+            {
+                "present"
+            } else {
+                "absent"
+            }
+            .to_owned(),
+        ));
+
+        for (key, mine) in &out {
+            let Some(recorded) = lines
+                .iter()
+                .find(|(carried, _)| carried == key)
+                .map(|(_, value)| value.as_str())
+            else {
+                // A key the fixture does not carry in this case is not compared.
+                // Every case here carries all five, so this arm is a guard
+                // against a fixture that drops one and not a branch the round
+                // takes; the coverage assertion above is what reddens on that.
+                continue;
+            };
+            // The offset is compared in three decimal places against the
+            // fixture's round-trip digits: the last bit of a write this path
+            // does not make is not the fact under test, and `0 0 0` read against
+            // `0.000 0.000 0.000` would be a divergence that is only a format.
+            let recorded = if *key == "after attached-pos" {
+                attach_band(&attach_floats(recorded))
+            } else {
+                recorded.to_owned()
+            };
+            assert_eq!(
+                mine.as_str(),
+                recorded.as_str(),
+                "case {id}: {key} — the fixture says {recorded}, this side says {mine}"
+            );
+        }
+    }
+}

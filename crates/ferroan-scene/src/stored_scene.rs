@@ -8659,9 +8659,14 @@ impl StoredScene {
     /// the marks alone would leave attachment groups in the region that no
     /// longer reports itself as one. Those two are wired at `Scene.cs` 4083 and
     /// `ScenePresence.cs` 7590 and 7626, which are P2.13c's detach and P2.13f's
-    /// logout derez. Recorded in `docs/found/Q571a.md`. Clearing is
-    /// [`Self::clear_attachment`]. (Q571a)
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// logout derez. Recorded in `docs/found/Q571a.md`. The writer has had a
+    /// production caller since Q571c: `Scene::attach_to_agent`
+    /// (`frame/scene_attachments.rs`) writes the point 1146's
+    /// `so.AttachmentPoint = attachmentpoint` writes, through
+    /// [`Self::set_attachment`] rather than through the byte alone, so the
+    /// registry and the state byte move together as the pin's setter moves them.
+    /// Clearing is [`Self::clear_attachment`], and that one stays test-only
+    /// until P2.13f's logout derez lands. (Q571a)
     pub(crate) fn set_attachment(&self, root: u32, point: u8) {
         {
             let mut runtime = self.runtime();
