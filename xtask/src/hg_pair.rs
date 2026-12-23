@@ -2150,6 +2150,13 @@ mod tests {
     /// the suite with it. The two tests below are exactly that shape: both
     /// fail by a child blocking into a pipe nobody reads, and a test that
     /// hangs cannot report the hang.
+    ///
+    /// The worker is deliberately not joined, and joining it after the
+    /// budget would be worse than not joining it: it blocks this thread for
+    /// the worker's whole remaining life, which in the test below is its
+    /// child's and in any other hang is unbounded. So what bounds an
+    /// abandoned worker is the life given to the child it owns, not a join —
+    /// see the figure and its reason in the first test below.
     fn within<T: Send + 'static>(budget: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -2171,7 +2178,15 @@ mod tests {
         let outcome = within(Duration::from_secs(30), || {
             let mut child = std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg("dd if=/dev/zero bs=1024 count=200 status=none 2>/dev/null; exec sleep 600")
+                // The sleep is four times the budget below, which is the
+                // whole reason for the figure. A life shorter than the
+                // budget would let the mutation through — the worker would
+                // finish, answer and the refusal would still be an error, so
+                // the test would go green with the kill removed — and a life
+                // of ten minutes leaves an abandoned witness's process on a
+                // shared host long after the red. Four times the budget
+                // keeps the margin on a loaded host and bounds the orphan.
+                .arg("dd if=/dev/zero bs=1024 count=200 status=none 2>/dev/null; exec sleep 120")
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
