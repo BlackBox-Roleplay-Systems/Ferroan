@@ -1476,6 +1476,19 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
 
+/// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
+/// pair (`script.memory-status-bytes`, Q545). The pin's
+/// `Util.GetPhysicalMemUse` (`Util.cs` 3669-3673 at Pin10) asks the process
+/// for its own `WorkingSet64`; Ferroan's Linux reader asks the kernel for the
+/// same figure through the `VmRSS` line of the process's own status file —
+/// the file `xtask/src/memory.rs`'s sampler reads — and the bound keeps a
+/// kernel file that stopped being one from filling memory the working set
+/// itself is measuring. The read stops one byte past the bound, so a longer
+/// file is refused whole under this id and the call answers no reading, as
+/// a host with no reader does. Linux writes about 1.5 KiB; the bound is
+/// Ferroan's guard, not the pin's.
+pub const SCRIPT_MEMORY_STATUS_BYTES: &str = "script.memory-status-bytes";
+
 /// The largest codestream `cargo xtask sculpt-j2k` reads
 /// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000
 /// codestreams from two places outside the process: the pinned checkout's

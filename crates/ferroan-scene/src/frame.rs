@@ -341,6 +341,11 @@ mod scene_attachments;
 mod scene_animation;
 mod scene_bot_nav;
 mod scene_camera_getters;
+// Q474's damage and health row: the two scene calls, the two lane calls' frame
+// half and the per-call delivery. New methods of this row land there and not in
+// this file, which is busy; the declarations, the import names and the dispatch
+// arms below are the only edits it carries.
+mod scene_damage_health;
 mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_getters;
@@ -367,6 +372,7 @@ use run::run;
 use run::sync_prim_bodies;
 #[cfg(test)]
 use run::tick;
+use scene_damage_health::DamageWait;
 use scene_dynamic_texture_blend::AssetDecision;
 use scene_state::AppearanceTiming;
 use scene_state::BuySlot;
@@ -2484,6 +2490,54 @@ pub(crate) enum Request {
         legacy_sit_offsets: bool,
         reply: oneshot::Sender<()>,
     },
+    /// `llDamage`'s body (Q474, P4.G8.11): the pin's shim defers it through
+    /// `RunAsync` (`SyscallShim.cs` 7168-7175 at Pin10), so the lane worker
+    /// that runs it asks the frame thread — which owns the scene state (D39) —
+    /// to put the damage through the door. `host` is the pair the pin's body
+    /// reads off `m_host`, `(m_host.UUID, m_host.OwnerID)`, and the frame
+    /// resolves the local id the entry carries from the first. `caller` is the
+    /// lane worker's own thread, captured on it and not on the frame, because
+    /// the door's `canWait` test compares it against the script thread
+    /// (`PhloxEngine.cs` 1877).
+    ///
+    /// The reply is the door's **raise half** and not its answer. `None` is the
+    /// pin's return before it raises anything, and also a raise that owed no
+    /// wait and the frame landed there; `Some` carries the post's remains where
+    /// `on_damage` is up and the wait is owed. The worker then waits — it is the
+    /// pin's pool worker's counterpart and not the script thread 1877 skips —
+    /// and sends [`Request::LlDamageLanded`] to land the batch. The frame is
+    /// back in its loop for the whole of that wait, which is what lets a worn
+    /// handler make a scene call and then adjust before the amounts land.
+    LlDamage {
+        host: (Uuid, Uuid),
+        target: Uuid,
+        amount: f32,
+        damage_type: i32,
+        caller: ThreadId,
+        reply: Sender<Option<DamageWait>>,
+    },
+    /// The door's landing half (Q474): the lane worker's wait has ended, and the
+    /// batch the handlers adjusted lands on the frame thread beside the state it
+    /// writes. `wait` carries what the raise left behind — the delivery, the
+    /// batch, the presence and the announce rule — and not the scene's own
+    /// `damage_listener`, which is what a *region-installed* delivery answers
+    /// with and must not be swapped for the length of a call that now spans two
+    /// requests and a wait.
+    LlDamageLanded {
+        wait: DamageWait,
+        reply: Sender<()>,
+    },
+    /// `llSetHealth`'s body (Q474): the same deferral, the same two-request
+    /// shape and the same raise-half reply, with the absolute health the pin
+    /// clamps to 0..100 and turns into the difference the door lands
+    /// (`LSLSystemAPI.cs` 20157-20171).
+    LlSetHealth {
+        host: (Uuid, Uuid),
+        target: Uuid,
+        health: f32,
+        caller: ThreadId,
+        reply: Sender<Option<DamageWait>>,
+    },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
     MakeChild {
@@ -2849,9 +2903,12 @@ pub(crate) enum Request {
     /// scene-call replay test (Q459). Test-only: the publish closure writes
     /// the real one, and a replay installs the recording's own array instead
     /// of waiting for a beat the harness's inactive scene never publishes.
+    /// The length is the pin field's own — the recording installs the
+    /// forty-one viewer entries, and a replay may install the beat's
+    /// forty-eight (Q545).
     #[cfg(test)]
     ReportedStats {
-        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+        values: Option<Vec<f32>>,
         reply: oneshot::Sender<()>,
     },
     /// One `XmlRpcResetLand` request (P5.76b, Q696), parsed by the
@@ -3301,6 +3358,24 @@ pub(crate) enum Request {
     WaterHeight {
         height: f32,
         reply: oneshot::Sender<()>,
+    },
+    /// Seat one stored part on a presence (Q474), the way
+    /// `AttachmentsModule.AttachToAgent` wears one: `Scene::add_attachment` is
+    /// the only writer of a presence's attachment list and no production request
+    /// wears a prim yet, so a live frame has no door to a worn delivery.
+    /// Test-only. The answer is whether the scene holds both the part and the
+    /// presence the seat needs, and `None` writes neither half.
+    ///
+    /// The reply rides the plain request channel and not a `oneshot`, as
+    /// `ScriptScene`'s does: the caller is a test on the main thread, which
+    /// bounds the wait with `recv_timeout` and a `oneshot::Receiver` cannot be
+    /// awaited without a runtime.
+    #[cfg(test)]
+    Wear {
+        agent: Uuid,
+        part: Uuid,
+        point: u8,
+        reply: Sender<bool>,
     },
     /// One light-share refresh (Q569d): `EnvironmentModule.WindlightRefresh`
     /// (259-288) or `WindlightRefreshForced` (290-316) on the spec the
@@ -7915,14 +7990,16 @@ impl TerrainFrame {
     }
 
     /// The array the region's stats reporter last published, installed for the
-    /// scene-call replay (Q459's `llGetSimStats`). Tests only: the publish
-    /// closure writes the real array on every beat, and a replay installs the
-    /// recording's own instead of waiting three seconds for a beat the
-    /// harness's inactive scene never publishes.
+    /// scene-call replay (Q459's `llGetSimStats`, Q545's `osGetRegionStats`).
+    /// Tests only: the publish closure writes the real array on every beat,
+    /// and a replay installs the recording's own instead of waiting three
+    /// seconds for a beat the harness's inactive scene never publishes. The
+    /// length is the pin field's own: the recordings install the forty-one
+    /// viewer entries, and Q545's replay installs the beat's forty-eight.
     #[cfg(test)]
     pub(crate) fn set_reported_stats(
         &self,
-        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+        values: Option<Vec<f32>>,
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ReportedStats { values, reply })?;
@@ -9150,6 +9227,38 @@ fn answer(
             scene.legacy_sit_offsets = legacy_sit_offsets;
             let _ = reply.send(());
         }
+        // Q474's two lane calls (P4.G8.11): the lane worker's body asks the
+        // frame thread for the door's raise half, and the frame answers with the
+        // post's remains and returns to its loop. The worker owns the door's
+        // bounded wait — it is the pin's pool worker's counterpart and not the
+        // script thread `PhloxEngine.cs` 1877 skips — and sends the landing half
+        // back once the wait has ended, so the script resumes after the adjusted
+        // amounts landed and the frame stayed answerable for the whole wait.
+        Request::LlDamage {
+            host,
+            target,
+            amount,
+            damage_type,
+            caller,
+            reply,
+        } => {
+            let wait = scene.ll_damage(host, target, amount, damage_type, caller);
+            let _ = reply.send(wait);
+        }
+        Request::LlDamageLanded { wait, reply } => {
+            scene.land_damage_worn(wait);
+            let _ = reply.send(());
+        }
+        Request::LlSetHealth {
+            host,
+            target,
+            health,
+            caller,
+            reply,
+        } => {
+            let wait = scene.ll_set_health(host, target, health, caller);
+            let _ = reply.send(wait);
+        }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_child(true);
@@ -10207,6 +10316,23 @@ fn answer(
             // is counted there, not answered here.
             scene.water_pending = Some(height);
             let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::Wear {
+            agent,
+            part,
+            point,
+            reply,
+        } => {
+            // `AttachmentsModule.AttachToAgent`'s seat, which no production
+            // request reaches yet: the group-side mark and the presence-side
+            // list in one call (`ScenePresence.cs` 5858-5871), and `None` when
+            // either half is absent writes neither.
+            let seated = scene
+                .objects
+                .local_id_of_uuid(part)
+                .is_some_and(|local| scene.add_attachment(agent, local, point).is_some());
+            let _ = reply.send(seated);
         }
         Request::WindlightRefresh { spec, reply } => {
             let _ = reply.send(scene.windlight_refresh(&spec));
@@ -14797,15 +14923,7 @@ impl Scene {
             &batch,
             announce,
         );
-        if let Some(DamageOutcome {
-            send: Some(health), ..
-        }) = outcome
-        {
-            // 5848 and 5854: `ControllingClient.SendHealth`, the `HealthMessage`
-            // on the task throttle (`LLClientView.cs` 3439–3445).
-            self.send(&agent, AvatarPacket::Health(health));
-        }
-        outcome
+        self.announce_damage(agent, outcome)
     }
 
     /// `AvatarFactoryModule.SetAppearance` (the inner overload, 221) under the
@@ -15993,7 +16111,7 @@ impl Scene {
     /// is written at 1042-1045 for a root over the parcel and again by every
     /// `SendLandProperties` at 492-495, from the parcel's `AllowDamage` bit or
     /// the region's `AllowDamage` setting; Ferroan holds that flag
-    /// (`AvatarHealth::invulnerable`, `health.rs` 300) and a door that writes it
+    /// (`AvatarHealth::invulnerable`, `health.rs` 314) and a door that writes it
     /// (4642), but no land walk does — the parcel edit's
     /// [`Self::send_land_update`] does not either, so this is not a gap this row
     /// opens. `currentParcelUUID` (1047) assigns the root over the parcel the id
@@ -19146,6 +19264,23 @@ impl Scene {
             SCENE_GET_REGION_FLAGS => self.scene_get_region_flags(call),
             SCENE_GET_REGION_AGENT_COUNT => self.scene_get_region_agent_count(call),
             SCENE_GET_SIM_STATS => self.scene_get_sim_stats(call),
+            // Q545's two gated scene reads. Neither marker carries a `gate=`
+            // key, so the generated arm runs the master-switch test first;
+            // [`Self::scene_gated`] then runs the pin's own level —
+            // `OsslCheck(Moderate, "osGetRegionStats")` at
+            // `LSLSystemAPI.cs` 11798 and `OsslCheck(High,
+            // "osGetSimulatorVersion")` at 11808, Pin10 — in the D229
+            // stance, as Q546's grid URIs run theirs.
+            SCENE_GET_REGION_STATS => {
+                self.scene_gated(ThreatLevel::Moderate, "osGetRegionStats", || {
+                    self.scene_get_region_stats(call)
+                })
+            }
+            SCENE_GET_SIMULATOR_VERSION => {
+                self.scene_gated(ThreatLevel::High, "osGetSimulatorVersion", || {
+                    self.scene_get_simulator_version()
+                })
+            }
             SCENE_START_ANIMATION => self.scene_start_animation(call),
             SCENE_STOP_ANIMATION => self.scene_stop_animation(call),
             SCENE_GET_ANIMATION => self.scene_get_animation(call),
@@ -19455,6 +19590,15 @@ impl Scene {
             SCENE_OS_GET_INVENTORY_DESC => self.scene_inventory_desc(call),
             SCENE_OS_GET_INVENTORY_ITEM_KEYS => self.scene_inventory_item_keys(call),
             SCENE_OS_GET_INVENTORY_NAMES => self.scene_inventory_names(call),
+            // Q474's two scene calls (P4.G8.11): `llSetDamage` writes the
+            // group's root damage and `llGetHealth` reads a presence's health.
+            // Both bodies are `scene_damage_health`'s, this row's own module;
+            // the row's other two calls, `llDamage` and `llSetHealth`, are lane
+            // calls and reach the scene through `Request::LlDamage` and
+            // `Request::LlSetHealth` instead, because each carries the host the
+            // script runs on and the pin defers both off the script thread.
+            SCENE_SET_DAMAGE => self.scene_set_damage(call),
+            SCENE_GET_HEALTH => self.scene_get_health(call),
             // Q490's six prim media bindings (P4.G10.4): the set, the get and
             // the clear on the script's own part and on one link. The bodies
             // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
@@ -32713,6 +32857,7 @@ mod tests {
     mod controls_state;
 
     mod creation_replay;
+    mod damage_health_replay;
     mod detected_identity_replay;
     mod detected_pose_replay;
     mod dialog_replay;
@@ -32781,6 +32926,7 @@ mod tests {
     mod script_accounting_replay;
     mod script_rez_queue;
     mod simulator_data_replay;
+    mod simulator_replay;
     mod speed_replay;
     mod status_replay;
     mod stored_arrival;
@@ -35302,8 +35448,11 @@ mod tests {
     /// through the frame's own startup, not a test call (Q418): an `os*`
     /// call in a region start stops the script with the pin's text, the one
     /// `fixtures/script-oracle/ossl.txt` recorded from Phlox at the pin, and
-    /// the start is refused with it. With the switch on, the same script
-    /// runs past the call.
+    /// the start is refused with it. With the switch on and the ceiling over
+    /// the call's level, the same script runs past the call: Q545 bound the
+    /// fixture's `osGetSimulatorVersion`, a High function under the pin, so
+    /// the switch-on ini carries that ceiling for the run to pass the gate —
+    /// the level the row's recording refuses at and allows over, both of it.
     #[test]
     fn the_region_ini_gate_stops_os_calls_in_a_region_start() {
         let source = include_bytes!("../../../fixtures/script-oracle/ossl-disabled.lsl");
@@ -35331,7 +35480,7 @@ mod tests {
         );
 
         let (outcome, notes) = region_start_on_ini(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\nOSFunctionThreatLevel = High\n",
             source,
         );
         assert!(
