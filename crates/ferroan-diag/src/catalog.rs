@@ -882,6 +882,11 @@ pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
 pub const OAR_PARCEL_ACCESS: &str = "oar.parcel-access";
 pub const OAR_PARCEL_BITMAP_BYTES: &str = "oar.parcel-bitmap-bytes";
 pub const OAR_PARCEL_BITMAPS: &str = "oar.parcel-bitmaps";
+/// `objects/` members one OAR load parses (Q219). Pin8 has no bound.
+pub const OAR_OBJECTS: &str = "oar.objects";
+/// Bytes in all the `objects/` members of one OAR load (Q219). Pin8 has no
+/// bound.
+pub const OAR_OBJECT_XML_BYTES: &str = "oar.object-xml-bytes";
 pub const YENGINE_SOURCE_CHARS: &str = "yengine.source-chars";
 pub const YENGINE_NAME_CHARS: &str = "yengine.name-chars";
 pub const YENGINE_STRING_CHARS: &str = "yengine.string-chars";
