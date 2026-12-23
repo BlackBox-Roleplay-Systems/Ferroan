@@ -48,20 +48,29 @@ impl Scene {
     // rotation and added to it. There is no attachment branch to lose here,
     // which is the one gap Q497's position row had to record.
     //
-    // The pin asks for the module **first** in all fifteen bodies and answers
-    // its own fallback when there is none, so the no-module path never reaches
-    // `m_host` and a gone host is only ever met with a module installed. The
-    // three refusals are therefore ordered the way the pin's branches are, and
-    // which one a state reaches is decided by the module, the parcel map and
-    // the host in that order.
+    // The pin asks for the module **first** in the thirteen module-reading
+    // bodies and answers its own fallback when there is none, so the no-module
+    // path never reaches `m_host` and a gone host is only ever met with a
+    // module installed. The other two of the fifteen, `llGetTimeOfDay`
+    // (1915-1919) and `llGetRegionTimeOfDay` (1921-1926), never ask for one and
+    // read the clock alone. The three refusals are therefore ordered the way
+    // the pin's branches are, and which one a state reaches is decided by the
+    // module, the host and the parcel map in that order: `m_host` is read as
+    // the argument to `GetSunDir` or `GetDayLength` (10167, 19672) before either
+    // reaches `GetEnvironment(pos)`, which reads the land channel at 989 before
+    // the environment at 993.
 
     /// The instant the day fraction reads (Q461): `Util.UnixTimeSinceEpochSecs`
     /// (`Util.cs` 1136-1140) over the frame's wall instant, the one
     /// [`Scene::wall_now`] serves. The pin reads the clock inside
     /// `GetDayFractionTime` (1013-1018) and has no seam, so this is the read a
     /// recording's instants are injected through, as Q510's four unseamable
-    /// "now" getters are (docs/found/Q510.md); under an injected instant all
-    /// fifteen read the one instant and the replay's answers are exact.
+    /// "now" getters are (docs/found/Q510.md); under an injected instant the
+    /// eleven of the fifteen that read one all read through
+    /// [`Scene::wall_now`] — nine of them by this read and the two time-of-day
+    /// names by `time_of_day_seconds(self.wall_now())` on their own — and the
+    /// four day length and day offset names read none, so the replay's answers
+    /// are exact.
     fn day_cycle_now(&self) -> f64 {
         unix_time_since_epoch_secs(self.wall_now())
     }
@@ -93,10 +102,10 @@ impl Scene {
     /// question from the module's getters answering `None`, which is the
     /// pin's throw.
     ///
-    /// The closure returns an owned value: every getter these fifteen reach
-    /// copies an `i32`, a `[f32; 3]` or a `[f32; 4]` out of the module, and the
-    /// looked-up environment itself is a `Cow` that borrows the guard, so no
-    /// read here can hand one back across the lock.
+    /// The closure returns an owned value: every getter the thirteen
+    /// module-reading names reach copies an `i32`, a `[f32; 3]` or a `[f32; 4]`
+    /// out of the module, and the looked-up environment itself is a `Cow` that
+    /// borrows the guard, so no read here can hand one back across the lock.
     fn day_cycle_module<T>(&self, read: impl FnOnce(&EnvironmentModule) -> T) -> Option<T> {
         let module = self.environment.as_ref()?;
         let module = module.blocking_lock();
@@ -385,8 +394,12 @@ impl Scene {
 
     /// `llGetRegionDayLength` (Q461): `LSLSystemAPI.cs` 19682-19687 — `14400`
     /// with no module and `envModule.GetRegionDayLength()` with one. This is
-    /// Q803's getter, the one of the fifteen with no clock in it and the one the
-    /// row's door was built for; the read is the same one
+    /// Q803's getter, the one the row's door was built for, and one of the four
+    /// of the fifteen whose answer depends on no instant: this and
+    /// `llGetDayLength`, `llGetDayOffset` and `llGetRegionDayOffset` read a
+    /// plain field and never reach `GetDayFractionTime` (1013-1018), which at
+    /// 1016 is `EnvironmentModule`'s only clock read and the one every
+    /// direction and rotation getter goes through. The read is the same one
     /// [`TerrainFrame::environment_region_day_length`] reaches, from the frame
     /// thread's own dispatch instead of a region-side call. The body reads no
     /// `m_host`, so a gone part still gets the answer
@@ -524,7 +537,10 @@ enum DayCyclePosition<T> {
     /// The pin's `envModule == null`: the LSL layer's own fallback, answered
     /// without the host.
     Fallback,
-    /// The pin's null host, which none of the fifteen bodies guards.
+    /// The pin's null host, which none of the six position forms guards: every
+    /// one of them reads `m_host.GetWorldPosition()` before any getter runs, so
+    /// a gone part reaches this arm for all six and not only for the four
+    /// direction and rotation names.
     Gone,
     /// The module is installed, the part is alive and the frame holds no parcel
     /// map, so the pin's `GetEnvironment` throws on `m_landChannel` at 989 or
@@ -568,10 +584,14 @@ enum DayCycleRegionless<T> {
     Refused,
 }
 
-/// The pin's null host: all fifteen bodies dereference `m_host` with no check,
-/// so the body throws and the engine stops the script, which is
-/// [`SceneAnswer::Failed`]. This is the third private copy of the same helper
-/// in `frame/` — Q490's `scene_prim_media.rs` and Q482's `scene_part_camera.rs`
+/// The pin's null host: the eleven bodies that read `m_host` dereference it
+/// with no check, so the body throws and the engine stops the script, which is
+/// [`SceneAnswer::Failed`]. The other four of the fifteen never reach it —
+/// `llGetRegionDayLength` (19682-19687) and `llGetRegionDayOffset`
+/// (19689-19694) hold no `m_host` in the body at all, and the two time-of-day
+/// names (1915-1926) reach neither the host nor the module. This is the third
+/// private copy of the same helper in `frame/` — Q490's `scene_prim_media.rs`
+/// and Q482's `scene_part_camera.rs`
 /// each carry one — and it stays a copy because hoisting it would mean editing
 /// two rows' files in a round that must not touch them; the three share the
 /// text, so a readout names the same thing whichever row reached it.

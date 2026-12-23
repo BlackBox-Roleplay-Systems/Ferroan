@@ -19961,7 +19961,11 @@ impl Scene {
             // `scene_sun_moon_day`, read through Q803's door. The two
             // time-of-day names reach no module, and the two region day names
             // read no host, so those four take no call; the other eleven read
-            // the installed module, the host's position and the wall clock.
+            // the installed module and the host's position. Nine of those
+            // eleven take an instant with them, `llGetDayLength` and
+            // `llGetDayOffset` do not, and the two time-of-day names take one
+            // and nothing else — so of the fifteen eleven read an instant and
+            // the four day length and day offset names read none.
             SCENE_GET_TIME_OF_DAY => self.scene_get_time_of_day(),
             SCENE_GET_REGION_TIME_OF_DAY => self.scene_get_region_time_of_day(),
             SCENE_GET_SUN_DIRECTION => self.scene_get_sun_direction(call),

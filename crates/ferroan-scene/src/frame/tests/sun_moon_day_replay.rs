@@ -266,10 +266,10 @@ const THROWN_LAND: &str = "the region holds no land channel";
 const THROWN_ENVIRONMENT: &str = "the environment module holds no environment";
 
 /// The thirteen module-reading names in the pin's own order — `llGetSunDirection`
-/// first at 10157, the Tier 1 banner's twelve from 19668 — each beside the flag
-/// that says whether its body reads `m_host` at all. Only
+/// first at 10157, the Tier 1 banner's twelve from 19668 — each beside its
+/// `hostless` flag, true for a body that reads no `m_host` at all. Only
 /// `llGetRegionDayLength` (19682-19687) and `llGetRegionDayOffset`
-/// (19689-19694) read none, and they are the only two of the thirteen a gone
+/// (19689-19694) are, and they are the only two of the thirteen a gone
 /// part is not refused by.
 const MODULE_READING: [(i32, &str, bool); 13] = [
     (SCENE_GET_SUN_DIRECTION, "llGetSunDirection", false),
