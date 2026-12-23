@@ -2825,6 +2825,14 @@ pub(crate) enum Request {
         root: Uuid,
         reply: oneshot::Sender<usize>,
     },
+    /// Every presence as the remote admin's agent list reads it (Q693, P5.76):
+    /// `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), the shared list the
+    /// pin walks, root and child together. The frame answers the whole list and
+    /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
+    /// the one a recording compares against.
+    PresenceRows {
+        reply: oneshot::Sender<Vec<PresenceRow>>,
+    },
     /// One body inserted before the next simulate. The answer is the view
     /// after that step.
     QueueBody {
@@ -3078,14 +3086,6 @@ pub(crate) enum Request {
     ServerTeleportOut {
         send: ServerTeleportSender,
         reply: oneshot::Sender<()>,
-    },
-    /// Every presence as the remote admin's agent list reads it (Q693, P5.76):
-    /// `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), the shared list the
-    /// pin walks, root and child together. The frame answers the whole list and
-    /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
-    /// the one a recording compares against.
-    PresenceRows {
-        reply: oneshot::Sender<Vec<PresenceRow>>,
     },
     /// `set auto_grant_attach_perms` (Q571b): the words after the two the
     /// console consumed. The answer is the command's console output.
@@ -9537,6 +9537,9 @@ fn answer(
             };
             let _ = reply.send(offered);
         }
+        Request::PresenceRows { reply } => {
+            let _ = reply.send(scene.presence_rows());
+        }
         Request::QueueBody { placed, reply } => {
             if held_len(scene) >= REQUEST_QUEUE {
                 refuse_held(scene);
@@ -9831,9 +9834,6 @@ fn answer(
         }
         Request::ServerTeleport { agent, spec, reply } => {
             let _ = reply.send(scene.server_teleport(agent, spec));
-        }
-        Request::PresenceRows { reply } => {
-            let _ = reply.send(scene.presence_rows());
         }
         Request::ServerTeleportOut { send, reply } => {
             scene.server_teleport_out = Some(send);
