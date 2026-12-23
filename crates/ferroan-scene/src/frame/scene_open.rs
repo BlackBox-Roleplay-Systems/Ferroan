@@ -283,6 +283,7 @@ impl TerrainFrame {
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
+        let (delete_tx, delete_rx) = item_delete_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
@@ -427,6 +428,7 @@ impl TerrainFrame {
             _notecard_asset_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
+            delete_tx: Some(delete_tx),
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
@@ -499,6 +501,7 @@ impl TerrainFrame {
             notecard_rx: Mutex::new(Some(notecard_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
+            item_delete_rx: Mutex::new(Some(delete_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
@@ -600,6 +603,17 @@ impl TerrainFrame {
     /// `AgentSetAppearance` row writes. `None` when it was already taken.
     pub fn appearance_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<AppearanceSave>> {
         self.appearance_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's delete worker takes this once and drains the inventory
+    /// item deletes a ground detach posted (`InventoryService.DeleteItems`,
+    /// `AttachmentsModule.cs` 891 at Pin10, Q571d). `None` when it was
+    /// already taken.
+    pub fn item_delete_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<ItemDelete>> {
+        self.item_delete_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
