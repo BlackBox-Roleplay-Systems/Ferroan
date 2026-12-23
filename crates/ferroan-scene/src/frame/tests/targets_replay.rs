@@ -106,9 +106,13 @@
 //! range, the not-at's once-per-check shape and the check after it, a reach
 //! cancelling the same script's earlier miss, the cap's eviction of the oldest
 //! registration, the two kinds' opposite answers to a negative tolerance, and the
-//! gone part's null host. They run the full path — a started script's own calls
-//! through the bridge, the frame's walk, the pump and the sink — so a handler
-//! that answers but never registers, or registers but never posts, fails them.
+//! gone part's null host, and the post gate's two sides: a script declaring no
+//! handler for an event takes no post for it, and one declaring a single kind
+//! takes that kind's event and no other's. They run the full path — a started
+//! script's own calls through the bridge, the frame's walk, the pump and the
+//! sink, or for the gate's two the walk and the posted queue it leaves — so a
+//! handler that answers but never registers, or registers but never posts,
+//! fails them.
 //!
 //! `targets-*.lsl` are the five scripts the recording is of; the recording's
 //! per-section `script` line ties each to its own input file by hash, and
@@ -666,6 +670,23 @@ fn start_targets_script(
     frame: &TerrainFrame,
     source: &str,
 ) -> (Vec<HostSay>, mpsc::Receiver<RegionNote>) {
+    start_targets_script_to_end(frame, source, true)
+}
+
+/// The same start with `to_end` standing for what the start's two completion
+/// readouts are expected to say. `false` is for an entry that ends in `llSleep`:
+/// the sleep parks the session on the thread's sleep heap, the start answers with
+/// the entry handler unfinished, and the session stays parked until the scheduler
+/// serves the wake — which is the state the post gate's two runs read the queue
+/// in. A post cannot make a parked session runnable, it only marks it
+/// (`Host::enqueue`, `crates/ferroan-scripting/src/thread.rs` 1385-1437), so
+/// nothing drives between the walk and the read and the queue holds exactly what
+/// the gate let through.
+fn start_targets_script_to_end(
+    frame: &TerrainFrame,
+    source: &str,
+    to_end: bool,
+) -> (Vec<HostSay>, mpsc::Receiver<RegionNote>) {
     let item = RegionScriptItem {
         item_id: Uuid::from_u128(TARGETS_ITEM),
         part_id: Uuid::from_u128(TARGETS_ROOT_UUID),
@@ -687,8 +708,16 @@ fn start_targets_script(
             finished,
             ..
         } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            assert!(finished, "the region start did not finish");
+            // The two completion readouts move together: `ran_state_entry` is the
+            // entry handler's own completion and `finished` the whole sequence's,
+            // so a sleep at the entry's end leaves both false and a run that ends
+            // normally leaves both true. The entry still ran — the registrations
+            // its says carry are what the compare below reads.
+            assert_eq!(
+                (ran_state_entry, finished),
+                (to_end, to_end),
+                "the region start's completion readouts are not what the run asked for"
+            );
             says
         }
         other => panic!("the section did not start: {other:?}"),
@@ -786,6 +815,31 @@ fn rule_check(frame: &TerrainFrame, thread: &ScriptThread) {
         .blocking_wait()
         .expect("the walk ran");
     pump(thread, Uuid::from_u128(TARGETS_ITEM));
+}
+
+/// One check and no drain after it, for the run that reads the posted queue
+/// rather than what the check made the script say. A pump would freeze the
+/// clock and drain, and a drained session shows an empty queue whatever the
+/// gate let through.
+fn rule_walk(frame: &TerrainFrame) {
+    frame
+        .target_walk(true, true)
+        .expect("the frame takes the request")
+        .blocking_wait()
+        .expect("the walk ran");
+}
+
+/// The held session's posted queue, front first, in the recording's own event
+/// vocabulary (`TargetEvent::name`, `crates/ferroan-scripting/src/events.rs`
+/// 937-944). This is the gate's only readout: an event it refuses never reaches
+/// a drive, so no say, no completion and no event trace carries it, and an event
+/// it lets through says nothing until the session runs.
+fn rule_queue(thread: &ScriptThread) -> Vec<&'static str> {
+    thread
+        .session_state(Uuid::from_u128(TARGETS_ITEM))
+        .expect("the session reads")
+        .expect("the session is held")
+        .queue
 }
 
 /// The two registries the root holds, read back through the frame's own state.
@@ -988,11 +1042,22 @@ fn the_extreme_section_matches_the_phlox_recording() {
 /// error and the script never loads.
 const RULE_HANDLERS: &str = "    at_target(integer tnum, vector targetpos, vector ourpos)\n    {\n        llSay(0, \"at \" + (string)tnum);\n    }\n    not_at_target()\n    {\n        llSay(0, \"notat\");\n    }\n    at_rot_target(integer thandle, rotation targetrot, rotation ourrot)\n    {\n        llSay(0, \"atrot \" + (string)thandle);\n    }\n    not_at_rot_target()\n    {\n        llSay(0, \"notatrot\");\n    }\n";
 
+/// The position kind's reach handler alone: the subset that makes the gate read
+/// the event's own bit and not "this script has a target handler".
+const RULE_AT_TARGET: &str = "    at_target(integer tnum, vector targetpos, vector ourpos)\n    {\n        llSay(0, \"at \" + (string)tnum);\n    }\n";
+
 /// One rule script: the `default` state, its four handlers, then the entry the
 /// rule acts on in `state_entry`.
 fn rule_script(entry: &str) -> String {
+    rule_script_with(RULE_HANDLERS, entry)
+}
+
+/// The same shape with the handlers the run names instead of all four, so a
+/// session can declare a subset and the gate reads the event's own bit and not
+/// "a target handler".
+fn rule_script_with(handlers: &str, entry: &str) -> String {
     let mut source = String::from("default\n{\n");
-    source.push_str(RULE_HANDLERS);
+    source.push_str(handlers);
     source.push_str("    state_entry()\n    {\n");
     source.push_str(entry);
     source.push_str("    }\n}\n");
@@ -1011,6 +1076,26 @@ fn start_rule(
     mpsc::Receiver<RegionNote>,
     Arc<ScriptThread>,
 ) {
+    start_rule_to_end(source, true)
+}
+
+/// The same start with `to_end` standing for what the start's two completion
+/// readouts are expected to say. `false` leaves the session parked on the thread's
+/// sleep heap, which is the state the post gate's two runs read the posted queue
+/// in: a post to a parked session marks it and does not make it runnable
+/// (`Host::enqueue`, `crates/ferroan-scripting/src/thread.rs` 1385-1437), so
+/// nothing drives between the walk and the read and the queue holds exactly what
+/// the gate let through.
+fn start_rule_to_end(
+    source: &str,
+    to_end: bool,
+) -> (
+    TerrainFrame,
+    u32,
+    Vec<HostSay>,
+    mpsc::Receiver<RegionNote>,
+    Arc<ScriptThread>,
+) {
     let frame = targets_frame();
     let root = targets_root(&frame);
     frame.seed_local_ids(720000);
@@ -1019,7 +1104,7 @@ fn start_rule(
         .expect("the frame takes the request")
         .blocking_wait()
         .expect("the walk is held");
-    let (says, rx) = start_targets_script(&frame, source);
+    let (says, rx) = start_targets_script_to_end(&frame, source, to_end);
     let thread = targets_thread(&frame);
     // The start's own batch rides the sink as well as the outcome, so a run's
     // first check would read it back as the check's answer. Drained here, and
@@ -1298,4 +1383,76 @@ fn a_gone_part_answers_the_pins_null_host() {
             "the gone part's {func} is not the pin's void"
         );
     }
+}
+
+/// The entry both gate runs share: a position target one metre from the part at
+/// its own one-metre range, which the check reaches, and a rotation target a
+/// half turn off the part's identity with a tolerance of 0.1, which the check
+/// misses (`rotation_angle` answers π for a dot of 0 and π is not past π, so the
+/// wrap does not fire and π is not `<= 0.1`). Both kinds and both routes are
+/// therefore candidates, and the only thing that decides whether either is
+/// posted is the script's own handler mask. The entry ends in a sleep, which is
+/// what parks the session for the read below.
+const GATE_ENTRY: &str = "        integer h = llTarget(<101.0,100.0,20.0>, 1.0);\n\
+     integer r = llRotTarget(<0.0,0.0,1.0,0.0>, 0.1);\n\
+     llSay(0, \"reg \" + (string)h + \" \" + (string)r);\n\
+     llSleep(60.0);\n";
+
+/// The gate sits at the post and not at the delivery, and this is the run that
+/// shows it. The script declares none of the four handlers, registers a target
+/// the check reaches and one the check misses, and the walk queues neither. The
+/// pin reaches the same answer one level up, on the object's aggregated
+/// `m_scriptListens_atTarget` and its three siblings (`SceneObjectGroup.cs`
+/// 578-581, built at 3076-3129 and tested at 6392 and 6434), which gate a kind
+/// no script on the object listens for before the check computes it at all;
+/// Ferroan has no aggregate this turn, so the session's own bit stands in for it
+/// where the post is queued (`executor.rs` 1479-1503). Deleting that clause
+/// queues both events here. That is the difference the gate exists to keep out
+/// of the queue: the walk runs every frame, so a script with a target and no
+/// handler would otherwise fill its posted queue with events it cannot take and
+/// refuse the real ones behind them, and the drive would drop both at its own
+/// `getEventHandlers` test (`executor.cpp` 13471-13475) having spent a timeslice
+/// on each.
+#[test]
+fn a_script_declaring_no_target_handler_takes_no_post() {
+    let source = rule_script_with("", GATE_ENTRY);
+    let (frame, _root, says, _rx, thread) = start_rule_to_end(&source, false);
+    let handles = rule_handles(&says);
+    assert_eq!(
+        handles,
+        vec![720001, 720002],
+        "the seeded counter did not answer 720001 and 720002"
+    );
+    rule_walk(&frame);
+    let queued = rule_queue(&thread);
+    assert!(
+        queued.is_empty(),
+        "the walk queued {queued:?} for a script declaring no target handler"
+    );
+}
+
+/// The gate reads the event's own bit and not "this script has a target
+/// handler". This one declares `at_target` alone and runs the same entry, so the
+/// queue holds the reach the script can take and not the miss it cannot. The
+/// queued `AT_TARGET` is the positive control: a gate that refused everything,
+/// or a check that computed nothing, answers an empty queue and passes the run
+/// above and fails here. An off-by-one in the `1 << (index - 1)` maths reddens
+/// this one from either side — refusing `at_target` empties the queue, admitting
+/// `not_at_rot_target` puts a second name in it.
+#[test]
+fn a_handler_for_one_kind_takes_that_kind_and_leaves_the_other_out() {
+    let source = rule_script_with(RULE_AT_TARGET, GATE_ENTRY);
+    let (frame, _root, says, _rx, thread) = start_rule_to_end(&source, false);
+    let handles = rule_handles(&says);
+    assert_eq!(
+        handles,
+        vec![720001, 720002],
+        "the seeded counter did not answer 720001 and 720002"
+    );
+    rule_walk(&frame);
+    assert_eq!(
+        rule_queue(&thread),
+        vec!["AT_TARGET"],
+        "the walk did not queue the one event the script declares"
+    );
 }
