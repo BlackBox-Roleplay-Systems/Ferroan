@@ -322,10 +322,15 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 /// This is the shape `compare` already carries for `--rust grid`'s
 /// register and deregister exchanges (Q29f), and a reader must not take the
 /// fixture comparison for having covered both. The condition is the capture
-/// and not the two service flags beside it: a `--region ferroan` run with
-/// `--rust griduser` or `--rust presence` alone moves one exchange only,
-/// keeps it in the private capture, and still gets both compared here — and a
-/// name that went missing there refuses, as it should.
+/// and not the two service flags beside it, and the two flags do not behave
+/// alike. `--rust presence` on SQLite leaves presence in the C# process, so a
+/// `--region ferroan` run with it alone keeps both exchanges in the private
+/// capture and still gets both compared here. `--rust griduser` alone does
+/// not: `region_service_rewrites` sends `GridUserServerURI` to the Rust
+/// listener (`grid.rs` 1517, 4732) and `presence_uri` follows the login only
+/// (`grid.rs` 1764), so this is handed `None`, reads the private capture and
+/// refuses on the missing `griduser-setposition` — which is what a name that
+/// went missing there should do.
 pub(super) fn compare_root_arrival(
     directory: &Path,
     presence_capture: Option<&Path>,
