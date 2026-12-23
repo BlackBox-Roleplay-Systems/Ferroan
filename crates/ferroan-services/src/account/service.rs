@@ -83,6 +83,13 @@ impl AccountService {
         self.store.pool_occupancy()
     }
 
+    /// The store the service reads and writes, the same accessor
+    /// [`crate::inventory::InventoryService::store`] gives that service and
+    /// what `AccountHttp::closer` reaches the pool through.
+    pub(crate) fn store(&self) -> &AccountStore {
+        &self.store
+    }
+
     /// `UserAccountService(IConfigSource)` (57-84) less the three plugins this
     /// build does not load. `plugins` is the pair `LoadPlugin` would have
     /// filled and the `CreateDefaultAvatarEntries` read at 84; it is a

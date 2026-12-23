@@ -1,23 +1,28 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! User-account and user-alias routes against a copy of the UserAccount fixture.
+//! User-account and user-alias routes against a copy of the UserAccount fixture,
+//! and the two plugin keys `[UserAccountService]` reads against copies of all
+//! three schemas the account service provisions over.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use ferroan_config::Config;
-use ferroan_db::open_sqlite_file;
+use ferroan_db::{Backend, Pool, open_sqlite_file};
 use ferroan_services::account::{
     AccountHttp, AccountPlugins, AccountService, AccountStore, FixedClock, NewAccount,
 };
 use ferroan_services::alias::{AliasHttp, AliasService, AliasStore};
+use ferroan_services::avatar::AvatarHttp;
+use ferroan_services::inventory::InventoryHttp;
+use sqlx::Row;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -416,13 +421,12 @@ async fn alias_command_stores_and_deletes() {
 /// process already holds for that service, and a value the pin would load as a
 /// connector DLL is refused by name because this build serves both classes in
 /// process. Both refusals answer before the account pool is opened, so neither
-/// case needs a database. The two shapes that do — a named key whose handle
-/// provisions, and a supplied handle the ini does not name being dropped — are
-/// not unit-tested here: the first is what the Q813b live run measures with all
-/// three keys named, and the second is the state `ferroan-robust`'s
-/// `login_mount.rs` starts the process in, with both handles supplied and
-/// neither key named. Neither observes the drop itself, which is `open_with`'s
-/// `filter` passing the handle through; `docs/found/Q813.md` records the gap.
+/// case needs a database. The two shapes that do answer after it — a named key
+/// whose handle provisions, and a supplied handle the ini does not name being
+/// dropped — are the acceptance test below, which needs the three stores and so
+/// lives here rather than in the refusal loop; `ferroan-robust`'s
+/// `login_mount.rs` starts the process in the second state and the Q813b live
+/// run in the first, and neither of those is a committed check.
 #[tokio::test]
 async fn a_plugin_key_the_ini_sets_is_refused_by_name() {
     for (key, class) in [
@@ -456,6 +460,222 @@ async fn a_plugin_key_the_ini_sets_is_refused_by_name() {
             )
         );
     }
+}
+
+/// `AssetType.Link`, the type the six default appearance items that are links
+/// carry. The recording counts them by this one column.
+const LINK_ASSET_TYPE: &str = "24";
+
+/// The two acceptance paths of `open_with`, beside the refusals above. A key the
+/// ini names loads the plugin over the handle the caller supplied, and a handle
+/// the caller supplied for a key the ini leaves unset is dropped: the pin's two
+/// plugin fields are null unless 76-82 named the DLL, and `CreateUser` tests
+/// each for null at 827 and 962 before it provisions.
+///
+/// The four counts are the recording's, read off the same three committed
+/// schemas `useraccount_service.rs` replays. The second case names
+/// `CreateDefaultAvatarEntries` and supplies both handles anyway, so the two
+/// cases differ in the plugin keys alone and what suppresses the tree and the
+/// appearance rows is the drop and not the flag.
+#[tokio::test]
+async fn a_named_plugin_key_loads_the_supplied_handle_and_an_unnamed_one_drops_it() {
+    let named = open_with_creation(true).await;
+    let unnamed = open_with_creation(false).await;
+
+    // `default-entries-on`, the recording's first case.
+    assert_eq!(
+        named,
+        (22, 12, 6, 10),
+        "a key the ini names with its handle behind it left {}, {} folders and \
+         items, {} of them links and {} appearance rows, where the recording \
+         counts 22, 12, 6 and 10",
+        named.0, named.1, named.2, named.3
+    );
+    // `no-inventory-service`, which is what a null plugin field leaves.
+    assert_eq!(
+        unnamed,
+        (0, 0, 0, 0),
+        "a handle supplied for a key the ini leaves unset left {}, {} folders \
+         and items, {} of them links and {} appearance rows, though the same \
+         run named CreateDefaultAvatarEntries",
+        unnamed.0, unnamed.1, unnamed.2, unnamed.3
+    );
+}
+
+/// One `createuser` over a router `open_with` built, answered as the four counts
+/// the recording carries for the principal it made: folders, items, the items
+/// that are links, and appearance rows.
+///
+/// The body runs under `caught` as the file's other database tests do, and every
+/// pool closes with a real await before `dir.finish` removes the folder: the
+/// account pool `open_with` opened through the `closer` taken before `into_router`
+/// consumed the service, the two plugin pools through the closers `InventoryHttp`
+/// and `AvatarHttp` give, and the two read pools the body owns and closes before
+/// its first assertion. `docs/TESTING.md` records that dropping a pool instead of
+/// closing it is not enough, because the file can stay open after the drop.
+async fn open_with_creation(named: bool) -> (usize, usize, usize, usize) {
+    // The guard is the first element of the tuple, so it drops last.
+    let (dir, account_path, inventory_path, avatar_path) = scratch_triple();
+    let account_connection = sqlite_connection(&account_path);
+    let inventory_connection = sqlite_connection(&inventory_path);
+    let avatar_connection = sqlite_connection(&avatar_path);
+
+    let mut inventory_config = plugin_ini(
+        "InventoryService",
+        "OpenSim.Services.InventoryService.dll:XInventoryService",
+        &inventory_connection,
+    );
+    inventory_config.set("InventoryService", "AllowDelete", "true");
+    let inventory_http = InventoryHttp::open(&inventory_config).await.unwrap();
+    let avatar_http = AvatarHttp::open(&plugin_ini(
+        "AvatarService",
+        "OpenSim.Services.AvatarService.dll:AvatarService",
+        &avatar_connection,
+    ))
+    .await
+    .unwrap();
+    // The two handles are taken as `Arc`s and their pools as closers, so neither
+    // service has to outlive the router built over them.
+    let inventory_closer = inventory_http.closer();
+    let avatar_closer = avatar_http.closer();
+
+    let mut config = account_ini();
+    config.set(
+        "UserAccountService",
+        "StorageProvider",
+        "OpenSim.Data.SQLite.dll",
+    );
+    config.set(
+        "UserAccountService",
+        "ConnectionString",
+        &account_connection,
+    );
+    config.set("UserAccountService", "AllowCreateUser", "true");
+    config.set("UserAccountService", "CreateDefaultAvatarEntries", "true");
+    if named {
+        config.set(
+            "UserAccountService",
+            "InventoryService",
+            "OpenSim.Services.InventoryService.dll:XInventoryService",
+        );
+        config.set(
+            "UserAccountService",
+            "AvatarService",
+            "OpenSim.Services.AvatarService.dll:AvatarService",
+        );
+    }
+
+    let principal = Uuid::new_v4();
+    let http = AccountHttp::open_with(
+        &config,
+        Some(inventory_http.service()),
+        Some(avatar_http.service()),
+    )
+    .await
+    .unwrap();
+    let account_closer = http.closer();
+    let app = http.into_router();
+
+    let outcome = ferroan_testkit::caught(async move {
+        let answer = call(
+            &app,
+            &format!(
+                "METHOD=createuser&FirstName=Ini&LastName=Keys&Password=harness-password&Email={principal}@example.test&PrincipalID={principal}"
+            ),
+        )
+        .await;
+
+        // The two read pools are the body's own, and both close before the first
+        // assertion, so no assertion can leave one open over the folder.
+        let inventory_pool =
+            Pool::connect(Backend::Sqlite, &inventory_connection).await.unwrap();
+        let avatar_pool = Pool::connect(Backend::Sqlite, &avatar_connection)
+            .await
+            .unwrap();
+        let counts = (
+            count_rows(
+                &inventory_pool,
+                &format!(
+                    "select count(*) as n from inventoryfolders where agentID = '{principal}'"
+                ),
+            )
+            .await,
+            count_rows(
+                &inventory_pool,
+                &format!(
+                    "select count(*) as n from inventoryitems where avatarID = '{principal}'"
+                ),
+            )
+            .await,
+            count_rows(
+                &inventory_pool,
+                &format!(
+                    "select count(*) as n from inventoryitems where avatarID = '{principal}' and assetType = '{LINK_ASSET_TYPE}'"
+                ),
+            )
+            .await,
+            count_rows(
+                &avatar_pool,
+                &format!(
+                    "select count(*) as n from Avatars where PrincipalID = '{principal}'"
+                ),
+            )
+            .await,
+        );
+        ferroan_db::close_sqlx_pool(inventory_pool.sqlite().unwrap()).await;
+        ferroan_db::close_sqlx_pool(avatar_pool.sqlite().unwrap()).await;
+
+        assert_ne!(answer.body, FAILURE, "the router refused createuser");
+        counts
+    })
+    .await;
+
+    account_closer.close().await;
+    inventory_closer.close().await;
+    avatar_closer.close().await;
+    dir.finish(outcome)
+}
+
+/// One statement's single `count(*)` cell, over the SQLite pool `ferroan-db`
+/// holds. Every pool in this file is SQLite: the account store answers
+/// `StoreError::NotSqlite` for the other two engines.
+async fn count_rows(pool: &Pool, sql: &str) -> usize {
+    sqlx::query(sql)
+        .fetch_one(pool.sqlite().unwrap())
+        .await
+        .unwrap()
+        .try_get::<i64, _>("n")
+        .unwrap() as usize
+}
+
+/// A `[<section>]` ini for one of the two plugin services, carrying the three
+/// keys its open reads.
+fn plugin_ini(section: &str, module: &str, connection: &str) -> Config {
+    let mut config = Config::default();
+    config.set(section, "LocalServiceModule", module);
+    config.set(section, "StorageProvider", "OpenSim.Data.SQLite.dll");
+    config.set(section, "ConnectionString", connection);
+    config
+}
+
+/// The connection spelling the SQLite driver reads.
+fn sqlite_connection(path: &Path) -> String {
+    format!("Data Source={};Version=3;", path.display())
+}
+
+/// One scratch directory holding a copy of each of the three schemas, so a
+/// single guard removes all three files once every pool on them has closed. The
+/// guard is the first element of the tuple, which is the order `account_router`
+/// and `open_accounts` below state: locals drop in reverse declaration order.
+fn scratch_triple() -> (ferroan_testkit::TempDir, PathBuf, PathBuf, PathBuf) {
+    let dir = scratch_dir();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
+    let copied = ["UserAccount.db", "XInventoryStore.db", "Avatar.db"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::copy(source.join(name), &path).unwrap();
+        path
+    });
+    (dir, copied[0].clone(), copied[1].clone(), copied[2].clone())
 }
 
 fn account_ini() -> Config {

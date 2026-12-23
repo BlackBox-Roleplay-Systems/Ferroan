@@ -84,6 +84,15 @@ impl AccountStore {
         self.pool.occupancy()
     }
 
+    /// A handle that closes this store's pool outliving it, as
+    /// [`crate::inventory::InventoryStore::closer`] is for that store. The
+    /// account pool is the one a service opens from configuration rather than
+    /// takes, so the caller that hands the store to a service has no other way
+    /// to close it (`AccountHttp::closer` reaches it through this).
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub fn new(pool: Pool, realm: &str) -> Result<Self, StoreError> {
         if pool.sqlite().is_none() {
             return Err(StoreError::NotSqlite);
