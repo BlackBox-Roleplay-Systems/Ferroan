@@ -113,6 +113,13 @@ pub enum OarObjectsRefusal {
     /// production caller takes it yet; Q384's console command does — or the task
     /// that took it ended. No bound was crossed and nothing reports.
     ReaderGone,
+    /// The job names more than one scene and this frame owns one region's
+    /// store (`oar.objects-scenes`). The pin scopes its clear by giving every
+    /// dearchive context its own `Scene`; a non-merge walk over two scenes
+    /// pushes two `Clear` events into this frame's one queue, and the second
+    /// would collect the roots the first scene's placements already committed.
+    /// Refused before the queue is touched, with the running load untouched.
+    MultipleScenes,
 }
 
 impl std::fmt::Display for OarObjectsRefusal {
@@ -120,6 +127,10 @@ impl std::fmt::Display for OarObjectsRefusal {
         match self {
             Self::Running => write!(formatter, "a region already holds an OAR object load"),
             Self::ReaderGone => write!(formatter, "the region has no OAR object reader"),
+            Self::MultipleScenes => write!(
+                formatter,
+                "the OAR object load names more than one scene and this frame owns one region"
+            ),
         }
     }
 }
@@ -252,6 +263,11 @@ impl Scene {
     /// [`OarObjectsRefusal::Running`] and reports `oar.objects-concurrent`
     /// before the answer goes back; the load already running is untouched.
     ///
+    /// A job naming more than one scene is refused with
+    /// [`OarObjectsRefusal::MultipleScenes`] and reports `oar.objects-scenes`,
+    /// because this frame owns one region's store and the walk's per-scene
+    /// clear would delete what the previous scene's placements committed.
+    ///
     /// The job is handed to the reader on a queue bounded by
     /// `oar.objects-queue`. A closed queue answers
     /// [`OarObjectsRefusal::ReaderGone`] and reports nothing, because no outside
@@ -262,7 +278,31 @@ impl Scene {
         reply: tokio::sync::oneshot::Sender<Result<(), OarObjectsRefusal>>,
     ) {
         let mut refusal = None;
-        if self.oar_objects.busy {
+        // The frame owns one region's scene, and a non-merge walk pushes one
+        // `Clear` per scene it walks (`oar/objects.rs` 433, 444-445),
+        // interleaved with that scene's placements. The pin's clear is scoped
+        // by construction: every `DearchiveContext` carries the `Scene` it
+        // loads into (`ArchiveReadRequest.cs` 59, 466-469) and
+        // `DeleteAllSceneObjects()` runs on that one (`556`), a scene being
+        // matched only where the host already runs a region at the archive's
+        // grid location (`DearchiveScenesGroup.cs` 153-159, 195-225). This
+        // frame's store carries no scene identity — `runtime_roots`
+        // (`stored_scene.rs` 4900-4908) walks the one runtime layer — so a
+        // second scene's `Clear` would collect the roots the first scene's
+        // `Place` events already committed and delete them, leaving the region
+        // holding the last scene alone while the tail counted every load. The
+        // check comes first, ahead of `busy` and of the queue, so a job this
+        // frame cannot serve costs nothing and leaves a running load untouched.
+        if job.scenes.len() > 1 {
+            refuse(
+                ferroan_diag::OAR_OBJECTS_SCENES,
+                Kind::Hard,
+                1,
+                job.scenes.len() as u64,
+                "oar object load",
+            );
+            refusal = Some(OarObjectsRefusal::MultipleScenes);
+        } else if self.oar_objects.busy {
             refuse(
                 ferroan_diag::OAR_OBJECTS_CONCURRENT,
                 Kind::Hard,

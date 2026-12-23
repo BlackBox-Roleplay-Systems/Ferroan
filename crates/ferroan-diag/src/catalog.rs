@@ -910,6 +910,9 @@ pub const OAR_OBJECTS_CONCURRENT: &str = "oar.objects-concurrent";
 /// An OAR object load abandoned when its queue closed under it (Q219b), which
 /// the region's reader reports when the frame is gone.
 pub const OAR_OBJECTS_STOPPED: &str = "oar.objects-stopped";
+/// Scenes one OAR object load may name (Q219b). The pin's clear is scoped
+/// because each dearchive context carries its own `Scene`; the frame owns one.
+pub const OAR_OBJECTS_SCENES: &str = "oar.objects-scenes";
 pub const YENGINE_SOURCE_CHARS: &str = "yengine.source-chars";
 pub const YENGINE_NAME_CHARS: &str = "yengine.name-chars";
 pub const YENGINE_STRING_CHARS: &str = "yengine.string-chars";

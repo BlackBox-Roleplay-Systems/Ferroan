@@ -315,12 +315,32 @@ fn driven_frame(
 
 /// Start one load and wait for its admission, which is not its outcome.
 fn admit(frame: &TerrainFrame, fixture: &Value, case: &Value) -> Result<(), OarObjectsRefusal> {
-    let job = case_job(fixture, case);
+    admit_job(frame, case_job(fixture, case))
+}
+
+/// The same admission over a job the caller has already shaped, which is what
+/// the two-scene case needs and `case_job` cannot build.
+fn admit_job(frame: &TerrainFrame, job: OarObjectsJob) -> Result<(), OarObjectsRefusal> {
     frame
         .oar_objects_start(job)
         .expect("a running frame answers")
         .blocking_wait()
         .expect("the frame answered the admission")
+}
+
+/// The case's own job with a second region named beside it, one grid cell east:
+/// the shape the pin's `sceneContexts` dictionary holds when an archive spans
+/// two regions and the host runs both (`ArchiveReadRequest.cs` 466-469). The
+/// archive is unchanged, so what the two scenes hold is decided by the walk and
+/// not by the fixture.
+fn two_scene_job(fixture: &Value, case: &Value) -> OarObjectsJob {
+    let mut job = case_job(fixture, case);
+    job.scenes.push(SimulatorRegion {
+        id: uuid("00000000-0000-0000-0000-000000000001"),
+        loc_x: 1,
+        loc_y: 0,
+    });
+    job
 }
 
 /// Wait for the walk's tail, which is the last message the frame drains.
@@ -742,6 +762,77 @@ fn a_load_with_no_reader_is_refused_and_reports_nothing() {
     );
     assert_eq!(hits(), before, "no bound was crossed and nothing reports");
     assert!(frame.objects.runtime_roots().is_empty());
+}
+
+/// A job naming two scenes is refused before the queue is touched and reports
+/// `oar.objects-scenes`. The pin carries no bound here because it needs none:
+/// every `DearchiveContext` holds the `Scene` it loads into
+/// (`ArchiveReadRequest.cs` 59, 67-73), one per region id (`466-469`), and a
+/// non-merge load's `DeleteAllSceneObjects()` runs on that context's own scene
+/// (`556`) before that scene's placements (`562`), so the pin's clear is scoped
+/// by construction. A region the host does not run never reaches it: the file is
+/// skipped at `460-461` (`DearchiveScenesGroup.cs` 153-159, 195-225).
+///
+/// This frame owns one region's store and its runtime layer carries no scene
+/// identity (`runtime_roots`, `../../stored_scene.rs` 4900-4908), while the
+/// walk pushes one `Clear` per scene it walks into that one queue
+/// (`../../oar/objects.rs` 433, 444-445). The second scene's clear would
+/// therefore collect the roots the first scene's placements already committed,
+/// and the region would hold the last scene alone while the tail counted every
+/// load.
+///
+/// The expectation is Ferroan's own bound and not the pin's, for the reason the
+/// budget tests give: no recording carries a scene count and the recorded set
+/// holds one region. The test a reviewer would first ask for — both scenes'
+/// objects standing after the drain — is not reachable here, because the frame
+/// has one scene to stand them in; the refusal is the defined answer, and what
+/// it leaves open is one job per region, which is the caller's to build and
+/// Q384's to decide.
+///
+/// The order of the two checks is witnessed rather than asserted in prose: the
+/// two-scene job is admitted while a single-scene load is already in flight, and
+/// it answers `MultipleScenes` and not `Running`, with `oar.objects-concurrent`
+/// unmoved.
+#[test]
+fn a_two_scene_load_is_refused_and_reports() {
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let case = fixture_case(&fixture, "plain");
+    let scenes = || crate::parcels::limit_hits(ferroan_diag::OAR_OBJECTS_SCENES, "refuse");
+    let concurrent = || crate::parcels::limit_hits(ferroan_diag::OAR_OBJECTS_CONCURRENT, "refuse");
+
+    let frame = link_test_frame(link_parcels(OWNER), vec![]);
+    // No reader is taken, so the first job waits on the queue and `busy` stays
+    // set: the state a second admission has to meet, and the one that makes the
+    // order of the two checks observable.
+    let scenes_before = scenes();
+    let concurrent_before = concurrent();
+    assert_eq!(admit(&frame, &fixture, &case), Ok(()));
+    assert_eq!(
+        scenes(),
+        scenes_before,
+        "a single-scene job reports nothing"
+    );
+
+    assert_eq!(
+        admit_job(&frame, two_scene_job(&fixture, &case)),
+        Err(OarObjectsRefusal::MultipleScenes),
+        "a job naming two scenes is refused rather than half applied"
+    );
+    assert_eq!(
+        scenes(),
+        scenes_before + 1,
+        "one refusal, one readout, under `oar.objects-scenes`"
+    );
+    assert_eq!(
+        concurrent(),
+        concurrent_before,
+        "and the scene check answers before the busy check, so the running load is not disturbed"
+    );
+    assert!(
+        frame.objects.runtime_roots().is_empty(),
+        "nothing was placed, because nothing drained"
+    );
 }
 
 /// An attachment-shaped root is placed and not refused, and the pin's position
