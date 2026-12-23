@@ -220,8 +220,13 @@ pub const STOP_BOUND: Duration = Duration::from_secs(5);
 /// writer in one order. Q805 moved it here from `main.rs` for that reason and
 /// the bodies are unchanged apart from the bound parameter.
 pub struct LiveBackup {
-    tx: tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
-    task: tokio::task::JoinHandle<()>,
+    /// The writer's queue. The process shutdown's exit leg drops it before it
+    /// joins [`Self::task`], and the full-channel shutdown test posts the
+    /// message that proves the writer's order through it, so both read it.
+    pub tx: tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
+    /// The writer's task. The exit leg joins it, and a test that drives the
+    /// writer directly ends the same way.
+    pub task: tokio::task::JoinHandle<()>,
 }
 
 impl LiveBackup {
@@ -284,17 +289,15 @@ pub async fn finish_object_backup(
     bound: Option<Duration>,
 ) -> Result<(), String> {
     let mut failure: Option<String> = None;
+    // The answer is collected first and both sends made after it, so the
+    // frame's flush and the writer's channel are settled before either send
+    // goes out (Q648). `None` is the no-answer shape: no frame, or a flush
+    // that was not collected — the finish message still goes out below.
+    let mut answer = None;
     if let Some(frame) = frame.as_ref() {
         match frame.force_backup() {
             Ok(pending) => match within(bound, pending.wait(), "save-collect").await {
-                Some(Ok(batch)) => {
-                    if let Some(live) = backup.as_ref()
-                        && let Err(error) = send_backup(live, batch, false, bound).await
-                    {
-                        tracing::error!("ferroan-region: shutdown backup failed: {error}");
-                        remember(&mut failure, error);
-                    }
-                }
+                Some(Ok(collected)) => answer = Some(collected),
                 Some(Err(error)) => {
                     let error = error.to_string();
                     tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
@@ -318,10 +321,8 @@ pub async fn finish_object_backup(
         }
     }
     if let Some(live) = backup.as_ref()
-        && let Err(error) =
-            send_backup(live, ferroan_scene::BackupBatch::default(), true, bound).await
+        && let Err(error) = send_shutdown_backup(live, answer, bound).await
     {
-        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
         remember(&mut failure, error);
     }
     simulation.release_scene();
@@ -386,15 +387,56 @@ fn remember(failure: &mut Option<String>, error: String) {
     });
 }
 
+/// The shutdown's two sends to the writer, in order (Q648): the `Backup(true)`
+/// answer's batch — carrying the pending default-parcel store write the frame's
+/// flush could not put on a full channel — and then the finish message the
+/// writer exits on. Both are blocking sends on the writer's channel, so the
+/// land write is on the channel ahead of the finish message and the writer
+/// stores it before it exits. `answer` is `None` when the frame produced no
+/// answer, and the finish message still goes out. A first failure does not stop
+/// the second: the pin's `StoreLandObject` and the object backup are separate
+/// calls and one failing never stops the other, so both errors are remembered.
+///
+/// [`finish_object_backup`] and the full-channel shutdown test both call this,
+/// so the send that reads `answer.land` is the one the test drives rather than
+/// a copy of it. `bound` is [`STOP_BOUND`] for a runtime stop and `None` for
+/// the process shutdown, which has never had one; each send is the same
+/// `save-queue` and `save-finish` pair [`finish_object_backup`] names.
+pub async fn send_shutdown_backup(
+    live: &LiveBackup,
+    answer: Option<ferroan_scene::ForcedBackupAnswer>,
+    bound: Option<Duration>,
+) -> Result<(), String> {
+    let mut failure = None;
+    if let Some(answer) = answer
+        && let Err(error) = send_backup(live, answer.batch, answer.land, false, bound).await
+    {
+        tracing::error!("ferroan-region: shutdown backup failed: {error}");
+        remember(&mut failure, error);
+    }
+    if let Err(error) =
+        send_backup(live, ferroan_scene::BackupBatch::default(), None, true, bound).await
+    {
+        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
+        remember(&mut failure, error);
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
 async fn send_backup(
     live: &LiveBackup,
     batch: ferroan_scene::BackupBatch,
+    land: Option<ferroan_scene::StoredLand>,
     finish: bool,
     bound: Option<Duration>,
 ) -> Result<(), String> {
     let (done_tx, done_rx) = oneshot::channel();
     let queued = ferroan_scene::QueuedBackup {
         batch,
+        land,
         done: Some(done_tx),
         finish,
     };

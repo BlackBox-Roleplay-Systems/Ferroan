@@ -209,12 +209,13 @@ pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{
-    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, HttpResponsePost,
-    LinkMessagePost, LinksetDataPost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost,
-    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
-    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
-    POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
-    PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost,
+    ControlPost, DamageAdjust, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH,
+    EVENT_RETAIN, EventQueue, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost,
+    OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES,
+    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
+    POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES,
+    PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam,
+    SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
@@ -257,7 +258,7 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
-pub use runtime::{HttpReleaseHook, ScriptTotals, SharedRuntime};
+pub use runtime::{DamageHandoff, HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
     charge_answer_items,
@@ -266,7 +267,10 @@ pub use scene::{
 /// by build.rs from the one scan the pure ids and the shim's enums come
 /// from. The region frame's scene-call handler matches on these, and the
 /// generated dispatch in the executor module reads them through the same
-/// module, so the frame and the shim cannot drift from the markers.
+/// module, so the frame and the shim cannot drift from the markers. The
+/// module also carries the master-switch test the scene entry runs for the
+/// ids whose pin bodies open with the gate, generated from the same scan
+/// (Q545): the entry's frameless path runs it where the dispatch never runs.
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
@@ -304,12 +308,12 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS,
-    POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
-    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent, RegionNote, RegionPump,
-    RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
-    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
-    ThreadError, Wake,
+    DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS,
+    PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD,
+    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
+    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
+    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    TOUCH_INTERVAL_MS, ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{

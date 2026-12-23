@@ -495,6 +495,9 @@ pub struct RegionConfig {
     /// agent's flags here (`LLClientView.cs` 9311–9323), and the empty-cache
     /// bit decides whether a re-entry probes the group or sends it in full.
     pub support_viewer_objects_cache: bool,
+    /// `WorldMapModule.Initialise` (138–154): the four `[Map]`/`[Startup]`
+    /// keys the world map reads. See [`crate::world_map::WorldMapSettings`].
+    pub world_map: crate::world_map::WorldMapSettings,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
     /// `[Startup] physics` value other than `Jolt` logs the D110 warning.
@@ -984,6 +987,7 @@ impl RegionConfig {
                 "SupportViewerObjectsCache",
                 true,
             )?,
+            world_map: world_map_settings(server)?,
             server: server.clone(),
         })
     }
@@ -1356,6 +1360,99 @@ fn agent_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigError
 /// default.
 fn csharp_int(text: &str) -> Option<i32> {
     ferroan_services::parse_i32(text)
+}
+
+/// `WorldMapModule.Initialise` (138–154) at Pin10: the four keys the module
+/// reads, over the section list `new string[] { "Map", "Startup" }`.
+///
+/// `Util.GetConfigVarFromSections` (Util.cs 2154–2174) walks that list in order
+/// and lets each later section overwrite the value an earlier one found, so
+/// `Startup` wins over `Map` for every key. A section the configuration does not
+/// carry is skipped (`config.Configs[section]` is null and the loop continues),
+/// and a section that carries no key leaves the value the earlier section found,
+/// or the default when neither does. An explicitly empty value in `Startup` is a
+/// value it carries, so it overwrites `Map`'s and is then read as the empty
+/// string, which Nini refuses.
+///
+/// The overwrite happens inside the loop, so every section that carries the key
+/// has its value read before the next one replaces it: a refused value in `Map`
+/// throws before `Startup`'s good one is reached, and the two readers below
+/// visit both sections for that reason rather than stopping at the first that
+/// carries the key. The four keys are read in the order `Initialise` reads them
+/// — the timeout at 146, then the three flags at 148–153 — so the first refusal
+/// is the one the pin's throw would have been.
+///
+/// The shipped region merges `RegionServerDefaults.ini`, whose `[Map]` section
+/// (495–546) carries `WorldMapModule` at 503 and `BlacklistTimeout = 600` at
+/// 511, both commented out, and carries the three export and local-asset keys
+/// nowhere at all: over the whole pin those three names appear only in
+/// `WorldMapModule` (149, 151, 153) and `HGWorldMapModule` (75, 77, 79) and in
+/// no ini file. A stock region therefore reads 600 seconds times 1000 and the
+/// three field initials at 93–95, and an operator sets the three flags in their
+/// own region config or leaves them false. `docs/found/Q646.md` records that.
+///
+/// A value that is not `true`/`false`, or not a signed 32-bit integer, stops
+/// startup, as Nini's `GetBoolean` throwing `ArgumentException` and `GetInt`
+/// throwing `FormatException` out of `Initialise` does. Nothing catches that
+/// throw on the way out (`RegionModulesControllerPlugin.cs` 401,
+/// `OpenSimBase.cs` 457, `LoadRegionsPlugin.cs` 131), so at the pin the region
+/// does not start; Ferroan refuses the same start with a structured error.
+fn world_map_settings(
+    server: &Config,
+) -> Result<crate::world_map::WorldMapSettings, RegionConfigError> {
+    let seconds = map_int(server, "BlacklistTimeout", 10 * 60)?;
+    Ok(crate::world_map::WorldMapSettings {
+        // 147: `expireBlackListTime *= 1000` on an `int` field (88), so a
+        // configured value past 2,147,483 seconds wraps there under C#'s
+        // unchecked default. The wrap is reproduced, not refused.
+        blacklist_timeout_ms: seconds.wrapping_mul(1000),
+        export_map_add_scale: map_bool(server, "ExportMapAddScale", false)?,
+        export_map_add_region_name: map_bool(server, "ExportMapAddRegionName", false)?,
+        local_v1_map_assets: map_bool(server, "LocalV1MapAssets", false)?,
+    })
+}
+
+/// `GetConfigVarFromSections`' section list (Util.cs 2154-2174), in the order
+/// the walk visits it. `Startup` is the later section and its value wins, but
+/// the loop reassigns its accumulator inside the iteration, so a section that
+/// carries the key has its value **read** before the next one overwrites it: a
+/// refused value in `Map` throws even where `Startup` carries a good one. Both
+/// sections are therefore visited here, in the same order, and a refusal in
+/// either stops the start. `allow_god_functions` above makes the same point
+/// about C#'s eager arguments for one key over two sections.
+const MAP_SECTIONS: [&str; 2] = ["Map", "Startup"];
+
+/// Nini `GetBoolean` over one key of [`MAP_SECTIONS`]: a section that does not
+/// carry the key leaves the value found so far, the two words read case
+/// insensitively and surrounded by white space, and anything else is the throw.
+fn map_bool(server: &Config, key: &'static str, default: bool) -> Result<bool, RegionConfigError> {
+    let mut found = default;
+    for section in MAP_SECTIONS {
+        let Some(text) = server.get(section, key) else {
+            continue;
+        };
+        found = match text.trim().to_ascii_lowercase().as_str() {
+            "true" => true,
+            "false" => false,
+            _ => return Err(value(section, key, "expected true or false")),
+        };
+    }
+    Ok(found)
+}
+
+/// Nini `GetInt` over one key of [`MAP_SECTIONS`]: a section that does not carry
+/// the key leaves the value found so far, and anything `Convert.ToInt32` refuses
+/// is the throw. The walk is the same eager one [`map_bool`] makes.
+fn map_int(server: &Config, key: &'static str, default: i32) -> Result<i32, RegionConfigError> {
+    let mut found = default;
+    for section in MAP_SECTIONS {
+        let Some(text) = server.get(section, key) else {
+            continue;
+        };
+        found = csharp_int(text)
+            .ok_or_else(|| value(section, key, "expected a signed 32-bit integer"))?;
+    }
+    Ok(found)
 }
 
 /// `[Economy]`: `SampleMoneyModule.ReadConfigAndPopulate` (248–284) at Pin10.
@@ -2685,6 +2782,274 @@ mod tests {
 
     fn regions() -> Config {
         Config::parse("[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n").unwrap()
+    }
+
+    /// A server ini carrying `[Map] GenerateMaptiles=false` and whatever the
+    /// case adds: `[Map]` keys, a whole `[Startup]` section, or neither.
+    fn world_map_config(map: &str, startup: &str) -> Config {
+        let mut text = String::from(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        );
+        if !map.is_empty() {
+            text.push_str(map);
+            text.push('\n');
+        }
+        if !startup.is_empty() {
+            text.push_str("[Startup]\n");
+            text.push_str(startup);
+            text.push('\n');
+        }
+        Config::parse(&text).unwrap()
+    }
+
+    /// `WorldMapModule.Initialise` (138–154) at Pin10: the four keys over
+    /// `["Map", "Startup"]`, `Startup` the later section, and the Nini throw on
+    /// a value it refuses ending the region's start. Every shape below is one
+    /// the pin's own Nini reading records in
+    /// `fixtures/world-map/layer.json`'s `config` cases.
+    #[test]
+    fn the_world_map_keys_read_map_then_startup() {
+        let read = |map: &str, startup: &str| {
+            RegionConfig::from_configs(&world_map_config(map, startup), &regions())
+                .expect("a configuration the pin reads")
+                .world_map
+        };
+        // Neither key present: 600 seconds times 1000 (146–147) and the three
+        // flags at their field initials (93–95).
+        let defaults = read("", "");
+        assert_eq!(defaults, crate::world_map::WorldMapSettings::default());
+        assert_eq!(defaults.blacklist_timeout_ms, 600_000);
+        assert!(!defaults.export_map_add_scale);
+        assert!(!defaults.export_map_add_region_name);
+        assert!(!defaults.local_v1_map_assets);
+
+        // All four from `[Map]`.
+        let map = read(
+            "BlacklistTimeout = 30\nExportMapAddScale = true\n\
+             ExportMapAddRegionName = true\nLocalV1MapAssets = true\n",
+            "",
+        );
+        assert_eq!(map.blacklist_timeout_ms, 30_000);
+        assert!(map.export_map_add_scale);
+        assert!(map.export_map_add_region_name);
+        assert!(map.local_v1_map_assets);
+
+        // `Startup` is the later section and overwrites `Map` for every key
+        // (Util.cs 2154–2174), including one it carries and `Map` does not.
+        let overridden = read(
+            "BlacklistTimeout = 30\nExportMapAddScale = false\n",
+            "BlacklistTimeout = 90\nExportMapAddScale = true\n",
+        );
+        assert_eq!(overridden.blacklist_timeout_ms, 90_000);
+        assert!(overridden.export_map_add_scale);
+
+        // A section that carries no key leaves the value the earlier one found.
+        let untouched = read("ExportMapAddScale = true\n", "LocalV1MapAssets = true\n");
+        assert!(untouched.export_map_add_scale);
+        assert!(untouched.local_v1_map_assets);
+
+        // A negative seconds value reads, and the multiply at 147 wraps on the
+        // pin's `int` field under C#'s unchecked default.
+        assert_eq!(
+            read("BlacklistTimeout = -5\n", "").blacklist_timeout_ms,
+            -5_000
+        );
+        assert_eq!(
+            read("BlacklistTimeout = 2147484\n", "").blacklist_timeout_ms,
+            2_147_484_i32.wrapping_mul(1000)
+        );
+
+        // Nini's section and key names are case-sensitive, so a lower-case
+        // spelling misses its read and the flag keeps its default. The recorded
+        // `lower-case-section` and `lower-case-key` cases measure the same two
+        // misses at the pin; this is the port's half of them.
+        let mut lower_section = world_map_config("", "");
+        lower_section.set("map", "ExportMapAddScale", "true");
+        assert!(
+            !RegionConfig::from_configs(&lower_section, &regions())
+                .unwrap()
+                .world_map
+                .export_map_add_scale,
+            "a lower-case section is not the section the pin reads"
+        );
+        assert!(
+            !read("exportMapAddScale = true\n", "").export_map_add_scale,
+            "a lower-case key is not the key the pin reads"
+        );
+    }
+
+    /// The two throws the pin's Nini makes out of `Initialise`, which nothing
+    /// catches (`RegionModulesControllerPlugin.cs` 401, `OpenSimBase.cs` 457,
+    /// `LoadRegionsPlugin.cs` 131) and which therefore end the region's start.
+    /// An explicitly empty value in the later section is a value that section
+    /// carries, so it overwrites `Map`'s and is then refused.
+    #[test]
+    fn a_world_map_key_nini_refuses_stops_the_start() {
+        let read = |map: &str, startup: &str| {
+            RegionConfig::from_configs(&world_map_config(map, startup), &regions())
+        };
+        for (map, startup, key) in [
+            ("ExportMapAddScale = yes\n", "", "ExportMapAddScale"),
+            ("LocalV1MapAssets = 1\n", "", "LocalV1MapAssets"),
+            ("ExportMapAddRegionName =\n", "", "ExportMapAddRegionName"),
+            ("BlacklistTimeout = soon\n", "", "BlacklistTimeout"),
+            ("BlacklistTimeout = 99999999999\n", "", "BlacklistTimeout"),
+            (
+                "ExportMapAddScale = true\n",
+                "ExportMapAddScale =\n",
+                "ExportMapAddScale",
+            ),
+            ("", "LocalV1MapAssets = maybe\n", "LocalV1MapAssets"),
+        ] {
+            let error = read(map, startup)
+                .err()
+                .unwrap_or_else(|| panic!("Nini throws on this value"));
+            let RegionConfigError::Value { key: found, .. } = &error else {
+                panic!("{key} refused as {error}, not as a value error");
+            };
+            assert_eq!(*found, key, "{map}{startup} refused the wrong key");
+        }
+    }
+
+    /// `GetConfigVarFromSections` reassigns its accumulator inside the loop
+    /// (Util.cs 2156-2172), so the earlier section's value is read before the
+    /// later one overwrites it and a refused value in `[Map]` throws even where
+    /// `[Startup]` carries a good one. The recorded `bad-map-good-startup` and
+    /// `bad-map-timeout-good-startup` cases measure both halves of that; this is
+    /// the port's half of it, and a reader that stopped at the first section
+    /// carrying the key would pass the recording's throw as a good value.
+    #[test]
+    fn a_refused_map_value_stops_the_start_behind_a_good_startup_one() {
+        let read = |map: &str, startup: &str| {
+            RegionConfig::from_configs(&world_map_config(map, startup), &regions())
+        };
+        let error = read(
+            "ExportMapAddScale = yes\n",
+            "ExportMapAddScale = true\nBlacklistTimeout = 30\n",
+        )
+        .err()
+        .unwrap_or_else(|| {
+            panic!("Map is visited before Startup, so its value is read and refused")
+        });
+        let RegionConfigError::Value { key, section, .. } = &error else {
+            panic!("{error} is not a value error");
+        };
+        assert_eq!(*key, "ExportMapAddScale");
+        assert_eq!(
+            section, "Map",
+            "the refusal names the section that carried it"
+        );
+
+        let error = read("BlacklistTimeout = soon\n", "BlacklistTimeout = 30\n")
+            .err()
+            .unwrap_or_else(|| panic!("the timeout is read first, at 146"));
+        let RegionConfigError::Value { key, section, .. } = &error else {
+            panic!("{error} is not a value error");
+        };
+        assert_eq!(*key, "BlacklistTimeout");
+        assert_eq!(section, "Map");
+
+        // The same key refused in the later section names that section, and a
+        // good `[Map]` value does not rescue it.
+        let error = read("ExportMapAddScale = true\n", "ExportMapAddScale = 1\n")
+            .err()
+            .unwrap_or_else(|| panic!("Startup carries the key too, and Nini refuses its value"));
+        let RegionConfigError::Value { section, .. } = &error else {
+            panic!("{error} is not a value error");
+        };
+        assert_eq!(section, "Startup");
+
+        // And a good value in both reads the later one, which is what the
+        // overwrite inside the loop is for.
+        let settings = read("ExportMapAddScale = false\n", "ExportMapAddScale = true\n")
+            .expect("a configuration the pin reads")
+            .world_map;
+        assert!(settings.export_map_add_scale);
+    }
+
+    /// Every configuration case the pinned oracle recorded, read through the
+    /// same two readers. The recording's `ini` text is what the pin's
+    /// `IniConfigSource` was given, and `ferroan_config` is Nini 0.9.2.16's own
+    /// grammar, so both sides parse the same text; what is compared is the value
+    /// `Initialise` left on the module's four fields, or the throw it made.
+    #[test]
+    fn the_world_map_keys_match_the_pinned_reading_of_every_recorded_case() {
+        let recording = fixture();
+        let cases = recording["config"].as_array().expect("config cases");
+        assert!(
+            cases.len() >= 10,
+            "the recording carries {} cases",
+            cases.len()
+        );
+        for case in cases {
+            let name = case["name"].as_str().unwrap_or("?");
+            let ini = case["ini"].as_str().unwrap_or("");
+            let mut server = world_map_config("", "");
+            let parsed = Config::parse(ini)
+                .unwrap_or_else(|error| panic!("{name}: the recorded ini did not parse: {error}"));
+            for (section, key, value) in parsed.entries() {
+                server.set(section, key, value);
+            }
+            let resolved = RegionConfig::from_configs(&server, &regions());
+            let thrown = case["thrown"].as_str();
+            match thrown {
+                None => {
+                    let settings = resolved
+                        .unwrap_or_else(|error| {
+                            panic!("{name}: the pin read this, Ferroan refused: {error}")
+                        })
+                        .world_map;
+                    assert_eq!(
+                        settings.blacklist_timeout_ms,
+                        case["blacklist_timeout_ms"].as_i64().expect("timeout") as i32,
+                        "{name}: BlacklistTimeout"
+                    );
+                    for (field, key) in [
+                        (settings.export_map_add_scale, "export_map_add_scale"),
+                        (
+                            settings.export_map_add_region_name,
+                            "export_map_add_region_name",
+                        ),
+                        (settings.local_v1_map_assets, "local_v1_map_assets"),
+                    ] {
+                        assert_eq!(
+                            field,
+                            case[key]
+                                .as_bool()
+                                .unwrap_or_else(|| panic!("{name}: {key}")),
+                            "{name}: {key}"
+                        );
+                    }
+                }
+                Some(thrown) => {
+                    let error = resolved.err().unwrap_or_else(|| {
+                        panic!("{name}: Nini throws, so the region does not start")
+                    });
+                    let RegionConfigError::Value { key, .. } = &error else {
+                        panic!("{name}: the pin threw {thrown}, Ferroan answered {error}");
+                    };
+                    // The recording names the key each case sets; a case that
+                    // sets two and refuses the second still names one.
+                    assert!(
+                        ini.contains(*key),
+                        "{name}: Ferroan refused {key}, which the recorded ini does not name"
+                    );
+                }
+            }
+        }
+    }
+
+    fn fixture() -> serde_json::Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("fixtures/world-map/layer.json");
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("{path:?}: {error}"))
     }
 
     #[test]
