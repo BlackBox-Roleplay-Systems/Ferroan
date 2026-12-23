@@ -856,7 +856,7 @@ fn select(
         .collect();
     let order = order
         .iter()
-        .map(|column| ident(backend, column))
+        .map(|column| order_term(backend, column))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -872,6 +872,44 @@ fn ident(backend: Backend, name: &str) -> String {
         format!("\"{name}\"")
     } else {
         name.to_string()
+    }
+}
+
+/// One `order by` term, asking this backend for the order the recording carries.
+///
+/// The pin recorded on SQLite, whose TEXT collation is BINARY, so the row order in
+/// the fixture is the raw bytes of the columns the caller names. The other two
+/// engines do not order by bytes unless asked: under a collation that treats `_`
+/// (0x5F) as lighter than the letters, where BINARY puts it after `A`-`Z`
+/// (0x41-0x5A), a row whose name begins with an underscore moves to the front and
+/// every row after it misaligns by one. The recording carries exactly one such
+/// row, the appearance key `_ap_6` that `IAvatarService.cs` 271 writes as
+/// `"_ap_" + kvp.Key`, so only the case that attaches something reaches it, and
+/// only the `Avatars` dump orders by a name rather than by an id.
+///
+/// Asking MySQL for a `COLLATE <charset>_bin` would name a charset, and it is the
+/// cast in `select` above that decides which one a term carries: a cast to `char`
+/// takes the connection's charset, not the column's, so one clause is correct
+/// under a utf8mb4 connection and an error under a utf8mb3 one. `CAST(... AS
+/// BINARY)` names no charset, and measures the recording's order under both.
+///
+/// PostgreSQL's `COLLATE "C"` is always present, but it cannot sit on the column:
+/// its four id columns are declared `uuid`, and a collation on a `uuid` is refused
+/// outright (`42804`, "collations are not supported by type uuid"), so the term
+/// casts to `text` first. That cast is the one `select` already puts in the select
+/// list, and on canonical UUID text it orders the same way a `uuid` would, because
+/// hex digits ascend with the nibbles they encode and the hyphens sit at fixed
+/// offsets — which is why the three id-ordered dumps matched the recording before
+/// this term existed and the name-ordered one did not.
+///
+/// SQLite needs no term, because BINARY is what its TEXT already compares as, and
+/// adding one would only risk a spelling its parser does not take.
+fn order_term(backend: Backend, column: &str) -> String {
+    let quoted = ident(backend, column);
+    match backend {
+        Backend::Mysql => format!("cast({quoted} as binary)"),
+        Backend::Postgres => format!("cast({quoted} as text) COLLATE \"C\""),
+        Backend::Sqlite => quoted,
     }
 }
 
