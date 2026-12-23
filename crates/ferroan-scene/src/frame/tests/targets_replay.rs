@@ -1675,7 +1675,7 @@ fn the_frames_own_tick_raises_the_walk() {
         rule_queue(&thread).is_empty(),
         "the held walk queued something before the hold was cleared"
     );
-    // The flag says what the *next* tick does (`frame.rs` 10810-10816), so this
+    // The flag says what the *next* tick does (`frame.rs` 10850-10856), so this
     // request is what puts the production call back on the path; `run` false
     // raises nothing by hand, and the walk the assertion waits for is the loop's.
     frame
