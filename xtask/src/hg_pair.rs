@@ -1449,6 +1449,7 @@ struct GridGuard {
     robust: Option<super::Proc>,
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for GridGuard {
     fn drop(&mut self) {
         drop(self.region.take());
