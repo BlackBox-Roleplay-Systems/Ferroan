@@ -60,7 +60,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use ferroan_diag::{
     Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
 };
@@ -527,7 +527,7 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
 /// object store with nothing able to observe or stop it. The abort lands at the
 /// writer's next await point, which is inside whichever call is running.
 ///
-/// So the batch is one transaction on either backend, and an abort rolls the
+/// So the batch is one transaction on all three backends, and an abort rolls the
 /// whole batch back instead of splitting it. D72's write rule is one transaction
 /// per store call; this is the one caller whose call *is* the batch. The counts
 /// are checked here as [`save_groups`] checks them, before any row is written,
@@ -542,27 +542,61 @@ pub async fn write_backup_batch(
     if batch.save.is_empty() && batch.delete.is_empty() {
         return Ok(());
     }
-    if let Some(mysql) = pool.mysql() {
-        let mut tx = mysql.begin().await.map_err(store)?;
-        crate::persist_mysql::save_groups_in(&mut tx, region, &batch.save).await?;
-        for group in &batch.delete {
-            crate::persist_mysql::remove_group_in(&mut tx, *group).await?;
+    // The dispatch matches [`Backend`] with no wildcard arm, for the reason
+    // `writes_object_backup`'s match states beside it: a backend the region
+    // claims to write and that has no arm here drops that region's batches while
+    // every test that can run stays green. That is not hypothetical. This
+    // function's first cut had a MySQL arm and a SQLite arm, written before Q75b
+    // taught `save_groups` and `remove_group` a PostgreSQL one, and the merge
+    // that brought Q75b in left `writes_object_backup` answering true for
+    // `ObjectStoreKind::Postgres` while this function refused every batch —
+    // quietly, because the writer logs the refusal and a runtime stop seals
+    // itself `Stopped` either way. An exhaustive match would not have compiled
+    // until the third arm was written, so a fourth backend fails the build the
+    // same way until its policy is stated here.
+    //
+    // Each arm's `let Some` is unreachable: the arm is chosen by `pool.backend()`
+    // and the three accessors answer for the same `Inner` that field records.
+    // The fallback stays so the function answers an error rather than panicking
+    // if the two ever disagree.
+    match pool.backend() {
+        Backend::Sqlite => {
+            let Some(sqlite) = pool.sqlite() else {
+                return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+            };
+            let mut tx = sqlite.begin().await.map_err(store)?;
+            save_groups_in(&mut tx, region, &batch.save).await?;
+            let region_text = uuid_text(region);
+            for group in &batch.delete {
+                delete_group(&mut tx, &uuid_text(*group), &region_text).await?;
+            }
+            tx.commit().await.map_err(store)?;
         }
-        tx.commit().await.map_err(store)?;
-        return Ok(());
+        Backend::Mysql => {
+            let Some(mysql) = pool.mysql() else {
+                return Err(ObjectError::Store("connection is not MySQL".to_owned()));
+            };
+            let mut tx = mysql.begin().await.map_err(store)?;
+            crate::persist_mysql::save_groups_in(&mut tx, region, &batch.save).await?;
+            for group in &batch.delete {
+                crate::persist_mysql::remove_group_in(&mut tx, *group).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
+        Backend::Postgres => {
+            let Some(postgres) = pool.postgres() else {
+                return Err(ObjectError::Store(
+                    "connection is not PostgreSQL".to_owned(),
+                ));
+            };
+            let mut tx = postgres.begin().await.map_err(store)?;
+            crate::persist_pgsql::save_groups_in(&mut tx, region, &batch.save).await?;
+            for group in &batch.delete {
+                crate::persist_pgsql::remove_group_in(&mut tx, *group).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
     }
-    let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store(
-            "connection is not SQLite or MySQL".to_owned(),
-        ));
-    };
-    let mut tx = sqlite.begin().await.map_err(store)?;
-    save_groups_in(&mut tx, region, &batch.save).await?;
-    let region_text = uuid_text(region);
-    for group in &batch.delete {
-        delete_group(&mut tx, &uuid_text(*group), &region_text).await?;
-    }
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 
