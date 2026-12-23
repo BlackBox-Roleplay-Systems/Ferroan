@@ -3502,7 +3502,7 @@ mod tests {
 
     /// `[Jolt] PhysicsSit` reaches the handle, and the handle is the source the
     /// frame copies into `scene.physics_sit_gate` once at start
-    /// (`ferroan-scene`'s `run.rs` 276) — the gate `JoltScene.SitAvatar`
+    /// (`ferroan-scene`'s `run.rs` 317) — the gate `JoltScene.SitAvatar`
     /// dispatches on (`JoltScene.cs` 2481–2490 at Pin10) and answers 0 with
     /// when it is off. The key absent is the shipped `true`, the default the
     /// config oracle dumps against the pin's own C# reader; an explicit `true`

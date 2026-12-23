@@ -537,7 +537,7 @@ pub(super) fn run(
 
 /// The fan-out's bound check, as the thread's own `(configured, observed)`
 /// pair, or `None` when both ride through. The thread's `post_http_response`
-/// checks the same two bounds per post (`thread.rs` 5207-5232) and keeps them
+/// checks the same two bounds per post (`thread.rs` 5227-5252) and keeps them
 /// as the backstop for a post that reaches it another way; the fan-out checks
 /// them once for the prim before it copies the post per script, so one
 /// over-bound answer reports once and not once per script. The request id is

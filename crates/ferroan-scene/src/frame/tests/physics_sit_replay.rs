@@ -1419,7 +1419,7 @@ fn the_recorded_alert_bytes_are_the_pins_own() {
 
     // 3579–3583: the manual sit a scripted-sit-only part refuses, the same words
     // with no leading space on the non-modal agent-alert packet (3232–3243),
-    // which is `NO_SUITABLE_SURFACE` at frame.rs 1538. The bytes are the text the
+    // which is `NO_SUITABLE_SURFACE` at frame.rs 1545. The bytes are the text the
     // sit code handed the sender; the "/" that sender prepends before the same
     // builder is `fixtures/alert-bytes`'s rule and not this row's.
     let agent = recorded("request-scripted-sit-only");
