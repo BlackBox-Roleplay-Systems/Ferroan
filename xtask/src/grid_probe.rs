@@ -30,7 +30,9 @@ pub(crate) const SERVICE_DEADLINE: Duration = Duration::from_secs(40);
 /// is abandoned so the next attempt opens a new connection.
 const SERVICE_ATTEMPT: Duration = Duration::from_secs(1);
 /// Overall budget for one lost-logout recovery (Q808): the leftover-row
-/// probes, the single `LogoutAgent` POST and its verification read. The
+/// probes and, per candidate inside [`RECOVERY_CANDIDATES`], one `LogoutAgent`
+/// POST and its verification read — since Q812 the walk posts one of each per
+/// candidate rather than a single clear for the whole recovery. The
 /// per-attempt bound ([`SERVICE_ATTEMPT`]) applies inside it, so a stalled
 /// socket is abandoned and retried until the window closes. The recovery
 /// runs only after [`SERVICE_DEADLINE`] has elapsed, so the window extends
@@ -455,12 +457,33 @@ struct ReportedRow {
 /// only when `BySessionCache` still had the session) can each leave behind,
 /// and which `GetAgents` then promotes into the other cache (212-213 and
 /// 227-228) with a fresh `EXPIREMS` — therefore answers a row and refuses to
-/// be cleared. Q808 stopped at that first match and failed the run; this walks
-/// the rest of the run's own sessions and clears the first whose `LogoutAgent`
-/// is answered `Success` and verifies gone. Nothing is relaxed: a session this
-/// run did not log in is still not the harness's to clear, and when no session
-/// it did clear the settle still fails — now with the evidence that says whose
-/// row the service is holding ([`leftover_readout`]).
+/// be cleared.
+///
+/// A refusal is not the end of the recovery either, because the same call
+/// that refuses it is the call that clears it. The probe above answered the
+/// row and so made `inCache` true: `GetAgent` re-adds its hit to both caches
+/// before it returns (193-194), and `ExpiringCacheOS.TryGetValue` does not
+/// apply the 300000 ms expiry (`Source/OpenSim.Framework/ExpiringCacheOS.cs`
+/// 286-293), so the entry the probe added is `inCache` for the logout that
+/// follows it. `LogoutAgent` then removes this session's entry and the user's
+/// entry with it (113-119) whether or not the delete found a row — and the
+/// delete finds nothing exactly when the entry was store-less, which is the
+/// row this walk is about. So the harness's own probe-then-clear pair is what
+/// removes a store-less entry, and the row it reported can already be gone by
+/// the time the walk reads it back.
+///
+/// That is why every clear the walk posts is verified with the settle's own
+/// `getagents` read, refused or not: `null` is the state the settle's
+/// predicate wants (`settle_services_within` polls the same form) and the run
+/// goes on, while a reply that still carries a row means some other row is
+/// visible and the walk stands — on to the next session this run logged the
+/// user in with. Q808 stopped at the first match and failed the run; this
+/// walks the rest of the run's own sessions and clears the first that leaves
+/// the service reporting no row. Nothing is relaxed: a session this run did
+/// not log in is still not the harness's to clear, and when no session the
+/// walk probed left the service without a row the settle still fails — now
+/// with the evidence that says whose row the service is holding
+/// ([`leftover_readout`]).
 async fn recover_lost_logout(
     presence_uri: &str,
     user: &str,
@@ -501,26 +524,29 @@ async fn recover_lost_logout(
         let mut form = fields("logout");
         form.insert("SessionID".into(), Field::Str(session_id.to_string()));
         let reply = post_before(deadline, &service_url(presence_uri, "presence"), &form).await?;
-        if !matches!(
+        let refused = !matches!(
             reply.get("result"),
             Some(Field::Str(value)) if value.eq_ignore_ascii_case("success")
-        ) {
-            // The service has no row to delete for this session. It may still
-            // hold one for another session this run logged the user in with,
-            // so the walk goes on rather than failing the run here.
-            continue;
+        );
+        // The verification read runs after every clear the walk posts, not
+        // only after one the service answered `Success` for: a refused
+        // `LogoutAgent` is the store's verdict that it deleted no row, and the
+        // same call dropped the caches' entries anyway (113-119), so the row
+        // the probe above reported may already be gone.
+        if !presence_reports_no_row(deadline, presence_uri, user).await? {
+            if refused {
+                // The service still reports a row for this user and it is not
+                // this session's, so the walk goes on rather than failing the
+                // run here.
+                continue;
+            }
+            return Err(format!(
+                "the Presence row is still there after the service's LogoutAgent answered Success{}",
+                leftover_readout(user, &reported, &probed, issues.len())
+            ));
         }
-        let mut form = fields("getagents");
-        form.insert("uuids".into(), Field::List(vec![user.into()]));
-        let reply = post_before(deadline, &service_url(presence_uri, "presence"), &form).await?;
-        if matches!(reply.get("result"), Some(Field::Str(value)) if value == "null") {
-            context.ledger.mark_recovered(principal, session_id);
-            return Ok(Recovery::Cleared);
-        }
-        return Err(format!(
-            "the Presence row is still there after the service's LogoutAgent answered Success{}",
-            leftover_readout(user, &reported, &probed, issues.len())
-        ));
+        context.ledger.mark_recovered(principal, session_id);
+        return Ok(Recovery::Cleared);
     }
     if reported.is_empty() {
         return Ok(Recovery::Kept(RECOVERY_NOT_A_SESSION));
@@ -555,6 +581,26 @@ async fn reported_region(
     }))
 }
 
+/// Whether the service reports no Presence row for `user` — the settle's own
+/// predicate, which [`settle_services_within`] polls every 100 ms and which
+/// Q812's recovery reads back after every clear it posts. A reply that is
+/// neither the pin's `null` nor a row (a `Failure`, a shape the parser did not
+/// read) is not "gone": the walk keeps to the next session and, with nothing
+/// left to probe, the settle fails rather than relaxing.
+async fn presence_reports_no_row(
+    deadline: tokio::time::Instant,
+    presence_uri: &str,
+    user: &str,
+) -> Result<bool, String> {
+    let mut form = fields("getagents");
+    form.insert("uuids".into(), Field::List(vec![user.into()]));
+    let reply = post_before(deadline, &service_url(presence_uri, "presence"), &form).await?;
+    Ok(matches!(
+        reply.get("result"),
+        Some(Field::Str(value)) if value == "null"
+    ))
+}
+
 /// Report the sessions one recovery did not probe because the ledger holds
 /// more than [`RECOVERY_CANDIDATES`] of them (Q812, `grid.recovery-candidates`).
 fn report_dropped_candidates(total: usize) {
@@ -581,11 +627,14 @@ fn report_dropped_candidates(total: usize) {
 /// each login and the count of all of them the ledger holds.
 ///
 /// Both lists come from the window the walk used, so the text is bounded by
-/// the same count as the POSTs it describes and by the fixed width of a uuid
-/// and an RFC 3339 instant; the ledger's own length reaches the error only as
-/// the total the probed count is read against. The region id is the one field
-/// taken from a reply, and `post_once` bounds the whole body at 1 MiB before
-/// it parses, which is the bound Q808's readout relied on too.
+/// the same count as the POSTs it describes; the ledger's own length reaches
+/// the error only as the total the probed count is read against. Every session
+/// id and every instant is of a fixed width, but the region id is not:
+/// [`reported_region`] copies the reply's own `RegionID` string unchanged, so
+/// the one field taken from a reply is bounded only by `post_once`'s 1 MiB cap
+/// on the whole body (`LIMIT`), and up to [`RECOVERY_CANDIDATES`] of those
+/// strings can reach one error. `docs/limits/grid.recovery-candidates.md`
+/// records that bound rather than a fixed width.
 ///
 /// These session ids are complete, unlike the eight-character prefix
 /// [`cleared_line`] prints. That line is printed on a run that passed and
@@ -1945,33 +1994,76 @@ mod tests {
 
     use std::sync::{Arc, Mutex};
 
-    /// The state of the stub Presence/GridUser service the Q808 tests drive.
+    /// One Presence row the stub's service holds: the session id and the
+    /// UserID, the two fields a `PresenceInfo` carries
+    /// (`Source/OpenSim.Services.Interfaces/IPresenceService.cs` 49-57 at
+    /// Pin10). The region id every answer carries is [`REGION`].
+    #[derive(Clone, Debug)]
+    struct StubRow {
+        session: String,
+        user: String,
+    }
+
+    /// A store or cache entry for `session` under `user`.
+    fn stub_row(session: &str, user: &str) -> StubRow {
+        StubRow {
+            session: session.to_string(),
+            user: user.to_string(),
+        }
+    }
+
+    /// The state of the stub Presence/GridUser service the Q808 and Q812 tests
+    /// drive: the pin's three pieces of presence state and nothing else.
+    /// `PresenceService.cs` at Pin10 keeps the store (`m_Database`) and two
+    /// process-wide caches, `BySessionCache` (45) and `ByUserCache` (46), and
+    /// its three forms do not agree about which of them is authoritative:
+    ///
+    /// * `GetAgent(session)` answers from `BySessionCache` and falls back to
+    ///   the store, then re-adds the hit to both caches before it returns
+    ///   (185-202, the `Add` pair at 193-194);
+    /// * `GetAgents(userIDs)` answers from `ByUserCache` and falls back to
+    ///   `m_Database.Get("UserID", …)`, taking the first row and again
+    ///   re-adding the hit to both caches (204-241, 212-213 and 227-228;
+    ///   `Source/OpenSim.Data.Null/NullPresenceData.cs` 192-197 shows the
+    ///   store can hold more than one row for a UserID, which
+    ///   `AllowDuplicatePresences` (`PresenceService.cs` 56, 70) permits);
+    /// * `LogoutAgent(session)` returns `m_Database.Delete("SessionID", …)` —
+    ///   `false` exactly when it removed nothing
+    ///   (`NullPresenceData.cs` 198-234, the count check at 231-234) — and, on
+    ///   the `inCache` it read from `BySessionCache` at 104, removes the
+    ///   session and the user's entry whether or not the delete found a row
+    ///   (113-119).
+    ///
+    /// `TryGetValue` does not apply the 300000 ms expiry
+    /// (`Source/OpenSim.Framework/ExpiringCacheOS.cs` 286-293), so the entry a
+    /// probe adds is `inCache` for the logout that follows it — which is what
+    /// makes Q812's refused clear also the call that removes a store-less
+    /// entry. A test that wants the store-less cache entry this row is about
+    /// puts the row in `session_cache` and leaves `store` without it; one that
+    /// wants a `Success` puts it in `store`.
     #[derive(Default)]
     struct StubState {
         /// GridUser answers `Online=False`.
         offline: bool,
-        /// The presence row is present.
-        row: bool,
-        /// The sessions whose `getagent` probe answers the row. The pin's
-        /// next login deletes the previous row, so a real run leaves at most
-        /// one; a test arms two to pin which session the harness clears.
-        row_sessions: Vec<String>,
-        /// The UserID the row and the `getagent` answer carry.
-        row_user: String,
-        /// `logout` clears the row when it names one of `row_sessions`.
-        clears: bool,
-        /// `logout` answers Failure instead of clearing.
-        refuse: bool,
-        /// The sessions whose `logout` answers Failure while their `getagent`
-        /// still answers the row (Q812). This is the shape the pinned service
-        /// produces when its process-wide `BySessionCache` holds a session
-        /// whose store row is gone: `GetAgent` reads the cache
-        /// (`PresenceService.cs` 185-202) and `LogoutAgent` returns the
-        /// store's `Delete` verdict (102-121), so the two disagree about the
-        /// same session id.
-        refuse_sessions: Vec<String>,
+        /// The store (`m_Database`), one entry per session.
+        store: Vec<StubRow>,
+        /// `BySessionCache`: session id → row.
+        session_cache: Vec<StubRow>,
+        /// `ByUserCache`: UserID → row.
+        user_cache: Vec<StubRow>,
         /// Every request body, in order.
         seen: Vec<String>,
+    }
+
+    /// `BySessionCache.Add` and `ByUserCache.Add`, the pair both reads run
+    /// before answering (`PresenceService.cs` 193-194, 212-213 and 227-228).
+    fn add_to_caches(state: &mut StubState, row: &StubRow) {
+        state
+            .session_cache
+            .retain(|cached| cached.session != row.session);
+        state.session_cache.push(row.clone());
+        state.user_cache.retain(|cached| cached.user != row.user);
+        state.user_cache.push(row.clone());
     }
 
     /// Spawn the stub: one listener answers the four forms the settle and the
@@ -2021,42 +2113,95 @@ mod tests {
             );
         }
         if body.contains("METHOD=getagents") {
-            if state.row {
-                let user = param("uuid[]=").unwrap_or_default();
-                return format!(
-                    "<ServerResponse><result type=\"List\"><presence0 type=\"List\"><UserID>{user}</UserID><RegionID>{REGION}</RegionID></presence0></result></ServerResponse>"
-                );
-            }
-            return "<ServerResponse><result>null</result></ServerResponse>".to_string();
+            // The handler reads the `uuids` list parameter and refuses a request
+            // that is not a list (`PresenceServerPostHandler.cs` 207-224); the
+            // wire renders one entry per `uuids[]=<id>`, which is the shape the
+            // pin's own recording carries (`no known users`). The first entry is
+            // the one read, which is all the settle and the recovery post.
+            let user = param("uuids[]=").unwrap_or_default();
+            // `GetAgents` answers the user's cache entry, else the store's
+            // first row for that UserID, and re-adds whichever hit to both
+            // caches (204-241). The handler answers `null` when the array it
+            // got back is empty (`PresenceServerPostHandler.cs` 226-230).
+            let hit = state
+                .user_cache
+                .iter()
+                .find(|row| row.user == user)
+                .or_else(|| state.store.iter().find(|row| row.user == user))
+                .cloned();
+            return match hit {
+                Some(row) => {
+                    add_to_caches(state, &row);
+                    // The handler puts each row under its own `presence<i>` key
+                    // of the response root rather than under `result`
+                    // (`PresenceServerPostHandler.cs` 226-238, which is the
+                    // shape the pin's own recording carries), so a row answer
+                    // has no `result` field at all and the settle's predicate
+                    // reads it as not empty.
+                    format!(
+                        "<ServerResponse><presence0 type=\"List\"><UserID>{}</UserID><RegionID>{REGION}</RegionID></presence0></ServerResponse>",
+                        row.user
+                    )
+                }
+                None => "<ServerResponse><result>null</result></ServerResponse>".to_string(),
+            };
         }
         if body.contains("METHOD=getagent") {
             let probe = param("SessionID=").unwrap_or_default();
-            if state.row && state.row_sessions.contains(&probe) {
-                return format!(
-                    "<ServerResponse><result type=\"List\"><UserID>{}</UserID><RegionID>{REGION}</RegionID></result></ServerResponse>",
-                    state.row_user
-                );
-            }
-            return "<ServerResponse><result>null</result></ServerResponse>".to_string();
+            // `GetAgent` answers `BySessionCache` first and the store second
+            // (187-188), then re-adds the hit to both caches (193-194) — the
+            // side effect that makes the `logout` which follows it `inCache`.
+            let hit = state
+                .session_cache
+                .iter()
+                .find(|row| row.session == probe)
+                .or_else(|| state.store.iter().find(|row| row.session == probe))
+                .cloned();
+            return match hit {
+                Some(row) => {
+                    add_to_caches(state, &row);
+                    format!(
+                        "<ServerResponse><result type=\"List\"><UserID>{}</UserID><RegionID>{REGION}</RegionID></result></ServerResponse>",
+                        row.user
+                    )
+                }
+                None => "<ServerResponse><result>null</result></ServerResponse>".to_string(),
+            };
         }
         if body.contains("METHOD=logout") {
             let probe = param("SessionID=").unwrap_or_default();
-            // `refuse` answers Failure for every session; `refuse_sessions`
-            // answers it for the sessions whose cache entry the store no longer
-            // holds, which is the disagreement the pinned service produces
-            // (Q812, `PresenceService.cs` 102-121 against 185-202).
-            if state.refuse || state.refuse_sessions.contains(&probe) {
-                return "<ServerResponse><result>Failure</result></ServerResponse>".to_string();
-            }
-            if state.row && state.row_sessions.contains(&probe) {
-                // The clear moves before the reply is written, so the next
-                // `getagents` the recovery posts reads the cleared row.
-                if state.clears {
-                    state.row = false;
+            // `LogoutAgent` (102-121): `inCache` is about `BySessionCache`
+            // (104), the verdict is the store's `Delete` (113), and the two
+            // cache removals sit behind `if(inCache)` (114-119) — so a refused
+            // clear still drops the entries the probe added, which is why Q812
+            // reads the presence back after every clear it posts.
+            let in_cache = state.session_cache.iter().any(|row| row.session == probe);
+            let presence = state
+                .session_cache
+                .iter()
+                .find(|row| row.session == probe)
+                .or_else(|| state.store.iter().find(|row| row.session == probe))
+                .cloned();
+            let removed = match state.store.iter().position(|row| row.session == probe) {
+                Some(index) => {
+                    state.store.remove(index);
+                    true
                 }
-                return "<ServerResponse><result>Success</result></ServerResponse>".to_string();
+                None => false,
+            };
+            if in_cache {
+                state.session_cache.retain(|row| row.session != probe);
+                if let Some(row) = &presence {
+                    state.user_cache.retain(|cached| cached.user != row.user);
+                }
             }
-            return "<ServerResponse><result>Failure</result></ServerResponse>".to_string();
+            // The clear moves before the reply is written, so the next
+            // `getagents` the recovery posts reads the state the clear left.
+            return if removed {
+                "<ServerResponse><result>Success</result></ServerResponse>".to_string()
+            } else {
+                "<ServerResponse><result>Failure</result></ServerResponse>".to_string()
+            };
         }
         "<ServerResponse><result>Failure</result></ServerResponse>".to_string()
     }
@@ -2075,15 +2220,13 @@ mod tests {
     #[tokio::test]
     async fn a_csharp_region_run_clears_the_row_a_lost_logout_left() {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_0001);
+        // The store holds the row and both caches start empty, which is what
+        // `LoginAgent` leaves behind (88-90) before any read promotes it into
+        // them: the probe answers it from the store and the clear removes it.
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2129,13 +2272,8 @@ mod tests {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_0002);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2174,13 +2312,8 @@ mod tests {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_0003);
         let state = Arc::new(Mutex::new(StubState {
             offline: false,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2208,49 +2341,28 @@ mod tests {
         let _ = stub.await;
     }
 
-    /// A row that does not clear stays a failure, both when the service
-    /// refuses the clear and when it answers Success and the row survives.
+    /// A row that survives the clear stays a failure.
     #[tokio::test]
-    async fn a_row_that_does_not_clear_stays_a_failure() {
+    async fn a_row_that_survives_a_success_stays_a_failure() {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_0004);
-        // The service refuses: the pin answers Failure exactly when the row
-        // is already absent, and a refusal here is not the harness's clear.
-        let refused = Arc::new(Mutex::new(StubState {
+        let behind = session(0x812_0000_0000_0000_0000_0000_0000_0006);
+        // The store holds a second row for the same user, which
+        // `AllowDuplicatePresences` permits (`PresenceService.cs` 56 and 70: the
+        // delete of the previous row is skipped when the key is set, and the
+        // live grid leaves it unset and so runs the pin's default `false`), and
+        // `GetAgents` answers the first row the store returns for that UserID
+        // (`NullPresenceData.cs` 192-197, `PresenceService.cs` 223-226). Clearing
+        // one session therefore leaves the other visible. A `Success` that leaves
+        // a row is Q808's boundary and Q812 does not move it.
+        let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: true,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![
+                stub_row(&left.to_string(), crate::live::ESTATE_OWNER),
+                stub_row(&behind.to_string(), crate::live::ESTATE_OWNER),
+            ],
+            ..Default::default()
         }));
-        let (uri, stub) = spawn_stub(refused.clone()).await;
-        let context = SettleContext {
-            ferroan_region: false,
-            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
-        };
-        context.ledger.record(owner(), left);
-        let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
-            .await
-            .unwrap_err();
-        assert!(error.contains("refused"), "{error}");
-        assert_eq!(context.ledger.recovered_count(), 0);
-        stub.abort();
-        let _ = stub.await;
-
-        // The service answers Success but the row survives the clear.
-        let surviving = Arc::new(Mutex::new(StubState {
-            offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: false,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
-        }));
-        let (uri, stub) = spawn_stub(surviving.clone()).await;
+        let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
@@ -2265,26 +2377,94 @@ mod tests {
         let _ = stub.await;
     }
 
+    /// Q812: a refused clear is not the end of the recovery, because the call
+    /// that refuses it is the call that removes a store-less entry. The probe
+    /// answered the row and so made `inCache` true — `GetAgent` re-adds its hit
+    /// to both caches before it returns (`PresenceService.cs` 193-194) and
+    /// `TryGetValue` does not apply the 300000 ms expiry
+    /// (`Source/OpenSim.Framework/ExpiringCacheOS.cs` 286-293) — so
+    /// `LogoutAgent` removed this session's entry and the user's entry with it
+    /// (113-119) whether or not its `Delete` found a row, and the store had no
+    /// row for this session, which is exactly when `NullPresenceData.Delete`
+    /// returns `false` (231-234) and the handler turns it into `Failure`
+    /// (`PresenceServerPostHandler.cs` 129-143). The verification read then
+    /// answers `null`, which is the state the settle's own predicate wants, so
+    /// the run goes on. This is the occurrence the grid reported and the one this
+    /// row's first pass still failed: one session in the ledger, a row the probe
+    /// answered, a refusal, and no row left behind it.
+    #[tokio::test]
+    async fn a_refused_clear_whose_read_answers_null_goes_on() {
+        let left = session(0x812_0000_0000_0000_0000_0000_0000_0005);
+        // The store-less cache entry: `BySessionCache` holds the session and the
+        // store does not, so the probe answers a row and the clear refuses it.
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            session_cache: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ferroan_region: false,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+        };
+        context.ledger.record(owner(), left);
+        let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
+            .await
+            .unwrap();
+        assert!(matches!(result, Recovery::Cleared), "{result:?}");
+        let seen = state.lock().unwrap().seen.clone();
+        // The three POSTs in order: the probe that reported the row, the clear
+        // the service refused, and the verification read that found nothing. A
+        // recovery that stopped at the refusal posted two and failed the run.
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(
+            seen[0].contains(&format!("METHOD=getagent&SessionID={left}")),
+            "{seen:?}"
+        );
+        assert!(
+            seen[1].contains(&format!("METHOD=logout&SessionID={left}")),
+            "{seen:?}"
+        );
+        assert!(
+            seen[2].contains(&format!(
+                "METHOD=getagents&uuids[]={}",
+                crate::live::ESTATE_OWNER
+            )),
+            "{seen:?}"
+        );
+        assert_eq!(context.ledger.recovered_count(), 1);
+        assert_eq!(
+            context.ledger.drain_cleared(),
+            vec![ferroan_bot::session_ledger::ClearedPresence {
+                principal: owner(),
+                session_id: left,
+            }]
+        );
+        stub.abort();
+        let _ = stub.await;
+    }
+
     /// Q812: a row the service reports but refuses to clear does not end the
     /// recovery. The pinned service answers `getagent` from its process-wide
     /// `BySessionCache` and `logout` from the store only
     /// (`PresenceService.cs` 185-202 against 102-121 at Pin10), so the newest
     /// session can answer a row whose store row is already gone. Q808 stopped at
     /// that first match and failed the run; the harness now keeps to the older
-    /// session this run also logged the user in with and clears that one.
+    /// session this run also logged the user in with and clears that one. The
+    /// refused clear drops the entries it read (113-119), so the verification
+    /// read behind it answers the store's older row rather than `null` — and the
+    /// walk goes on to it, which is the six-POST order asserted below.
     #[tokio::test]
     async fn a_row_the_service_refuses_does_not_stop_the_clear_behind_it() {
         let older = session(0x812_0000_0000_0000_0000_0000_0000_0001);
         let ghost = session(0x812_0000_0000_0000_0000_0000_0000_0002);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![ghost.to_string(), older.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: vec![ghost.to_string()],
-            seen: Vec::new(),
+            // The real row is in the store; the ghost is a store-less
+            // `BySessionCache` entry, the shape the pin's own guards leave.
+            store: vec![stub_row(&older.to_string(), crate::live::ESTATE_OWNER)],
+            session_cache: vec![stub_row(&ghost.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2321,6 +2501,25 @@ mod tests {
             logouts[1].contains(&format!("SessionID={older}")),
             "{seen:?}"
         );
+        // The whole walk, POST by POST: three per candidate — the probe that
+        // reported the row, the clear, and the verification read — newest
+        // first. The ghost's verification read answers the store's older row,
+        // so the walk continues instead of ending at the refusal; a recovery
+        // that skipped the read after a refused clear posted four bodies here
+        // and cleared nothing.
+        let user = crate::live::ESTATE_OWNER;
+        assert_eq!(
+            seen,
+            vec![
+                format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getagent&SessionID={ghost}"),
+                format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=logout&SessionID={ghost}"),
+                format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getagents&uuids[]={user}"),
+                format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getagent&SessionID={older}"),
+                format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=logout&SessionID={older}"),
+                format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getagents&uuids[]={user}"),
+            ],
+            "{seen:?}"
+        );
         assert_eq!(
             context.ledger.drain_cleared(),
             vec![ferroan_bot::session_ledger::ClearedPresence {
@@ -2337,20 +2536,25 @@ mod tests {
     /// session this run logged the user in with with the instant of each. The
     /// complete ids are the point: the eight-character prefix `cleared_line`
     /// prints cannot say whose row the service is holding, which is the one
-    /// question this failure has to answer.
+    /// question this failure has to answer. The state is the one the pin can
+    /// actually leave: both of this run's sessions are store-less
+    /// `BySessionCache` entries, so both clears are refused, and the store
+    /// holds a row for a session this run never logged in — Q808's boundary,
+    /// not the harness's to clear — so the verification read behind every
+    /// refused clear keeps answering a row and the walk runs to its end.
     #[tokio::test]
     async fn the_failure_names_the_row_and_every_session_with_its_time() {
         let first = session(0x812_0000_0000_0000_0000_0000_0000_0003);
         let last = session(0x812_0000_0000_0000_0000_0000_0000_0004);
+        let stranger = session(0x812_0000_0000_0000_0000_0000_0000_0007);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![first.to_string(), last.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: true,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&stranger.to_string(), crate::live::ESTATE_OWNER)],
+            session_cache: vec![
+                stub_row(&first.to_string(), crate::live::ESTATE_OWNER),
+                stub_row(&last.to_string(), crate::live::ESTATE_OWNER),
+            ],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2412,15 +2616,10 @@ mod tests {
         let total = RECOVERY_CANDIDATES + 6;
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            // No session answers a row, so the walk ends at `Kept` and the only
-            // thing under observation is how many probes it posted.
-            row: false,
-            row_sessions: Vec::new(),
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            // Nothing answers a row, in the store or in either cache, so the
+            // walk ends at `Kept` and the only thing under observation is how
+            // many probes it posted.
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2497,17 +2696,20 @@ mod tests {
                 uuid::Uuid::from_u128(0x812_0000_0000_0000_0000_0000_0000_0200 + index as u128)
             })
             .collect();
+        let stranger = session(0x812_0000_0000_0000_0000_0000_0000_0008);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            // Every session answers the probe and every clear is refused, so
-            // the walk runs its whole window and ends in the failure.
-            row_sessions: sessions.iter().map(|value| value.to_string()).collect(),
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: true,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            // Every one of the sessions is a store-less cache entry, so every
+            // probe answers a row and every clear is refused, and the store
+            // holds a row for a session this run never logged in — which keeps
+            // the verification read behind each refused clear non-null and
+            // runs the walk to the end of its window.
+            store: vec![stub_row(&stranger.to_string(), crate::live::ESTATE_OWNER)],
+            session_cache: sessions
+                .iter()
+                .map(|value| stub_row(&value.to_string(), crate::live::ESTATE_OWNER))
+                .collect(),
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2558,13 +2760,8 @@ mod tests {
         // Phase 1: this run logged nobody in.
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2585,13 +2782,8 @@ mod tests {
         // Phase 2: the row is a session this run never logged in.
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2623,13 +2815,8 @@ mod tests {
         // Phase 3: the row belongs to another user.
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: stranger.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), &stranger.to_string())],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2660,13 +2847,8 @@ mod tests {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_0007);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2679,7 +2861,11 @@ mod tests {
             .unwrap();
         assert!(matches!(first, Recovery::Cleared), "{first:?}");
         // A second lost logout for the same user leaves a fresh row.
-        state.lock().unwrap().row = true;
+        state
+            .lock()
+            .unwrap()
+            .store
+            .push(stub_row(&left.to_string(), crate::live::ESTATE_OWNER));
         let second = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
             .await
             .unwrap();
@@ -2708,16 +2894,16 @@ mod tests {
         let older = session(0x808_0000_0000_0000_0000_0000_0000_0008);
         let newest = session(0x808_0000_0000_0000_0000_0000_0000_0009);
         // Both sessions answer the probe, so an oldest-first harness would
-        // clear the wrong one and this test would go red.
+        // clear the wrong one and this test would go red. The store holds only
+        // the newest row — the pin's `LoginAgent` deletes every store row for
+        // the user before it stores the new one (70-78, 88) — and the older
+        // session answers from `BySessionCache` alone, the store-less entry Q812
+        // is about (`PresenceService.cs` 70-78 under the `if(inCache)` at 73).
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![older.to_string(), newest.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&newest.to_string(), crate::live::ESTATE_OWNER)],
+            session_cache: vec![stub_row(&older.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
@@ -2755,12 +2941,23 @@ mod tests {
     /// `LogoutAgent` clear (`logout`) and the `getagents` verify (`no known
     /// users`) — and the replies the stub serves are recorded bytes: the
     /// `Success` from `logout`, the `null` from `no known users`, and the row
-    /// shape from `local login`. One disclosure: the recording logged session
-    /// `…0007` out without ever probing `getagent` for it, so no row reply
-    /// for that exact session exists; the stub serves the pin's recorded row
-    /// reply shape for the probe, which the production parser reads through
-    /// the real `parse_xml_response` path. A key-casing, envelope or
-    /// form-order difference reddens this test.
+    /// shape from `local login`. The recovery runs twice over those six
+    /// connections: once with the clear answered `Success`, and once — on a
+    /// fresh ledger, because the recovery is once per user per run — with the
+    /// clear answered by `repeat logout`, the pin's own `Failure` for the
+    /// byte-identical request. That second run is Q812's refused clear, and it
+    /// is the only shape the recording carries for one. Two disclosures. The
+    /// recording logged session `…0007` out without ever probing `getagent` for
+    /// it, so no row reply for that exact session exists; the stub serves the
+    /// pin's recorded row reply shape for the probe, which the production
+    /// parser reads through the real `parse_xml_response` path. And the
+    /// recorded `repeat logout` reached `Failure` with `BySessionCache` already
+    /// empty, where Q812's occurrence reaches the same bytes with a store-less
+    /// cache entry the probe made `inCache`; the handler returns the service's
+    /// boolean and nothing else (`PresenceServerPostHandler.cs` 129-143), so
+    /// the two are the same bytes and no recording can tell them apart — which
+    /// is why the state-driven stub in this module carries the difference.
+    /// A key-casing, envelope or form-order difference reddens this test.
     #[tokio::test]
     async fn the_recovery_runs_on_the_pins_recorded_presence_replies() {
         fn hex(text: &str) -> Vec<u8> {
@@ -2796,9 +2993,11 @@ mod tests {
         let logged_out = step("logout");
         let after = step("after logout");
         let known = step("no known users");
+        let refusal = step("repeat logout");
         let row_reply = hex(row["reply"].as_str().expect("row reply"));
         let logout_reply = hex(logged_out["reply"].as_str().expect("logout reply"));
         let null_reply = hex(known["reply"].as_str().expect("null reply"));
+        let refusal_reply = hex(refusal["reply"].as_str().expect("refusal reply"));
         let after_body = after["body"].as_str().expect("after body").to_string();
         let logout_body = logged_out["body"]
             .as_str()
@@ -2843,6 +3042,20 @@ mod tests {
             after_body.contains(&format!("SessionID={session}")),
             "{after_body}"
         );
+        assert!(
+            String::from_utf8_lossy(&refusal_reply).contains(">Failure<"),
+            "the refusal reply"
+        );
+        // The pin's refusal is of the same request as its `Success`, asserted
+        // rather than assumed: the handler returns the service's boolean and
+        // nothing else (`PresenceServerPostHandler.cs` 129-143), so the two
+        // replies are the only difference and the second run below changes no
+        // other byte.
+        assert_eq!(
+            refusal["body"].as_str(),
+            Some(logout_body.as_str()),
+            "the recording's refusal is not of the same request as its Success"
+        );
 
         // The stub serves the recorded reply bytes and records the bodies
         // the recovery posts.
@@ -2855,7 +3068,9 @@ mod tests {
         let recorder = Arc::clone(&seen);
         let server = tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
-            for _ in 0..3 {
+            // Six connections: the recovery's three POSTs twice, the second
+            // time with the clear answered by the recorded refusal.
+            for served in 0..6usize {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
@@ -2864,10 +3079,15 @@ mod tests {
                     .split_once("\r\n\r\n")
                     .map(|(_, body)| body.to_string())
                     .unwrap_or_default();
+                let refusing = served >= 3;
                 let reply: &[u8] = if body.contains(&probe) {
                     &row_reply
                 } else if body.contains(&clear) {
-                    &logout_reply
+                    if refusing {
+                        &refusal_reply
+                    } else {
+                        &logout_reply
+                    }
                 } else if body.contains(&verify) {
                     &null_reply
                 } else {
@@ -2905,6 +3125,44 @@ mod tests {
             session_uuid,
             "the recorded session is the one cleared"
         );
+        // The second run: the same three POSTs, and the clear answered with the
+        // pin's recorded `Failure` for the byte-identical request. The
+        // verification read then answers the recorded `null`, so the run goes
+        // on — which is Q812's fix on the pin's own bytes, and the run a
+        // recovery that stopped at a refusal would have failed. A fresh ledger
+        // because the recovery is once per user per run.
+        let refusal_ledger = Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
+        refusal_ledger.record(principal_uuid, session_uuid);
+        let refusal_context = SettleContext {
+            ferroan_region: false,
+            ledger: Arc::clone(&refusal_ledger),
+        };
+        let second_result = recover_lost_logout(&uri, &principal, &refusal_context)
+            .await
+            .expect("a refused clear whose read answers null must not fail the run");
+        assert!(
+            matches!(second_result, Recovery::Cleared),
+            "{second_result:?}"
+        );
+        let bodies = seen.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 6, "{bodies:?}");
+        assert_eq!(
+            bodies[3], after_body,
+            "the second probe is not the pin's bytes"
+        );
+        assert_eq!(
+            bodies[4], logout_body,
+            "the second clear is not the pin's bytes"
+        );
+        assert_eq!(
+            bodies[5], known_body,
+            "the second verify is not the pin's bytes"
+        );
+        assert_eq!(
+            refusal_ledger.drain_cleared()[0].session_id,
+            session_uuid,
+            "the refused clear is the one the ledger records as recovered"
+        );
         server.abort();
         let _ = server.await;
     }
@@ -2919,13 +3177,8 @@ mod tests {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_000a);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
-            row: true,
-            row_sessions: vec![left.to_string()],
-            row_user: crate::live::ESTATE_OWNER.to_string(),
-            clears: true,
-            refuse: false,
-            refuse_sessions: Vec::new(),
-            seen: Vec::new(),
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let ledger = std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
