@@ -10110,7 +10110,9 @@ fn answer(
             // request-time sweep, which runs when some script next asks. That
             // sweep stays as the backstop for a presence removed through one of
             // the other sites.
-            scene.perms_questions.retain(|_, question| question.granter != agent);
+            scene
+                .perms_questions
+                .retain(|_, question| question.granter != agent);
             let presences = &mut scene.presences;
             let leaving = presences.remove(&agent).map(|avatar| Leaving {
                 position: avatar.pose.position,
