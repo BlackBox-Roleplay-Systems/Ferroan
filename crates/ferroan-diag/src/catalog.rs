@@ -962,6 +962,8 @@ pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
 /// Contacts one character's update may note for `FinishCharacterContacts`.
 pub const PHYSICS_AVATAR_CONTACTS: &str = "physics.avatar-contacts";
+/// Contact reports one character may queue in one step.
+pub const PHYSICS_AVATAR_CONTACT_REPORTS: &str = "physics.avatar-contact-reports";
 /// Hits the avatar strike pass keeps from its two casts.
 pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.

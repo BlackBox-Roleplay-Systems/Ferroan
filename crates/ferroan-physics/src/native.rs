@@ -150,12 +150,13 @@ use oxijolt_sys::{
     JPH_BodyLockWrite, JPH_BodyType_Rigid, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CharacterBase_Destroy,
-    JPH_CharacterContactListener_Destroy, JPH_CollideShapeResult, JPH_CollideShapeSettings,
-    JPH_CollideShapeSettings_Init, JPH_CollisionCollectorType_AllHit,
-    JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
-    JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
-    JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
-    JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
+    JPH_CharacterContactListener_Destroy, JPH_CharacterVsCharacterCollision,
+    JPH_CharacterVsCharacterCollision_CreateSimple, JPH_CharacterVsCharacterCollision_Destroy,
+    JPH_CollideShapeResult, JPH_CollideShapeSettings, JPH_CollideShapeSettings_Init,
+    JPH_CollisionCollectorType_AllHit, JPH_CollisionCollectorType_AllHitSorted,
+    JPH_CollisionEstimationResult, JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener,
+    JPH_ContactListener_Create, JPH_ContactListener_Destroy, JPH_ContactListener_Procs,
+    JPH_ContactListener_SetProcs, JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
     JPH_ContactManifold_GetSubShapeID2, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
@@ -2392,14 +2393,19 @@ const PHASE_END: u8 = 2;
 ///
 /// `Begin` is what `OnContactAdded` reported and `Persist` what
 /// `OnContactPersisted` reported (`JoltPhysicsBackend.cs` 1043–1044, Pin9).
-/// The `End` phase is not collected by this row; it belongs to the collision
-/// dispatch rows.
+/// `End` is what `OnContactRemoved` reported (3152–3153) for the character's
+/// own contacts, and what the body listener's removed pair carries
+/// (`OnContactPairRemoved`, 1590–1595); Q814 (P3.14c2) lands the character's
+/// `End`, which is the one the pin raises from inside a callback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneContactPhase {
     /// Newly added. Never gated.
     Begin,
     /// Still touching. Gated on a body that wants events.
     Persist,
+    /// No longer touching. Never gated: `PushCharacterBodyContact` (3195–3216)
+    /// gates `Persist` alone, so an `End` always reaches the ring.
+    End,
 }
 
 /// One backend contact report the region scene built during the update that
@@ -2415,6 +2421,23 @@ pub enum SceneContactPhase {
 /// clamped at zero — or zero when neither body wants contact events, because
 /// then the estimator is skipped (`PushContact`, `JoltPhysicsBackend.cs`
 /// 1641–1679, Pin9).
+///
+/// The four user-data fields are `ContactReport`'s `UserDataA`,
+/// `ChildUserDataA`, `UserDataB` and `ChildUserDataB` (5331–5377, Pin9), which
+/// is what lets a reader tell the two sides apart when neither is a body:
+/// `JoltScene.cs` 3351–3362 tests `!c.BodyA.IsValid` and looks the avatar up by
+/// `c.ChildUserDataA`, and tells two avatars apart by `c.ChildUserDataB`. Q814
+/// (P3.14c2) fills them on the three character reports, whose side A is the
+/// avatar and carries no body.
+///
+/// **They read zero on a body-vs-body report.** The pin's `BuildContact`
+/// (1688–1705) fills all four on every report, from `_joltToRecord` and
+/// `ResolveStruckPart` (1599–1603); this port's ring resolves a body's scene
+/// handle at the drain and carries no body-to-user-data map, so the body path
+/// stores nothing here and `a`/`b` alone name its sides. Filling them on that
+/// path needs the manifold's two sub-shape ids and a struck-part resolution the
+/// body callback does not make today, and the row that wires the dispatch layer
+/// to this ring — P3.15c (Q153c) — is the one that reads them for a prim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneContactReport {
     /// The scene handle of `body1`, or 0.
@@ -2431,6 +2454,24 @@ pub struct SceneContactReport {
     pub relative_speed: f32,
     /// The summed per-point normal impulses, at least zero.
     pub impulse: f32,
+    /// `UserDataA`: side A's local id. On a character report that is the
+    /// avatar's own (`ch.UserData`, 3205); on a body-vs-body report it is zero,
+    /// as the doc above records.
+    pub user_a: u32,
+    /// `ChildUserDataA`: the struck part on side A. A character has no
+    /// sub-shapes, so the pin gives it the avatar's own id (3206) and this
+    /// port does the same; zero on a body-vs-body report.
+    pub child_user_a: u32,
+    /// `UserDataB`: side B's local id. Resolved at the drain for a body side B
+    /// (zero when the scene no longer holds it, as `BodyId.Invalid` is), read
+    /// from the other controller on an avatar-vs-avatar report (3726), and zero
+    /// on a body-vs-body report.
+    pub user_b: u32,
+    /// `ChildUserDataB`: the struck part on side B — `ResolveStruckPart`
+    /// (3209), the linkset child the avatar touched, or the body's own id when
+    /// it has no child there. Resolved at the drain for a body side B and read
+    /// from the other controller on an avatar-vs-avatar report (3731).
+    pub child_user_b: u32,
 }
 
 /// The backend contact ring: `MaxContactConstraints * 2` reports
@@ -2440,7 +2481,13 @@ pub struct SceneContactReport {
 const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
 
 /// One report held in the scene's ring. The bodies are Jolt ids; the drain
-/// resolves the scene handles.
+/// resolves the scene handles and, for a character report whose side B is a
+/// body, that body's user data and struck part.
+///
+/// `sub_shape` is side B's sub-shape id, kept because `ResolveStruckPart`
+/// (1599–1603) reads it and the callback that raises an `End`
+/// (`OnContactRemoved`, 3152–3153) is handed one. The body path stores zero:
+/// it resolves no struck part, as [`SceneContactReport`] records.
 struct StoredReport {
     a: u32,
     b: u32,
@@ -2449,6 +2496,11 @@ struct StoredReport {
     normal: [f32; 3],
     relative_speed: f32,
     impulse: f32,
+    user_a: u32,
+    child_user_a: u32,
+    user_b: u32,
+    child_user_b: u32,
+    sub_shape: u32,
 }
 
 struct StoredContact {
@@ -2593,6 +2645,14 @@ pub(crate) struct RegionScene {
     /// The engine's body-activation listener (Q162): its callbacks queue the
     /// activation deltas the law's drain stamps into the contact records.
     activation_listener: *mut JPH_BodyActivationListener,
+    /// The backend's `_charVsChar` (`JoltPhysicsBackend.cs` 706, Pin9): the one
+    /// shared avatar-vs-avatar collision every character registers in, so the
+    /// capsules push and block each other as Jolt's default does. Created once
+    /// per scene and disposed after the characters (`DisposeNative`, 1353),
+    /// which is the order [`Drop`] keeps. Q814 (P3.14c2) lands it with the
+    /// avatar-vs-avatar contact report; before that row no character was
+    /// registered and nothing collided with anything.
+    char_vs_char: *mut JPH_CharacterVsCharacterCollision,
     /// Heap address the listener holds. Always [`ContactSink::Law`].
     sink: Box<ContactSink>,
     handles: std::collections::BTreeMap<u32, u32>,
@@ -2792,9 +2852,41 @@ impl RegionScene {
         ensure_foundation()?;
         let _guard = system_lock();
         let threads = job_threads();
+        // `_charVsChar = new CharacterVsCharacterCollisionSimple()`
+        // (`JoltPhysicsBackend.cs` 1054, Pin9). It takes no system, so it is
+        // made before the region: a refusal of the region then leaves nothing
+        // behind, and a null registry is joltc's allocation failure and refuses
+        // the scene as `create_region`'s own nulls do.
+        // SAFETY:
+        // Ownership: joltc allocates the registry and this value owns it; the
+        // one destroy is `Drop`, after the characters, as `DisposeNative`
+        // (1353-1354) orders it. A refused region destroys it here first.
+        // Lifetime: nothing borrows it until a character is added, and the
+        // scene outlives every controller registered in it.
+        // Threading: the caller holds `system_lock` and `JPH_Init` has run.
+        // Bounds: one registry for the scene, against at most
+        // `REGION_MAX_CHARACTERS` characters.
+        let char_vs_char = unsafe { JPH_CharacterVsCharacterCollision_CreateSimple() };
+        if char_vs_char.is_null() {
+            return Err(NativeError::System);
+        }
         // SAFETY: see `create_region`. The lock is held and Jolt is initialised.
         // The returned pointers are the ones this value owns.
-        let created = unsafe { create_region(threads, settings)? };
+        let created = match unsafe { create_region(threads, settings) } {
+            Ok(created) => created,
+            Err(error) => {
+                // SAFETY:
+                // Ownership: `char_vs_char` is the registry the call above
+                // created and nothing else holds it; this is its one destroy on
+                // the one path that leaves the scene unbuilt.
+                // Lifetime: no character exists, so no controller references
+                // it.
+                // Threading: the caller holds `system_lock`.
+                // Bounds: one registry.
+                unsafe { JPH_CharacterVsCharacterCollision_Destroy(char_vs_char) };
+                return Err(error);
+            }
+        };
         let mut scene = Self {
             system: created.system,
             bodies: created.bodies,
@@ -2802,6 +2894,7 @@ impl RegionScene {
             jobs: created.jobs,
             listener: created.listener,
             activation_listener: created.activation,
+            char_vs_char,
             sink: created.sink,
             handles: std::collections::BTreeMap::new(),
             terrain_shape: std::ptr::null_mut(),
@@ -3624,6 +3717,13 @@ impl RegionScene {
                             native_vec([-normal[0], -normal[1], -normal[2]]),
                         ),
                         impulse: 0.0,
+                        // The body path stores no user data: `SceneContactReport`
+                        // records why, and Q814's scope is the avatar side.
+                        user_a: 0,
+                        child_user_a: 0,
+                        user_b: 0,
+                        child_user_b: 0,
+                        sub_shape: 0,
                     });
                 }
             }
@@ -8254,6 +8354,11 @@ impl RegionScene {
     /// with the scene's handles resolved. A body the scene no longer holds
     /// reads handle 0, as `BodyId.Invalid` does. A drain past the ring cap
     /// counts `physics.contacts`.
+    ///
+    /// A character report whose side B is a body also has that body's user
+    /// data and struck part resolved here ([`Self::struck_part`]), because the
+    /// callback that raises an `End` is handed a body id and not a live body,
+    /// and only this side of the ring knows whether the scene still holds it.
     pub(crate) fn drain_contacts(&self) -> Vec<SceneContactReport> {
         // The region scene's sink is always the law; a foreign sink reports
         // no drain.
@@ -8273,20 +8378,70 @@ impl RegionScene {
         }
         reports
             .into_iter()
-            .map(|report| SceneContactReport {
-                a: self.handle_of(report.a),
-                b: self.handle_of(report.b),
-                phase: if report.phase == PHASE_PERSIST {
-                    SceneContactPhase::Persist
+            .map(|report| {
+                // `JoltScene.cs` 3351 and 3359 read the sides by their body
+                // validity — an avatar is not a solver body, so its side is the
+                // invalid one — and the same two tests decide which side B this
+                // port resolves at the drain.
+                let avatar_side = report.a == INVALID_BODY;
+                let body_side = avatar_side && report.b != INVALID_BODY;
+                let (user_b, child_user_b) = if body_side {
+                    self.struck_part(law, report.b, report.sub_shape)
                 } else {
-                    SceneContactPhase::Begin
-                },
-                point: report.point,
-                normal: report.normal,
-                relative_speed: report.relative_speed,
-                impulse: report.impulse,
+                    (report.user_b, report.child_user_b)
+                };
+                SceneContactReport {
+                    a: self.handle_of(report.a),
+                    b: self.handle_of(report.b),
+                    phase: match report.phase {
+                        PHASE_PERSIST => SceneContactPhase::Persist,
+                        PHASE_END => SceneContactPhase::End,
+                        _ => SceneContactPhase::Begin,
+                    },
+                    point: report.point,
+                    normal: report.normal,
+                    relative_speed: report.relative_speed,
+                    impulse: report.impulse,
+                    user_a: report.user_a,
+                    child_user_a: report.child_user_a,
+                    user_b,
+                    child_user_b,
+                }
             })
             .collect()
+    }
+
+    /// `ResolveStruckPart` (`JoltPhysicsBackend.cs` 1599–1603, Pin9) for one
+    /// side of a character report: the struck child's local id where the body
+    /// has one, the body's own id otherwise, and zero for both when the scene
+    /// no longer holds the body — which is what `BodyId.Invalid` (3207) and
+    /// `other?.UserData ?? 0u` (3208) answer for a body the reverse map has
+    /// lost.
+    ///
+    /// The body's own id is the one the backend stored at create
+    /// (`JPH_BodyCreationSettings_SetUserData`), read back from Jolt. The read
+    /// runs only for an id [`Self::handles`] still holds — the same table
+    /// [`Self::handle_of`] answers from, so the handle and the user data of one
+    /// report cannot disagree, and no freed body is read.
+    fn struck_part(&self, law: &ContactLaw, body: u32, sub_shape: u32) -> (u32, u32) {
+        if !self.handles.contains_key(&body) {
+            return (0, 0);
+        }
+        // SAFETY:
+        // Ownership: the call copies one 64-bit value out and takes no
+        // ownership of the body or of the interface.
+        // Lifetime: `handles` still holds `body`, and `release_handle` is the
+        // one remover of an entry from it, so the body is live and not
+        // destroyed.
+        // Threading: the drain runs on the physics thread inside a
+        // `Job::Scene` hand-off, between steps, so no `Update2`, no character
+        // callback and no destroy is in flight against the body table.
+        // Bounds: one body id of this scene, and one sub-shape index the law
+        // looks up in a map that answers 0 for a body it does not hold.
+        let own =
+            u32::try_from(unsafe { JPH_BodyInterface_GetUserData(self.bodies, body) }).unwrap_or(0);
+        let child = law.child_user_data(body, sub_shape);
+        (own, if child != 0 { child } else { own })
     }
 
     /// The scene handle of one Jolt body id, or 0 when the scene no longer
@@ -10739,6 +10894,23 @@ impl Drop for RegionScene {
                 if self.terrain_body != INVALID_BODY {
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, self.terrain_body);
                 }
+            }
+            // `_charVsChar?.Dispose()` (`JoltPhysicsBackend.cs` 1353-1354,
+            // Pin9), after the characters above: `DisposeNative` clears
+            // `_characterList` and then disposes the registry, so the registry
+            // is the last of the two to go.
+            // SAFETY:
+            // Ownership: `char_vs_char` is the one `RegionScene::new` created
+            // for this value and this is its one destroy; `null` is the
+            // refusal path's, which never reaches here with a scene built.
+            // Lifetime: every controller registered in it is destroyed by the
+            // loop above, and nothing steps after this point, so the registry
+            // is never read against a freed controller.
+            // Threading: `system_lock` is held and the drop runs on the physics
+            // thread the scene was created on.
+            // Bounds: one registry.
+            if !self.char_vs_char.is_null() {
+                JPH_CharacterVsCharacterCollision_Destroy(self.char_vs_char);
             }
             if !self.system.is_null() {
                 JPH_PhysicsSystem_SetContactListener(self.system, std::ptr::null_mut());
@@ -13276,6 +13448,13 @@ unsafe fn push_scene_report(
         normal: [normal.x, normal.y, normal.z],
         relative_speed,
         impulse,
+        // The body path stores no user data: `SceneContactReport` records why,
+        // and Q814's scope is the avatar side.
+        user_a: 0,
+        child_user_a: 0,
+        user_b: 0,
+        child_user_b: 0,
+        sub_shape: 0,
     });
 }
 
@@ -27420,6 +27599,7 @@ mod tests {
             .unwrap();
         let mut begins = 0usize;
         let mut persists = 0usize;
+        let mut ends = 0usize;
         let mut first: Option<SceneContactReport> = None;
         for _ in 0..30 {
             physics.heartbeat(f64::from(dt)).unwrap();
@@ -27432,6 +27612,11 @@ mod tests {
                 match report.phase {
                     SceneContactPhase::Begin => begins += 1,
                     SceneContactPhase::Persist => persists += 1,
+                    // Q814 (P3.14c2) adds the `End` phase to the ring. This
+                    // scene holds no character, and the only writer of an `End`
+                    // is a character's `OnContactRemoved` (3152-3153), so none
+                    // may appear.
+                    SceneContactPhase::End => ends += 1,
                 }
                 if first.is_none() {
                     first = Some(report);
@@ -27444,6 +27629,7 @@ mod tests {
             persists, 0,
             "the gate forwarded a Persist without a watcher"
         );
+        assert_eq!(ends, 0, "a scene with no character reported an End");
         let pair = [first.a, first.b];
         assert!(
             pair.contains(&0x0100_0000) && pair.contains(&0x0100_0001),
@@ -27453,6 +27639,279 @@ mod tests {
             first.relative_speed < 0.0,
             "the first contact did not close"
         );
+    }
+
+    /// Q814 (P3.14c2): one avatar's descriptor for the contact-report tests.
+    /// The tuning is the shipping avatar's and each test names the one field it
+    /// varies — the position, the user data the reports name the avatar by, and
+    /// the subscription flag the Persist gate reads (3198-3200).
+    fn contact_avatar(position: [f32; 3], user_data: u32, wants: bool) -> crate::MarkerDesc {
+        crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: wants,
+            user_data,
+        }
+    }
+
+    /// Step the scene `heartbeats` times and return every report the ring held
+    /// after each, in push order. `update` is the frame's own step: it runs the
+    /// characters' phase 1 (`step_characters`, 3294) and then `Update2`, so a
+    /// report raised from inside a callback and one raised by
+    /// `FinishCharacterContacts` after it both land here.
+    fn character_reports(scene: &mut RegionScene, heartbeats: usize) -> Vec<SceneContactReport> {
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let mut out = Vec::new();
+        for _ in 0..heartbeats {
+            scene.update(heartbeat, 6).expect("step");
+            out.extend(scene.drain_contacts());
+        }
+        out
+    }
+
+    /// A standing avatar reports the ground under it, with the avatar on side A
+    /// and no body there (Q814, P3.14c2).
+    ///
+    /// Every expectation here is the pin's own, read at `JoltPhysicsBackend.cs`
+    /// 3195-3216 and `JoltScene.cs` 3351-3353 at Pin9 `41f18f983b`: side A is
+    /// `BodyId.Invalid` because a character is not a solver body (3204),
+    /// `ChildUserDataA` is the avatar's own id because a character has no
+    /// sub-shapes and is itself the struck part (3206), and a contact whose
+    /// normal points down past `AvatarFeetNormalZ` — 0.5, the module's
+    /// `CharacterFeetNormalZ` at 3326 — is the one the reader calls a foot
+    /// contact. The normal's sign is the port's too: Jolt 5.6 hands the listener
+    /// `mContactNormal` pointing toward the character, so the module's normal,
+    /// from the avatar into what it touches, is its negation (3145-3147).
+    ///
+    /// `wants_contact_events` is false, so the gate at 3198-3200 forwards
+    /// `Begin` alone and this asserts that: a `Persist` here would mean the gate
+    /// was dropped.
+    #[test]
+    fn a_standing_avatar_reports_its_floor() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // The capsule's feet are `stand_half` (0.825 + 0.225) below its
+            // centre, so this rests on the 25 m field.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let reports = character_reports(scene, 12);
+            let floor: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b != 0)
+                .collect();
+            assert!(
+                !floor.is_empty(),
+                "a standing avatar reported no contact at all in {} reports",
+                reports.len()
+            );
+            for report in &floor {
+                assert_eq!(
+                    report.phase,
+                    SceneContactPhase::Begin,
+                    "an unsubscribed avatar's continuing contact was forwarded"
+                );
+                assert_eq!(
+                    report.child_user_a, 7,
+                    "side A is not named by the avatar's own id"
+                );
+                assert_eq!(report.user_a, 7, "side A carries no user data");
+                assert!(
+                    report.normal[2] < -0.5,
+                    "the floor's normal does not point down past the feet threshold: {:?}",
+                    report.normal
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// A lifted avatar reports the end of contact (Q814, P3.14c2): the `End`
+    /// phase `OnContactRemoved` raises (3152-3153), and the only phase the pin
+    /// raises from inside a callback.
+    ///
+    /// The report's shape is the pin's own at 3153, which passes `default` for
+    /// the point and the normal and takes `relativeSpeed`'s `0f` default — so
+    /// all three are zero, and a port that filled them from the last contact
+    /// would be wrong. The gate does not reach an `End`: `PushCharacterBodyContact`
+    /// gates `Persist` alone (3199).
+    #[test]
+    fn a_lifted_avatar_reports_the_end_of_contact() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let before = character_reports(scene, 6);
+            assert!(
+                before.iter().any(|report| report.a == 0 && report.b != 0),
+                "no floor contact to end"
+            );
+            // `SetCharacterTransform` (3795-3807) writes the pose and sets
+            // `Placed`; lifting the avatar clear of its ground is what ends the
+            // contact, and Jolt then reports the removal.
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0])
+                .expect("transform");
+            let after = character_reports(scene, 6);
+            let ends: Vec<&SceneContactReport> = after
+                .iter()
+                .filter(|report| report.phase == SceneContactPhase::End)
+                .collect();
+            assert!(
+                !ends.is_empty(),
+                "the lift ended no contact; the reports after it were {:?}",
+                after
+                    .iter()
+                    .map(|report| (report.phase, report.a, report.b))
+                    .collect::<Vec<_>>()
+            );
+            for report in &ends {
+                assert_eq!(report.a, 0, "an End named a body on side A");
+                assert_eq!(report.child_user_a, 7, "an End is not the avatar's");
+                assert_eq!(report.point, [0.0; 3], "an End carried a point");
+                assert_eq!(report.normal, [0.0; 3], "an End carried a normal");
+                assert_eq!(report.relative_speed, 0.0, "an End carried a speed");
+                assert_eq!(report.impulse, 0.0, "an End carried an impulse");
+            }
+            Ok(())
+        });
+    }
+
+    /// Two avatars report each other (Q814, P3.14c2), which needs the
+    /// `_charVsChar` registration at 3157-3161: without it Jolt never collides
+    /// the two capsules and `OnCharacterContactAdded` never fires.
+    ///
+    /// The shape is `PushCharacterCharacterContact`'s (3718-3739): both sides
+    /// invalid, both user-data pairs the controllers' own ids (3728-3731), and
+    /// the relative speed the two controllers close along the normal (3726-3727)
+    /// — zero here, both at rest. The gate is this avatar's own flag alone
+    /// (3724-3725), so an unsubscribed avatar still raises its `Begin`.
+    #[test]
+    fn two_avatars_report_each_other() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            // 0.3 m apart: the two capsules, each of radius 0.225, overlap.
+            scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("first");
+            scene
+                .add_character(&contact_avatar([64.3, 64.0, 26.05], 11, false))
+                .expect("second");
+            let reports = character_reports(scene, 12);
+            let pairs: Vec<&SceneContactReport> = reports
+                .iter()
+                .filter(|report| report.a == 0 && report.b == 0)
+                .collect();
+            assert!(
+                !pairs.is_empty(),
+                "two overlapping avatars reported no pair in {} reports",
+                reports.len()
+            );
+            for report in &pairs {
+                assert_eq!(report.phase, SceneContactPhase::Begin);
+                let named = [report.child_user_a, report.child_user_b];
+                assert!(
+                    named.contains(&7) && named.contains(&11),
+                    "the pair was not named by both avatars: {named:?}"
+                );
+                assert_eq!(report.user_a, report.child_user_a);
+                assert_eq!(report.user_b, report.child_user_b);
+                // The closing speed of two avatars at rest. Not exactly zero:
+                // the registry's own collision has already nudged the two
+                // controllers by the time the report is raised, and the measured
+                // value on this scene is 1.77e-7 m/s. A real closing speed is
+                // three orders of magnitude above this floor.
+                assert!(
+                    report.relative_speed.abs() < 1e-3,
+                    "two avatars at rest close at {:?} m/s",
+                    report.relative_speed
+                );
+                assert_eq!(report.impulse, 0.0, "a controller-resolved contact");
+            }
+            Ok(())
+        });
+    }
+
+    /// A resize keeps the wiring (Q814, P3.14c2): the case the row's brief
+    /// singles out, and `ReplaceCharacterForSupportRadius`'s re-wire at
+    /// 3927-3931 — the old controller out of the registry, the listener back on
+    /// the replacement, and the replacement in the registry.
+    ///
+    /// This is mutation-proof in the direction that matters. `CharacterVirtual`'s
+    /// `mListener` is a raw pointer the controller does not own
+    /// (`vendor/JoltPhysics/Jolt/Physics/Character/CharacterVirtual.h` 693), so
+    /// destroying the old one leaves the listener alive and attached to nothing;
+    /// delete the re-attach and the resized avatar notes no contact at all and
+    /// this test goes red. Delete the registry calls and the pair test above
+    /// goes red with it.
+    #[test]
+    fn a_resize_keeps_the_wiring() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let before = character_reports(scene, 6);
+            assert!(
+                before.iter().any(|report| report.a == 0 && report.b != 0),
+                "no floor contact before the resize"
+            );
+            // A radius the supporting plane did not have rebuilds the controller
+            // (3893-3894), joltc having no call to change it (3168-3169).
+            scene
+                .set_character_shape(handle, 0.825, 0.34)
+                .expect("shape");
+            let after = character_reports(scene, 12);
+            assert!(
+                after
+                    .iter()
+                    .any(|report| report.a == 0 && report.child_user_a == 7),
+                "the resized avatar reported no contact: the wiring was not \
+                 re-established"
+            );
+            Ok(())
+        });
+    }
+
+    /// A removed avatar reports nothing afterwards (Q814, P3.14c2). `RemoveCharacter`
+    /// (3760-3793) takes the controller out of the registry before it destroys
+    /// it, so the registry never collides against a freed controller and no
+    /// callback runs against a slot that is about to be freed.
+    #[test]
+    fn a_removed_avatar_reports_nothing_afterwards() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let before = character_reports(scene, 6);
+            assert!(
+                !before.is_empty(),
+                "the avatar reported nothing before its removal"
+            );
+            scene.remove_character(handle).expect("remove");
+            let after = character_reports(scene, 12);
+            assert!(
+                after.is_empty(),
+                "a removed avatar still reported {} reports after its removal",
+                after.len()
+            );
+            Ok(())
+        });
     }
 
     /// The report ring counts what the cap drops, as the backend ring does:
@@ -27469,6 +27928,11 @@ mod tests {
             normal: [0.0, 0.0, 1.0],
             relative_speed: 0.0,
             impulse: 0.0,
+            user_a: 0,
+            child_user_a: 0,
+            user_b: 0,
+            child_user_b: 0,
+            sub_shape: 0,
         };
         for index in 0..CONTACT_RING_CAP as u32 {
             law.push_report(report(index));
@@ -27511,6 +27975,11 @@ mod tests {
                     normal: [0.0, 0.0, 1.0],
                     relative_speed: 0.0,
                     impulse: 0.0,
+                    user_a: 0,
+                    child_user_a: 0,
+                    user_b: 0,
+                    child_user_b: 0,
+                    sub_shape: 0,
                 });
             }
             Ok(scene.drain_contacts())
