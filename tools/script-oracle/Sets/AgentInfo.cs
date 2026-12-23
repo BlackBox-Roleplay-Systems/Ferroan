@@ -239,7 +239,7 @@ internal static partial class Program
     private static readonly Vector3 WestAt = new(40f, 40f, 30f);
     private static readonly Vector3 MiddleAt = new(150f, 150f, 30f);
     private static readonly Vector3 GodAt = new(44f, 44f, 30f);
-    private static readonly Vector3 NpcAt = new(48f, 48f, 30f);
+    private static readonly Vector3 AgentInfoNpcAt = new(48f, 48f, 30f);
     private static readonly Vector3 FarAgentAt = new(220f, 220f, 30f);
     private static readonly Vector3 TypingAt = new(36f, 36f, 30f);
     private static readonly Vector3 BusyAt = new(32f, 32f, 30f);
@@ -498,7 +498,7 @@ internal static partial class Program
         god.IsViewerUIGod = true;
         god.IsColliding = true;
 
-        ScenePresence npc = AddPresence(h, Npc, NpcAt);
+        ScenePresence npc = AddPresence(h, Npc, AgentInfoNpcAt);
         SetPresenceType(npc, PresenceType.Npc);
         npc.IsColliding = true;
 
