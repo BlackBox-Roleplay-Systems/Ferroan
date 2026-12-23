@@ -110,6 +110,7 @@ mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
+pub mod environment_door;
 mod environment_module;
 mod error;
 mod estate;
@@ -128,6 +129,7 @@ pub mod http_request;
 pub mod iar;
 mod initial;
 pub mod instant_message;
+pub mod inventory_edits;
 mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;
@@ -237,6 +239,9 @@ pub use environment::{
     load_region_environment, open_region_environment, remove_region_environment, store_on_region,
     store_region_environment,
 };
+pub use environment_door::{
+    SETTINGS_SAVE_JOBS, SettingsSaveInbox, SettingsSaveJob, SharedEnvironment,
+};
 pub use environment_module::{
     DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule,
 };
@@ -284,9 +289,9 @@ pub use ferroan_scripting::{
 };
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
-    HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
-    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink,
-    landed_z, object_chat_packet,
+    HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, PresenceRow,
+    Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob,
+    ViewerLink, landed_z, object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
@@ -297,15 +302,17 @@ pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
     ArchiveCandidate, ArchivePermissions, ArchivedRegion, AssetData, AssetReport, AssetWrite,
-    LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport,
-    OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain,
-    ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
-    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, ScenesGroup, SimulatorRegion,
-    UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming, can_archive_object,
-    create_control_file, gather_region_assets, land_data_path, load_oar, load_oar_settings,
-    load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan, object_body,
-    object_filename, object_path, parse_load_oar, parse_save_oar, request_assets, save_oar,
-    save_oar_to_file, save_object, terrain_body,
+    LoadOarOptions, LoadOarParse, LoadOarRegion, MAX_OAR_OBJECT_XML_BYTES, MAX_OAR_OBJECTS,
+    MemberKind, OarEntry, OarEstateWrite, OarObject, OarReport, OarSceneSettings, OarSettings,
+    OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain, ObjectEvent, ObjectLoad,
+    ObjectOptions, ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember,
+    SaveOarOptions, SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, SceneObjects,
+    ScenesGroup, SimulatorRegion, UuidGatherer, archivable, asset_member_id, asset_member_path,
+    asset_naming, can_archive_object, create_control_file, gather_region_assets, land_data_path,
+    load_oar, load_oar_objects, load_oar_settings, load_oar_terrain, load_oar_terrain_baked,
+    load_oar_with, member_plan, object_body, object_filename, object_path, parse_load_oar,
+    parse_save_oar, request_assets, reset_group_ids, save_oar, save_oar_to_file, save_object,
+    terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
