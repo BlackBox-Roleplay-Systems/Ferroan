@@ -233,7 +233,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | DONE (#579) |
 | Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | DONE (#613) |
 | Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. |  DONE (#470) |
-| Q75 | P2.9b: persistence on MySQL (split from the PostgreSQL half, Q75b) | DONE (#940) |
+| Q75 | P2.9b: persistence on MySQL (split from the PostgreSQL half, Q75b) | READY after Q74 and Q55 |
 | Q75b | P2.9b: persistence on PostgreSQL (`PGSQLSimulationData.cs` store paths, `persist.rs` dispatch, `writes_object_backup`, swap extended with `postgres-object-store`/`postgres-object-remove`/`postgres-raw-dump` oracle commands) | READY after Q75 |
 | Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (#396) |
 | Q214 | P2.0e4.1: OAR control file and region path. The path lookup is `ArchiveReadRequest.cs` 460, the skip is 461, and `LoadControlFile` begins at 1298 | DONE (#364) |
@@ -255,7 +255,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | DONE (#553) |
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (#361) |
 | Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (#406) |
-| Q384 | P2.0e4.9: integrated console `load oar` on SQLite, MySQL and PostgreSQL. Replace and merge are two parts of this id, about a day each. Two prepopulated stores per backend. Settings save and handshake while the settings member is read; the telehub save is later, at object placement | READY after Q214, Q378, Q216b, Q217, Q377, Q219a, Q219b, Q221, Q222, Q223, Q224, Q225, Q227, Q382, Q74, Q75 and Q383 |
+| Q384 | P2.0e4.9: integrated console `load oar` on SQLite, MySQL and PostgreSQL. Replace and merge are two parts of this id, about a day each. Two prepopulated stores per backend. Settings save and handshake while the settings member is read; the telehub save is later, at object placement | READY after Q214, Q378, Q216b, Q217, Q377, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q382, Q74, Q75 and Q383 |
 | Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | DONE (#423) |
 | Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (#285) |
 | Q76b | P2.10a2: seated object-crossing fixture, two C# regions. Reference-only, outside G3 | DONE (#398) |
