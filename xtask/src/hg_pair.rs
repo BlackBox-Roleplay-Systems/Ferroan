@@ -1,0 +1,2110 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! `cargo xtask live hg-pair [--write]` (Q37a1b): the Pin10-to-Pin10
+//! hypergrid baselines. Two HG grids from the one [`super::grid_hg`]
+//! template — each with its own port slots, its own MySQL region store, its
+//! own account row and region — come up together, are probed over raw
+//! sockets, are linked both ways through the console `link-region` command
+//! and the gatekeeper's `link_region`, and everything the pair answers is
+//! recorded into `fixtures/hg-baseline/baselines.json`. The plain first grid
+//! does not start and no existing run form starts more processes than it did
+//! before; the manager's 23 December 2026 decision (option (b) of
+//! [docs/found/Q37a1b.md](../../docs/found/Q37a1b.md)) gave this row the
+//! pair, because the harness's first grid carries none of the hypergrid
+//! config at this pin and one of the two directions was not a baseline at
+//! all.
+//!
+//! Without `--write` the run records afresh and compares against the
+//! committed fixture; `--write` rewrites it. The comparison is the gate;
+//! this command is how the fixture comes to be re-recorded after an
+//! intentional pin move.
+//!
+//! What the recording carries, per grid and in both directions:
+//!
+//! * `/helo` on GET, HEAD and POST — the `HeloServiceInConnector` surface
+//!   (`HeloServerConnector.cs` 48-78): 200 with `X-Handlers-Provided` on
+//!   GET and HEAD, 405 on POST.
+//! * grid info in both forms — `/get_grid_info` (XML), `/json_grid_info`
+//!   and the root XML-RPC `get_grid_info` call
+//!   (`GridInfoServerInConnector.cs` 47-51).
+//! * the gatekeeper's `link_region` for a known, an unknown and an empty
+//!   region name (`GatekeeperServerConnector.cs` 89,
+//!   `GatekeeperService.LinkLocalRegion`), plus one malformed body — the
+//!   root's 404.
+//! * the console `link-region` operations (`HypergridLinker.cs` 118-120,
+//!   547-578): a successful link each way (the hyperlink rows each side
+//!   keeps), an unknown remote name, a link to a listener that accepts and
+//!   never answers (the connector's ten-second caller timeout,
+//!   `GatekeeperServiceConnector.cs` 98) and a link to a port nothing
+//!   listens on.
+//! * each grid's `regions` table through the schema server's `mysql`
+//!   client — the pin's own store, the rows the links wrote.
+//!
+//! The folding rules, each with its reason:
+//!
+//! * **Port tokens.** The eight ports the run allocates (six slots from
+//!   [`super::ports::alloc_hg_pair`], the stall listener and the dead port
+//!   from the dynamic tail) move with `FERROAN_LIVE_PORT_BASE`, so every
+//!   maximal decimal digit run in the recorded text that equals one of them
+//!   is replaced with that port's fixed token below. A run directly after a
+//!   `-` is never replaced: the sentinel UUID `m_HGMapImage` carries `1111`
+//!   and `9999` sections
+//!   (`GatekeeperServiceConnector.cs` 49), and a base whose slot lands on
+//!   either of those numbers must not corrupt them.
+//! * **Member order.** The XML-RPC replies' struct members are recorded in
+//!   ordinal key order, values verbatim — the rule
+//!   `fixtures/grid/gridinfo.json` already carries, because the live
+//!   Hashtable order changes every process (`HypergridHandlers.cs`
+//!   132-139 fills a Hashtable; the serializer walks its live order).
+//! * **`last_seen`.** The dump folds it with the same
+//!   `IF(last_seen = 0, 'zero', 'clock')` the `grid_compare.rs` dump
+//!   carries: the two sides stamp it a moment apart.
+//! * **Headers.** `Date` and `Keep-Alive` are per-run and the `Server`
+//!   header is the web server's own; the steps record the status, the
+//!   content type, the `Connection`, the CORS and `X-Handlers-Provided`
+//!   headers and the reply bytes, and nothing else.
+//!
+//! The quirk the recording carries rather than resolves:
+//! `GatekeeperServiceConnector.LinkRegion` returns `true` on a false
+//! `result` (`GatekeeperServiceConnector.cs` 118-158 — the responder's
+//! verdict never becomes the connector's return value), so an unknown name
+//! fails the caller's zero-UUID check with `Remote region could not be
+//! found` (`HypergridLinker.cs` 366-371) and the responder's own reason
+//! never crosses the wire (`HypergridHandlers.cs` 132-139 drops it). The
+//! fixture records both failure texts; Q37a2 judges them.
+//!
+//! What is recorded and not replayed: the gatekeeper probes, the console
+//! operations and the dumps are the pin's own C# behaviour. Q37b1/Q37b2
+//! port the gatekeeper surface and replay against this fixture. The replay
+//! that runs today is
+//! `crates/ferroan-robust/tests/hg_baseline.rs`: `/helo` and grid info —
+//! the surfaces P0.12 and Q29e put in Ferroan — against `status_router`,
+//! from each grid's `ini` projection.
+//!
+//! Every read is bounded before it allocates: one probe reply stops at
+//! `live.hg-reply-bytes`, one `regions` dump at `live.hg-dump-bytes`, the
+//! console log reads at the `live.hg-log-bytes` cap the second grid's
+//! witnesses already use, and the committed fixture at 1 MiB the way
+//! `grid_capture.rs` reads fixtures. Each refusal names its id and reports
+//! through `ferroan_diag`.
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::form_compare::{Engine, clip};
+use crate::live;
+
+/// The pin the baselines are recorded at: the read-only reference checkout
+/// `cargo xtask live build` publishes from.
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+/// The fixture's suite name, the way `fixtures/grid/gridinfo.json` carries
+/// its own.
+const SUITE: &str = "hg-baselines";
+/// The committed fixture, under the repository root.
+const FIXTURE_DIR: &str = "fixtures/hg-baseline";
+const FIXTURE_FILE: &str = "baselines.json";
+/// The committed fixture's read bound: the same 1 MiB `grid_capture.rs`
+/// puts on the fixtures it compares.
+const FIXTURE_BYTES: u64 = 1024 * 1024;
+
+/// One probe reply's read bound, the `live.hg-reply-bytes` limit
+/// (`docs/limits/live.hg-reply-bytes.md`). The largest reply the recording
+/// carries is the `link_region` struct at 701 bytes at Pin10.
+const REPLY_BYTES: u64 = 1024 * 1024;
+/// One `regions` dump's read bound, the `live.hg-dump-bytes` limit
+/// (`docs/limits/live.hg-dump-bytes.md`). The pair's grids hold one region
+/// row and one hyperlink row each.
+const DUMP_BYTES: u64 = 4 * 1024 * 1024;
+
+// The port tokens. Fixed values outside every run's allocated block and
+// outside the ephemeral range, so the recorded text names the role of a
+// port and not the base the run happened to take.
+const TOKEN_A_PUBLIC: u16 = 9010;
+const TOKEN_A_PRIVATE: u16 = 9011;
+const TOKEN_A_REGION: u16 = 9012;
+const TOKEN_B_PUBLIC: u16 = 9013;
+const TOKEN_B_PRIVATE: u16 = 9014;
+const TOKEN_B_REGION: u16 = 9015;
+const TOKEN_STALL: u16 = 9016;
+const TOKEN_DEAD: u16 = 9017;
+
+/// The partner grid's identity (Q37a1b): the second HG grid of the pair,
+/// rendered from the same [`super::grid_hg::HgGrid`] template as the
+/// harness's `--hg` second grid. Its own name, nick, region, UUID, estate
+/// owner and location; the account names are the region ini's shared
+/// `[Estates]` literals (`super::grid_hg::HG_ACCOUNT_FIRST` and friends) —
+/// the account row itself is this grid's own, in its own store, under this
+/// estate owner UUID.
+const PARTNER_GRID_NAME: &str = "Ferroan HG Partner Grid";
+const PARTNER_GRID_NICK: &str = "ferroan-hg-partner";
+const PARTNER_REGION_NAME: &str = "Ferroan HG Partner";
+/// A valid v4, distinct from the first grid's regions and from the
+/// harness second grid's.
+const PARTNER_REGION_UUID: &str = "b7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5";
+const PARTNER_ESTATE_OWNER: &str = "5f3a9c21-8d74-4b0e-a6c8-1e97b4d2f830";
+/// One tile east of the harness second grid's location: the two pair grids
+/// keep the template's coordinates clear of each other, as
+/// [`super::grid_hg`] keeps the second grid's clear of the first's.
+const PARTNER_X: u32 = 1004;
+const PARTNER_Y: u32 = 1000;
+
+/// The console outputs the link operations answer with, as the pin writes
+/// them: `HypergridLinker.cs` 575 and 577 carry the two `MainConsole.Output`
+/// texts, and the two reasons are the connector's own
+/// (`GatekeeperServiceConnector.cs` 101-106) and the zero-UUID check
+/// (`HypergridLinker.cs` 366-371).
+const OUTPUT_LINKED: &str = "Hyperlink established";
+const OUTPUT_REMOTE_NOT_FOUND: &str = "Failed to link region: Remote region could not be found";
+const OUTPUT_ERROR_CONTACTING: &str = "Failed to link region: Error contacting remote server";
+
+/// The console link coordinates, region coordinates. None collides with
+/// either grid's own region (grid a at 1002,1000; grid b at 1004,1000), and
+/// no failed operation writes a row, so each stays free for the run.
+const LINK_SUCCESS_X: u32 = 1000;
+const LINK_SUCCESS_Y: u32 = 1000;
+const LINK_UNKNOWN_X: u32 = 1001;
+const LINK_UNKNOWN_Y: u32 = 1001;
+const LINK_STALL_X: u32 = 1002;
+const LINK_STALL_Y: u32 = 1002;
+const LINK_DEAD_X: u32 = 1002;
+const LINK_DEAD_Y: u32 = 1003;
+/// The unknown remote name the failing console links ask for. No grid at
+/// this pin carries a region by this name.
+const LINK_UNKNOWN_NAME: &str = "No Such Region";
+
+/// A body that is not XML-RPC: the root answers 404 with an empty body, the
+/// shape `fixtures/grid/gridinfo.json` already records.
+const MALFORMED_BODY: &str = "<not-a-methodCall>";
+
+/// The `regions` table dump's statement: the column list the
+/// `grid_compare.rs` dump carries, the same `last_seen` fold, the pin's
+/// default realm (`GridServiceBase.cs` 43, 65) and the same `ORDER BY
+/// uuid`.
+const DUMP_SQL: &str = "SELECT uuid, regionHandle, regionName, regionRecvKey, regionSendKey, \
+ regionSecret, regionDataURI, serverIP, serverPort, serverURI, locX, locY, \
+ locZ, eastOverrideHandle, westOverrideHandle, southOverrideHandle, \
+ northOverrideHandle, regionAssetURI, regionAssetRecvKey, regionAssetSendKey, \
+ regionUserURI, regionUserRecvKey, regionUserSendKey, regionMapTexture, \
+ serverHttpPort, serverRemotingPort, owner_uuid, originUUID, access, ScopeID, \
+ sizeX, sizeY, flags, IF(last_seen = 0, 'zero', 'clock'), PrincipalID, Token, \
+ parcelMapTexture, viewerLocalAddress FROM `regions` ORDER BY uuid;";
+
+/// One grid's answer band for a console operation. `Immediate` is what a
+/// loopback gatekeeper answers inside; `CallerTimeout` is the connector's
+/// ten-second `HttpClient` (`GatekeeperServiceConnector.cs` 98) against a
+/// listener that never answers. The run asserts the band: an operation
+/// outside it means the thing it was meant to measure did not happen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Band {
+    Immediate,
+    CallerTimeout,
+}
+
+impl Band {
+    fn word(self) -> &'static str {
+        match self {
+            Band::Immediate => "immediate",
+            Band::CallerTimeout => "caller-timeout",
+        }
+    }
+}
+
+/// The run's eight ports: the pair's two grids from the slot allocator and
+/// the stall listener and dead port from the dynamic tail.
+struct Ports {
+    a_public: u16,
+    a_private: u16,
+    a_region: u16,
+    b_public: u16,
+    b_private: u16,
+    b_region: u16,
+    stall: u16,
+    dead: u16,
+}
+
+impl Ports {
+    /// The (actual, token) pairs in fixture order.
+    fn all(&self) -> [(u16, u16); 8] {
+        [
+            (self.a_public, TOKEN_A_PUBLIC),
+            (self.a_private, TOKEN_A_PRIVATE),
+            (self.a_region, TOKEN_A_REGION),
+            (self.b_public, TOKEN_B_PUBLIC),
+            (self.b_private, TOKEN_B_PRIVATE),
+            (self.b_region, TOKEN_B_REGION),
+            (self.stall, TOKEN_STALL),
+            (self.dead, TOKEN_DEAD),
+        ]
+    }
+
+    /// Recorded text: every maximal decimal digit run equal to one of the
+    /// run's ports becomes that port's token. A run directly after `-`
+    /// survives untouched, so the sentinel UUID's dash-separated sections
+    /// (`0000-1111-9999-...`) are never corrupted by a base whose slot
+    /// lands on one of those numbers.
+    fn tokenize(&self, text: &str) -> String {
+        let map: Vec<(String, String)> = self
+            .all()
+            .into_iter()
+            .map(|(actual, token)| (actual.to_string(), token.to_string()))
+            .collect();
+        replace_digit_runs(text, &map)
+    }
+}
+
+/// The partner grid's descriptor (Q37a1b).
+fn partner_grid() -> super::grid_hg::HgGrid {
+    super::grid_hg::HgGrid {
+        label: "pair grid b",
+        subdirectory: "hg-b",
+        grid_name: PARTNER_GRID_NAME,
+        grid_nick: PARTNER_GRID_NICK,
+        region_name: PARTNER_REGION_NAME,
+        region_uuid: PARTNER_REGION_UUID,
+        estate_owner: PARTNER_ESTATE_OWNER,
+        account_first: super::grid_hg::HG_ACCOUNT_FIRST,
+        account_last: super::grid_hg::HG_ACCOUNT_LAST,
+        account_email: super::grid_hg::HG_ACCOUNT_EMAIL,
+        x: PARTNER_X,
+        y: PARTNER_Y,
+    }
+}
+
+/// Replace every maximal decimal digit run in `text` that equals a `map`
+/// key with its value. Byte-scanned: multi-byte UTF-8 never contains an
+/// ASCII digit byte, so runs end at character boundaries and the copied
+/// text between runs is always a valid slice.
+fn replace_digit_runs(text: &str, map: &[(String, String)]) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copy_from = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if !bytes[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        // A run right after a `-` is a UUID section, not a port.
+        if start > 0 && bytes[start - 1] == b'-' {
+            continue;
+        }
+        let run = &text[start..index];
+        if let Some((_, replacement)) = map.iter().find(|(from, _)| from == run) {
+            out.push_str(&text[copy_from..start]);
+            out.push_str(replacement);
+            copy_from = index;
+        }
+    }
+    out.push_str(&text[copy_from..]);
+    out
+}
+
+/// The XML-RPC `get_grid_info` call, the shape `fixtures/grid/gridinfo.json`
+/// records.
+fn grid_info_call() -> String {
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>get_grid_info</methodName><params /></methodCall>".to_string()
+}
+
+/// The XML-RPC `link_region` call with one `region_name` member — the shape
+/// the pin's own connector sends (`GatekeeperServiceConnector.cs` 84-95:
+/// one Hashtable with `region_name`, one param, method `link_region`).
+fn link_region_call(region_name: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>link_region</methodName>\
+         <params><param><value><struct><member><name>region_name</name><value><string>{region_name}</string></value></member></struct></value></param></params></methodCall>"
+    )
+}
+
+/// A reply's struct members in ordinal key order, values verbatim — the
+/// canonicalization `tools/grid-oracle/ServiceMode.cs` 1262-1285 carries
+/// through its `OrderedTable`, done here by reordering the `<member>`
+/// blocks the pin's serializer wrote instead of re-serializing, so every
+/// byte outside the member order is the pin's own. Names are ASCII at this
+/// pin, where Rust's byte-wise `Ord` and .NET's `StringComparer.Ordinal`
+/// agree.
+fn sort_struct_members(body: &str) -> Result<String, String> {
+    let bytes = body.as_bytes();
+    let open =
+        find_tag(bytes, b"<struct>").ok_or_else(|| "the reply carries no <struct>".to_string())?;
+    let content_start = open + "<struct>".len();
+    // The matching close, over nested structs.
+    let mut depth = 1usize;
+    let mut index = content_start;
+    let mut content_end = None;
+    while index < bytes.len() {
+        if starts_at(bytes, index, b"<struct>") {
+            depth += 1;
+            index += "<struct>".len();
+        } else if starts_at(bytes, index, b"</struct>") {
+            depth -= 1;
+            if depth == 0 {
+                content_end = Some(index);
+                break;
+            }
+            index += "</struct>".len();
+        } else {
+            index += 1;
+        }
+    }
+    let content_end =
+        content_end.ok_or_else(|| "the reply's <struct> is not closed".to_string())?;
+    let content = &body[content_start..content_end];
+    let content_bytes = content.as_bytes();
+    // The top-level <member> blocks, in the order they were written.
+    let mut blocks: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < content_bytes.len() {
+        if starts_at(content_bytes, index, b"<member>") {
+            let start = index;
+            index += "<member>".len();
+            let mut member_depth = 1;
+            while index < content_bytes.len() {
+                if starts_at(content_bytes, index, b"<member>") {
+                    member_depth += 1;
+                    index += "<member>".len();
+                } else if starts_at(content_bytes, index, b"</member>") {
+                    member_depth -= 1;
+                    index += "</member>".len();
+                    if member_depth == 0 {
+                        break;
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+            if member_depth != 0 {
+                return Err("a <member> block is not closed".to_string());
+            }
+            blocks.push(&content[start..index]);
+        } else if starts_at(content_bytes, index, b"</member>") {
+            return Err("a </member> appears outside a <member> block".to_string());
+        } else {
+            index += 1;
+        }
+    }
+    if blocks.is_empty() {
+        return Err("the struct carries no members".to_string());
+    }
+    let mut named: Vec<(&str, &str)> = Vec::with_capacity(blocks.len());
+    let mut seen: Vec<&str> = Vec::with_capacity(blocks.len());
+    for block in &blocks {
+        let name = member_name(block)?;
+        if seen.contains(&name) {
+            return Err(format!("the struct carries the member {name:?} twice"));
+        }
+        seen.push(name);
+        named.push((name, block));
+    }
+    named.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    let mut out = String::with_capacity(body.len());
+    out.push_str(&body[..content_start]);
+    for (_, block) in &named {
+        out.push_str(block);
+    }
+    out.push_str(&body[content_end..]);
+    Ok(out)
+}
+
+/// The first `<member>`'s `<name>` text.
+fn member_name(block: &str) -> Result<&str, String> {
+    let rest = block
+        .strip_prefix("<member>")
+        .ok_or_else(|| "a member block lost its opening".to_string())?;
+    let offset = find_tag(rest.as_bytes(), b"<name>")
+        .ok_or_else(|| "a member carries no <name>".to_string())?;
+    let start = offset + "<name>".len();
+    let close = find_tag_at(rest.as_bytes(), start, b"</name>")
+        .ok_or_else(|| "a member's <name> is not closed".to_string())?;
+    Ok(&rest[start..close])
+}
+
+/// The position of `tag` at or after `from`, or `None`.
+fn find_tag_at(bytes: &[u8], from: usize, tag: &[u8]) -> Option<usize> {
+    (from..bytes.len()).find(|&index| bytes[index..].starts_with(tag))
+}
+
+/// Whether `tag` starts exactly at `index`.
+fn starts_at(bytes: &[u8], index: usize, tag: &[u8]) -> bool {
+    bytes[index..].starts_with(tag)
+}
+
+/// The position of the first `tag`.
+fn find_tag(bytes: &[u8], tag: &[u8]) -> Option<usize> {
+    find_tag_at(bytes, 0, tag)
+}
+
+/// Lowercase hex, the fixture's reply encoding.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One ordered JSON object, the fixture's step shape.
+fn obj(pairs: Vec<(&str, Value)>) -> Value {
+    let mut map = serde_json::Map::new();
+    for (key, value) in pairs {
+        map.insert(key.to_owned(), value);
+    }
+    Value::Object(map)
+}
+
+/// The first difference between two recorded values, as a message naming
+/// the path and the label. Objects compare key by key in any order; arrays
+/// compare entry by entry, each keyed by its `label` when it carries one.
+fn first_difference(path: &str, want: &Value, got: &Value) -> Option<String> {
+    match (want, got) {
+        (Value::Object(wanted), Value::Object(found)) => {
+            for (key, wanted_value) in wanted {
+                match found.get(key) {
+                    None => {
+                        return Some(format!(
+                            "{path}.{key}: the fixture carries it, the fresh recording does not"
+                        ));
+                    }
+                    Some(found_value) => {
+                        if let Some(diff) =
+                            first_difference(&format!("{path}.{key}"), wanted_value, found_value)
+                        {
+                            return Some(diff);
+                        }
+                    }
+                }
+            }
+            for key in found.keys() {
+                if !wanted.contains_key(key) {
+                    return Some(format!(
+                        "{path}.{key}: the fresh recording carries it, the fixture does not"
+                    ));
+                }
+            }
+            None
+        }
+        (Value::Array(wanted), Value::Array(found)) => {
+            if wanted.len() != found.len() {
+                return Some(format!(
+                    "{path}: the fixture carries {} entries, the fresh recording {}",
+                    wanted.len(),
+                    found.len()
+                ));
+            }
+            for (index, (wanted_value, found_value)) in wanted.iter().zip(found).enumerate() {
+                let label = wanted_value
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("#{index}"), str::to_owned);
+                if let Some(diff) =
+                    first_difference(&format!("{path}[{label}]"), wanted_value, found_value)
+                {
+                    return Some(diff);
+                }
+            }
+            None
+        }
+        _ if want == got => None,
+        _ => Some(format!(
+            "{path}: the fixture says {}, the fresh recording says {}",
+            clip(&want.to_string()),
+            clip(&got.to_string())
+        )),
+    }
+}
+
+/// One HTTP probe's recorded fields.
+struct ProbeReply {
+    status: u16,
+    content_type: String,
+    connection: String,
+    x_handlers: Option<String>,
+    cors: Option<String>,
+    body: Vec<u8>,
+}
+
+/// One probe over a raw socket: a fresh connection, `Connection: close`,
+/// the reply read to `live.hg-reply-bytes` and refused past it. The method,
+/// path and content type are checked before the request is written, the way
+/// [`crate::form_compare::post_body`] checks them, so a label can never put
+/// control characters into the request line.
+fn probe(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    content_type: Option<&str>,
+) -> Result<ProbeReply, String> {
+    if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(format!("refusing method {method:?}"));
+    }
+    if !path.starts_with('/')
+        || path
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
+    {
+        return Err(format!("refusing path {path:?}"));
+    }
+    if let Some(content_type) = content_type
+        && content_type.bytes().any(|byte| byte.is_ascii_control())
+    {
+        return Err(format!("refusing content type {content_type:?}"));
+    }
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    if let Some(content_type) = content_type {
+        request.push_str(&format!("Content-Type: {content_type}\r\n"));
+    }
+    if let Some(body) = body {
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("Connection: close\r\n\r\n");
+    if let Some(body) = body {
+        request.push_str(body);
+    }
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+        .map_err(|error| format!("could not connect to 127.0.0.1:{port}: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .map_err(|error| format!("could not set the read timeout: {error}"))?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| format!("could not write the request: {error}"))?;
+    let raw = read_capped(
+        &mut stream,
+        REPLY_BYTES,
+        ferroan_diag::LIVE_HG_REPLY_BYTES,
+        "hypergrid pair probe reply",
+    )?;
+    parse_probe(&raw, port)
+}
+
+/// A read that stops at `cap` plus one byte and refuses past the bound
+/// under its own limit id — the shape `form_compare.rs`'s capped command
+/// read carries, generalized to any reader.
+fn read_capped<R: Read>(
+    mut reader: R,
+    cap: u64,
+    id: &'static str,
+    route: &str,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = reader
+            .read(&mut chunk)
+            .map_err(|error| format!("could not read the {route}: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        let observed = out.len() as u64 + read as u64;
+        if observed > cap {
+            ferroan_diag::refuse(id, ferroan_diag::Kind::Hard, cap, observed, route);
+            return Err(format!("the {route} exceeds {id} ({cap} bytes)"));
+        }
+        out.extend_from_slice(&chunk[..read]);
+    }
+    Ok(out)
+}
+
+/// The probe's reply fields: the status line, the four headers the steps
+/// record and the body bytes.
+fn parse_probe(raw: &[u8], port: u16) -> Result<ProbeReply, String> {
+    let text = std::str::from_utf8(raw)
+        .map_err(|_| format!("the reply from 127.0.0.1:{port} is not utf-8"))?;
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("the reply from 127.0.0.1:{port} has no header end"))?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
+        return Err(format!(
+            "the reply from 127.0.0.1:{port} is not HTTP/1: {status_line}"
+        ));
+    }
+    let status: u16 = parts
+        .next()
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| format!("the reply from 127.0.0.1:{port} has no status code"))?;
+    let mut reply = ProbeReply {
+        status,
+        content_type: String::new(),
+        connection: String::new(),
+        x_handlers: None,
+        cors: None,
+        body: body.as_bytes().to_vec(),
+    };
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-type" => reply.content_type = value.trim().to_owned(),
+            "connection" => reply.connection = value.trim().to_owned(),
+            "x-handlers-provided" => reply.x_handlers = Some(value.trim().to_owned()),
+            "access-control-allow-origin" => reply.cors = Some(value.trim().to_owned()),
+            _ => {}
+        }
+    }
+    Ok(reply)
+}
+
+/// A probe whose status is not a server failure: a 5xx from a grid the run
+/// just witnessed up is a run failure, not a baseline to record.
+fn probe_checked(
+    port: u16,
+    what: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<ProbeReply, String> {
+    // A request with a body carries the XML content type; a bare GET, HEAD
+    // or bodyless POST carries none.
+    let content_type = body.is_some().then_some("text/xml");
+    let reply = probe(port, method, path, body, content_type)?;
+    if reply.status >= 500 {
+        return Err(format!(
+            "127.0.0.1:{port} answered {} to {what} — a server failure is not a baseline",
+            reply.status
+        ));
+    }
+    Ok(reply)
+}
+
+/// One HTTP step, recorded: the tokenized reply body as lowercase hex.
+fn http_step(
+    label: &str,
+    method: &str,
+    path: &str,
+    reply: &ProbeReply,
+    ports: &Ports,
+) -> Result<Value, String> {
+    let body = String::from_utf8(reply.body.clone())
+        .map_err(|_| format!("the {label} reply is not utf-8"))?;
+    let mut pairs = vec![
+        ("kind", json!("http")),
+        ("label", json!(label)),
+        ("method", json!(method)),
+        ("path", json!(path)),
+        ("status", json!(reply.status)),
+        ("contentType", json!(reply.content_type.as_str())),
+        ("connection", json!(reply.connection.as_str())),
+    ];
+    if let Some(x_handlers) = &reply.x_handlers {
+        pairs.push(("xHandlersProvided", json!(x_handlers.as_str())));
+    }
+    if let Some(cors) = &reply.cors {
+        pairs.push(("cors", json!(cors.as_str())));
+    }
+    pairs.push(("reply", json!(hex(ports.tokenize(&body).as_bytes()))));
+    Ok(obj(pairs))
+}
+
+/// One XML-RPC step, recorded: the request body and the reply, the reply's
+/// struct members in ordinal order and both tokenized. `normalized` false
+/// records the raw reply — the 404s carry no struct to sort.
+fn xmlrpc_step(
+    label: &str,
+    request_body: &str,
+    reply: &ProbeReply,
+    ports: &Ports,
+    normalized: bool,
+) -> Result<Value, String> {
+    let body = String::from_utf8(reply.body.clone())
+        .map_err(|_| format!("the {label} reply is not utf-8"))?;
+    let tokenized = ports.tokenize(&body);
+    let recorded = if normalized {
+        sort_struct_members(&tokenized)?
+    } else {
+        tokenized
+    };
+    let mut pairs = vec![
+        ("kind", json!("xmlrpc")),
+        ("label", json!(label)),
+        ("path", json!("/")),
+        ("body", json!(hex(request_body.as_bytes()))),
+        ("requestContentType", json!("text/xml")),
+        ("gzip", json!(false)),
+        ("status", json!(reply.status)),
+        ("contentType", json!(reply.content_type.as_str())),
+        ("connection", json!(reply.connection.as_str())),
+        ("normalized", json!(normalized)),
+    ];
+    if let Some(cors) = &reply.cors {
+        pairs.push(("cors", json!(cors.as_str())));
+    }
+    pairs.push(("reply", json!(hex(recorded.as_bytes()))));
+    Ok(obj(pairs))
+}
+
+/// One console operation step, recorded: the tokenized command and the
+/// output the run waited for.
+fn console_step(label: &str, command: &str, output: &str, band: Band, ports: &Ports) -> Value {
+    obj(vec![
+        ("label", json!(label)),
+        ("command", json!(ports.tokenize(command.trim_end()))),
+        ("output", json!(output)),
+        ("band", json!(band.word())),
+    ])
+}
+
+/// The gatekeeper probe and the malformed body, per grid: the seven
+/// replayable steps and the three `link_region` baselines Q37b1/Q37b2 will
+/// replay when the gatekeeper surface is ported.
+fn record_http_surface(
+    region_name: &str,
+    public: u16,
+    ports: &Ports,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut steps = Vec::new();
+    let mut gatekeeper = Vec::new();
+    let helo_get = probe_checked(public, "GET /helo", "GET", "/helo", None)?;
+    steps.push(http_step("helo get", "GET", "/helo", &helo_get, ports)?);
+    let helo_head = probe_checked(public, "HEAD /helo", "HEAD", "/helo", None)?;
+    steps.push(http_step("helo head", "HEAD", "/helo", &helo_head, ports)?);
+    let helo_post = probe_checked(public, "POST /helo", "POST", "/helo", None)?;
+    steps.push(http_step("helo post", "POST", "/helo", &helo_post, ports)?);
+    let xml = probe_checked(public, "GET /get_grid_info", "GET", "/get_grid_info", None)?;
+    if xml.status != 200 {
+        return Err(format!(
+            "GET /get_grid_info answered {} on 127.0.0.1:{public}: the grid info connector did not serve",
+            xml.status
+        ));
+    }
+    steps.push(http_step(
+        "grid info xml",
+        "GET",
+        "/get_grid_info",
+        &xml,
+        ports,
+    )?);
+    let json_reply = probe_checked(
+        public,
+        "GET /json_grid_info",
+        "GET",
+        "/json_grid_info",
+        None,
+    )?;
+    steps.push(http_step(
+        "grid info json",
+        "GET",
+        "/json_grid_info",
+        &json_reply,
+        ports,
+    )?);
+    let call = probe_checked(
+        public,
+        "the grid info call",
+        "POST",
+        "/",
+        Some(&grid_info_call()),
+    )?;
+    steps.push(xmlrpc_step(
+        "the grid info call",
+        &grid_info_call(),
+        &call,
+        ports,
+        true,
+    )?);
+    let malformed = probe_checked(
+        public,
+        "the malformed body",
+        "POST",
+        "/",
+        Some(MALFORMED_BODY),
+    )?;
+    steps.push(xmlrpc_step(
+        "a body that is not xml rpc",
+        MALFORMED_BODY,
+        &malformed,
+        ports,
+        false,
+    )?);
+    let known = probe_checked(
+        public,
+        "link_region known name",
+        "POST",
+        "/",
+        Some(&link_region_call(region_name)),
+    )?;
+    gatekeeper.push(xmlrpc_step(
+        "link_region known name",
+        &link_region_call(region_name),
+        &known,
+        ports,
+        true,
+    )?);
+    let unknown = probe_checked(
+        public,
+        "link_region unknown name",
+        "POST",
+        "/",
+        Some(&link_region_call(LINK_UNKNOWN_NAME)),
+    )?;
+    gatekeeper.push(xmlrpc_step(
+        "link_region unknown name",
+        &link_region_call(LINK_UNKNOWN_NAME),
+        &unknown,
+        ports,
+        true,
+    )?);
+    let empty = probe_checked(
+        public,
+        "link_region empty name",
+        "POST",
+        "/",
+        Some(&link_region_call("")),
+    )?;
+    gatekeeper.push(xmlrpc_step(
+        "link_region empty name",
+        &link_region_call(""),
+        &empty,
+        ports,
+        true,
+    )?);
+    Ok((steps, gatekeeper))
+}
+
+/// One console operation: the command on the grid's Robust console, and the
+/// wait for its output in the log bytes the command wrote. The elapsed time
+/// is asserted against the operation's band — a caller-timeout operation
+/// that answers fast did not hit the timeout, and an immediate one that
+/// takes seconds hit something it should not have.
+#[cfg(target_os = "linux")]
+fn console_op(
+    robust: &mut super::Proc,
+    command: &str,
+    expect: &str,
+    band: Band,
+    passwords: &[String],
+) -> Result<(), String> {
+    let stdin = robust
+        .stdin
+        .as_mut()
+        .ok_or("a pair grid's Robust was started without a console")?;
+    let line = format!("{command}\n");
+    let offset = std::fs::metadata(&robust.log)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    stdin
+        .write_all(line.as_bytes())
+        .and_then(|()| stdin.flush())
+        .map_err(|error| format!("could not write the console command: {error}"))?;
+    let cap = super::grid_hg::HG_LOG_BYTES;
+    let started = Instant::now();
+    loop {
+        if robust
+            .child
+            .try_wait()
+            .map_err(|error| format!("could not wait for the process: {error}"))?
+            .is_some()
+        {
+            return Err(format!(
+                "the Robust exited while waiting for {expect:?}\n{}",
+                super::tail(&robust.log, passwords)
+            ));
+        }
+        let fresh = log_since(&robust.log, offset, cap)?;
+        if fresh.contains(expect) {
+            let elapsed = started.elapsed();
+            let secs = elapsed.as_secs_f64();
+            match band {
+                Band::Immediate if elapsed >= Duration::from_secs(5) => {
+                    return Err(format!(
+                        "the console answered {expect:?} after {secs:.1}s — outside the immediate band (under 5 s)\n{}",
+                        super::tail(&robust.log, passwords)
+                    ));
+                }
+                Band::CallerTimeout if elapsed < Duration::from_secs(9) => {
+                    return Err(format!(
+                        "the console answered {expect:?} after {secs:.1}s — the connector's ten-second caller timeout did not elapse\n{}",
+                        super::tail(&robust.log, passwords)
+                    ));
+                }
+                _ => return Ok(()),
+            }
+        }
+        if started.elapsed() >= Duration::from_secs(60) {
+            return Err(format!(
+                "timed out after 60 s waiting for {expect:?}\n{}",
+                super::tail(&robust.log, passwords)
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The log bytes written since `offset`, bounded before the read
+/// allocates: the file's length is checked against the cap first, so the
+/// read is exact and bounded, the way `form_compare.rs`'s
+/// `read_log_since` bounds it. A log shorter than the offset reads as
+/// nothing (the run appends; this arm is defensive).
+fn log_since(path: &Path, offset: u64, cap: u64) -> Result<String, String> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    let len = file
+        .metadata()
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?
+        .len();
+    if len > cap {
+        ferroan_diag::refuse(
+            ferroan_diag::LIVE_HG_LOG_BYTES,
+            ferroan_diag::Kind::Hard,
+            cap,
+            len,
+            "hypergrid pair console log read",
+        );
+        return Err(format!(
+            "{} exceeds {} ({cap} bytes)",
+            path.display(),
+            ferroan_diag::LIVE_HG_LOG_BYTES
+        ));
+    }
+    if len < offset {
+        return Ok(String::new());
+    }
+    use std::io::Seek;
+    file.seek(std::io::SeekFrom::Start(offset))
+        .map_err(|error| format!("could not seek {}: {error}", path.display()))?;
+    let fresh = (len - offset) as usize;
+    let mut bytes = vec![0u8; fresh];
+    file.read_exact(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The listener that never answers: it accepts and holds the connection
+/// open without writing a byte, so the caller's side is the connector's
+/// ten-second `HttpClient` timeout. Bounded: at most four held connections
+/// and a five-minute life; [`StallListener::drop`] stops the thread and
+/// joins it, so the port is released on every path.
+struct StallListener {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    acceptor: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StallListener {
+    fn start(port: u16) -> Result<Self, String> {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+            format!("could not bind the stall listener on 127.0.0.1:{port}: {error}")
+        })?;
+        listener.set_nonblocking(true).map_err(|error| {
+            format!("could not put the stall listener in non-blocking mode: {error}")
+        })?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let accept_stop = Arc::clone(&stop);
+        let holder_stop = Arc::clone(&stop);
+        let acceptor = std::thread::spawn(move || {
+            let mut holders: Vec<std::thread::JoinHandle<()>> = Vec::new();
+            while !accept_stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _addr)) => {
+                        if holders.len() >= 4 {
+                            // Past the bound: refuse by closing, so the run
+                            // fails loudly instead of piling up threads.
+                            drop(stream);
+                            continue;
+                        }
+                        let holder_stop = Arc::clone(&holder_stop);
+                        holders.push(std::thread::spawn(move || {
+                            // Hold the connection open without answering it,
+                            // until the run stops us.
+                            let _held = stream;
+                            while !holder_stop.load(Ordering::Relaxed) {
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                        }));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for holder in holders {
+                let _ = holder.join();
+            }
+        });
+        Ok(Self {
+            stop,
+            acceptor: Some(acceptor),
+        })
+    }
+}
+
+impl Drop for StallListener {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(acceptor) = self.acceptor.take() {
+            let _ = acceptor.join();
+        }
+    }
+}
+
+/// One `regions` dump through the schema server's `mysql` client, capped at
+/// `live.hg-dump-bytes` before the read allocates: the dump is outside
+/// input like any query's, and a store full of rows is refused under its
+/// own id instead of read whole.
+fn dump_regions(database: &str) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new("docker");
+    command
+        .arg("exec")
+        .arg("-e")
+        .arg("MYSQL_PWD=ferroan")
+        .arg("ferroan-q20-mysql")
+        .arg("mysql")
+        .arg("-uroot")
+        .arg("--batch")
+        .arg("--skip-column-names")
+        .arg(database)
+        .arg("-e")
+        .arg(DUMP_SQL);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not run the dump: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "the dump command has no stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "the dump command has no stderr".to_string())?;
+    let err_thread = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.take(64 * 1024).read_to_end(&mut bytes);
+        bytes
+    });
+    let out = read_capped(
+        stdout,
+        DUMP_BYTES,
+        ferroan_diag::LIVE_HG_DUMP_BYTES,
+        "hypergrid pair regions dump",
+    );
+    let status = child
+        .wait()
+        .map_err(|error| format!("could not wait for the dump: {error}"))?;
+    let stderr = err_thread
+        .join()
+        .map_err(|_| "the dump's stderr reader stopped".to_string())?;
+    if !status.success() {
+        return Err(format!(
+            "the regions dump failed: {}",
+            String::from_utf8_lossy(&stderr)
+                .chars()
+                .take(500)
+                .collect::<String>()
+        ));
+    }
+    let bytes = out?;
+    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
+/// The `VmRSS` of one process, in KiB, off procfs.
+fn rss_kib(pid: u32) -> Result<u64, String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .map_err(|error| format!("could not read /proc/{pid}/status: {error}"))?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kib = rest.trim().trim_end_matches(" kB").trim();
+            return kib
+                .parse()
+                .map_err(|_| format!("/proc/{pid}/status carries no numeric VmRSS: {kib:?}"));
+        }
+    }
+    Err(format!("/proc/{pid}/status has no VmRSS line"))
+}
+
+/// The four processes' resident memory, sampled with every grid up: what
+/// the pair costs, for the run's report and the dispatch answer.
+fn sample_rss(samples: &[(&str, u32)]) -> Result<(u64, Vec<(String, u64)>), String> {
+    let mut rows = Vec::with_capacity(samples.len());
+    let mut total = 0u64;
+    for (label, pid) in samples {
+        let kib = rss_kib(*pid)?;
+        total += kib;
+        rows.push(((*label).to_owned(), kib));
+    }
+    Ok((total / 1024, rows))
+}
+
+/// The grid's `ini` projection for the replay: the keys
+/// [`status_router`](crates/ferroan-robust/src/status.rs) reads to serve
+/// the recorded surfaces, with the token ports the recorded replies carry.
+/// The C# side's switches are the `[ServiceList]` entries and the
+/// `[GatekeeperService]`/`[Hypergrid]` sections the run's Robust ini
+/// carries; Ferroan's `/helo` switch is the `[HeloService]` section
+/// (`crates/ferroan-robust/src/status.rs` 340-346), and the fixture's
+/// README carries the mapping.
+fn grid_ini(grid_name: &str, grid_nick: &str, public_token: u16) -> Value {
+    let slash = format!("http://127.0.0.1:{public_token}/");
+    let bare = format!("http://127.0.0.1:{public_token}");
+    Value::Array(vec![
+        Value::Array(vec![
+            json!("HeloService"),
+            json!("Handlers"),
+            json!("opensim-robust"),
+        ]),
+        Value::Array(vec![json!("GridInfoService"), json!("login"), json!(slash)]),
+        Value::Array(vec![
+            json!("GridInfoService"),
+            json!("gridname"),
+            json!(grid_name),
+        ]),
+        Value::Array(vec![
+            json!("GridInfoService"),
+            json!("gridnick"),
+            json!(grid_nick),
+        ]),
+        Value::Array(vec![json!("Hypergrid"), json!("HomeURI"), json!(bare)]),
+        Value::Array(vec![
+            json!("Hypergrid"),
+            json!("GatekeeperURI"),
+            json!(bare),
+        ]),
+    ])
+}
+
+/// The fixture's port table: the eight tokens, by role.
+fn ports_value() -> Value {
+    obj(vec![
+        (
+            "a",
+            obj(vec![
+                ("robustPublic", json!(TOKEN_A_PUBLIC)),
+                ("robustPrivate", json!(TOKEN_A_PRIVATE)),
+                ("region", json!(TOKEN_A_REGION)),
+            ]),
+        ),
+        (
+            "b",
+            obj(vec![
+                ("robustPublic", json!(TOKEN_B_PUBLIC)),
+                ("robustPrivate", json!(TOKEN_B_PRIVATE)),
+                ("region", json!(TOKEN_B_REGION)),
+            ]),
+        ),
+        ("stall", json!(TOKEN_STALL)),
+        ("dead", json!(TOKEN_DEAD)),
+    ])
+}
+
+/// One grid's fixture entry.
+fn grid_entry(
+    side: &str,
+    grid: &super::grid_hg::HgGrid,
+    public_token: u16,
+    steps: Vec<Value>,
+    gatekeeper: Vec<Value>,
+    console: Vec<Value>,
+    regions: String,
+) -> Value {
+    obj(vec![
+        ("side", json!(side)),
+        ("label", json!(grid.label)),
+        ("gridName", json!(grid.grid_name)),
+        ("gridNick", json!(grid.grid_nick)),
+        ("regionName", json!(grid.region_name)),
+        ("regionUuid", json!(grid.region_uuid)),
+        (
+            "ini",
+            grid_ini(grid.grid_name, grid.grid_nick, public_token),
+        ),
+        ("steps", Value::Array(steps)),
+        ("gatekeeper", Value::Array(gatekeeper)),
+        ("console", Value::Array(console)),
+        ("regions", json!(regions)),
+    ])
+}
+
+/// The whole fixture value. The port table is the fixed token table, not
+/// the run's ports: the tokens are what the recorded text names.
+#[allow(clippy::too_many_arguments)]
+fn fixture_value(
+    grid_a: &super::grid_hg::HgGrid,
+    steps_a: Vec<Value>,
+    gatekeeper_a: Vec<Value>,
+    console_a: Vec<Value>,
+    regions_a: String,
+    grid_b: &super::grid_hg::HgGrid,
+    steps_b: Vec<Value>,
+    gatekeeper_b: Vec<Value>,
+    console_b: Vec<Value>,
+    regions_b: String,
+) -> Value {
+    obj(vec![
+        ("pin", json!(PIN)),
+        ("suite", json!(SUITE)),
+        ("ports", ports_value()),
+        (
+            "grids",
+            Value::Array(vec![
+                grid_entry(
+                    "a",
+                    grid_a,
+                    TOKEN_A_PUBLIC,
+                    steps_a,
+                    gatekeeper_a,
+                    console_a,
+                    regions_a,
+                ),
+                grid_entry(
+                    "b",
+                    grid_b,
+                    TOKEN_B_PUBLIC,
+                    steps_b,
+                    gatekeeper_b,
+                    console_b,
+                    regions_b,
+                ),
+            ]),
+        ),
+    ])
+}
+
+/// The committed fixture, read under the 1 MiB bound.
+fn read_fixture() -> Result<Value, String> {
+    let path = crate::repo_root().join(FIXTURE_DIR).join(FIXTURE_FILE);
+    let bytes = super::login_capture::bounded(&path, FIXTURE_BYTES)
+        .map_err(|error| format!("{error}; record it with cargo xtask live hg-pair --write"))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", FIXTURE_FILE))
+}
+
+/// The fixture written, pretty-printed with its trailing newline.
+fn write_fixture(value: &Value) -> Result<(), String> {
+    let dir = crate::repo_root().join(FIXTURE_DIR);
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(value).map_err(|error| format!("fixture json: {error}"))?
+    );
+    std::fs::write(dir.join(FIXTURE_FILE), text)
+        .map_err(|error| format!("could not write {}: {error}", dir.display()))
+}
+
+/// The comparison: the pin first, with the regeneration guidance, then
+/// every field through [`first_difference`].
+fn compare_fixture(committed: &Value, fresh: &Value) -> Result<(), String> {
+    if committed.get("pin").and_then(Value::as_str) != Some(PIN) {
+        return Err(format!(
+            "the fixture was recorded at {:?}; this run records pin {PIN}; regenerate it with cargo xtask live hg-pair --write",
+            committed.get("pin")
+        ));
+    }
+    if committed.get("suite").and_then(Value::as_str) != Some(SUITE) {
+        return Err(format!(
+            "the fixture's suite is {:?}, expected {SUITE:?}",
+            committed.get("suite")
+        ));
+    }
+    first_difference("", committed, fresh).map_or(Ok(()), Err)
+}
+
+/// One pair grid's two processes, stopped region-first on every path —
+/// including an error on the way through the recording, where the plain
+/// field order of [`super::grid_hg::HgGridProcs`] would stop the Robust
+/// while its region still ran.
+#[cfg(target_os = "linux")]
+struct GridGuard {
+    region: Option<super::Proc>,
+    robust: Option<super::Proc>,
+}
+
+impl Drop for GridGuard {
+    fn drop(&mut self) {
+        drop(self.region.take());
+        drop(self.robust.take());
+    }
+}
+
+/// The run form's body: both grids up, the recording, the comparison or
+/// the write, and the report. The databases are dropped by the caller on
+/// every path; the processes stop here, region before Robust per grid, as
+/// the `--hg` run's stop order carries.
+#[cfg(target_os = "linux")]
+fn record(write: bool, ports: &Ports, db_a: &str, db_b: &str) -> Result<String, String> {
+    let root = super::grid_root();
+    if root.exists() {
+        std::fs::remove_dir_all(&root)
+            .map_err(|error| format!("could not clear {}: {error}", root.display()))?;
+    }
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("could not create {}: {error}", root.display()))?;
+    let publish = live::publish_dir();
+    let source = live::source_dir();
+    let estate_a = live::generate_password()?;
+    let estate_b = live::generate_password()?;
+    let passwords = vec![estate_a.clone(), estate_b.clone()];
+    let mut grid_a = super::grid_hg::second_grid();
+    grid_a.label = "pair grid a";
+    grid_a.subdirectory = "hg-a";
+    let grid_b = partner_grid();
+    let store_a = super::grid_hg::HgRegionStore::Mysql {
+        database: db_a.to_owned(),
+        connection: crate::form_compare::csharp_connection(Engine::Mysql, db_a),
+    };
+    let store_b = super::grid_hg::HgRegionStore::Mysql {
+        database: db_b.to_owned(),
+        connection: crate::form_compare::csharp_connection(Engine::Mysql, db_b),
+    };
+
+    // The grids come up in dependency order: the connectors load and the
+    // regions register before any probe fires (the timing artifact
+    // docs/found/Q37a1b.md records), which `start_hg_grid`'s witnesses
+    // already guarantee — the connector log lines, the account row, the
+    // registration UUID and the region's MySQL row each gate the next.
+    // Each grid's processes are destructured as soon as they are up, so a
+    // failure on the way stops the region before its Robust on every path:
+    // the last declared local drops first, and each pair declares its
+    // Robust before its region.
+    let started = Instant::now();
+    let procs_a = super::grid_hg::start_hg_grid(
+        &root,
+        &publish,
+        &source,
+        &[ports.a_public, ports.a_private, ports.a_region],
+        &estate_a,
+        &passwords,
+        &grid_a,
+        &store_a,
+    )?;
+    let up_a = started.elapsed();
+    println!("live: pair grid a up in {:.1}s", up_a.as_secs_f64());
+    let super::grid_hg::HgGridProcs {
+        robust: robust_a,
+        region: region_a,
+        witness: witness_a,
+    } = procs_a;
+    let mut guard_a = GridGuard {
+        region: Some(region_a),
+        robust: Some(robust_a),
+    };
+    let started = Instant::now();
+    let procs_b = super::grid_hg::start_hg_grid(
+        &root,
+        &publish,
+        &source,
+        &[ports.b_public, ports.b_private, ports.b_region],
+        &estate_b,
+        &passwords,
+        &grid_b,
+        &store_b,
+    )?;
+    let up_b = started.elapsed();
+    println!("live: pair grid b up in {:.1}s", up_b.as_secs_f64());
+    let super::grid_hg::HgGridProcs {
+        robust: robust_b,
+        region: region_b,
+        witness: witness_b,
+    } = procs_b;
+    let mut guard_b = GridGuard {
+        region: Some(region_b),
+        robust: Some(robust_b),
+    };
+    println!("live: {witness_a}");
+    println!("live: {witness_b}");
+
+    let stall_listener = StallListener::start(ports.stall)?;
+    let (steps_a, gatekeeper_a) = record_http_surface(grid_a.region_name, ports.a_public, ports)?;
+    let (steps_b, gatekeeper_b) = record_http_surface(grid_b.region_name, ports.b_public, ports)?;
+
+    // The console operations on grid a: the failures first, so the success
+    // link's row is the last thing grid a's store gains.
+    let mut console_a = Vec::new();
+    let unknown_command = format!(
+        "link-region {LINK_UNKNOWN_X} {LINK_UNKNOWN_Y} http://127.0.0.1:{}/ {LINK_UNKNOWN_NAME:?}",
+        ports.b_public
+    );
+    console_op(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        &unknown_command,
+        OUTPUT_REMOTE_NOT_FOUND,
+        Band::Immediate,
+        &passwords,
+    )?;
+    console_a.push(console_step(
+        "link to the partner by an unknown name",
+        &unknown_command,
+        OUTPUT_REMOTE_NOT_FOUND,
+        Band::Immediate,
+        ports,
+    ));
+    let stall_command = format!(
+        "link-region {LINK_STALL_X} {LINK_STALL_Y} http://127.0.0.1:{}/",
+        ports.stall
+    );
+    console_op(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        &stall_command,
+        OUTPUT_ERROR_CONTACTING,
+        Band::CallerTimeout,
+        &passwords,
+    )?;
+    console_a.push(console_step(
+        "link to a listener that never answers",
+        &stall_command,
+        OUTPUT_ERROR_CONTACTING,
+        Band::CallerTimeout,
+        ports,
+    ));
+    let dead_command = format!(
+        "link-region {LINK_DEAD_X} {LINK_DEAD_Y} http://127.0.0.1:{}/",
+        ports.dead
+    );
+    console_op(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        &dead_command,
+        OUTPUT_ERROR_CONTACTING,
+        Band::Immediate,
+        &passwords,
+    )?;
+    console_a.push(console_step(
+        "link to a port nothing listens on",
+        &dead_command,
+        OUTPUT_ERROR_CONTACTING,
+        Band::Immediate,
+        ports,
+    ));
+    // The remote name is one quoted parameter, the way the console parser
+    // keeps it (`CommandConsole.cs` 662-718).
+    let remote_b = format!("{:?}", grid_b.region_name);
+    let linked_a = format!(
+        "link-region {LINK_SUCCESS_X} {LINK_SUCCESS_Y} http://127.0.0.1:{}/ {remote_b}",
+        ports.b_public
+    );
+    console_op(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        &linked_a,
+        OUTPUT_LINKED,
+        Band::Immediate,
+        &passwords,
+    )?;
+    console_a.push(console_step(
+        "link to the partner's region",
+        &linked_a,
+        OUTPUT_LINKED,
+        Band::Immediate,
+        ports,
+    ));
+
+    let remote_a = format!("{:?}", grid_a.region_name);
+    let linked_b = format!(
+        "link-region {LINK_SUCCESS_X} {LINK_SUCCESS_Y} http://127.0.0.1:{}/ {remote_a}",
+        ports.a_public
+    );
+    let mut console_b = Vec::new();
+    console_op(
+        guard_b
+            .robust
+            .as_mut()
+            .ok_or("pair grid b's Robust is gone")?,
+        &linked_b,
+        OUTPUT_LINKED,
+        Band::Immediate,
+        &passwords,
+    )?;
+    console_b.push(console_step(
+        "link to the partner's region",
+        &linked_b,
+        OUTPUT_LINKED,
+        Band::Immediate,
+        ports,
+    ));
+
+    drop(stall_listener);
+
+    // The dumps: each grid's store now holds its own region and the row
+    // its successful link wrote — two rows, no more. A failed link writes
+    // nothing, so a third row means one of them wrote after all.
+    let dump_a = ports.tokenize(&dump_regions(db_a)?);
+    let dump_b = ports.tokenize(&dump_regions(db_b)?);
+    for (label, dump) in [("pair grid a", &dump_a), ("pair grid b", &dump_b)] {
+        let rows = dump.lines().count();
+        if rows != 2 {
+            return Err(format!(
+                "the {label} region store holds {rows} rows, expected 2 (its own region and the row its successful link wrote)\n{dump}"
+            ));
+        }
+    }
+
+    let (rss_mib, rss_rows) = sample_rss(&[
+        (
+            "a robust",
+            guard_a
+                .robust
+                .as_ref()
+                .ok_or("pair grid a's Robust is gone")?
+                .child
+                .id(),
+        ),
+        (
+            "a region",
+            guard_a
+                .region
+                .as_ref()
+                .ok_or("pair grid a's region is gone")?
+                .child
+                .id(),
+        ),
+        (
+            "b robust",
+            guard_b
+                .robust
+                .as_ref()
+                .ok_or("pair grid b's Robust is gone")?
+                .child
+                .id(),
+        ),
+        (
+            "b region",
+            guard_b
+                .region
+                .as_ref()
+                .ok_or("pair grid b's region is gone")?
+                .child
+                .id(),
+        ),
+    ])?;
+    let rss_text = rss_rows
+        .iter()
+        .map(|(label, kib)| format!("{label} {} MiB", kib / 1024))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let step_count = steps_a.len() + gatekeeper_a.len() + steps_b.len() + gatekeeper_b.len();
+    let console_count = console_a.len() + console_b.len();
+    let value = fixture_value(
+        &grid_a,
+        steps_a,
+        gatekeeper_a,
+        console_a,
+        dump_a,
+        &grid_b,
+        steps_b,
+        gatekeeper_b,
+        console_b,
+        dump_b,
+    );
+    if write {
+        write_fixture(&value)?;
+        Ok(format!(
+            "hg-pair: wrote {FIXTURE_DIR}/{FIXTURE_FILE} ({step_count} recorded steps, {console_count} console operations and 2 region dumps at {PIN})\n\
+             {witness_a}\n{witness_b}\n\
+             start: pair grid a {:.1}s, pair grid b {:.1}s; pair RSS {rss_mib} MiB ({rss_text})",
+            up_a.as_secs_f64(),
+            up_b.as_secs_f64(),
+        ))
+    } else {
+        let committed = read_fixture()?;
+        compare_fixture(&committed, &value)?;
+        Ok(format!(
+            "hg-pair: match ({step_count} recorded steps, {console_count} console operations and 2 region dumps against the committed fixture at {PIN})\n\
+             {witness_a}\n{witness_b}\n\
+             start: pair grid a {:.1}s, pair grid b {:.1}s; pair RSS {rss_mib} MiB ({rss_text})",
+            up_a.as_secs_f64(),
+            up_b.as_secs_f64(),
+        ))
+    }
+}
+
+/// `cargo xtask live hg-pair [--write]` (Q37a1b). The run form owns the
+/// two hypergrid grids and nothing else: it claims the grid state, builds
+/// the two MySQL region stores on the schema server, allocates the pair's
+/// six slots plus the stall and dead ports, records, and drops the
+/// databases on every path — the shape `grid_compare.rs` carries.
+#[cfg(target_os = "linux")]
+pub(crate) fn run(write: bool) -> Result<String, String> {
+    if let Some(pid) = live::standalone_is_up()? {
+        return Err(format!(
+            "the harness is already up (pid {pid}); cargo xtask live down stops an interrupted run"
+        ));
+    }
+    let _state = crate::grid_state::claim()?;
+    live::ensure_region_built()?;
+    if !live::grid_server_binary().is_file() {
+        return Err("run cargo xtask live build first".to_string());
+    }
+    let db_a = format!("q37a1b_a_{}", std::process::id());
+    let db_b = format!("q37a1b_b_{}", std::process::id());
+    for database in [&db_a, &db_b] {
+        if !crate::form_compare::valid_db_name(database) {
+            return Err(format!("refusing database name {database}"));
+        }
+    }
+    // The first statement tells a stopped container from a failed run; it
+    // comes before the create, which would fail on the same container with
+    // a bare docker error.
+    crate::form_compare::docker_mysql("SELECT 1;").map_err(|error| {
+        format!("{error}\nstart the schema server first (cargo xtask schema servers)")
+    })?;
+    // The six slots the pair owns, then the stall listener's and the dead
+    // port's from the dynamic tail the pair's slots pushed past.
+    let Ok([a_public, a_private, a_region, b_public, b_private, b_region]) =
+        <Vec<u16> as TryInto<[u16; 6]>>::try_into(crate::ports::alloc_hg_pair()?)
+    else {
+        return Err("the pair allocator returned the wrong port count".to_string());
+    };
+    let ports = Ports {
+        a_public,
+        a_private,
+        a_region,
+        b_public,
+        b_private,
+        b_region,
+        stall: live::allocate_port()?,
+        dead: live::allocate_port()?,
+    };
+    crate::form_compare::create_database(Engine::Mysql, &db_a)?;
+    // From the moment the first database exists, every path below must
+    // reach the drops at the end of this function.
+    let outcome = (|| {
+        crate::form_compare::create_database(Engine::Mysql, &db_b)?;
+        record(write, &ports, &db_a, &db_b)
+    })();
+    for database in [&db_a, &db_b] {
+        if let Err(error) = crate::form_compare::drop_database(Engine::Mysql, database) {
+            eprintln!("live: hg-pair cleanup {database}: {error}");
+        }
+    }
+    outcome
+}
+
+/// The non-Linux arm: the run form exists on the host the live harness
+/// runs on, and says so everywhere else.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn run(_write: bool) -> Result<String, String> {
+    Err("cargo xtask live runs on Linux".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A valid v4 the fixture and the store rows name: 8-4-4-4-12 hex,
+    /// version nibble 4, variant nibble 8 through b.
+    fn is_v4(text: &str) -> bool {
+        let parts: Vec<&str> = text.split('-').collect();
+        parts.len() == 5
+            && parts[0].len() == 8
+            && parts[1].len() == 4
+            && parts[2].len() == 4
+            && parts[3].len() == 4
+            && parts[4].len() == 12
+            && parts
+                .iter()
+                .all(|part| part.chars().all(|c| c.is_ascii_hexdigit()))
+            && parts[2].starts_with('4')
+            && matches!(parts[3].chars().next(), Some('8' | '9' | 'a' | 'b'))
+    }
+
+    #[test]
+    fn the_partner_grid_is_its_own_identity() {
+        let grid = partner_grid();
+        assert_eq!(grid.label, "pair grid b");
+        assert_eq!(grid.subdirectory, "hg-b");
+        assert_eq!(grid.grid_name, PARTNER_GRID_NAME);
+        assert_eq!(grid.grid_nick, PARTNER_GRID_NICK);
+        assert_eq!(grid.region_name, PARTNER_REGION_NAME);
+        assert_eq!(grid.region_uuid, PARTNER_REGION_UUID);
+        assert_eq!(grid.estate_owner, PARTNER_ESTATE_OWNER);
+        // The account names are the region ini's shared [Estates] literals;
+        // the account row itself is this grid's own (own store, own estate
+        // owner UUID).
+        assert_eq!(grid.account_first, super::super::grid_hg::HG_ACCOUNT_FIRST);
+        assert_eq!(grid.account_email, "test@example.invalid");
+        assert_eq!((grid.x, grid.y), (1004, 1000));
+        let second = super::super::grid_hg::second_grid();
+        assert_ne!(grid.region_uuid, second.region_uuid);
+        assert_ne!(grid.estate_owner, second.estate_owner);
+        assert_ne!(grid.x, second.x);
+    }
+
+    #[test]
+    fn the_partner_uuids_are_valid_v4s() {
+        assert!(is_v4(PARTNER_REGION_UUID), "{PARTNER_REGION_UUID}");
+        assert!(is_v4(PARTNER_ESTATE_OWNER), "{PARTNER_ESTATE_OWNER}");
+    }
+
+    #[test]
+    fn tokenizing_replaces_whole_runs_and_spares_uuid_sections() {
+        let ports = Ports {
+            a_public: 26130,
+            a_private: 26131,
+            a_region: 26132,
+            b_public: 26133,
+            b_private: 26134,
+            b_region: 26135,
+            stall: 26136,
+            dead: 26137,
+        };
+        // A URI port and a bare dump column, both replaced.
+        assert_eq!(
+            ports.tokenize("http://127.0.0.1:26133/ Ferroan HG Partner\t26133"),
+            "http://127.0.0.1:9013/ Ferroan HG Partner\t9013"
+        );
+        // A longer run that merely contains a port, and a shorter one,
+        // both survive.
+        assert_eq!(
+            ports.tokenize("handle 261331234567890"),
+            "handle 261331234567890"
+        );
+        assert_eq!(ports.tokenize("size 2613"), "size 2613");
+        // The sentinel UUID's sections survive even when a run's slot
+        // lands on one of their numbers: the dash guard spares every
+        // section, and the leading sections are too long to be ports.
+        let sentinel = "00000000-0000-1111-9999-000000000013";
+        assert_eq!(ports.tokenize(sentinel), sentinel);
+        let unlucky = Ports {
+            a_public: 1111,
+            a_private: 26131,
+            a_region: 26132,
+            b_public: 26133,
+            b_private: 26134,
+            b_region: 9999,
+            stall: 26136,
+            dead: 26137,
+        };
+        assert_eq!(unlucky.tokenize(sentinel), sentinel);
+        // The zero UUID's runs too.
+        let zero = "00000000-0000-0000-0000-000000000000";
+        assert_eq!(ports.tokenize(zero), zero);
+        assert_eq!(unlucky.tokenize(zero), zero);
+    }
+
+    #[test]
+    fn members_sort_into_ordinal_order_with_values_verbatim() {
+        let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct>\
+            <member><name>region_image</name><value><string /></value></member>\
+            <member><name>size_y</name><value><string>256</string></value></member>\
+            <member><name>uuid</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member>\
+            <member><name>result</name><value><string>False</string></value></member>\
+            <member><name>size_x</name><value><string>256</string></value></member>\
+            <member><name>external_name</name><value><string>http://127.0.0.1:9013/ Ferroan HG Partner</string></value></member>\
+            <member><name>handle</name><value><string>0</string></value></member>\
+            </struct></value></param></params></methodResponse>";
+        let sorted = sort_struct_members(body).unwrap();
+        let names: Vec<&str> = body
+            .split("<member><name>")
+            .skip(1)
+            .map(|rest| rest.split('<').next().unwrap())
+            .collect();
+        let mut ordinal = names.clone();
+        ordinal.sort_unstable();
+        let mut sorted_names: Vec<&str> = Vec::new();
+        let mut rest = sorted.as_str();
+        while let Some(position) = rest.find("<member><name>") {
+            rest = &rest[position + "<member><name>".len()..];
+            sorted_names.push(rest.split('<').next().unwrap());
+        }
+        assert_eq!(sorted_names, ordinal);
+        // Values verbatim, including the self-closing empty string, and the
+        // envelope untouched.
+        assert!(
+            sorted.contains("<member><name>region_image</name><value><string /></value></member>"),
+            "{sorted}"
+        );
+        assert!(sorted.contains("<member><name>external_name</name><value><string>http://127.0.0.1:9013/ Ferroan HG Partner</string></value></member>"), "{sorted}");
+        assert!(sorted.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct>"));
+        assert!(sorted.ends_with("</struct></value></param></params></methodResponse>"));
+        // Idempotent: the sorted form sorts to itself.
+        assert_eq!(sort_struct_members(&sorted).unwrap(), sorted);
+    }
+
+    #[test]
+    fn the_sorter_refuses_a_body_that_is_not_a_struct_reply() {
+        assert!(sort_struct_members("not xml").is_err());
+        assert!(sort_struct_members("<struct>unclosed").is_err());
+        assert!(
+            sort_struct_members("<struct><member><value><i4>1</i4></value></member></struct>")
+                .is_err()
+        );
+        assert!(sort_struct_members("<struct></struct>").is_err());
+        assert!(
+            sort_struct_members(
+                "<struct><member><name>a</name></member><member><name>a</name></member></struct>"
+            )
+            .is_err()
+        );
+        assert!(sort_struct_members("<struct><member><name>a</name></member>").is_err());
+    }
+
+    #[test]
+    fn the_request_bodies_are_the_pins_shapes() {
+        assert_eq!(
+            grid_info_call(),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>get_grid_info</methodName><params /></methodCall>"
+        );
+        assert_eq!(
+            link_region_call("Ferroan HG"),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>link_region</methodName><params><param><value><struct><member><name>region_name</name><value><string>Ferroan HG</string></value></member></struct></value></param></params></methodCall>"
+        );
+    }
+
+    #[test]
+    fn the_dump_sql_carries_the_fold_and_the_order() {
+        for needle in [
+            "FROM `regions` ORDER BY uuid;",
+            "IF(last_seen = 0, 'zero', 'clock')",
+            "SELECT uuid, regionHandle, regionName,",
+            "parcelMapTexture, viewerLocalAddress",
+        ] {
+            assert!(DUMP_SQL.contains(needle), "missing {needle:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_difference_names_the_field() {
+        let want = obj(vec![
+            ("pin", json!(PIN)),
+            ("n", json!(2)),
+            (
+                "steps",
+                Value::Array(vec![obj(vec![
+                    ("label", json!("helo get")),
+                    ("status", json!(200)),
+                ])]),
+            ),
+        ]);
+        assert!(first_difference("", &want, &want).is_none());
+        // Objects compare in any order.
+        let reordered = obj(vec![
+            (
+                "steps",
+                Value::Array(vec![obj(vec![
+                    ("label", json!("helo get")),
+                    ("status", json!(200)),
+                ])]),
+            ),
+            ("n", json!(2)),
+            ("pin", json!(PIN)),
+        ]);
+        assert!(first_difference("", &want, &reordered).is_none());
+        // A changed value names the path.
+        let changed = obj(vec![
+            ("pin", json!(PIN)),
+            ("n", json!(3)),
+            (
+                "steps",
+                Value::Array(vec![obj(vec![
+                    ("label", json!("helo get")),
+                    ("status", json!(200)),
+                ])]),
+            ),
+        ]);
+        let diff = first_difference("", &want, &changed).unwrap();
+        assert!(diff.contains(".n:"), "{diff}");
+        // An array entry names its label.
+        let step_changed = obj(vec![
+            ("pin", json!(PIN)),
+            ("n", json!(2)),
+            (
+                "steps",
+                Value::Array(vec![obj(vec![
+                    ("label", json!("helo get")),
+                    ("status", json!(404)),
+                ])]),
+            ),
+        ]);
+        let diff = first_difference("", &want, &step_changed).unwrap();
+        assert!(diff.contains("[helo get].status"), "{diff}");
+        // A missing key names itself on both sides.
+        let missing = obj(vec![("pin", json!(PIN))]);
+        let diff = first_difference("", &want, &missing).unwrap();
+        assert!(diff.contains(".n:"), "{diff}");
+        let extra = obj(vec![
+            ("pin", json!(PIN)),
+            ("n", json!(2)),
+            ("extra", json!(1)),
+            (
+                "steps",
+                Value::Array(vec![obj(vec![
+                    ("label", json!("helo get")),
+                    ("status", json!(200)),
+                ])]),
+            ),
+        ]);
+        let diff = first_difference("", &want, &extra).unwrap();
+        assert!(diff.contains(".extra"), "{diff}");
+    }
+
+    #[test]
+    fn the_bands_spell_into_fixture_words() {
+        assert_eq!(Band::Immediate.word(), "immediate");
+        assert_eq!(Band::CallerTimeout.word(), "caller-timeout");
+    }
+
+    #[test]
+    fn the_capped_read_refuses_past_its_bound() {
+        let exact = read_capped(
+            std::io::Cursor::new(vec![0u8; 16]),
+            16,
+            ferroan_diag::LIVE_HG_REPLY_BYTES,
+            "test route",
+        )
+        .unwrap();
+        assert_eq!(exact.len(), 16);
+        let over = read_capped(
+            std::io::Cursor::new(vec![0u8; 17]),
+            16,
+            ferroan_diag::LIVE_HG_REPLY_BYTES,
+            "test route",
+        )
+        .unwrap_err();
+        assert!(over.contains(ferroan_diag::LIVE_HG_REPLY_BYTES), "{over}");
+        assert!(over.contains("16 bytes"), "{over}");
+    }
+
+    #[test]
+    fn the_grid_ini_projection_carries_the_switches_ferroan_reads() {
+        let ini = grid_ini(PARTNER_GRID_NAME, PARTNER_GRID_NICK, TOKEN_B_PUBLIC);
+        let entries = ini.as_array().unwrap();
+        assert_eq!(entries.len(), 6);
+        let flat: Vec<String> = entries
+            .iter()
+            .map(|entry| {
+                let fields: Vec<&str> = entry
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|field| field.as_str().unwrap())
+                    .collect();
+                format!("{} {} {}", fields[0], fields[1], fields[2])
+            })
+            .collect();
+        assert!(
+            flat.contains(&"HeloService Handlers opensim-robust".to_string()),
+            "{flat:?}"
+        );
+        assert!(
+            flat.contains(&"GridInfoService login http://127.0.0.1:9013/".to_string()),
+            "{flat:?}"
+        );
+        assert!(
+            flat.contains(&format!("GridInfoService gridname {PARTNER_GRID_NAME}")),
+            "{flat:?}"
+        );
+        assert!(
+            flat.contains(&"Hypergrid HomeURI http://127.0.0.1:9013".to_string()),
+            "{flat:?}"
+        );
+        assert!(
+            flat.contains(&"Hypergrid GatekeeperURI http://127.0.0.1:9013".to_string()),
+            "{flat:?}"
+        );
+    }
+
+    #[test]
+    fn the_token_table_is_eight_distinct_ports() {
+        let tokens = [
+            TOKEN_A_PUBLIC,
+            TOKEN_A_PRIVATE,
+            TOKEN_A_REGION,
+            TOKEN_B_PUBLIC,
+            TOKEN_B_PRIVATE,
+            TOKEN_B_REGION,
+            TOKEN_STALL,
+            TOKEN_DEAD,
+        ];
+        let mut sorted = tokens.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 8);
+        for token in tokens {
+            assert!((1024..=65535).contains(&token), "{token}");
+        }
+    }
+
+    #[test]
+    fn the_fixture_value_round_trips() {
+        let value = fixture_value(
+            &super::super::grid_hg::second_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            &partner_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+        );
+        let text = serde_json::to_string_pretty(&value).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert!(first_difference("", &value, &parsed).is_none());
+        assert_eq!(parsed["pin"].as_str(), Some(PIN));
+        assert_eq!(parsed["suite"].as_str(), Some(SUITE));
+        assert_eq!(
+            parsed["ports"]["stall"].as_u64(),
+            Some(u64::from(TOKEN_STALL))
+        );
+        let grids = parsed["grids"].as_array().unwrap();
+        assert_eq!(grids.len(), 2);
+        assert_eq!(grids[0]["side"].as_str(), Some("a"));
+        assert_eq!(grids[0]["label"].as_str(), Some("second grid"));
+        assert_eq!(grids[1]["side"].as_str(), Some("b"));
+        assert_eq!(grids[1]["label"].as_str(), Some("pair grid b"));
+    }
+
+    #[test]
+    fn the_console_commands_quote_the_remote_name() {
+        // The command shape the run builds, checked against the pin's
+        // parsing: three positional parameters and the remote name as the
+        // quoted remainder (`HypergridLinker.cs` 562-578). The coordinates
+        // and the loopback address survive tokenizing: no maximal digit
+        // run in them equals one of the run's ports.
+        let ports = Ports {
+            a_public: 26130,
+            a_private: 26131,
+            a_region: 26132,
+            b_public: 26133,
+            b_private: 26134,
+            b_region: 26135,
+            stall: 26136,
+            dead: 26137,
+        };
+        let remote = format!("{:?}", PARTNER_REGION_NAME);
+        let command = format!(
+            "link-region {LINK_SUCCESS_X} {LINK_SUCCESS_Y} http://127.0.0.1:{}/ {remote}",
+            ports.b_public
+        );
+        assert_eq!(
+            command,
+            "link-region 1000 1000 http://127.0.0.1:26133/ \"Ferroan HG Partner\""
+        );
+        assert_eq!(
+            ports.tokenize(&command),
+            "link-region 1000 1000 http://127.0.0.1:9013/ \"Ferroan HG Partner\""
+        );
+    }
+}

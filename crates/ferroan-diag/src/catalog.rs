@@ -769,6 +769,13 @@ pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
+/// One probe reply the hypergrid pair's recording reads from a grid's Robust
+/// (Q37a1b): the read stops at the bound and refuses past it.
+pub const LIVE_HG_REPLY_BYTES: &str = "live.hg-reply-bytes";
+/// One `regions` table dump the hypergrid pair's recording reads through the
+/// schema server's `mysql` client (Q37a1b): the read stops at the bound and
+/// refuses past it.
+pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
 pub const GATE_MANIFEST: &str = "gate.manifest";
