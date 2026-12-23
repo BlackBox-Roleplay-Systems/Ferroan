@@ -49,7 +49,7 @@
 // only of spaces and dots splits to an empty array at 5173 and 5174's `parts[0]`
 // raises `IndexOutOfRangeException`, which stops the script, and this set's run
 // requires every script to reach `Waiting`. The bug is
-// `docs/tranquillity-bugs/llname2key-separator-only-name.md`; Ferroan's answer
+// `docs/tranquillity-bugs/tb408-llname2key-separator-only-name.md`; Ferroan's answer
 // to it is a refusal that stops the script the same way.
 //
 // The lines read: `pin`, then `engine`, one `script <name> <sha256>` per script
