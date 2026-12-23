@@ -274,6 +274,10 @@ fn run_linux(rust_login: bool) -> Result<String, String> {
         };
         let stdout = command(&up, &directory, "up", Duration::from_secs(600))?;
         let report = Report::parse(&read_text(&stdout, REPORT_LIMIT)?)?;
+        // The form asked for and the report parsed must be one form. The flag
+        // reaches the argv and the log directory and nothing past this line, so
+        // the tie is what stops a plain report from passing the Rust check (Q815).
+        report_matches_form(rust_login, &report)?;
         // The Rust services process is a fourth one to freeze and a fourth one
         // `live down` has to stop, so it joins the three below (Q815).
         let mut pids: Vec<u32> = report.pids.to_vec();
@@ -387,6 +391,26 @@ fn run_linux(rust_login: bool) -> Result<String, String> {
 #[cfg(any(target_os = "linux", test))]
 fn grid_info_is_served(status: u16, body: &str) -> bool {
     status == 200 && body.contains("<gridinfo>") && body.contains("<platform>OpenSim</platform>")
+}
+
+/// Q815: the report this check parsed must be the report the form it asked for
+/// produces. `run_linux` hands `rust_login` to the argv and the log directory and
+/// to nothing else, so without a tie here a `live up grid --region ferroan --rust
+/// login` that stopped honouring its flag would answer a plain report: the
+/// grid-info probe would take its `None` arm, which C# Robust's public port
+/// satisfies, the bot would log in over C# Robust, and the run would report the
+/// Rust form as proved while proving the plain one.
+///
+/// Pure and beside the probe that reads it, for the reason `grid_info_is_served`
+/// is: only the run witnesses either direction, and a run cannot tell a tie from
+/// no tie, because from outside a plain report is what a broken one looks like.
+#[cfg(any(target_os = "linux", test))]
+fn report_matches_form(rust_login: bool, report: &Report) -> Result<(), String> {
+    match (rust_login, report.rust.is_some()) {
+        (true, true) | (false, false) => Ok(()),
+        (true, false) => Err("the --rust login form's report carries no Rust listener".into()),
+        (false, true) => Err("the plain form's report carries a Rust listener".into()),
+    }
 }
 
 /// Q815: where the pin's grid-info surface is answered from, and what a viewer
@@ -708,5 +732,35 @@ mod tests {
         assert!(!grid_info_is_served(200, "<platform>OpenSim</platform>"));
         // A fallback handler's plain-text body at a success status.
         assert!(!grid_info_is_served(200, "Not Found"));
+    }
+
+    /// Q815: the tie between the form `run_linux` was asked for and the report it
+    /// parsed. Neither refusal is reachable from a live run — that is the hole the
+    /// tree-shape self-review draw found, and the reason the tie is a function and not
+    /// an inline `if`.
+    #[test]
+    fn the_check_refuses_a_report_that_is_not_the_form_it_asked_for() {
+        let rust = Report::parse(&rust_report()).unwrap();
+        let plain = Report::parse(&report()).unwrap();
+        assert!(report_matches_form(true, &rust).is_ok());
+        assert!(report_matches_form(false, &plain).is_ok());
+        // The two refusals are worded apart, so each assertion below reads only
+        // its own arm: a tie that answered one message for both would pass one of
+        // them and fail the other, and a tie that accepted both would fail both.
+        let refused_rust = report_matches_form(true, &plain).unwrap_err();
+        assert!(refused_rust.contains("no Rust listener"), "{refused_rust}");
+        assert!(
+            !refused_rust.contains("carries a Rust listener"),
+            "{refused_rust}"
+        );
+        let refused_plain = report_matches_form(false, &rust).unwrap_err();
+        assert!(
+            refused_plain.contains("carries a Rust listener"),
+            "{refused_plain}"
+        );
+        assert!(
+            !refused_plain.contains("no Rust listener"),
+            "{refused_plain}"
+        );
     }
 }
