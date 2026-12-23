@@ -1592,6 +1592,67 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    #[test]
+    fn the_rust_login_position_check_reads_both_fields_and_refuses_a_difference() {
+        let directory = crate::repo_root()
+            .join(".scratch")
+            .join(format!("rust-login-position-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("root-arrival-online-first.json");
+
+        // The pair the run measures: the row the grid-user service holds and
+        // the position the bot observed over UDP on the circuit the login
+        // opened agree exactly, Z included.
+        fs::write(
+            &path,
+            br#"{"last_position":[128.0,128.0,26.0],"arrival_position":[128.0,128.0,26.0]}"#,
+        )
+        .unwrap();
+        verify_rust_login_position(&path).unwrap();
+
+        // A Z the service does not hold. The refusal names the stored row
+        // first and the observed arrival second, so a check that read the two
+        // fields the wrong way round, or that answered Ok on a difference,
+        // reddens here instead of letting the run's only witness pass.
+        fs::write(
+            &path,
+            br#"{"last_position":[128.0,128.0,26.0],"arrival_position":[128.0,128.0,25.0]}"#,
+        )
+        .unwrap();
+        let error = verify_rust_login_position(&path).unwrap_err();
+        assert!(
+            error.starts_with("GridUser LastPosition [128.0, 128.0, 26.0] differs"),
+            "{error}"
+        );
+        assert!(
+            error.ends_with("the observed arrival [128.0, 128.0, 25.0]"),
+            "{error}"
+        );
+
+        // A field the observation does not carry refuses with its own message
+        // rather than reading as a position, which is the shape a run whose
+        // report moved produces. The order follows the reads: the stored row
+        // first, then the observed arrival.
+        for (body, reason) in [
+            (
+                r#"{"last_position":[128.0,128.0,26.0]}"#,
+                "invalid observed arrival position",
+            ),
+            (
+                r#"{"arrival_position":[128.0,128.0,26.0]}"#,
+                "invalid observed GridUser LastPosition",
+            ),
+        ] {
+            fs::write(&path, body).unwrap();
+            let error = verify_rust_login_position(&path).unwrap_err();
+            assert!(error.contains(reason), "{error} does not name {reason}");
+        }
+
+        fs::remove_file(&path).unwrap();
+        assert!(verify_rust_login_position(&path).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[tokio::test]
     async fn an_expired_probe_deadline_names_the_service() {
         let deadline = tokio::time::Instant::now();

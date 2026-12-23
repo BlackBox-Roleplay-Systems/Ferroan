@@ -1352,10 +1352,18 @@ mod tests {
         assert!(login.contains("\n[LibraryService]\n"));
         assert!(login.contains("DefaultLibrary = \"Libraries.xml\""));
         assert!(login.contains("\n[LoginService]\n"));
-        assert!(login.contains(&format!(
-            "LocalServiceModule = \"{}\"",
-            ferroan_services::login::PIN_MODULE
-        )));
+        // The module the pin's grid ini names, asserted as the literal the
+        // pin's own refusal text carries, and the constant the mount compares
+        // against pinned to that literal: asserting only the constant would
+        // pass on a wrong constant, because `services_ini` writes that same
+        // constant into the section this assertion reads.
+        assert!(login.contains(
+            "LocalServiceModule = \"OpenSim.Services.LLLoginService.dll:LLLoginService\""
+        ));
+        assert_eq!(
+            ferroan_services::login::PIN_MODULE,
+            "OpenSim.Services.LLLoginService.dll:LLLoginService"
+        );
         // The two required keys, and the gate the harness ini has always
         // carried off.
         assert!(login.contains(
