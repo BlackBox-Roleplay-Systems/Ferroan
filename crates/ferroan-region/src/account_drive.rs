@@ -72,3 +72,170 @@ async fn lookup(accounts: &Arc<dyn AccountNames>, job: &AccountJob) -> AccountAn
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_scene::name_requests::AccountFuture;
+    use uuid::Uuid;
+
+    const SCOPE: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_4840_0021);
+    const AGENT: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_4840_0022);
+    const PRINCIPAL: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_4840_0023);
+    const PART: u32 = 0x4840_0024;
+    const ASKER: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_4840_0025);
+
+    /// A reach that holds one account, or none, and answers the pin's null
+    /// account for anything it does not hold.
+    ///
+    /// Three gates, each standing for a way `lookup` could get it wrong and
+    /// still produce an answer:
+    ///
+    /// - the scope must be `SCOPE`, so a `lookup` that lost `job.scope` reads as
+    ///   a miss rather than as a hit. The pin's `GetUserAccount` takes the scope
+    ///   as its first argument at 4916 and 5189, and a call that lost it is not
+    ///   the call the pin makes.
+    /// - `key_by_name` compares both name parts, so a dispatch that asked for
+    ///   the wrong form, or split the name into the wrong words, reads as the
+    ///   null account rather than as the seeded key.
+    /// - the two forms carry different answers, so a `lookup` with its arms
+    ///   transposed reads as the wrong variant.
+    ///
+    /// The reach holds no state a lookup writes, so it needs no lock to keep the
+    /// trait's `Send + Sync`.
+    struct SeededAccount {
+        first: String,
+        last: String,
+        key: Uuid,
+    }
+
+    struct SeededReach {
+        /// `None` is a region whose user-account service holds nothing at all,
+        /// which the pin answers the same way it answers a failed call: null
+        /// (`UserAccountServicesConnector.cs` 320-323).
+        account: Option<SeededAccount>,
+    }
+
+    impl AccountNames for SeededReach {
+        fn name_by_key(
+            &self,
+            scope: Uuid,
+            _agent: Uuid,
+        ) -> AccountFuture<'_, Option<(String, String)>> {
+            let answer = match (scope == SCOPE, &self.account) {
+                (true, Some(account)) => Some((account.first.clone(), account.last.clone())),
+                _ => None,
+            };
+            Box::pin(std::future::ready(answer))
+        }
+
+        fn key_by_name(
+            &self,
+            scope: Uuid,
+            first: &str,
+            last: &str,
+        ) -> AccountFuture<'_, Option<Uuid>> {
+            let answer = match (scope == SCOPE, &self.account) {
+                (true, Some(account))
+                    if account.first.as_str() == first && account.last.as_str() == last =>
+                {
+                    Some(account.key)
+                }
+                _ => None,
+            };
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    /// A job of the shape the frame posts: the scope from `RegionInfo.ScopeID`,
+    /// and the asker's part and item, which this worker does not read but the
+    /// fan-out answers with (`PhloxEngine.cs` 2137-2163). The query id is the
+    /// zero `llName2Key` carries and nothing reads.
+    fn seeded_job(query: AccountQuery) -> AccountJob {
+        AccountJob {
+            query,
+            scope: SCOPE,
+            query_id: [0; 16],
+            part: PART,
+            asker: ASKER,
+        }
+    }
+
+    /// `ByKey` asks `name_by_key` and answers its `Name`. That is the pin's
+    /// 4916 `GetUserAccount(scopeID, agent)`, whose pair the request body joins
+    /// with one space at 4927.
+    #[tokio::test]
+    async fn the_by_key_form_asks_the_reach_for_a_name() {
+        let reach: Arc<dyn AccountNames> = Arc::new(seeded());
+
+        let answer = lookup(&reach, &seeded_job(AccountQuery::ByKey(AGENT))).await;
+
+        assert_eq!(
+            answer,
+            AccountAnswer::Name(Some(("Nora".to_owned(), "Present".to_owned()))),
+            "4916's GetUserAccount did not reach the reach as a ByKey lookup"
+        );
+    }
+
+    /// `ByName` asks `key_by_name` and answers its `Key`: the pin's 5189-5191
+    /// fallback for `llName2Key`, which answers the account's `PrincipalID` and
+    /// leaves a principal it cannot parse answering `UUID.Zero` at 5191.
+    ///
+    /// The two tests together are what make the arms of `lookup` non-interchangeable:
+    /// the reach holds one account carrying both a name and a key, so a dispatch
+    /// with its arms transposed answers the wrong variant and one of the two
+    /// reads it.
+    #[tokio::test]
+    async fn the_by_name_form_asks_the_reach_for_the_principal_id() {
+        let reach: Arc<dyn AccountNames> = Arc::new(seeded());
+
+        let answer = lookup(
+            &reach,
+            &seeded_job(AccountQuery::ByName("Nora".to_owned(), "Present".to_owned())),
+        )
+        .await;
+
+        assert_eq!(
+            answer,
+            AccountAnswer::Key(Some(PRINCIPAL)),
+            "5189-5190's GetUserAccount did not reach the reach as a ByName lookup"
+        );
+    }
+
+    /// A name the reach does not hold answers the pin's null account, carried as
+    /// `Key(None)` and not dropped: the connector's catch logs and hands its
+    /// caller null (`UserAccountServicesConnector.cs` 320-323), so the requests
+    /// turn it into the owed silence at 4924-4925 and the zero key, and what this
+    /// worker owes the frame is the `None` rather than a job it keeps.
+    ///
+    /// The scope asked with is the job's, which is what makes this a miss and not
+    /// a call that was never made — the reach answers `Nora Present` for `SCOPE`,
+    /// so the two words are the only thing that differs.
+    #[tokio::test]
+    async fn an_account_the_reach_does_not_hold_answers_null_rather_than_nothing() {
+        let reach: Arc<dyn AccountNames> = Arc::new(seeded());
+
+        let answer = lookup(
+            &reach,
+            &seeded_job(AccountQuery::ByName("Ghost".to_owned(), "Absent".to_owned())),
+        )
+        .await;
+
+        assert_eq!(
+            answer,
+            AccountAnswer::Key(None),
+            "a name the reach does not hold did not answer the null account"
+        );
+    }
+
+    /// The reach holding one account. `Nora Present` / `PRINCIPAL`.
+    fn seeded() -> SeededReach {
+        SeededReach {
+            account: Some(SeededAccount {
+                first: "Nora".to_owned(),
+                last: "Present".to_owned(),
+                key: PRINCIPAL,
+            }),
+        }
+    }
+}
