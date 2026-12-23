@@ -641,15 +641,15 @@ fn cap_call(index: u128, agent: Uuid, mask: i32) -> SceneCall {
     }
 }
 
-/// The stored item's grant in the cap's frame, whose part and item are under
-/// their own bases and so are not what [`perm_grant`] resolves.
-fn cap_grant(frame: &TerrainFrame) -> (Uuid, i32) {
+/// The stored item's grant at `index` in the cap's frame, whose part and item
+/// are under their own bases and so are not what [`perm_grant`] resolves.
+fn cap_grant(frame: &TerrainFrame, index: u128) -> (Uuid, i32) {
     let local = frame
-        .local_id_of_uuid(cap_part_uuid(0))
+        .local_id_of_uuid(cap_part_uuid(index))
         .expect("the stored part resolved");
     frame
         .objects
-        .part_item_grant(local, cap_item_uuid(0))
+        .part_item_grant(local, cap_item_uuid(index))
         .expect("the item carries a grant row")
 }
 
@@ -700,7 +700,7 @@ fn the_request_past_the_open_question_cap_is_refused_and_sends_no_question() {
         "the refused request sends no question"
     );
     assert_eq!(
-        cap_grant(&frame),
+        cap_grant(&frame, u128::try_from(PERM_CAP).expect("the cap fits")),
         (granter_uuid(), PERM_TAKE),
         "the refused request writes no grant either, and the one it addressed is untouched"
     );
@@ -760,7 +760,7 @@ fn a_departed_granters_questions_are_swept_before_the_cap_bites() {
         "the departed granter's questions were swept, so the live request is asked and not refused"
     );
     assert_eq!(
-        cap_grant(&frame),
+        cap_grant(&frame, 0),
         (granter_uuid(), PERM_TAKE),
         "the sweep drops the entry and writes no grant, as the pin's clear does"
     );
