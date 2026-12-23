@@ -377,13 +377,24 @@ pub async fn get_transaction_num(
 }
 
 /// One `SELECT *` row of `transactions`, as the pin's two `FetchTransaction`
-/// overloads build it.
+/// overloads build it, with one field the two do not.
 ///
 /// The integer cells are read as `i64` and converted, which is what
 /// `Convert.ToInt32` does and throws outside the `int` range; the pin's `catch`
 /// turns that throw into `null`, so here it is [`StoreError::Db`]. `UUID.TryParse`
 /// does not throw and leaves `UUID.Empty` on a cell that is not a UUID, so an
 /// unparseable id reads as the nil UUID.
+///
+/// `secure` is the one difference. Neither overload names it among the sixteen
+/// columns it reads (`MySQLMoneyManager.cs` 1479–1496), so a fetched pin
+/// `TransactionData` keeps the `""` its field starts with at `TransactionData.cs`
+/// 48, while this reads the stored cell. Nothing at the pin can observe the
+/// difference: every `SecureCode` occurrence under `Source/` writes it —
+/// `MoneyDBService.cs` 288, `MoneyTransactionsXmlRpcController.cs` 122, 249,
+/// 375, 493 and 598, and the `INSERT`'s own binding at 1374 — and no wire
+/// format carries it, so reading one column more is not a behaviour a viewer or
+/// another server can see. The oracle's leg 1 asserts the pin side of it: that
+/// `FetchTransaction` answers an empty `SecureCode`.
 fn decode_row(row: &sqlx::mysql::MySqlRow) -> Result<TransactionData, StoreError> {
     let uuid: String = row.try_get("UUID")?;
     let object_uuid: Option<String> = row.try_get("objectUUID")?;
