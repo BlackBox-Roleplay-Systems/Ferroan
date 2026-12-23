@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Legion Builds
 #
-# Copyright (c) 2026 Ferroan contributors.
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Derived for Ferroan from
+#   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/native/linux-x64/
+#   build-deterministic.sh (its lines 1-6 are the notice above)
+#   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+# The body below is that file's, with the two source commits changed and extra
+# checks added; the ported part stays available under MPL-2.0
+# (docs/PORTING.md's MPL-2.0 row and D162, which keeps every Ferroan SPDX
+# identifier MIT and so puts this notice in comments beside that line).
+# Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+# SPDX-License-Identifier: MIT
 #
 # Rebuild the linux-x64 libjoltc.so this repository records but does not
 # commit, from the pinned joltc and Jolt commits: the two the
