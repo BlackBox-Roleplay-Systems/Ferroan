@@ -427,3 +427,104 @@ async fn a_parcel_join_queues_the_slaves_removals_then_the_masters_store() {
     );
     assert!(take_queued(&mut scene).is_none(), "and nothing else");
 }
+
+/// Q224: the writer's full channel hands a message back, and the arm that takes
+/// it apart puts **both** halves back — the pending store into its one slot and
+/// the removals into the list, through the same bound `queue_land_removals`
+/// uses, so the two doors share one cap. Nothing else exercises that arm: a
+/// divide removes no parcel, and every join test above runs against an empty
+/// channel. What it must not do is lose a removal — the loss
+/// `docs/limits/region.land-removals.md` warns about, a removal the writer never
+/// runs leaving a `land` row the next load reads back as a parcel the region no
+/// longer holds — nor count one twice.
+///
+/// The cap itself is covered by `the_removal_queue_keeps_what_fits_and_refuses_the_rest`,
+/// which reaches `requeue_removals` through `queue_land_removals`; what is added
+/// here is the call site inside the flush.
+#[tokio::test]
+async fn a_full_channel_hands_a_join_s_removals_back_once() {
+    let owner = default_parcel_owner();
+    let cover = join_cover(owner);
+    let mut arrived = cover.by_local_id(1).expect("the west half").clone();
+    arrived.stored_bitmap = Some(Arc::from(west_half()));
+    let parcels = Arc::new(cover.replaced(1, arrived).expect("the seeded west half"));
+    let mut scene = scene_with(&parcels);
+    let held: Vec<Uuid> = parcels.parcels().iter().map(|parcel| parcel.id).collect();
+    assert!(held.len() > 1, "the cover holds more than one parcel");
+
+    // The four-slot channel is full before the join runs, so both of its flushes
+    // are handed back: `queue_land_removals` flushes on its own, and so does
+    // `queue_land_write` with the master's store.
+    for _ in 0..4 {
+        scene
+            .backup_tx
+            .try_send(crate::persist::QueuedBackup {
+                batch: crate::persist::BackupBatch::default(),
+                land: None,
+                removals: Vec::new(),
+                done: None,
+                finish: false,
+            })
+            .expect("the four-slot channel takes its fillers");
+    }
+
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+
+    let removed = scene.land_queue.removals.clone();
+    assert!(
+        !removed.is_empty(),
+        "the join dropped parcels, so the requeue arm has something to hand back"
+    );
+    let mut seen: Vec<Uuid> = Vec::new();
+    for id in &removed {
+        assert!(!seen.contains(id), "no removal counted twice: {id}");
+        seen.push(*id);
+        assert!(
+            held.contains(id),
+            "a removal names a parcel the region held: {id}"
+        );
+    }
+    let pending = scene
+        .land_queue
+        .pending
+        .as_ref()
+        .expect("the master's store came back into the one slot");
+    assert_eq!(
+        pending.parcel.area, 65536,
+        "and it is the union the join produced, not the half the master arrived as"
+    );
+
+    // The channel is drained, so the next flush delivers both halves in one
+    // message. The writer stores before it removes and a join's master and its
+    // slaves are disjoint parcels, so one message can carry them both.
+    for _ in 0..4 {
+        scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver")
+            .try_recv()
+            .expect("the four fillers leave");
+    }
+    scene.flush_pending_land();
+    let queued = take_queued(&mut scene).expect("the flush delivers the join's write");
+    let land = queued.land.expect("the master is stored");
+    assert_eq!(land.parcel.area, 65536);
+    assert_eq!(
+        queued.removals, removed,
+        "the same removals, once each, in the order 916 ran them"
+    );
+    assert!(
+        scene.land_queue.removals.is_empty() && scene.land_queue.pending.is_none(),
+        "and the queue is empty again: nothing left behind, nothing duplicated"
+    );
+    assert!(take_queued(&mut scene).is_none(), "one message, not two");
+}
