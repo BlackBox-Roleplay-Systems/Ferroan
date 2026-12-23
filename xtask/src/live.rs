@@ -762,10 +762,10 @@ fn pin_sdk_stanza(reference: &Path, pin: &str) -> Result<Vec<u8>, String> {
     )
     .ok()
     .and_then(|text| text.parse::<u64>().ok());
-    if let Some(bytes) = sized {
-        if bytes > SDK_BYTES {
-            return Err(refuse_sdk_bytes(&route, bytes));
-        }
+    if let Some(bytes) = sized
+        && bytes > SDK_BYTES
+    {
+        return Err(refuse_sdk_bytes(&route, bytes));
     }
     let output = Command::new("git")
         .arg("-C")
