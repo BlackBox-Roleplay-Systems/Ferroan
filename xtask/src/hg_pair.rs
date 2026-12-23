@@ -992,8 +992,11 @@ fn console_op(
 /// The log bytes written since `offset`, bounded before the read
 /// allocates: the file's length is checked against the cap first, so the
 /// read is exact and bounded, the way `form_compare.rs`'s
-/// `read_log_since` bounds it. A log shorter than the offset reads as
-/// nothing (the run appends; this arm is defensive).
+/// `read_log_since` bounds it. The cap is the caller's
+/// `grid_hg::HG_LOG_BYTES`, the `live.hg-log-bytes` bound Q37a1a
+/// gave the second grid's own log reads: this run reuses that id rather than
+/// taking one of its own, and a refusal here names it. A log shorter than
+/// the offset reads as nothing (the run appends; this arm is defensive).
 fn log_since(path: &Path, offset: u64, cap: u64) -> Result<String, String> {
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
