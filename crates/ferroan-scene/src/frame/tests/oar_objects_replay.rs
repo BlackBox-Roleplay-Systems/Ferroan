@@ -1128,6 +1128,84 @@ fn a_load_past_the_placement_bound_places_across_frames_and_reports_once() {
     );
 }
 
+/// The placement bound's other side: a load that fits one frame's budget leaves
+/// `oar.objects-per-frame` alone (`oar_objects.rs` 331-343). The fit is
+/// `OAR_OBJECTS_PER_TICK - 2` copies and not `OAR_OBJECTS_PER_TICK - 1`, because
+/// the budget is spent on messages and a non-merge load's walk sends three kinds
+/// of them. `oar/objects.rs` 444-445 pushes `ObjectEvent::Clear` ahead of the
+/// first placement while `merge` is false, and the reader ends with
+/// `OarObjectMessage::Tail` (`oar/drive.rs` 194-200), so `n` copies reach the
+/// drain as `1 + n + 1` messages — and the tail is the message that ends the tick
+/// at `oar_objects.rs` 349-357 without spending a unit of budget. At
+/// `OAR_OBJECTS_PER_TICK - 1` copies the budget reaches 0 with the tail still
+/// queued, the drain returns through 331-343, and the report it makes is true:
+/// that load did need a second frame, which is what the test above measures.
+///
+/// The expectation is the bound's own contract and not the pin's, for the reason
+/// the test above gives: `LoadObjects` places every object inside the calling
+/// thread's single run (`ArchiveReadRequest.cs` 549-577), so no recording carries
+/// a frame budget. The archive is assembled by `bulk_archive` from the recorded
+/// `north` document, so what this test witnesses is the drain and the silence of
+/// the readout and not the placement decisions. A merge load is not covered
+/// because it sends no clear and so fits `OAR_OBJECTS_PER_TICK - 1` copies; the
+/// bound and the drain are the same code and the difference is the one message.
+#[test]
+fn a_load_that_fits_one_frames_budget_reports_nothing() {
+    use crate::frame::oar_objects::OAR_OBJECTS_PER_TICK;
+
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let case = fixture_case(&fixture, "plain");
+    // The clear and the tail each take one of the budget's messages.
+    let fits = OAR_OBJECTS_PER_TICK - 2;
+
+    let frame = link_test_frame(link_parcels(OWNER), vec![]);
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
+    let inbox = frame
+        .oar_object_inbox()
+        .expect("the region holds the OAR job queue");
+    runtime.spawn(drive::run(inbox.jobs, inbox.events, || Known));
+
+    let per_before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::OAR_OBJECTS_PER_FRAME,
+    );
+
+    assert_eq!(
+        admit_bytes(
+            &fixture,
+            &frame,
+            &case,
+            bulk_archive(&fixture, "north", fits)
+        ),
+        Ok(()),
+        "an archive that fits the budget is admitted like any other"
+    );
+    let after = drained(&frame);
+    assert_eq!(
+        after.tail.expect("the tail arrived").loaded,
+        fits,
+        "the walk placed every copy"
+    );
+    assert_eq!(
+        after.applied.placed, fits,
+        "and the frame committed all of them"
+    );
+    assert_eq!(
+        frame.objects.runtime_roots().len(),
+        fits,
+        "the scene holds every one"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::OAR_OBJECTS_PER_FRAME
+        ) - per_before,
+        0,
+        "a load that fit the budget spent the last of it on the tail and reported nothing"
+    );
+}
+
 /// The clear's worn-attachment rule: `Scene.DeleteAllSceneObjects` deletes every
 /// group the scene holds but one an avatar is wearing (`Scene.cs` 2895), and the
 /// filter in `oar_object_roots` is the whole of that rule on this side (Q219b).
