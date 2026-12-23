@@ -4078,9 +4078,13 @@ mod p576_rules {
     /// for a `<nil/>` first parameter.
     ///
     /// Four of the deserializer's ten boxed arms, and the name says four. The six
-    /// it leaves: `Double` and `DateTime`, the culture-shaped pair whose
-    /// spellings `Value::display_text`'s own doc sources to
-    /// `fixtures/login/reply-doubles.xml`; `Base64`, `Array` and `Struct`, which
+    /// it leaves: `Double` and `DateTime`, the culture-shaped pair, each backed by
+    /// its own recorded capture — `fixtures/login/reply-doubles.xml` for the
+    /// doubles and `fixtures/login/request-types.json` for the date, whose `dt`
+    /// member carries the pinned assembly's `ToString()` text byte for byte.
+    /// `Value::display_text`'s own doc names only the doubles file, which carries
+    /// no `DateTime`; `date_text`'s doc in `crates/ferroan-http/src/xmlrpc.rs` is
+    /// the one that names both. `Base64`, `Array` and `Struct`, which
     /// print the fixed CLR texts `System.Byte[]`, `System.Collections.ArrayList`
     /// and `System.Collections.Hashtable`, so asserting them here would only
     /// repeat `clr_type`'s answer; and `Endpoint`, which is never a member
@@ -4387,9 +4391,12 @@ mod p576_rules {
         // The rows are copied out under the lock and the guard dropped before
         // the next call, which is an await: a guard held across one is
         // `clippy::await_holding_lock`, and the sink is the frame thread's.
-        let handed = seen.lock().expect("the sink").clone();
+        let mut handed = seen.lock().expect("the sink").clone();
         assert_eq!(handed.len(), 1, "{handed:?}");
-        let (agent, spec) = handed[0];
+        // `remove` and not an index: `ServerTeleport` is `Clone` and not `Copy`
+        // since Q511 added `RegionName`, whose destination name is heap text, so
+        // moving the row out of the vector is the only way to take it by value.
+        let (agent, spec) = handed.remove(0);
         assert_eq!(agent, root);
         match spec {
             ServerTeleport::WithinRegion {
