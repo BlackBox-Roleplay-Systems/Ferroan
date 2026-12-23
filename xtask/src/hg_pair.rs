@@ -57,9 +57,17 @@
 //!   `fixtures/grid/gridinfo.json` already carries, because the live
 //!   Hashtable order changes every process (`HypergridHandlers.cs`
 //!   132-139 fills a Hashtable; the serializer walks its live order).
-//! * **`last_seen`.** The dump folds it with the same
-//!   `IF(last_seen = 0, 'zero', 'clock')` the `grid_compare.rs` dump
-//!   carries: the two sides stamp it a moment apart.
+//! * **The dump's per-process columns.** [`DUMP_SQL`] folds `last_seen`
+//!   with the same `IF(last_seen = 0, 'zero', 'clock')` the
+//!   `grid_compare.rs` dump carries — the two sides stamp it a moment
+//!   apart — and folds the two columns the pin draws per process to the
+//!   class of value they are: `regionSecret`, where a region's own secret is
+//!   `UUID.Random()` per process (`RegionInfo.cs` 57) but a hyperlink row's
+//!   is the remote handle as text and reproduces, and `regionMapTexture`,
+//!   where both the own region's map tile (`WorldMapModule.cs` 1610) and a
+//!   downloaded hypergrid tile (`GatekeeperServiceConnector.GetMapImage`)
+//!   are stored under `UUID.Random()`, while the sentinel and the zero UUID
+//!   are behaviours and stay named.
 //! * **Headers.** `Date` and `Keep-Alive` are per-run and the `Server`
 //!   header is the web server's own; the steps record the status, the
 //!   content type, the `Connection`, the CORS and `X-Handlers-Provided`
@@ -187,11 +195,37 @@ const MALFORMED_BODY: &str = "<not-a-methodCall>";
 /// `grid_compare.rs` dump carries, the same `last_seen` fold, the pin's
 /// default realm (`GridServiceBase.cs` 43, 65) and the same `ORDER BY
 /// uuid`.
+///
+/// Two columns carry values the pin draws per process, and the dump folds
+/// each to the class of value it is rather than recording a value that
+/// cannot reproduce:
+///
+/// * `regionSecret` — a region's own secret is `UUID.Random()` per process
+///   (`RegionInfo.cs` 57), while a hyperlink row's secret is the remote
+///   region's handle as text (`HypergridLinker.cs` 234, 410), which
+///   reproduces. A decimal run stays as written; a UUID shape folds to
+///   `random-uuid`; the zero UUID to `zero`.
+/// * `regionMapTexture` — the own region's texture is the map tile asset
+///   `WorldMapModule.GenerateMaptile` stores under `UUID.Random()`
+///   (`WorldMapModule.cs` 1557, 1610), and a hyperlink's is the asset
+///   `GatekeeperServiceConnector.GetMapImage` stores under `UUID.Random()`
+///   after the download succeeds, or the `m_HGMapImage` sentinel
+///   (`GatekeeperServiceConnector.cs` 49) when it fails. The sentinel and
+///   the zero UUID are behaviors and stay named; any other UUID folds to
+///   `random-uuid`.
 const DUMP_SQL: &str = "SELECT uuid, regionHandle, regionName, regionRecvKey, regionSendKey, \
- regionSecret, regionDataURI, serverIP, serverPort, serverURI, locX, locY, \
+ CASE WHEN regionSecret = '00000000-0000-0000-0000-000000000000' THEN 'zero' \
+ WHEN regionSecret REGEXP '^[0-9]+$' THEN regionSecret \
+ WHEN regionSecret REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-' THEN 'random-uuid' \
+ ELSE regionSecret END AS regionSecret, \
+ regionDataURI, serverIP, serverPort, serverURI, locX, locY, \
  locZ, eastOverrideHandle, westOverrideHandle, southOverrideHandle, \
  northOverrideHandle, regionAssetURI, regionAssetRecvKey, regionAssetSendKey, \
- regionUserURI, regionUserRecvKey, regionUserSendKey, regionMapTexture, \
+ regionUserURI, regionUserRecvKey, regionUserSendKey, \
+ CASE WHEN regionMapTexture = '00000000-0000-1111-9999-000000000013' THEN 'sentinel' \
+ WHEN regionMapTexture = '00000000-0000-0000-0000-000000000000' THEN 'zero' \
+ WHEN regionMapTexture REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-' THEN 'random-uuid' \
+ ELSE regionMapTexture END AS regionMapTexture, \
  serverHttpPort, serverRemotingPort, owner_uuid, originUUID, access, ScopeID, \
  sizeX, sizeY, flags, IF(last_seen = 0, 'zero', 'clock'), PrincipalID, Token, \
  parcelMapTexture, viewerLocalAddress FROM `regions` ORDER BY uuid;";
@@ -1146,14 +1180,14 @@ fn sample_rss(samples: &[(&str, u32)]) -> Result<(u64, Vec<(String, u64)>), Stri
     Ok((total / 1024, rows))
 }
 
-/// The grid's `ini` projection for the replay: the keys
-/// [`status_router`](crates/ferroan-robust/src/status.rs) reads to serve
-/// the recorded surfaces, with the token ports the recorded replies carry.
-/// The C# side's switches are the `[ServiceList]` entries and the
+/// The grid's `ini` projection for the replay: the keys `status_router` in
+/// `crates/ferroan-robust/src/status.rs` reads to serve the recorded
+/// surfaces, with the token ports the recorded replies carry. The C# side's
+/// switches are the `[ServiceList]` entries and the
 /// `[GatekeeperService]`/`[Hypergrid]` sections the run's Robust ini
 /// carries; Ferroan's `/helo` switch is the `[HeloService]` section
-/// (`crates/ferroan-robust/src/status.rs` 340-346), and the fixture's
-/// README carries the mapping.
+/// (`crates/ferroan-robust/src/status.rs` 344-346, mounted at 459-460), and
+/// the fixture's README carries the mapping.
 fn grid_ini(grid_name: &str, grid_nick: &str, public_token: u16) -> Value {
     let slash = format!("http://127.0.0.1:{public_token}/");
     let bare = format!("http://127.0.0.1:{public_token}");
@@ -1881,6 +1915,37 @@ mod tests {
         ] {
             assert!(DUMP_SQL.contains(needle), "missing {needle:?}");
         }
+    }
+
+    #[test]
+    fn the_dump_sql_folds_the_per_process_columns() {
+        // `regionSecret`: a hyperlink row's decimal handle stays, the
+        // region's own random UUID folds, and the zero UUID names itself.
+        for needle in [
+            "CASE WHEN regionSecret = '00000000-0000-0000-0000-000000000000' THEN 'zero'",
+            "WHEN regionSecret REGEXP '^[0-9]+$' THEN regionSecret",
+            "WHEN regionSecret REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-' THEN 'random-uuid'",
+            "ELSE regionSecret END AS regionSecret",
+        ] {
+            assert!(DUMP_SQL.contains(needle), "missing {needle:?}");
+        }
+        // `regionMapTexture`: the sentinel and the zero UUID name
+        // themselves, a downloaded tile's random asset UUID folds.
+        for needle in [
+            "CASE WHEN regionMapTexture = '00000000-0000-1111-9999-000000000013' THEN 'sentinel'",
+            "WHEN regionMapTexture = '00000000-0000-0000-0000-000000000000' THEN 'zero'",
+            "WHEN regionMapTexture REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-' THEN 'random-uuid'",
+            "ELSE regionMapTexture END AS regionMapTexture",
+        ] {
+            assert!(DUMP_SQL.contains(needle), "missing {needle:?}");
+        }
+        // The statement stays one statement: no stray semicolon inside a
+        // fold could split it.
+        assert_eq!(
+            DUMP_SQL.matches(';').count(),
+            1,
+            "the dump statement carries one semicolon"
+        );
     }
 
     #[test]
