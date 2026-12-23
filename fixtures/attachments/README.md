@@ -128,7 +128,7 @@ take refusal at 1479–1483 and the alert it sends never run, because
 `m_scene.Permissions` is a `ScenePermissions` whose `CanTakeObject`
 (`Scene.Permissions.cs` 323–340) is an event fan-out that answers true with no
 handler subscribed and `SetupSceneModules` installs no permissions module, so
-`PermissionsModule`'s own `CanTakeObject` (1963–2003) and its `IsAttachment` arm
+`PermissionsModule`'s own `CanTakeObject` (1964–2003) and its `IsAttachment` arm
 (1973–1975) are never reached and an already-worn group meets 684's duplicate
 test instead — which is what `attach-refusal-duplicate-worn-group` records, and
 what `attach-actor-other-wears-the-group` records from the other side. The
