@@ -2893,12 +2893,20 @@ mod tests {
     async fn the_newest_session_is_the_one_the_lost_logout_named() {
         let older = session(0x808_0000_0000_0000_0000_0000_0000_0008);
         let newest = session(0x808_0000_0000_0000_0000_0000_0000_0009);
-        // Both sessions answer the probe, so an oldest-first harness would
-        // clear the wrong one and this test would go red. The store holds only
-        // the newest row — the pin's `LoginAgent` deletes every store row for
-        // the user before it stores the new one (70-78, 88) — and the older
-        // session answers from `BySessionCache` alone, the store-less entry Q812
-        // is about (`PresenceService.cs` 70-78 under the `if(inCache)` at 73).
+        // Both sessions answer the probe, and the store holds only the newest
+        // row: the pin's `LoginAgent` deletes every store row for the user
+        // before it stores the new one (70-78, 88), so the older session
+        // answers from `BySessionCache` alone — the store-less entry Q812 is
+        // about (`PresenceService.cs` 70-78 under the `if(inCache)` at 73).
+        // What that shape proves is the probe order and nothing else. An
+        // oldest-first harness probes the older session, is refused on it and
+        // then clears the newest, because Q812's verification read answers the
+        // store's row and sends the walk on — so it ends on the same cleared
+        // row this harness does, and the assertion below that the older session
+        // was never probed is the only witness of the order. Q808's comment
+        // claimed the fixture made an oldest-first harness clear the wrong
+        // session; the read Q812 added is what falsified that, and the comment
+        // says what the fixture proves now rather than what it proved before.
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
             store: vec![stub_row(&newest.to_string(), crate::live::ESTATE_OWNER)],
