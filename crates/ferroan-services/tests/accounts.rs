@@ -489,7 +489,10 @@ async fn a_named_plugin_key_loads_the_supplied_handle_and_an_unnamed_one_drops_i
         "a key the ini names with its handle behind it left {}, {} folders and \
          items, {} of them links and {} appearance rows, where the recording \
          counts 22, 12, 6 and 10",
-        named.0, named.1, named.2, named.3
+        named.0,
+        named.1,
+        named.2,
+        named.3
     );
     // `no-inventory-service`, which is what a null plugin field leaves.
     assert_eq!(
@@ -498,7 +501,10 @@ async fn a_named_plugin_key_loads_the_supplied_handle_and_an_unnamed_one_drops_i
         "a handle supplied for a key the ini leaves unset left {}, {} folders \
          and items, {} of them links and {} appearance rows, though the same \
          run named CreateDefaultAvatarEntries",
-        unnamed.0, unnamed.1, unnamed.2, unnamed.3
+        unnamed.0,
+        unnamed.1,
+        unnamed.2,
+        unnamed.3
     );
 }
 
