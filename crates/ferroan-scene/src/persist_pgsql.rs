@@ -530,6 +530,18 @@ pub(crate) async fn save_groups(
         ));
     };
     let mut tx = postgres.begin().await.map_err(store)?;
+    save_groups_in(&mut tx, region, groups).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`save_groups`]'s writes over a transaction the caller opens and commits, so
+/// [`crate::write_backup_batch`] can run a batch's saves and removes in one.
+pub(crate) async fn save_groups_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    region: Uuid,
+    groups: &[ObjectGroup],
+) -> Result<(), ObjectError> {
     for group in groups {
         let Some(root) = group.parts.first() else {
             continue;
@@ -540,12 +552,11 @@ pub(crate) async fn save_groups(
             } else {
                 None
             };
-            upsert_prim(&mut tx, part, root.uuid, region, start).await?;
-            upsert_shape(&mut tx, part).await?;
-            replace_items(&mut tx, part).await?;
+            upsert_prim(tx, part, root.uuid, region, start).await?;
+            upsert_shape(tx, part).await?;
+            replace_items(tx, part).await?;
         }
     }
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 
@@ -564,6 +575,18 @@ pub(crate) async fn remove_group(pool: &Pool, group: Uuid) -> Result<(), ObjectE
         ));
     };
     let mut tx = postgres.begin().await.map_err(store)?;
+    remove_group_in(&mut tx, group).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`remove_group`]'s three deletes over a transaction the caller opens and
+/// commits, so [`crate::write_backup_batch`] can run them beside a batch's
+/// saves in one.
+pub(crate) async fn remove_group_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    group: Uuid,
+) -> Result<(), ObjectError> {
     for statement in [
         PGSQL_DELETE_PRIMSHAPES,
         PGSQL_DELETE_PRIMITEMS_BY_GROUP,
@@ -571,11 +594,10 @@ pub(crate) async fn remove_group(pool: &Pool, group: Uuid) -> Result<(), ObjectE
     ] {
         sqlx::query(statement)
             .bind(group)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(store)?;
     }
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 

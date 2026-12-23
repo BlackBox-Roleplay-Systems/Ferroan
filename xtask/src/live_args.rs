@@ -313,6 +313,12 @@ enum Command {
     /// `live experience`: the pinned C# Robust with
     /// `ExperienceServiceConnector` on a MySQL `Experience` store (Q640).
     Experience,
+    /// `live hg-pair`: the Pin10-to-Pin10 hypergrid baselines — two HG
+    /// grids from the one template, probed, linked both ways and recorded
+    /// into `fixtures/hg-baseline/baselines.json` (Q37a1b).
+    HgPair {
+        write: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -434,6 +440,7 @@ fn execute(command: Command) -> ExitCode {
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
         Command::Gate => crate::gate::run(),
         Command::Experience => crate::experience_live::run(),
+        Command::HgPair { write } => live::finish(crate::grid::hg_pair::run(write)),
     }
 }
 
@@ -516,6 +523,16 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
             )),
         };
     }
+    if service == "inventory" && db != Database::Sqlite {
+        return live::finish(Err(
+            "live compare inventory needs --db sqlite: the seed and the 194 recorded answers both \
+             come from fixtures/inventory/service.json, which carries \"backend\": \"sqlite\", and \
+             the pin's inventory queries carry no ordering clause on any of the three engines, so a \
+             list answer's element order is the engine's own and the recording cannot be the third \
+             party on another one. docs/found/Q28g2.md measures the cost and proposes the follow-up."
+                .to_string(),
+        ));
+    }
     if let Err(error) = db.require_ready() {
         return live::finish(Err(error));
     }
@@ -527,9 +544,10 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "agentprefs" => crate::form_compare::compare_agentprefs(),
         "avatar" => crate::avatar_live::compare(),
         "groups" => crate::form_compare::compare_groups(),
+        "inventory" => crate::inventory_compare::compare_inventory(),
         "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups and profiles; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory and profiles; {service} is not wired yet"
         ))),
     }
 }
@@ -632,6 +650,12 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             }
             Ok(Command::Experience)
         }
+        ["hg-pair"] => Ok(Command::HgPair { write: false }),
+        ["hg-pair", "--write"] => Ok(Command::HgPair { write: true }),
+        ["hg-pair", ..] => Err(ParseFail::Message(
+            "hg-pair takes only --write; it re-records the committed fixture and nothing else"
+                .to_string(),
+        )),
         ["run", rest @ ..] => parse_run(rest),
         ["compare", service, rest @ ..] => {
             if service.starts_with('-') {
@@ -1621,6 +1645,34 @@ mod tests {
             args.extend(flag.iter());
             assert!(
                 matches!(parse(&args), Err(ParseFail::Usage)),
+                "accepted {args:?}"
+            );
+        }
+    }
+
+    /// Q37a1b: `live hg-pair` is the pair's recording run form; its only
+    /// flag is `--write`, and every other token is refused with the message
+    /// that says so.
+    #[test]
+    fn hg_pair_takes_only_write() {
+        assert_eq!(
+            parse(&["hg-pair"]).unwrap(),
+            Command::HgPair { write: false }
+        );
+        assert_eq!(
+            parse(&["hg-pair", "--write"]).unwrap(),
+            Command::HgPair { write: true }
+        );
+        for extra in [
+            vec!["--hg"],
+            vec!["--write", "--write"],
+            vec!["extra"],
+            vec!["--db", "mysql"],
+        ] {
+            let mut args = vec!["hg-pair"];
+            args.extend(extra.iter());
+            assert!(
+                matches!(parse(&args), Err(ParseFail::Message(text)) if text.contains("--write")),
                 "accepted {args:?}"
             );
         }
