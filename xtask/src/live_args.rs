@@ -832,6 +832,32 @@ fn enforce_flags(
         }
         return Ok(());
     }
+    // Q153a: the second grid's region carries no selection - `grid_hg.rs`'s
+    // `start_hg_region` builds its `RegionStart` with `Physics::Shipped`, whose
+    // ini fragment is empty, so that region starts ubODE whatever the run asked
+    // for. A run that selects an engine for the first grid therefore cannot
+    // honour it on both, and the report's `--physics` line would name a
+    // selection the second grid never took. Refuse the combination at parse
+    // time, before any process starts.
+    //
+    // The check sits ahead of the policy arms below on purpose: four of them
+    // (`ChildView`, `CrossOut`, `ChildMirror` and `ParcelTiming`) return `Ok`
+    // once their own shape holds, so a check placed after them would not see
+    // `object-cross grid --physics basicphysics --hg` at all - the combination
+    // the sweep caught. Where a scenario's policy also has something to say,
+    // this message wins; the policy's own message is still there for the same
+    // run without `--hg`. Outside grid mode `--hg` is refused by `run_spec` and
+    // no second grid exists to diverge from, so the gate keeps that message.
+    // `flag()` is `None` for the shipped default alone, so this arm is exactly
+    // "a selection was made", with no unwrap.
+    if grid
+        && flags.hg
+        && let Some(selection) = flags.physics.flag()
+    {
+        return Err(ParseFail::Message(format!(
+            "--physics {selection} is used with --hg: the second grid's region carries no physics selection and would start on the shipped default"
+        )));
+    }
     if matches!(policy, Policy::Pin8OrFerroan) && flags.region_ferroan && !grid {
         return Err(ParseFail::Usage);
     }
@@ -1369,6 +1395,73 @@ mod tests {
         ));
     }
 
+    /// Q153a: the second grid's region carries no physics selection - its
+    /// `RegionStart` is built with `Physics::Shipped`, whose ini fragment is
+    /// empty - so a run that selects an engine for the first grid is refused at
+    /// parse time instead of starting two grids on two engines, witnessing one
+    /// of them and reporting a selection the other never took.
+    #[test]
+    fn a_physics_selection_with_hg_is_refused_on_a_grid_run() {
+        // Every policy shape, including the four whose own arm returns `Ok`
+        // once its shape holds - `child-view` and `child-teleport` (ChildView),
+        // `object-cross` (CrossOut), `child-mirror` (ChildMirror) and
+        // `parcel-timing` and `parcel-properties` (ParcelTiming) - because those
+        // are exactly the combinations a check placed after the policy arms
+        // never sees. A `Flags::Any` scenario and a `Pin8OrFerroan` one are
+        // here beside them.
+        for scenario in [
+            "login",
+            "walk",
+            "prim-arrival",
+            "child-view",
+            "child-teleport",
+            "object-cross",
+            "child-mirror",
+            "parcel-timing",
+            "parcel-properties",
+        ] {
+            for flag in ["basicphysics", "jolt"] {
+                let args = ["run", scenario, "grid", "--physics", flag, "--hg"];
+                match parse(&args) {
+                    Err(ParseFail::Message(text)) => assert_eq!(
+                        text,
+                        format!(
+                            "--physics {flag} is used with --hg: the second grid's region carries no physics selection and would start on the shipped default"
+                        ),
+                        "{}",
+                        args.join(" ")
+                    ),
+                    other => panic!("{} should be refused, got {other:?}", args.join(" ")),
+                }
+            }
+        }
+        // The refusal is the combination and not either flag: without `--hg` a
+        // scenario whose policy has something to say still answers with its own
+        // message, and a grid run still takes `--hg` alone and a selection alone.
+        match parse(&["run", "child-view", "grid", "--physics", "jolt"]) {
+            Err(ParseFail::Message(text)) => assert_eq!(
+                text,
+                "use live run child-view grid --physics basicphysics for the Pin8 capture"
+            ),
+            other => panic!("the policy's own message should still answer, got {other:?}"),
+        }
+        assert!(run(&["run", "login", "grid", "--hg"]).hg);
+        assert_eq!(
+            run(&["run", "login", "grid", "--physics", "jolt"]).physics,
+            Physics::Jolt
+        );
+        assert_eq!(
+            run(&["run", "login", "grid", "--physics", "basicphysics"]).physics,
+            Physics::Basic
+        );
+        // Outside grid mode there is no second grid to diverge from, so the
+        // combination still parses here and `run_spec` refuses `--hg` itself.
+        let standalone = run(&["run", "login", "--physics", "jolt", "--hg"]);
+        assert!(standalone.hg);
+        assert!(!standalone.grid);
+        assert_eq!(standalone.physics, Physics::Jolt);
+    }
+
     #[test]
     fn prim_capture_requires_the_csharp_grid_and_basicphysics() {
         for scenario in [
@@ -1802,6 +1895,25 @@ mod tests {
                     matches!(parsed, Err(ParseFail::Usage)),
                     "{label} should be usage, got {parsed:?}"
                 );
+            }
+            return;
+        }
+        // Q153a: a selection with `--hg` on a grid run is refused, and ahead of
+        // the policy arms below in the same order `enforce_flags` tests them,
+        // because four of those arms return `Ok` once their shape holds.
+        if grid && hg && physics != Physics::Shipped {
+            let Some(selection) = physics.flag() else {
+                panic!("{label} reached the refusal with no selection");
+            };
+            match parsed {
+                Err(ParseFail::Message(text)) => assert_eq!(
+                    text,
+                    format!(
+                        "--physics {selection} is used with --hg: the second grid's region carries no physics selection and would start on the shipped default"
+                    ),
+                    "{label}"
+                ),
+                other => panic!("{label} should refuse the selection with --hg, got {other:?}"),
             }
             return;
         }

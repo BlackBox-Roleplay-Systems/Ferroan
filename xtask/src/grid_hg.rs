@@ -650,8 +650,12 @@ fn start_hg_region(
         inventory_uri: None,
         metrics_port: None,
         // The second grid carries no selection, which is what it carried
-        // before Q153a: `--hg` and `--physics` are not combined today and the
-        // row does not ask for it.
+        // before Q153a. The combination that would make this arm wrong -
+        // `--physics` with `--hg` on a grid run - is refused at parse time by
+        // `live_args.rs`'s `enforce_flags`, so no run reaches a region built
+        // here with a selection the second grid cannot carry. Passing the
+        // selection through instead is a later row's: the hypergrid scenarios
+        // belong to them (docs/LIVE.md's Grid mode section).
         physics: crate::live_args::Physics::Shipped,
         store: super::RegionStore::Standard,
         parcel_seed: None,
