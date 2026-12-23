@@ -537,7 +537,7 @@ pub(crate) fn start_grid_services(
 
 /// The `[UserAccountService]` plugin keys `services_ini` appends after
 /// `AllowCreateUser`, in the order the C# Robust ini writes them
-/// (`xtask/src/grid.rs` 643, 644 and 646), each one gated on the database this
+/// (`xtask/src/grid.rs` 655, 656 and 658), each one gated on the database this
 /// process serves. The C# ini writes all three unconditionally in its
 /// in-process branch because that Robust has every database; this ini must not
 /// name a service its own sections do not open, or `AccountHttp::open_with`
@@ -545,18 +545,26 @@ pub(crate) fn start_grid_services(
 /// (`crates/ferroan-services/src/account/open.rs` 127-132) instead of loading
 /// the plugin the pin loads at `UserAccountService.cs` 76-82.
 ///
-/// `CreateDefaultAvatarEntries` needs both handles or neither. The pin reads
-/// the key at 84 but reaches it only inside the `m_InventoryService != null`
-/// test at 827, so a `true` with no inventory handle changes nothing and would
-/// claim a behaviour the process does not have; and with an inventory handle
-/// and no avatar handle `CreateDefaultAppearanceEntries` reaches
-/// `EstablishAppearance`, which calls `m_AvatarService.GetAppearance` at 1010 —
-/// a null field there is the `NullReferenceException` `docs/found/Q813.md`
-/// records, and this build answers it `StoreError::NoAvatarPlugin`. So a run with
-/// `--rust accounts,inventory` and no `avatars` gets the twenty-two folders and
-/// no appearance rows, which is all it can serve, while
-/// `--rust login` and `--rust accounts,inventory,avatars` get all three keys
-/// and the twelve items and six links the recording carries.
+/// `CreateDefaultAvatarEntries` is written only with `InventoryService`, which
+/// is the whole of the pin's reach for it: 841 sits inside the
+/// `m_InventoryService != null` test at 827, so a `true` with no inventory
+/// handle is never read and would claim a behaviour the process does not have.
+/// An inventory handle with no avatar handle is a different case, and the pin
+/// serves it. 843 sends an empty `model` to `CreateDefaultAppearanceEntries`
+/// (856-983), which builds the six items and the six current-outfit links and
+/// then guards its own appearance block with `if (m_AvatarService != null)` at
+/// 962; `EstablishAppearance` (985-1033) is the sibling 846 reaches for a
+/// non-empty `model`, and 1010 is the only unconditional read of the field.
+/// The recording carries the case: `no-avatar-service` in
+/// `fixtures/useraccount/service.json` names the flag with `avatar: "none"` and
+/// counts 22 folders, 12 items, 6 links and 0 `Avatars` rows. So this ini
+/// writes the flag there too, and `create_user` answers it the same way —
+/// `account/service.rs` 439 skips the `set_appearance` under
+/// `if let Some(avatar)` exactly where the pin skips 962. A run naming a model
+/// and no avatar service does reach `EstablishAppearance`, and this build
+/// refuses it `StoreError::NoAvatarPlugin`, which is the pin's
+/// `NullReferenceException` at 1010 answered as an error; the account row
+/// stored at 791 stays either way.
 #[cfg(target_os = "linux")]
 fn account_plugin_keys(inventory: bool, avatar: bool) -> String {
     let mut keys = String::new();
@@ -568,7 +576,7 @@ fn account_plugin_keys(inventory: bool, avatar: bool) -> String {
     if avatar {
         keys.push_str("\n    AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"");
     }
-    if inventory && avatar {
+    if inventory {
         keys.push_str("\n    CreateDefaultAvatarEntries = true");
     }
     keys
@@ -602,13 +610,15 @@ fn services_ini(
         login: login_library,
     } = databases;
     // The three `[UserAccountService]` keys the C# Robust ini sets and this one
-    // did not (`xtask/src/grid.rs` 638-646, measured in `docs/found/Q813.md`
+    // did not (`xtask/src/grid.rs` 649-659, measured in `docs/found/Q813.md`
     // question 3). Each plugin key is written only when this process serves the
     // service it names, because `AccountHttp::open_with` refuses a key with no
     // handle behind it rather than opening a second pool on the store; the flag
-    // is written when both are, which is the only case `CreateUser` can carry it
-    // out (841 sits inside the `m_InventoryService != null` test at 827, and
-    // `EstablishAppearance` needs the avatar handle at 1010).
+    // names no service, and is written when the inventory key is, which is the
+    // whole of `CreateUser`'s reach for it (841 sits inside the
+    // `m_InventoryService != null` test at 827, and an empty `model` then takes
+    // `CreateDefaultAppearanceEntries`, which guards its own appearance block at
+    // 962 and not `EstablishAppearance` at 1010).
     let inventory_plugin = inventory_database.is_some();
     let avatar_plugin = avatar_database.is_some();
     if !grid_service
@@ -1637,11 +1647,13 @@ mod tests {
     }
 
     /// Q813b: `--rust accounts,inventory,avatars` writes the three plugin keys
-    /// the C# Robust ini sets at `xtask/src/grid.rs` 643-646, each gated on the
-    /// section that serves the service it names, so a partial config never hands
-    /// `AccountHttp::open_with` a key with no handle behind it. The five cases
-    /// are all three, inventory without avatar, avatar without inventory, the
-    /// account alone, and the two services with no account section.
+    /// the C# Robust ini sets at `xtask/src/grid.rs` 655-658, each of the two
+    /// plugin keys gated on the section that serves the service it names, so a
+    /// partial config never hands `AccountHttp::open_with` a key with no handle
+    /// behind it, and the flag gated on the inventory section alone, which is
+    /// where 827 puts the test that reads it. The five cases are all three,
+    /// inventory without avatar, avatar without inventory, the account alone,
+    /// and the two services with no account section.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_account_ini_names_the_plugins_the_process_serves() {
@@ -1678,10 +1690,12 @@ mod tests {
             "{full}"
         );
 
-        // Inventory without avatar: the flag does not land. 841 reads it inside
-        // the 827 inventory test and `EstablishAppearance` then needs the avatar
-        // handle at 1010, which this run has none of, so a `true` here would
-        // buy a `NoAvatarPlugin` refusal on every creation.
+        // Inventory without avatar: the flag lands with it, because 841 reads it
+        // inside the 827 inventory test and an empty `model` then takes
+        // `CreateDefaultAppearanceEntries`, which guards its own appearance block
+        // at 962 and never reaches `EstablishAppearance` at 1010. The recording's
+        // `no-avatar-service` case is this configuration and counts 22 folders,
+        // 12 items, 6 links and no `Avatars` rows.
         let no_avatar = services_ini(
             GridServiceDatabases {
                 asset: None,
@@ -1704,15 +1718,12 @@ mod tests {
         assert!(
             no_avatar.contains(
                 "AllowCreateUser = true\n    \
-                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n"
+                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+                 CreateDefaultAvatarEntries = true\n"
             ),
             "{no_avatar}"
         );
         assert!(!no_avatar.contains("AvatarService = "), "{no_avatar}");
-        assert!(
-            !no_avatar.contains("CreateDefaultAvatarEntries"),
-            "{no_avatar}"
-        );
 
         // Avatar without inventory: the flag does not land either, because 841
         // is inside the 827 inventory test and so never reads it.

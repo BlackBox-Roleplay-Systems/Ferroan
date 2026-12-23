@@ -466,21 +466,29 @@ async fn a_plugin_key_the_ini_sets_is_refused_by_name() {
 /// carry. The recording counts them by this one column.
 const LINK_ASSET_TYPE: &str = "24";
 
-/// The two acceptance paths of `open_with`, beside the refusals above. A key the
-/// ini names loads the plugin over the handle the caller supplied, and a handle
-/// the caller supplied for a key the ini leaves unset is dropped: the pin's two
-/// plugin fields are null unless 76-82 named the DLL, and `CreateUser` tests
-/// each for null at 827 and 962 before it provisions.
+/// The three acceptance paths of `open_with`, beside the refusals above. A key
+/// the ini names loads the plugin over the handle the caller supplied, and a
+/// handle the caller supplied for a key the ini leaves unset is dropped: the
+/// pin's two plugin fields are null unless 76-82 named the DLL, and `CreateUser`
+/// tests each for null at 827 and 962 before it provisions.
 ///
 /// The four counts are the recording's, read off the same three committed
-/// schemas `useraccount_service.rs` replays. The second case names
-/// `CreateDefaultAvatarEntries` and supplies both handles anyway, so the two
-/// cases differ in the plugin keys alone and what suppresses the tree and the
-/// appearance rows is the drop and not the flag.
+/// schemas `useraccount_service.rs` replays, and all three cases name
+/// `CreateDefaultAvatarEntries` and supply both handles anyway, so they differ
+/// in the plugin keys alone and what suppresses the tree and the appearance rows
+/// is the drop and not the flag. The third is the recording's
+/// `no-avatar-service`: 841 sits inside the 827 inventory test, an empty `model`
+/// takes `CreateDefaultAppearanceEntries` at 843-844, and that method guards its
+/// own appearance block with `if (m_AvatarService != null)` at 962 instead of
+/// reaching `EstablishAppearance`, whose read at 1010 is unconditional. So the
+/// folders, the items and the links land and the `Avatars` rows do not, which is
+/// the one configuration `xtask/src/assets.rs` writes the flag for on an
+/// inventory service alone.
 #[tokio::test]
 async fn a_named_plugin_key_loads_the_supplied_handle_and_an_unnamed_one_drops_it() {
-    let named = open_with_creation(true).await;
-    let unnamed = open_with_creation(false).await;
+    let named = open_with_creation(true, true).await;
+    let unnamed = open_with_creation(false, false).await;
+    let no_avatar = open_with_creation(true, false).await;
 
     // `default-entries-on`, the recording's first case.
     assert_eq!(
@@ -506,11 +514,26 @@ async fn a_named_plugin_key_loads_the_supplied_handle_and_an_unnamed_one_drops_i
         unnamed.2,
         unnamed.3
     );
+    // `no-avatar-service`: the inventory key named, the avatar key not, so the
+    // handle is dropped at 962's null and the twelve entries still land.
+    assert_eq!(
+        no_avatar,
+        (22, 12, 6, 0),
+        "an inventory key with no avatar key behind it left {}, {} folders and \
+         items, {} of them links and {} appearance rows, where the recording's \
+         `no-avatar-service` case counts 22, 12, 6 and 0",
+        no_avatar.0,
+        no_avatar.1,
+        no_avatar.2,
+        no_avatar.3
+    );
 }
 
 /// One `createuser` over a router `open_with` built, answered as the four counts
 /// the recording carries for the principal it made: folders, items, the items
-/// that are links, and appearance rows.
+/// that are links, and appearance rows. The two flags are the two
+/// `[UserAccountService]` plugin keys the ini carries; both handles are supplied
+/// either way, so a key left unset is what drops its handle.
 ///
 /// The body runs under `caught` as the file's other database tests do, and every
 /// pool closes with a real await before `dir.finish` removes the folder: the
@@ -519,7 +542,7 @@ async fn a_named_plugin_key_loads_the_supplied_handle_and_an_unnamed_one_drops_i
 /// and `AvatarHttp` give, and the two read pools the body owns and closes before
 /// its first assertion. `docs/TESTING.md` records that dropping a pool instead of
 /// closing it is not enough, because the file can stay open after the drop.
-async fn open_with_creation(named: bool) -> (usize, usize, usize, usize) {
+async fn open_with_creation(inventory_key: bool, avatar_key: bool) -> (usize, usize, usize, usize) {
     // The guard is the first element of the tuple, so it drops last.
     let (dir, account_path, inventory_path, avatar_path) = scratch_triple();
     let account_connection = sqlite_connection(&account_path);
@@ -558,12 +581,14 @@ async fn open_with_creation(named: bool) -> (usize, usize, usize, usize) {
     );
     config.set("UserAccountService", "AllowCreateUser", "true");
     config.set("UserAccountService", "CreateDefaultAvatarEntries", "true");
-    if named {
+    if inventory_key {
         config.set(
             "UserAccountService",
             "InventoryService",
             "OpenSim.Services.InventoryService.dll:XInventoryService",
         );
+    }
+    if avatar_key {
         config.set(
             "UserAccountService",
             "AvatarService",
