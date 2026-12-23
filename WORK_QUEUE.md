@@ -670,7 +670,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q446 | P4.G5.4: Key-value delete, count, keys, size and clear | BLOCKED (waits on P5.51a (Q641) and P5.53 (Q642)); then READY after Q232, Q256, Q432, Q273, Q270 and Q445 |
 | Q447 | P4.G6.1: Inventory getters | READY after Q232, Q256, Q432 and Q54 |
 | Q448 | P4.G6.2: Inventory edits and the inventory data request (split 20 Dec 2026: the pin-captured recording for the four functions and the landmark-text ceiling measurement move to Q448a) | READY after Q232, Q256, Q432, Q273a, Q54, Q74 and Q448a |
-| Q448a | P4.G6.2a: the pin-captured recording for the four inventory-edit and landmark-data functions, and the ceiling measurement | BLOCKED (the parent's implementation must land first, from `feat/q448-inventory-edits-and-the-inve-r2`); then READY after Q232, Q256, Q432, Q273a, Q54 and Q74 |
+| Q448a | P4.G6.2a: the pin-captured recording for the four inventory-edit and landmark-data functions, and the ceiling measurement | READY after Q232, Q256, Q432, Q273a, Q54 and Q74 |
 | Q449 | P4.G6.3: Give inventory | BLOCKED (waits on P5.32 (Q625), P5.33 (Q626) and P5.35 (Q666)); then READY after Q232, Q256, Q432, Q273, Q270 and Q331 |
 | Q450 | P4.G6.4: Rez | READY after Q232, Q256, Q432, Q273, Q270, Q73 and Q235 |
 | Q451 | P4.G6.5: Derez and transfer ownership | BLOCKED (waits on P5.32 (Q625)); then READY after Q232, Q256, Q432, Q213, Q273 and Q270 |

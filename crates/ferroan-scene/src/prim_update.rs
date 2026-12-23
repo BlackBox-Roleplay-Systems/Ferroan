@@ -80,6 +80,19 @@ const TREE: u8 = 255;
 /// `PrimFlags.CreateSelected`. Sent once, and only to the owner.
 const CREATE_SELECTED: u32 = 2;
 
+/// `PrimFlags.AllowInventoryDrop` (65536): the bit the pin's
+/// `aggregateScriptEvents` folds the root's `AllowedDrop` field into
+/// `m_localFlags` (`SceneObjectPart.cs` 5478-5483 at Pin10) and
+/// `GetEffectiveObjectFlags` ORs into the wire word at send time (2644-2651).
+/// The value is measured, not assumed: `OpenMetaverse.PrimFlags` in
+/// `utopiaskye.openmetaverse.types` 1.2.9's `OpenMetaverse.Types.dll` answers
+/// `AllowInventoryDrop = 65536` on reflection (23 December 2026), and the same
+/// dump answers `Touch = 0x80` and `Money = 0x200` — the other two bits
+/// `xml_read.rs`'s `FLAG_STRIP` strips beside this one. The stored word never
+/// carries it — the `Flags` setter strips it (1605-1615) — so the field is the
+/// source and the bit is derived here (Q448).
+const ALLOW_INVENTORY_DROP: u32 = 0x0001_0000;
+
 /// Restore once per part. Recipients share the IDs, payload and cache revision.
 pub struct StoredPrimUpdate {
     block: ObjectData,
@@ -174,6 +187,27 @@ impl StoredPrimUpdate {
         }
         if part.items.is_empty() {
             flags |= 0x800; // InventoryEmpty
+        }
+        // The pin's `GetEffectiveObjectFlags` ORs `m_localFlags` in beside the
+        // stored word at send time (`SceneObjectPart.cs` 2644-2651), and
+        // `GenerateClientFlags` carries that word into every
+        // `ObjectUpdate` (`Scene.Permissions.cs` 204,
+        // `LLClientView.cs` 7571-7589) and `ObjectUpdateCompressed`
+        // (8133-8151). `m_localFlags` takes the `AllowInventoryDrop` bit from
+        // the `AllowedDrop` field at `aggregateScriptEvents` (5478-5483); the
+        // stored word never carries the bit — the `Flags` setter strips it
+        // (1605-1615) — and `AllowedDrop` is the column and the archive
+        // element that persist (`MySQLSimulationData.cs` 1692-1695,
+        // `SceneObjectSerializer.cs` 1648). Ferroan has no `m_localFlags`, so
+        // the field is the source and the bit is derived here: a part an
+        // archive or database load restored with the field set and the word
+        // clear goes out with the bit too (Q448's review fix). The pin's other
+        // two `m_localFlags` bits, `Touch` and `Money`, come from aggregated
+        // script events Ferroan does not track yet, and
+        // [D-Q469](../../../docs/decisions/D-Q469-the-effective-flags-word-omits-m-local-flags.md)
+        // records their omission.
+        if part.allowed_drop {
+            flags |= ALLOW_INVENTORY_DROP;
         }
         let mut block = ObjectData {
             id: local_id,
@@ -568,6 +602,97 @@ mod tests {
         part.shape.scale = [1.5, 0.5, 2.0];
         let scaled = rotated.revise(&part, &linkset, 4, false).unwrap();
         assert_eq!(scaled.block.crc, crc.wrapping_add(2));
+    }
+
+    /// The wire word derives `PrimFlags.AllowInventoryDrop` from the stored
+    /// field, and the derivation never writes the bit back into the word: the
+    /// pin's `GetEffectiveObjectFlags` ORs `m_localFlags` in at send time
+    /// (`SceneObjectPart.cs` 2644-2651), `m_localFlags` takes the bit from
+    /// `AllowedDrop` at `aggregateScriptEvents` (5478-5483), and the `Flags`
+    /// setter strips the bit from every stored word (1605-1615). The
+    /// field-set/word-clear part below is the state an archive or database load
+    /// leaves — `xml_read.rs`'s `FLAG_STRIP` and `objects.rs`'s row reads strip
+    /// the bit while the `AllowedDrop` element and column survive — and the
+    /// case is Q448's review fix: before it, a part in that state went out
+    /// without the bit. The case opens by tying the constant to the literal it
+    /// masks with, so a moved value reddens here instead of moving the
+    /// derivation and the assertion together — the vacuity this row closed for
+    /// `ASSET_TYPE_LANDMARK`'s fixture, in the shape of the row's own precedent.
+    #[test]
+    fn the_wire_word_carries_the_drop_bit_from_the_field_alone() {
+        assert_eq!(
+            ALLOW_INVENTORY_DROP, 0x0001_0000,
+            "the pin's PrimFlags.AllowInventoryDrop, reflected from OpenMetaverse.Types.dll 1.2.9"
+        );
+        let mut part = crate::xml::blank_part();
+        part.local_id = 4;
+        part.uuid = Uuid::from_u128(4);
+        part.owner_id = Uuid::from_u128(1);
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5, 0.5, 0.5];
+        let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
+
+        part.allowed_drop = true;
+        let update = StoredPrimUpdate::from_store(&part, &linkset, 4, 4, false, false).unwrap();
+        assert_ne!(
+            update.block.update_flags & 0x0001_0000,
+            0,
+            "the field set must put the bit on the wire with the stored word clear"
+        );
+        assert_eq!(
+            part.flags & 0x0001_0000,
+            0,
+            "the derivation must not write the bit back into the stored word"
+        );
+
+        part.allowed_drop = false;
+        let update = StoredPrimUpdate::from_store(&part, &linkset, 4, 4, false, false).unwrap();
+        assert_eq!(
+            update.block.update_flags & 0x0001_0000,
+            0,
+            "the field clear must leave the bit off the wire"
+        );
+    }
+
+    /// The derivation makes no root/child distinction, and the pin's fold
+    /// makes none either: `aggregateScriptEvents` (`SceneObjectPart.cs`
+    /// 5451-5502) re-derives the part's own `m_localFlags` from the part's own
+    /// `AllowedDrop` (5478-5483, the assignment at 5483) whenever that part's
+    /// fold runs, so a child restored from storage with the field set rides its
+    /// own fold in the pin — the group's copy of the root's effective word
+    /// never carries the bit onto a child, the stripping setter eating it
+    /// (`SceneObjectGroup.cs` 3078-3086) — and rides ungated here, because
+    /// Ferroan tracks no script events to run a fold on. The root-shaped twin
+    /// above ties the constant; this case holds the no-distinction fact a
+    /// root-only gate would break.
+    /// [D-Q448-the-drop-bit-rides-without-the-fold-gate](../../../docs/decisions/D-Q448-the-drop-bit-rides-without-the-fold-gate.md)
+    /// records the pin's fold-run gate and the window the ungated derivation
+    /// opens.
+    #[test]
+    fn the_child_s_wire_word_carries_the_drop_bit_from_its_own_field() {
+        let mut root = crate::xml::blank_part();
+        root.local_id = 4;
+        root.uuid = Uuid::from_u128(4);
+        root.owner_id = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        let mut child = root.clone();
+        child.local_id = 5;
+        child.uuid = Uuid::from_u128(5);
+        let linkset = LinksetUpdateFlags::from_parts(&root, std::slice::from_ref(&child));
+
+        child.allowed_drop = true;
+        let update = StoredPrimUpdate::from_store(&child, &linkset, 5, 4, false, false).unwrap();
+        assert_ne!(
+            update.block.update_flags & 0x0001_0000,
+            0,
+            "the derivation reads each part's own field and makes no root/child distinction: a child's field puts the bit on its wire word, the pin's fold being per part too and gated only on that part's own aggregateScriptEvents having run"
+        );
+        assert_eq!(
+            child.flags & 0x0001_0000,
+            0,
+            "the derivation must not write the bit back into the child's stored word"
+        );
     }
 
     #[test]
