@@ -93,7 +93,7 @@
 // spelling (Program.cs 723-741), so a handle, a target position or the group
 // position one ulp off fails the compare byte for byte. The two poses are in
 // the arguments and nowhere else: at_target carries the group position
-// (6420) and at_rot_target carries the current rotation (6472), so every phase
+// (6420) and at_rot_target carries the current rotation (6467), so every phase
 // that answers a reach also witnesses the pose the check read, and the move
 // and rotate markers say what the harness asked for.
 //
