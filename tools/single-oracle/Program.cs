@@ -28,9 +28,13 @@
 //   and the ten exponent shapes carrying a second sign, a sign after the first
 //   digit, or no digit at all), and **the three the runtime accepts and the port
 //   does not**: `1,500`, `1,5` and `12,345,678.5`, which the runtime's
-//   `NumberStyles.Number` accepts and the port malforms — the divergence
+//   `NumberStyles.Float | NumberStyles.AllowThousands` accepts and the port
+//   malforms — the divergence
 //   [D-Q448-dotnet-parse-leniency](../../../docs/decisions/D-Q448-dotnet-parse-leniency.md)
-//   records. The three counts are read off the table, not written beside it.
+//   records, and the same union is why the exponent rows above it are
+//   accepted too: `Number` alone excludes `AllowExponent` and `Float` alone
+//   excludes `AllowThousands`. The three counts are read off the table, not
+//   written beside it.
 // - `SpellTable`, what `float.ToString(invariant)` answers for each single the
 //   answer text can carry, including the two boundaries the rule turns on:
 //   `123456789` fixed and `1234567890` scientific, `0.0001` fixed and

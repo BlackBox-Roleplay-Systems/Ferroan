@@ -219,9 +219,14 @@ pub fn parse_landmark_text(data: &[u8]) -> LandmarkText {
 
 /// .NET's `float.Parse(token, CultureInfo.InvariantCulture)`, the three
 /// numbers a `local_pos` line carries — the culture the pin names at 5931-5933
-/// and the `NumberStyles.Number` that overload uses. Measured at .NET SDK
-/// 10.0.114 carrying runtime 10.0.15, that style allows leading and trailing
-/// white, an optional sign, the digits, one decimal point, an optional
+/// and the `NumberStyles.Float | NumberStyles.AllowThousands` that overload
+/// uses. The name is the union and not either half, and the distinction is
+/// measured and not recalled: at .NET SDK 10.0.114 carrying runtime 10.0.15 one
+/// run answers the overload `"1,500"` → 1500 **and** `"1e5"` → 100000, which
+/// `NumberStyles.Number` alone cannot (it excludes `AllowExponent`, so it
+/// refuses `1e5`) and `NumberStyles.Float` alone cannot either (it excludes
+/// `AllowThousands`, so it refuses `1,500`). The union allows leading and
+/// trailing white, an optional sign, the digits, one decimal point, an optional
 /// exponent, `NaN` and `Infinity` case-insensitively, **and a group
 /// separator**: `"1,500"` parses to 1500 and so does the malformed `"1,5"`, to
 /// 15. It refuses `INF`, `0x10`, `1_000`, the empty token, `"."` and `"1.2.3"`.
