@@ -110,11 +110,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::events::{EventQueue, Posted, PostedEvent};
 
+use ferroan_config::Config;
 use ferroan_diag::{
     Kind, SCRIPT_LISTEN_FILTER_BYTES, SCRIPT_LISTEN_PER_REGION, SCRIPT_LISTEN_PER_SCRIPT,
     SCRIPT_LISTEN_RATE, SCRIPT_LISTEN_TEXT_BYTES, drop_bound, refuse,
 };
+use ferroan_regex::{MatchBound, MatchClock, MatchError, PreparedMatch};
 use uuid::Uuid;
+
+/// `OS_LISTEN_REGEX_NAME` (`PhloxListenManager.cs` 52 and
+/// `LSLSystemAPI.cs` 14061 at Pin10): bit 1 of `osListenRegex`'s bitfield
+/// makes the name filter a regex.
+pub const OS_LISTEN_REGEX_NAME: i32 = 1;
+/// `OS_LISTEN_REGEX_MESSAGE` (`PhloxListenManager.cs` 52 and
+/// `LSLSystemAPI.cs` 14062): bit 2 makes the message filter a regex.
+pub const OS_LISTEN_REGEX_MESSAGE: i32 = 2;
+
+/// The notice the pin shouts once on DEBUG_CHANNEL when an `osListenRegex`
+/// pattern times out and the listener is switched off
+/// (`PhloxListenManager.ListenRegexTimedOutNotice` 644). The pin's
+/// `RegexMatches` (619–642) also writes the region log line and marks the
+/// script for saving; Ferroan reports the timeout through `ferroan-diag` on
+/// the D131 bound the match runs under, and the owner's notice and the save
+/// mark come with the chat wiring (P4.F3.1, Q364), which owns the say path
+/// a delivery would speak through. The text is the pin's, held here so the
+/// row that wires the shout does not re-derive it.
+pub const LISTEN_REGEX_TIMED_OUT_NOTICE: &str =
+    "osListenRegex: pattern timed out; listener disabled";
 
 /// UTF-8 bytes one registration filter argument (name or message) may hold.
 /// The pin caps no argument — `Add` takes the script's strings as they are
@@ -206,7 +228,9 @@ pub const DEFAULT_SHOUT_DISTANCE: i64 = 100;
 pub struct ListenLimits {
     /// `[LL-Functions] max_listens_per_script`. Below 1 means no limit,
     /// normalised to 2,147,483,647 — the reference's signed maximum, the
-    /// domain the handle lives in — and a larger value clamps to it.
+    /// domain the handle lives in — and a larger value clamps to it, though
+    /// the config reader refuses one first and keeps the default
+    /// (`config_int`).
     pub max_listens_per_script: i64,
     /// `[LL-Functions] max_listens_per_region`. Below 1 means no limit,
     /// normalised the same way, and a region cap below the script cap is
@@ -221,6 +245,142 @@ pub struct ListenLimits {
     pub say_distance: i64,
     /// `[Chat] shout_distance`.
     pub shout_distance: i64,
+}
+
+impl ListenLimits {
+    /// The caps and ranges the region's config gives, read the way the pin
+    /// reads them at `PhloxEngine.cs` 279–290 and
+    /// `PhloxListenManager.ReadListenCaps` 147–173: `[LL-Functions]
+    /// max_listens_per_region` first and `max_listens_per_script` second,
+    /// each with `WorldCommModule`'s default (1000 and 65) and one read for
+    /// the pair, so a value that does not parse ends it there and keeps the
+    /// defaults for that key and the one after; `[InWorldz.Phlox]
+    /// MaxListenEventsPerSecond` with the code default 20; and `[Chat]`
+    /// whisper, say and shout distance with 10, 20 and 100. A key the file
+    /// does not hold keeps its default, as Nini's `GetInt(key, default)`
+    /// does, and so does a section the file does not hold.
+    ///
+    /// All six are 32-bit reads of the value the ini reader leaves, and
+    /// [`config_int`] records why the width and the absence of a `trim` of
+    /// this read's own are both the pin's. One difference is recorded rather
+    /// than shared: the pin wraps only the `[LL-Functions]` pair in a `try`,
+    /// so a malformed `[Chat]` distance or `MaxListenEventsPerSecond` throws
+    /// out of `PhloxEngine.Initialise` and the manager's constructor
+    /// (`PhloxEngine.cs` 279–285, `PhloxListenManager.cs` 206–207) instead of
+    /// keeping that one key's default, which is what this reader answers.
+    /// `docs/found/Q366.md` carries the measurement.
+    ///
+    /// The normalisation both readers apply on top — a cap below 1 means no
+    /// limit, and a region cap below the script cap is raised to it — is
+    /// [`ListenManager::new`]'s, not this reader's.
+    pub fn from_config(config: &Config) -> Self {
+        let (max_listens_per_region, max_listens_per_script) = listen_caps(config);
+        Self {
+            max_listens_per_script,
+            max_listens_per_region,
+            max_listen_events_per_second: config_int(
+                config,
+                "InWorldz.Phlox",
+                "MaxListenEventsPerSecond",
+                DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND,
+            ),
+            whisper_distance: config_int(
+                config,
+                "Chat",
+                "whisper_distance",
+                DEFAULT_WHISPER_DISTANCE,
+            ),
+            say_distance: config_int(config, "Chat", "say_distance", DEFAULT_SAY_DISTANCE),
+            shout_distance: config_int(config, "Chat", "shout_distance", DEFAULT_SHOUT_DISTANCE),
+        }
+    }
+}
+
+/// One integer key, with the default when the file does not hold it and when
+/// the value is not an integer. Nini's `GetInt(key, default)` throws on the
+/// second; the three callers here each read their own key, so a throw ends
+/// that read alone and the default stands, which is what this answers.
+///
+/// The throw has two shapes this read has to share, and both are measured
+/// against the pin's own reader — `nini-core` 0.9.2.16, the version
+/// `Directory.Build.props` 29 pins at Pin10 — and not argued. `GetInt`
+/// returns an `Int32`, so a value outside the signed 32-bit domain throws an
+/// `OverflowException` and the default stands: an `i64` parse here would take
+/// `max_listens_per_region = 3000000000`, and `cap` would then raise it to
+/// 2,147,483,647, so one out-of-range line would lift the region's cap where
+/// the pin keeps 1000. And the value goes through [`csharp_int`], the pinned
+/// runtime's own integer rule, and never through a `str::trim` of this read's
+/// own: `Config`'s parser already skips the four ASCII white Nini's
+/// `IsWhitespace` admits at the front and trims every Unicode white off the
+/// back, which is the pair the pin's reader produces, and a `trim` on top of
+/// that would strip a leading `U+00A0`, `U+2000` or `U+3000` — which the pin
+/// answers with a `FormatException` and the default — into a value it reads.
+fn config_int(config: &Config, section: &str, key: &str, default: i64) -> i64 {
+    config
+        .get(section, key)
+        .and_then(csharp_int)
+        .map_or(default, i64::from)
+}
+
+/// `[LL-Functions] max_listens_per_region` then
+/// `max_listens_per_script`, as `ReadListenCaps` reads the pair inside one
+/// `try` (`PhloxListenManager.cs` 156–167): a value that does not parse ends
+/// the read there, keeping what the read already took and the default for
+/// the key that failed and the one after it. The pair goes through the same
+/// [`csharp_int`] at the pin's width, so an `OverflowException` on a value
+/// outside the signed 32-bit domain ends the read here exactly as the `try`
+/// ends it there.
+fn listen_caps(config: &Config) -> (i64, i64) {
+    let mut per_region = DEFAULT_MAX_LISTENS_PER_REGION;
+    let mut per_script = DEFAULT_MAX_LISTENS_PER_SCRIPT;
+    for (key, value) in [
+        ("max_listens_per_region", &mut per_region),
+        ("max_listens_per_script", &mut per_script),
+    ] {
+        let Some(raw) = config.get("LL-Functions", key) else {
+            continue;
+        };
+        match csharp_int(raw) {
+            Some(parsed) => *value = i64::from(parsed),
+            None => break,
+        }
+    }
+    (per_region, per_script)
+}
+
+/// Nini `GetInt` over the text `ferroan-config`'s parser stored: the leading
+/// `U+0009` through `U+000D` and `U+0020`, then the trailing NULs, then the
+/// trailing white of that set again and no loop, then an optional sign and
+/// ASCII digits inside `i32`'s range. It is the rule
+/// `ferroan_services::parse_i32` carries, which `ferroan-region`'s `config.rs`
+/// calls and `ferroan-scene`'s `notecard.rs` copies; this crate depends on
+/// neither, and the engine does not reach up to the grid services for one
+/// strip, so the copy is here and the two above are its peers.
+///
+/// Every edge below is measured on the pin's own `nini-core` 0.9.2.16, loaded
+/// under .NET 10 and asked `IConfig.GetInt(key, 1000)`. Answering the value:
+/// `"8"`, `" 8 "`, `"+8"`, `"0008"`, `"8\0"`, `"8\0\0"`, `"8 \0"`, `"23\0"`,
+/// `"\v8"`, `"8\v"`, `"8\f"` and `"-0"`. Throwing a `FormatException`: a
+/// leading NUL, an interior NUL beside a space (`"8\0 \0"`), a leading
+/// `U+0085`, `U+00A0`, `U+2000`, `U+3000`, `U+1680` or `U+2007`, an empty
+/// value, `"8.0"`, `"0x10"` and `"1_000"`. Throwing an `OverflowException`:
+/// `3000000000`, `2147483648`, `-2147483649` and a twenty-digit value, while
+/// `2147483647` answers. `fixtures/friends/dotnet-parse.json`'s
+/// `integer_cases` holds the pin's own answers for twenty spellings of the
+/// same strip, and `ferroan-services`'s `dotnet.rs` is checked against them
+/// spelling by spelling.
+fn csharp_int(text: &str) -> Option<i32> {
+    let head = text.trim_start_matches(is_dotnet_integer_ws);
+    let without_nuls = head.trim_end_matches('\0');
+    without_nuls
+        .trim_end_matches(is_dotnet_integer_ws)
+        .parse()
+        .ok()
+}
+
+/// The six white the pin's integer parsers strip.
+fn is_dotnet_integer_ws(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ')
 }
 
 impl Default for ListenLimits {
@@ -313,8 +473,9 @@ pub trait ListenSink {
 
 /// One registered listen. Mirrors the LSL `llListen()` parameters plus the
 /// prim identity delivery needs; the script's item is the key of the map the
-/// manager holds them in. The saved record, the regex bitfield and the
-/// removed flag come with P4.13c, P4.F3.3 and P4.11.
+/// manager holds them in. The saved record comes with P4.13c (Q249) and the
+/// reset release with P4.11 (Q245); the bitfield and the two compiled
+/// patterns are P4.F3.3 (Q366).
 #[derive(Debug, Clone)]
 struct ListenEntry {
     handle: i32,
@@ -323,8 +484,22 @@ struct ListenEntry {
     name: String,
     key: Uuid,
     msg: String,
-    /// Always true until `llListenControl` (P4.F3.3) arrives; the chain
-    /// checks it as Phlox's does.
+    /// `osListenRegex`'s bitfield as the call was given it, and 0 for
+    /// `llListen` (`PhloxListenManager.cs` 52). The reuse rule compares it
+    /// (246), so a plain listen and a regex listen of the same filters are
+    /// two registrations and not one.
+    regex_bitfield: i32,
+    /// The compiled name filter, and only when bit 1 is set and the name is
+    /// not empty (`PhloxListenManager.cs` 288): an empty name with bit 1 is
+    /// the wildcard after the pattern check, and the pin builds no regex for
+    /// it. `None` is the ordinal-exact filter.
+    name_regex: Option<PreparedMatch>,
+    /// The compiled message filter, as the name's is for bit 2 (289).
+    msg_regex: Option<PreparedMatch>,
+    /// `llListenControl` sets it from `active != 0`
+    /// (`LSLSystemAPI.cs` 5355), and a pattern that times out switches the
+    /// listen off exactly as a control-off does (`PhloxListenManager.cs`
+    /// 619–642). The delivery chain checks it first.
     active: bool,
 }
 
@@ -384,9 +559,13 @@ impl ListenManager {
     /// `Add`: register one listen and hand back its handle, the lowest
     /// integer at least 1 this script does not hold (0 is never a handle). An
     /// active listen of this script already holding the same channel, host,
-    /// key and ordinal-equal name and message returns its handle; one
-    /// switched off with `llListenControl` is not reused. -1 when a cap or
-    /// the text bound refuses, with no script error and no shout.
+    /// key, bitfield and ordinal-equal name and message returns its handle;
+    /// one switched off with `llListenControl` is not reused. -1 when a cap
+    /// or the text bound refuses, with no script error and no shout.
+    ///
+    /// This is `llListen`'s registration and the manager's own two-argument
+    /// overload: the bitfield is 0, so no pattern is built
+    /// (`PhloxListenManager.cs` 218–227) and the filters stay ordinal-exact.
     pub fn add(
         &mut self,
         item: Uuid,
@@ -395,6 +574,36 @@ impl ListenManager {
         name: &str,
         key: Uuid,
         msg: &str,
+    ) -> i32 {
+        self.add_regex(item, host, channel, name, key, msg, 0, None, None)
+    }
+
+    /// `Add` with `osListenRegex`'s bitfield (`PhloxListenManager.cs`
+    /// 231–310), as P4.F3.3's `osListenRegex` reaches it through
+    /// `AddSavedListen` (`LSLSystemAPI.cs` 14063).
+    ///
+    /// `name_regex` and `msg_regex` are the patterns the caller validated
+    /// with the engine before it got here — the pin's `osListenRegex` runs
+    /// `ScriptRegex.Create(name).IsMatch("")` and the same for the message
+    /// (14061–14062) and shouts a fixed sentence when either throws, so a
+    /// pattern that does not parse never reaches `Add`, whose own
+    /// `ScriptRegex.Create` (288–289) therefore cannot fail. The manager
+    /// applies the pin's own storage rule to them: bit 1 keeps the name
+    /// pattern only when the name is not empty, bit 2 the message pattern
+    /// only when the message is not empty (288–289), so an empty filter with
+    /// its bit set is the wildcard after the pattern check.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_regex(
+        &mut self,
+        item: Uuid,
+        host: Uuid,
+        channel: i32,
+        name: &str,
+        key: Uuid,
+        msg: &str,
+        regex_bitfield: i32,
+        name_regex: Option<PreparedMatch>,
+        msg_regex: Option<PreparedMatch>,
     ) -> i32 {
         // The text bound: the pin caps no filter argument, and every
         // registration compares and copies them. Ferroan bounds both before
@@ -414,6 +623,10 @@ impl ListenManager {
             return -1;
         }
         // Halcyon's AddListener reuse rule: same filter settings, same handle.
+        // The bitfield is one of the settings the pin compares
+        // (`PhloxListenManager.cs` 246), so a plain listen and an
+        // `osListenRegex` listen of the same four filters are two
+        // registrations.
         if let Some(handle) = self
             .by_item
             .get(&item)
@@ -423,6 +636,7 @@ impl ListenManager {
                         && held.channel == channel
                         && held.host == host
                         && held.key == key
+                        && held.regex_bitfield == regex_bitfield
                         && held.name == name
                         && held.msg == msg
                 })
@@ -500,6 +714,16 @@ impl ListenManager {
                 name: name.to_owned(),
                 key,
                 msg: msg.to_owned(),
+                regex_bitfield,
+                // The pin's own storage rule (288–289): a pattern is built
+                // only for the bit that names it and only when the filter it
+                // would match is not empty.
+                name_regex: (regex_bitfield & OS_LISTEN_REGEX_NAME != 0 && !name.is_empty())
+                    .then_some(name_regex)
+                    .flatten(),
+                msg_regex: (regex_bitfield & OS_LISTEN_REGEX_MESSAGE != 0 && !msg.is_empty())
+                    .then_some(msg_regex)
+                    .flatten(),
                 active: true,
             },
         );
@@ -606,16 +830,18 @@ impl ListenManager {
             // The chain, in the order Phlox applies it: active, channel, the
             // speaker's prim, the host block — the destination when the chat
             // is addressed, then the distance when ranged — then name, key and
-            // message. The entry borrow ends before the rate check.
-            let matched = self
+            // message (`PhloxListenManager.cs` 531–575). The entry borrow
+            // ends before the rate check and before a timed-out pattern's
+            // switch-off, so neither holds the index.
+            let outcome = self
                 .by_item
                 .get(&item)
                 .and_then(|by_handle| by_handle.get(&handle))
-                .is_some_and(|entry| {
-                    entry.active
-                        && entry.channel == chat.channel
+                .map(|entry| {
+                    if !entry.active
+                        || entry.channel != chat.channel
                         // A prim does not hear its own chat.
-                        && entry.host != chat.speaker_key
+                        || entry.host == chat.speaker_key
                         // An addressed chat's destination filter, ahead of
                         // the distance the pin also skips for it (540-558):
                         // `DestIdMatches` (589-596) answers the destination
@@ -625,29 +851,52 @@ impl ListenManager {
                         // heard (553). The sender is already gone here — a
                         // prim does not hear its own chat, including when the
                         // destination is that prim (538).
-                        && (!addressed
-                            || hosts(entry.host).is_some_and(|host| match host {
+                        || (addressed
+                            && !hosts(entry.host).is_some_and(|host| match host {
                                 ListenHost::Agent => entry.host == chat.destination,
                                 ListenHost::Part { attachment, owner } => {
                                     entry.host == chat.destination
                                         || (attachment && owner == chat.destination)
                                 }
                             }))
-                        && (!ranged
-                            || positions(entry.host).is_some_and(|host_position| {
+                        || (ranged
+                            && !positions(entry.host).is_some_and(|host_position| {
                                 // The exact range is outside it: a speaker
                                 // exactly at the range is not heard.
                                 distance_squared(host_position, speaker_position) < range_sq
                             }))
-                        // The name filter (empty = wildcard), ordinal-exact.
-                        && (entry.name.is_empty() || entry.name == chat.speaker_name)
-                        // The key filter (the zero key = wildcard).
-                        && (entry.key.is_nil() || entry.key == chat.speaker_key)
-                        // The message filter (empty = wildcard).
-                        && (entry.msg.is_empty() || entry.msg == chat.message)
+                    {
+                        return Chain::Miss;
+                    }
+                    // The name filter: the compiled pattern where bit 1 set
+                    // one and the name is not empty, else ordinal-exact with
+                    // the empty name the wildcard (563–566).
+                    match filter(&entry.name_regex, &entry.name, chat.speaker_name) {
+                        Filter::Passed => {}
+                        Filter::Refused => return Chain::Miss,
+                        Filter::TimedOut => return Chain::Timeout,
+                    }
+                    // The key filter (the zero key = wildcard).
+                    if !(entry.key.is_nil() || entry.key == chat.speaker_key) {
+                        return Chain::Miss;
+                    }
+                    // The message filter, as the name's is (571–574).
+                    match filter(&entry.msg_regex, &entry.msg, chat.message) {
+                        Filter::Passed => {}
+                        Filter::Refused => return Chain::Miss,
+                        Filter::TimedOut => return Chain::Timeout,
+                    }
+                    Chain::Hit
                 });
-            if !matched {
-                continue;
+            match outcome {
+                // A pattern that timed out does not match and switches the
+                // listener off; the rest of the channel carries on.
+                Some(Chain::Timeout) => {
+                    self.time_out(item, handle);
+                    continue;
+                }
+                Some(Chain::Hit) => {}
+                _ => continue,
             }
             // Rate limit: drop if this script has received too many listens
             // this second.
@@ -663,6 +912,142 @@ impl ListenManager {
                 key: chat.speaker_key.to_string(),
                 message: chat.message.to_owned(),
             });
+        }
+    }
+
+    /// `SetActive` (`PhloxListenManager.cs` 378–390), as `llListenControl`
+    /// reaches it: the listen's on/off state, and nothing else. A handle the
+    /// script does not hold is a no-op, as the pin's `TryGetValue` pair is.
+    /// The pin also keeps the script's saved record in step
+    /// (`entry.Saved.Inactive = !active`); Ferroan holds no saved record
+    /// until P4.13c (Q249) stores one, and the manager's own state is what
+    /// the chain reads.
+    pub fn set_active(&mut self, item: Uuid, handle: i32, active: bool) {
+        if let Some(entry) = self
+            .by_item
+            .get_mut(&item)
+            .and_then(|by_handle| by_handle.get_mut(&handle))
+        {
+            entry.active = active;
+        }
+    }
+
+    /// `Remove` of one handle (`PhloxListenManager.cs` 402–413), as
+    /// `llListenRemove` reaches it: the registration leaves the item's map
+    /// and the channel index, the region's count drops, and an empty item's
+    /// map goes with it. A handle the script does not hold is a no-op.
+    ///
+    /// The pin's `IndexRemove` also sets `entry.Removed`, so a delivery that
+    /// matched the listen before the removal does not post
+    /// (`PhloxListenManager.cs` 361–367). Ferroan needs no flag: the
+    /// delivery snapshots the `(item, handle)` pairs and looks each one up
+    /// again before it posts, so a removed registration is simply not found.
+    /// The pin's rate record outlives the removal — only `Forget` (429–439)
+    /// frees it, with the script's unload — and so does this one. A whole
+    /// item's registrations leave through [`Self::remove_all`] and
+    /// [`Self::forget`], the pin's two ends, and neither is `llListenRemove`:
+    /// the trigger for each is the script's own end, run on the frame's thread
+    /// where this manager lives (`scene_listen.rs`'s two handlers), and the
+    /// handle-by-handle removal above is the only one a script calls.
+    pub fn remove(&mut self, item: Uuid, handle: i32) {
+        let Some(by_handle) = self.by_item.get_mut(&item) else {
+            return;
+        };
+        if let Some(entry) = by_handle.remove(&handle) {
+            self.listen_count = self.listen_count.saturating_sub(1);
+            if let Some(list) = self.by_channel.get_mut(&entry.channel) {
+                list.retain(|(listed, held)| !(listed == &item && held == &handle));
+                if list.is_empty() {
+                    self.by_channel.remove(&entry.channel);
+                }
+            }
+        }
+        if by_handle.is_empty() {
+            self.by_item.remove(&item);
+        }
+    }
+
+    /// `Remove(UUID itemID)` of the pin's (`PhloxListenManager.cs` 415–423,
+    /// whose body is `RemoveAllOf` 369–374): every registration the item holds
+    /// leaves its map and the channel index together, the region's count drops
+    /// by how many went, and an item with nothing left is gone from the map.
+    /// The rate record stays, as in the pin — only [`Self::forget`] frees it.
+    ///
+    /// The pin's own summary on this method names four ends and overstates one
+    /// of them. `OnScriptReset` (`LSLSystemAPI.cs` 691–697), `OnFreshStart`
+    /// (703) and `OnStateChange` (704) reach it, the first two and the third
+    /// through `ReleaseScriptResources` (807–811); a **stop** does not —
+    /// `OnScriptStopped` (720–725) clears the sensor repeat, the owed
+    /// dataserver replies and the taken controls and leaves the listens
+    /// registered, "a stopped script's chat is dropped by the scheduler", so a
+    /// start carries on with them. Ferroan's ends are the same three plus the
+    /// unload's, and the drive loop that runs them is where the release is
+    /// made: a state change's fresh `state_entry` arms its own listens in a
+    /// later slice of the same drive, so a release that landed after the drive
+    /// would drop those with the old ones.
+    pub fn remove_all(&mut self, item: Uuid) {
+        let Some(by_handle) = self.by_item.remove(&item) else {
+            return;
+        };
+        let went = by_handle.len();
+        self.listen_count = self.listen_count.saturating_sub(went);
+        for entry in by_handle.values() {
+            if let Some(list) = self.by_channel.get_mut(&entry.channel) {
+                list.retain(|(listed, held)| !(listed == &item && held == &entry.handle));
+                if list.is_empty() {
+                    self.by_channel.remove(&entry.channel);
+                }
+            }
+        }
+    }
+
+    /// `Forget(UUID itemID)` of the pin's (`PhloxListenManager.cs` 429–439):
+    /// [`Self::remove_all`], plus the item's listen-rate record, which outlives
+    /// every removal and is freed only at the script's unload. The pin's `Forget`
+    /// also drops the item's cap run and logs its refusals since the last line;
+    /// Ferroan keeps no cap run — a refusal reports through `ferroan-diag` at
+    /// the call that hit it (`refuse`/`drop_bound` above), so there is no run to
+    /// retire and no line to write here.
+    ///
+    /// **No production caller yet.** Ferroan holds no path that unloads a held
+    /// session: a derez command touches the rez counts and nothing else
+    /// (`thread.rs`'s `Command::Derez`), and the four session-close paths are
+    /// kills and faults, which the pin does not release on either —
+    /// `TerminateWithError` and `OnScriptStopped` release nothing
+    /// (`docs/found/Q372.md` records the same shape for the HTTP door, whose
+    /// `forget` stayed "the seam the wiring row reaches"). This is that seam
+    /// for listens: the unload row reaches it, and until then the rate record
+    /// of a script that never unloads is the only thing this manager keeps
+    /// past a reset. `docs/found/Q366.md` carries the observation.
+    pub fn forget(&mut self, item: Uuid) {
+        self.remove_all(item);
+        self.rate_tracker.remove(&item);
+    }
+
+    /// A pattern that timed out switches the listener off, exactly as
+    /// `llListenControl(handle, FALSE)` does, so the pattern cannot cost a
+    /// timeout on every later line of the channel
+    /// (`PhloxListenManager.cs` 619–631); `llListenControl(handle, TRUE)`
+    /// turns it back on.
+    ///
+    /// The pin's `RegexMatches` does three things here: the switch-off, the
+    /// region log line, and the owner's notice on DEBUG_CHANNEL
+    /// (`ListenRegexTimedOutNotice` 644, spoken through the scheduler's
+    /// `ShoutError`), plus `ScriptChangedOutsideARun` marking the script for
+    /// saving. Ferroan does the switch-off, and the timeout reports through
+    /// `ferroan-diag` on the D131 bound the match runs under
+    /// (`regex.match-timeout`), which is the readout the log line is. The
+    /// notice and the save mark need a say path a delivery can speak through,
+    /// and that is the chat wiring's (P4.F3.1, Q364): nothing delivers chat
+    /// to a listen in production yet, so there is no outbox for the notice.
+    /// [`LISTEN_REGEX_TIMED_OUT_NOTICE`] holds the pin's text for that row.
+    fn time_out(&mut self, item: Uuid, handle: i32) {
+        if let Some(entry) = self
+            .by_item
+            .get_mut(&item)
+            .and_then(|by_handle| by_handle.get_mut(&handle))
+        {
+            entry.active = false;
         }
     }
 
@@ -885,11 +1270,72 @@ impl ListenSink for RouterSink<'_> {
     }
 }
 
+/// What one delivery's filter chain answered for one registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    /// A check refused it, with no side effect.
+    Miss,
+    /// Every check passed, so the rate cap and the post run.
+    Hit,
+    /// An `osListenRegex` pattern timed out: no match, and the pin's
+    /// switch-off runs (`PhloxListenManager.cs` 619–642).
+    Timeout,
+}
+
+/// What one name or message filter check answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    /// The check passed and the chain goes on.
+    Passed,
+    /// The check refused: no match and no side effect.
+    Refused,
+    /// The compiled pattern timed out.
+    TimedOut,
+}
+
+/// One name or message filter (`PhloxListenManager.cs` 563–566, 571–574):
+/// the compiled pattern where the registration holds one — bit 1 for the
+/// name, bit 2 for the message, and only with a non-empty filter
+/// (288–289) — and the ordinal-exact comparison otherwise, the empty filter
+/// the wildcard.
+fn filter(prepared: &Option<PreparedMatch>, exact: &str, subject: &str) -> Filter {
+    match prepared {
+        Some(pattern) => regex_matches(pattern, subject),
+        None if exact.is_empty() || exact == subject => Filter::Passed,
+        None => Filter::Refused,
+    }
+}
+
+/// `RegexMatches` of one stored pattern against one subject
+/// (`PhloxListenManager.cs` 619–642): `regex.IsMatch` under the engine's own
+/// 250 ms, which `ScriptRegex.cs` 21–26 sets and `MatchBound::DEFAULT` is.
+/// A pattern that backtracks past the deadline answers [`Filter::TimedOut`]
+/// and not a match, and the caller switches the listener off.
+///
+/// The subject cannot reach `regex.subject-chars`: a delivered line is
+/// bounded by [`LISTEN_TEXT_BYTES`], two orders of magnitude below it, and
+/// the bound runs before the chain. A pattern the engine parses but will not
+/// run (`MatchError::Unsupported`, a balancing group) refuses rather than
+/// times out, because the pin's catch there is the timeout's alone and a
+/// group balance is not one.
+fn regex_matches(pattern: &PreparedMatch, subject: &str) -> Filter {
+    let mut clock = MatchClock::new(MatchBound::DEFAULT);
+    match clock.is_match(pattern, subject) {
+        Ok(true) => Filter::Passed,
+        Ok(false) => Filter::Refused,
+        Err(MatchError::Timeout { .. }) => Filter::TimedOut,
+        Err(_) => Filter::Refused,
+    }
+}
+
 /// A cap as the constructor normalises it: below 1 means no limit, the
 /// reference's signed maximum (`PhloxListenManager.cs` 169–171 and
 /// 205–208), and a larger positive value clamps to the same maximum —
-/// the handle a registration gets is signed, and the reference's config
-/// reader cannot represent a cap beyond it.
+/// the handle a registration gets is signed. The config reader never
+/// delivers one of those larger values: it reads at the pin's `i32` width, so
+/// a cap the reference's reader cannot represent takes that key's default the
+/// way Nini's `OverflowException` does (`config_int`). The clamp is what a
+/// `ListenLimits` a caller builds in Rust meets.
 fn cap(value: i64) -> i32 {
     if value < 1 {
         i32::MAX
@@ -2318,8 +2764,10 @@ could be what refuses it and the name check would show nothing"
 
     /// The cap normalisation: below 1 means no limit, the reference's signed
     /// maximum (`PhloxListenManager.cs` 169–171 and 205–208), which is also
-    /// the domain the signed handle lives in; a cap the reference's reader
-    /// cannot represent clamps to the same maximum.
+    /// the domain the signed handle lives in; a cap a caller builds beyond it
+    /// clamps to the same maximum. The config reader never delivers one — it
+    /// reads at `i32`, so an over-width line takes that key's default
+    /// (`an_over_width_or_non_ascii_whitespace_cap_takes_the_default`).
     #[test]
     fn the_unlimited_cap_normalises_to_the_signed_maximum() {
         assert_eq!(cap(0), i32::MAX);
@@ -2793,6 +3241,200 @@ could be what refuses it and the name check would show nothing"
         );
     }
 
+    /// The pin's whole-item end (Q366's review FIX): `Remove(UUID)`
+    /// (`PhloxListenManager.cs` 415–423, whose body is `RemoveAllOf`
+    /// 369–374) drops every registration one item holds, the region's count
+    /// with them and the channel index entry with each, and leaves another
+    /// item's alone. Each assertion below is one a manager that kept the
+    /// registrations fails: the count stays at three, the released item's own
+    /// channel still delivers, and a fresh registration of the released item
+    /// comes back as 3 through the free-handle scan instead of 1.
+    #[test]
+    fn remove_all_releases_one_items_registrations_and_not_another() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0xC00);
+        let other = Uuid::from_u128(0xC01);
+        let host = Uuid::from_u128(0xD00);
+        let key = Uuid::from_u128(0xE00);
+        let mine = manager.add(item, host, 5, "", key, "hello");
+        let also_mine = manager.add(item, host, 6, "Named", key, "world");
+        // The other item holds a channel of its own, so a delivery on 5 or 6
+        // can only be one of the released item's.
+        let theirs = manager.add(other, host, 7, "", key, "hello");
+        assert!(
+            mine > 0 && also_mine > 0 && theirs > 0,
+            "a registration was refused"
+        );
+        assert_eq!(manager.listen_count(), 3);
+
+        manager.remove_all(item);
+
+        assert_eq!(
+            manager.listen_count(),
+            1,
+            "the released item's registrations still counted"
+        );
+        let say = |channel: i32, sink: &mut ReplaySink, manager: &mut ListenManager| {
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_SAY,
+                    channel,
+                    speaker_name: "Named",
+                    speaker_key: key,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                    destination: Uuid::nil(),
+                },
+                &|who| {
+                    if who == host {
+                        Some([0.0_f32; 3])
+                    } else {
+                        None
+                    }
+                },
+                &|_| None,
+                sink,
+            );
+        };
+        let mut sink = ReplaySink::new();
+        say(5, &mut sink, &mut manager);
+        say(6, &mut sink, &mut manager);
+        assert_eq!(
+            sink.delivered.len(),
+            0,
+            "the released item's registrations still delivered"
+        );
+        say(7, &mut sink, &mut manager);
+        assert_eq!(
+            sink.delivered.len(),
+            1,
+            "the other item's registration went with the released item's"
+        );
+        // The released item numbers from 1 again, by the free-handle scan: the
+        // filters it arms now are not the ones it held, so this is not the
+        // reuse branch handing a handle back.
+        assert_eq!(
+            manager.add(item, host, 8, "Other", key, "again"),
+            1,
+            "the released item did not renumber from 1"
+        );
+        assert_eq!(manager.listen_count(), 2);
+        // An item that holds nothing releases nothing, as the pin's empty-map
+        // guard is.
+        manager.remove_all(Uuid::from_u128(0xCFF));
+        assert_eq!(
+            manager.listen_count(),
+            2,
+            "releasing an absent item changed the count"
+        );
+    }
+
+    /// `Forget` is `Remove(UUID)` plus the item's listen-rate record
+    /// (`PhloxListenManager.cs` 429–439), the record a removal keeps on purpose
+    /// and the pin frees only at the unload. Both ends release the
+    /// registrations, so the count and the free-handle scan read the same under
+    /// either; the spent window is the one that tells them apart, and a manager
+    /// whose `forget` was `remove_all` fails the second half of this.
+    #[test]
+    fn forget_frees_the_rate_record_remove_all_keeps() {
+        for end in [false, true] {
+            let mut manager = ListenManager::new(ListenLimits {
+                max_listen_events_per_second: 1,
+                ..ListenLimits::default()
+            });
+            // One pinned second, so the window the cap spends is the window
+            // the release has to free.
+            manager.set_current_second(|| 1_764_806_400_i64);
+            let item = Uuid::from_u128(0x1C00);
+            let host = Uuid::from_u128(0x1D00);
+            let speaker = Uuid::from_u128(0x1E00);
+            assert!(manager.add(item, host, 5, "", Uuid::nil(), "") > 0);
+            let mut sink = ReplaySink::new();
+            for _ in 0..2 {
+                manager.deliver_chat(
+                    &Chat {
+                        kind: CHAT_SAY,
+                        channel: 5,
+                        speaker_name: "Named",
+                        speaker_key: speaker,
+                        message: "hello",
+                        speaker_position: [0.0, 0.0, 0.0],
+                        destination: Uuid::nil(),
+                    },
+                    &|who| {
+                        if who == host {
+                            Some([0.0_f32; 3])
+                        } else {
+                            None
+                        }
+                    },
+                    &|_| None,
+                    &mut sink,
+                );
+            }
+            assert_eq!(
+                sink.delivered.len(),
+                1,
+                "the one-per-second cap let two deliveries through"
+            );
+            assert_eq!(
+                manager.dropped_listen_events(),
+                1,
+                "the cap dropped nothing"
+            );
+
+            if end {
+                manager.forget(item);
+            } else {
+                manager.remove_all(item);
+            }
+            assert_eq!(
+                manager.listen_count(),
+                0,
+                "the end left a registration behind"
+            );
+            assert_eq!(
+                manager.add(item, host, 5, "", Uuid::nil(), ""),
+                1,
+                "the released item did not renumber from 1"
+            );
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_SAY,
+                    channel: 5,
+                    speaker_name: "Named",
+                    speaker_key: speaker,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                    destination: Uuid::nil(),
+                },
+                &|who| {
+                    if who == host {
+                        Some([0.0_f32; 3])
+                    } else {
+                        None
+                    }
+                },
+                &|_| None,
+                &mut sink,
+            );
+            if end {
+                assert_eq!(
+                    sink.delivered.len(),
+                    2,
+                    "`Forget` left the spent window in place and rate limited a re-armed listen"
+                );
+            } else {
+                assert_eq!(
+                    sink.delivered.len(),
+                    1,
+                    "`Remove(UUID)` freed the rate record, which only `Forget` frees"
+                );
+                assert_eq!(manager.dropped_listen_events(), 2);
+            }
+        }
+    }
+
     /// The whisper and shout range arms: Phlox gives a Whisper the
     /// `[Chat]` whisper_distance, a Say the say_distance and a Shout the
     /// shout_distance (`PhloxListenManager.cs` 503–505), the code defaults
@@ -2954,6 +3596,455 @@ could be what refuses it and the name check would show nothing"
             ferroan_diag::metrics().lines().any(|line| line
                 .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-text-bytes""#)),
             "the drop left no readout"
+        );
+    }
+
+    /// The bitfield is one of the settings the reuse rule compares
+    /// (`PhloxListenManager.cs` 246), so a plain `llListen` and an
+    /// `osListenRegex` of the same channel, host, key, name and message are
+    /// two registrations and two handles, in either order. A rule that left
+    /// the bitfield out would hand the second call back the first listen's
+    /// handle and store its pattern on it, so the script would hold one listen
+    /// under two names and the plain filter would silently become a regex.
+    /// Both orders run because the scan finds the first held listen that
+    /// matches, and the two hear differently afterwards: the regex name
+    /// matches every speaker whose name it searches true for, the ordinal one
+    /// only the exact name.
+    #[test]
+    fn a_plain_and_a_regex_listen_of_the_same_filters_are_two_registrations() {
+        let item = Uuid::from_u128(0x3661);
+        let host = Uuid::from_u128(0x3662);
+        let speaker = Uuid::from_u128(0x3663);
+        let places = |who: Uuid| {
+            if who == host {
+                Some([0.0_f32; 3])
+            } else {
+                None
+            }
+        };
+        let name_pattern = || ferroan_regex::prepare_match("Reg.*").ok();
+        // (plain first, then the regex) and (the regex first, then the plain):
+        // each pair answers two handles and a count of two.
+        for regex_first in [false, true] {
+            let mut manager = ListenManager::new(ListenLimits::default());
+            let plain =
+                |manager: &mut ListenManager| manager.add(item, host, 71, "Reg.*", Uuid::nil(), "");
+            let regex = |manager: &mut ListenManager| {
+                manager.add_regex(
+                    item,
+                    host,
+                    71,
+                    "Reg.*",
+                    Uuid::nil(),
+                    "",
+                    OS_LISTEN_REGEX_NAME,
+                    name_pattern(),
+                    None,
+                )
+            };
+            let (first, second) = if regex_first {
+                let held = regex(&mut manager);
+                let other = plain(&mut manager);
+                (held, other)
+            } else {
+                let held = plain(&mut manager);
+                let other = regex(&mut manager);
+                (held, other)
+            };
+            let order = if regex_first {
+                "regex first"
+            } else {
+                "plain first"
+            };
+            assert!(
+                first > 0 && second > 0,
+                "{order}: a registration was refused"
+            );
+            assert_ne!(
+                first, second,
+                "{order}: the bitfield is not part of the reuse rule"
+            );
+            assert_eq!(
+                manager.listen_count(),
+                2,
+                "{order}: the reuse rule collapsed the two registrations"
+            );
+            // The two are independent: a speaker whose name the regex searches
+            // true for but is not ordinal-equal to the filter reaches the
+            // regex listen alone.
+            let mut sink = ReplaySink::new();
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel: 71,
+                    speaker_name: "Reggie",
+                    speaker_key: speaker,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                    destination: Uuid::nil(),
+                },
+                &places,
+                &|_| None,
+                &mut sink,
+            );
+            assert_eq!(
+                sink.delivered.len(),
+                1,
+                "{order}: the exact-name listen heard a name it is not equal to, \
+                 or the regex listen did not hear it"
+            );
+            // And the ordinal name reaches both: the plain listen's filter is
+            // equal to it and the regex searches true for it, so the second
+            // registration is live and not merely counted.
+            let mut both = ReplaySink::new();
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel: 71,
+                    speaker_name: "Reg.*",
+                    speaker_key: speaker,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                    destination: Uuid::nil(),
+                },
+                &places,
+                &|_| None,
+                &mut both,
+            );
+            assert_eq!(
+                both.delivered.len(),
+                2,
+                "{order}: the exact name did not reach both registrations"
+            );
+        }
+    }
+
+    /// The timeout arm of the chain (`PhloxListenManager.cs` 619–642 and the
+    /// caller's `Chain::Timeout`): a stored pattern that backtracks past the
+    /// engine's 250 ms is not a match, the chat is not posted, the listen is
+    /// switched off by the match itself and not by `llListenControl`, and the
+    /// rest of the channel carries on. `set_active(.., true)` turns it back
+    /// on, which is what proves the off state is the entry's own active flag.
+    ///
+    /// The pattern is `(a+)+b` and the subject is a run of `a` with no `b` in
+    /// it, so no prefix matches and every split of the run is explored:
+    /// `fixtures/regex-timeout/cases.json` records this pair timing out on
+    /// .NET 10.0.14 at the same 250 ms bound with 24 units. Thirty units are
+    /// used here, the same pattern with 64 times the work, so the deadline is
+    /// crossed with margin in a release build and not only in a debug one.
+    /// The readout is `regex.match-timeout`, which `ferroan-regex` reports on
+    /// the bound the clock was built with.
+    #[test]
+    fn a_pattern_that_times_out_switches_the_listener_off() {
+        let item = Uuid::from_u128(0x3664);
+        let host = Uuid::from_u128(0x3665);
+        let speaker = Uuid::from_u128(0x3666);
+        let places = |who: Uuid| {
+            if who == host {
+                Some([0.0_f32; 3])
+            } else {
+                None
+            }
+        };
+        let run = "a".repeat(30);
+        assert_eq!(run.len(), 30);
+        let short = "ab";
+        let mut manager = ListenManager::new(ListenLimits::default());
+        // The pattern first, so the plain listen behind it is what the chain
+        // reaches after the timeout and not before it. Bit 2 with a message
+        // that is not empty stores the pattern; the name is empty, so the
+        // wildcard answers that filter without a match.
+        let regex = manager.add_regex(
+            item,
+            host,
+            76,
+            "",
+            Uuid::nil(),
+            "a",
+            OS_LISTEN_REGEX_MESSAGE,
+            None,
+            ferroan_regex::prepare_match("(a+)+b").ok(),
+        );
+        assert!(regex > 0, "the registration was refused");
+        let plain = manager.add(item, host, 76, "", Uuid::nil(), "");
+        assert!(
+            plain > regex,
+            "the plain listen did not take the next handle"
+        );
+        let deliver = |manager: &mut ListenManager, message: &str| {
+            let mut sink = ReplaySink::new();
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel: 76,
+                    speaker_name: "Reggie",
+                    speaker_key: speaker,
+                    message,
+                    speaker_position: [0.0, 0.0, 0.0],
+                    destination: Uuid::nil(),
+                },
+                &places,
+                &|_| None,
+                &mut sink,
+            );
+            sink.delivered.len()
+        };
+        // Both hear the short line while both are active, so the pattern and
+        // the registration are shown to work before the deadline is crossed.
+        let mut control = ListenManager::new(ListenLimits::default());
+        assert!(
+            control.add_regex(
+                item,
+                host,
+                76,
+                "",
+                Uuid::nil(),
+                "a",
+                OS_LISTEN_REGEX_MESSAGE,
+                None,
+                ferroan_regex::prepare_match("(a+)+b").ok()
+            ) > 0
+        );
+        assert!(control.add(item, host, 76, "", Uuid::nil(), "") > 0);
+        assert_eq!(
+            deliver(&mut control, short),
+            2,
+            "the control did not hear the short line twice"
+        );
+        // The run of a's: the pattern times out, so only the plain listen
+        // behind it posts.
+        assert_eq!(
+            deliver(&mut manager, &run),
+            1,
+            "a pattern that timed out posted, or the channel did not carry on \
+             past it"
+        );
+        // The listen is off: the short line it would have matched now reaches
+        // the plain listen alone.
+        assert_eq!(
+            deliver(&mut manager, short),
+            1,
+            "a timed-out listen was still active"
+        );
+        // And `llListenControl` turns it back on, as the pin's SetActive does.
+        manager.set_active(item, regex, true);
+        assert_eq!(
+            deliver(&mut manager, short),
+            2,
+            "turning the listen back on did not deliver to it"
+        );
+    }
+
+    /// `[LL-Functions]`'s pair is one read inside one `try`, as
+    /// `ReadListenCaps` reads it (`PhloxListenManager.cs` 156–167): a value
+    /// that does not parse ends the read there, so the key that failed keeps
+    /// its default and the key after it is never read. A reader that took each
+    /// key on its own would answer the malformed region's script cap from the
+    /// file; one that gave up on the whole section would lose the region cap
+    /// the read had already taken. The other four keys are `GetInt(key,
+    /// default)` reads, each on its own, so a value that does not parse leaves
+    /// that key's default and the rest stand. The distances below differ from
+    /// the code defaults, which is what tells a config read from a hard-coded
+    /// figure.
+    #[test]
+    fn a_cap_that_does_not_parse_ends_the_pair_read() {
+        let limits =
+            |text: &str| ListenLimits::from_config(&Config::parse(text).expect("the ini parses"));
+        // Both keys well formed: the file's values stand over the code
+        // defaults 1000 and 65.
+        let both = limits(
+            "[LL-Functions]\n\
+             max_listens_per_region = 7\n\
+             max_listens_per_script = 3\n",
+        );
+        assert_eq!(
+            (both.max_listens_per_region, both.max_listens_per_script),
+            (7, 3),
+            "a well-formed pair did not come from the file"
+        );
+        // The second key malformed: the first keeps what it parsed and the
+        // second keeps its default.
+        let second = limits(
+            "[LL-Functions]\n\
+             max_listens_per_region = 7\n\
+             max_listens_per_script = many\n",
+        );
+        assert_eq!(
+            (second.max_listens_per_region, second.max_listens_per_script),
+            (7, DEFAULT_MAX_LISTENS_PER_SCRIPT),
+            "a malformed second cap did not end the read"
+        );
+        // The first key malformed: the read ends before the second is asked,
+        // so it keeps its default and not the file's.
+        let first = limits(
+            "[LL-Functions]\n\
+             max_listens_per_region = none\n\
+             max_listens_per_script = 3\n",
+        );
+        assert_eq!(
+            (first.max_listens_per_region, first.max_listens_per_script),
+            (
+                DEFAULT_MAX_LISTENS_PER_REGION,
+                DEFAULT_MAX_LISTENS_PER_SCRIPT
+            ),
+            "a malformed first cap did not end the read"
+        );
+        // The first key absent: the read moves on, so the second still comes
+        // from the file.
+        let absent = limits("[LL-Functions]\nmax_listens_per_script = 3\n");
+        assert_eq!(
+            (absent.max_listens_per_region, absent.max_listens_per_script),
+            (DEFAULT_MAX_LISTENS_PER_REGION, 3),
+            "an absent first cap ended the read"
+        );
+        // A section the file does not hold leaves both at their defaults.
+        let none = limits("[Startup]\nphysics = Jolt\n");
+        assert_eq!(
+            (none.max_listens_per_region, none.max_listens_per_script),
+            (
+                DEFAULT_MAX_LISTENS_PER_REGION,
+                DEFAULT_MAX_LISTENS_PER_SCRIPT
+            ),
+            "an absent section did not leave the defaults"
+        );
+        // The rate and the three distances are one read each: a value that
+        // does not parse leaves that key's default and the others stand.
+        let rate = limits(
+            "[InWorldz.Phlox]\nMaxListenEventsPerSecond = many\n\
+             [Chat]\nwhisper_distance = 4\nsay_distance = 8\nshout_distance = 16\n",
+        );
+        assert_eq!(
+            rate.max_listen_events_per_second, DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND,
+            "a malformed rate did not keep its default"
+        );
+        assert_eq!(
+            (
+                rate.whisper_distance,
+                rate.say_distance,
+                rate.shout_distance
+            ),
+            (4, 8, 16),
+            "the distances did not come from the file"
+        );
+        let distance =
+            limits("[Chat]\nwhisper_distance = none\nsay_distance = 8\nshout_distance = 16\n");
+        assert_eq!(
+            distance.whisper_distance, DEFAULT_WHISPER_DISTANCE,
+            "a malformed distance did not keep its own default"
+        );
+        assert_eq!(
+            (distance.say_distance, distance.shout_distance),
+            (8, 16),
+            "a malformed distance ended the reads beside it"
+        );
+    }
+
+    /// The pin's reader is 32-bit and takes the value as the ini reader leaves
+    /// it, and both halves are measured against `nini-core` 0.9.2.16 — the
+    /// version `Directory.Build.props` 29 pins at Pin10 — by loading that
+    /// assembly and calling `IConfig.GetInt(key, 1000)` on each line below.
+    /// `3000000000`, `2147483648`, `-3000000000` and a twenty-digit value each
+    /// throw an `OverflowException`, which `ReadListenCaps`'s one `try`
+    /// catches so the pair keeps 1000 and 65; a leading `U+00A0`, `U+2000`,
+    /// `U+3000`, `U+1680` or `U+2007` throws a `FormatException` to the same
+    /// end, because `int.Parse` allows only `U+0009`–`U+000D` and `U+0020` as
+    /// whitespace and Nini's own `IsWhitespace` skips only space, tab, CR and
+    /// LF at the front. The controls beside them are the shapes the pin does
+    /// take: ASCII padding at both ends, which Nini's reader strips and the
+    /// parser here strips with it; a trailing `U+00A0`, which both readers trim
+    /// off the back; and the two edges [`csharp_int`] exists for, a trailing
+    /// NUL and a leading vertical tab, which the pin answers and a bare
+    /// `parse::<i32>()` would refuse. An `i64` parse or a `str::trim` here
+    /// would turn the refusing cases red while lifting the region's cap to no
+    /// limit and leaving every control green, and dropping the strip for a bare
+    /// parse would turn the last two red — which is why each half is a case of
+    /// its own rather than one malformed value.
+    #[test]
+    fn an_over_width_or_non_ascii_whitespace_cap_takes_the_default() {
+        let limits =
+            |text: &str| ListenLimits::from_config(&Config::parse(text).expect("the ini parses"));
+        // Past the signed 32-bit domain in both directions: Nini throws an
+        // OverflowException, the one try ends the read, and the pair keeps
+        // 1000 and 65 — not a region cap lifted to 2,147,483,647.
+        for value in [
+            "3000000000",
+            "2147483648",
+            "99999999999999999999",
+            "-3000000000",
+        ] {
+            let over = limits(&format!(
+                "[LL-Functions]\nmax_listens_per_region = {value}\nmax_listens_per_script = 3\n"
+            ));
+            assert_eq!(
+                (over.max_listens_per_region, over.max_listens_per_script),
+                (
+                    DEFAULT_MAX_LISTENS_PER_REGION,
+                    DEFAULT_MAX_LISTENS_PER_SCRIPT
+                ),
+                "a cap of {value} past the signed domain did not end the pair read"
+            );
+        }
+        // The boundary itself is inside the domain and comes from the file, so
+        // the cases above are about the width and not about the comparison.
+        let edge = limits(
+            "[LL-Functions]\nmax_listens_per_region = 2147483647\nmax_listens_per_script = 3\n",
+        );
+        assert_eq!(
+            (edge.max_listens_per_region, edge.max_listens_per_script),
+            (2_147_483_647, 3),
+            "the signed maximum did not come from the file"
+        );
+        // The second key past the domain: the read keeps what it already took
+        // and the default for the key that failed, as the pin's try does.
+        let second = limits(
+            "[LL-Functions]\nmax_listens_per_region = 7\nmax_listens_per_script = 2147483648\n",
+        );
+        assert_eq!(
+            (second.max_listens_per_region, second.max_listens_per_script),
+            (7, DEFAULT_MAX_LISTENS_PER_SCRIPT),
+            "an over-width second cap did not end the read where it stood"
+        );
+        // Non-ASCII whitespace at the front: Nini's parser skips only space,
+        // tab, CR and LF, so `int.Parse` sees the separator and throws.
+        for pad in ['\u{a0}', '\u{2000}', '\u{3000}', '\u{1680}', '\u{2007}'] {
+            let padded = limits(&format!(
+                "[LL-Functions]\nmax_listens_per_region = {pad}7\nmax_listens_per_script = 3\n"
+            ));
+            assert_eq!(
+                (padded.max_listens_per_region, padded.max_listens_per_script),
+                (
+                    DEFAULT_MAX_LISTENS_PER_REGION,
+                    DEFAULT_MAX_LISTENS_PER_SCRIPT
+                ),
+                "a cap padded with U+{:04X} was read where the pin refuses it",
+                pad as u32
+            );
+        }
+        // The controls, and the four shapes they cover are the ones Nini
+        // answers. ASCII padding at both ends is stripped by Nini's reader and
+        // by this parser's `IsWhitespace` skip and trailing trim; a trailing
+        // non-ASCII space is trimmed off the back by both; and a trailing NUL
+        // and a leading vertical tab are what `csharp_int`'s strip is for, a
+        // bare `parse::<i32>()` on the stored text refusing both.
+        let ascii = limits("[LL-Functions]\nmax_listens_per_region = \t7 \n");
+        assert_eq!(
+            ascii.max_listens_per_region, 7,
+            "an ASCII-padded cap did not come from the file"
+        );
+        let trailing = limits("[LL-Functions]\nmax_listens_per_region = 7\u{a0}\n");
+        assert_eq!(
+            trailing.max_listens_per_region, 7,
+            "a trailing non-ASCII space did not trim as the pin's reader trims it"
+        );
+        let nulled = limits("[LL-Functions]\nmax_listens_per_region = 7\0\n");
+        assert_eq!(
+            nulled.max_listens_per_region, 7,
+            "a trailing NUL did not strip as the pin's reader strips it"
+        );
+        let vertical_tab = limits("[LL-Functions]\nmax_listens_per_region = \u{b}7\n");
+        assert_eq!(
+            vertical_tab.max_listens_per_region, 7,
+            "a leading vertical tab did not strip as the pin's reader strips it"
         );
     }
 

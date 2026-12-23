@@ -78,12 +78,12 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
-    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
+    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -139,9 +139,32 @@ use ferroan_scripting::{
     unix_seconds,
     wallclock_seconds,
 };
+// The four the test-only delivery names. `PostedCounter` and its request are
+// gated together, so an ungated import of any of them would be unused in every
+// non-test build and the workspace's `-D warnings` would refuse it there. The
+// manager's two types ride the same gate: `scene_open.rs` builds the region's
+// in its own and `scene_state.rs` names the field's, and this file's two test
+// scene constructors are the only other place that names them.
+#[cfg(test)]
+use ferroan_scripting::{CHAT_REGION, Chat, ListenEvent, ListenLimits, ListenManager, ListenSink};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+/// What one test-only delivery posted: the item of every event it matched, in
+/// post order. The length is the whole of what the flag a control sets decides,
+/// and the item beside it is the script `SetActive`'s own `m_itemID` argument
+/// scopes by, so a post to another script cannot pass for this one's.
+#[cfg(test)]
+#[derive(Default)]
+struct PostedCounter(Vec<Uuid>);
+
+#[cfg(test)]
+impl ListenSink for PostedCounter {
+    fn post(&mut self, event: ListenEvent) {
+        self.0.push(event.item);
+    }
+}
 
 use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
@@ -183,6 +206,7 @@ use crate::instant_message::{
 };
 use crate::inventory_rez;
 use crate::inventory_transfer;
+use crate::item_delete::ItemDelete;
 use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
@@ -315,6 +339,16 @@ mod scene_parcel_join;
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
 mod scene_npc_movement;
+// Q366's (P4.F3.3) own module, beside Q528's and for the same reason: the
+// row's four listen handlers — `llListen`, `llListenControl`, `llListenRemove`
+// and `osListenRegex`, over the region's `ListenManager` — were never a banner
+// group of this file's `impl Scene`, and the busy-file rule for the row puts
+// them in their own `impl Scene` from the start. What this file adds for the
+// row is this line, the four `scene_ids` names Q806's glob import above
+// brings in, the four dispatch arms in `Scene::scene_call`, the `listens`
+// field `scene_state.rs` declares and `scene_open.rs` builds, and the
+// test-only delivery request below.
+mod scene_listen;
 // Q456's return-object bindings. Not a Q795c move: no banner group left this
 // file for it, and the row added no method here — the two `impl Scene`
 // handlers and the region's return charge are all in the child, and this file
@@ -327,6 +361,25 @@ mod scene_return_objects;
 // TerrainFrame` and `impl Scene` from the start, and this file carries only
 // the declaration, the `mod tests` line beside it and the dispatch arms.
 mod scene_attachments;
+// Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
+// appearance attachment model and the two ground-detach forms live here, and
+// this file carries the declaration, the `Inbound::ObjectDrop` post's apply
+// arm and the two viewer packets' sends. The inventory form, its two helpers
+// and the deferred tail are the row's second part.
+mod scene_detach;
+// Q484a's own module, not a Q795 move and not a Q495 extension: the three
+// names the frame can answer — `llKey2Name`, `llGetUsername` and
+// `llGetDisplayName` — read the frame's own name facts, so their bodies live
+// in their own `impl Scene` and this file carries only the declaration and
+// the one dispatch arm below that reaches them. The scene ids come from the
+// glob at the top of this file (Q806), so the declaration adds no name list.
+mod scene_name_facts;
+// Q482's (P4.G9.8) own module, not a Q795 move: the row adds no banner group
+// to this file, so `llSetAgentRot` and `llGetAgentRot` and the immediate terse
+// send they share live in their own `impl Scene` from the start, and this file
+// carries only the declaration, the two `scene_ids` names the dispatch below
+// matches on and the two arms themselves.
+mod scene_agent_rot;
 
 // Q199a (P3.79a)'s own module, not a Q795 move: the physics sit host — the
 // `[Jolt] PhysicsSit` gate read, the off-thread dispatch behind its bounded
@@ -363,6 +416,16 @@ mod scene_position;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
+// Q480a's own module, not a Q795 move: the row adds no banner group to this
+// file, so the two constant-getter relays (ids 48002-48003) live in their own
+// `impl Scene` from the start and this file carries only the declaration and
+// the two dispatch arms, the shape Q528's and Q456's rows set.
+mod scene_camera_constants;
+// Q483's agent-information row: the six scene handlers of P4.G9.9 and their
+// constants. New methods of this row land there and not in this file, which is
+// busy; the declarations and the dispatch arms below are the only edits it
+// carries, as the Q795c split asks and Q490's and Q495's rows did.
+mod scene_agent_information;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2009,6 +2072,17 @@ fn appearance_channel() -> (
     tokio::sync::mpsc::channel(APPEARANCE_SAVE_JOBS)
 }
 
+fn item_delete_channel() -> (
+    tokio::sync::mpsc::Sender<ItemDelete>,
+    tokio::sync::mpsc::Receiver<ItemDelete>,
+) {
+    // The guard for the one delete worker, sized by
+    // [`crate::item_delete::ITEM_DELETE_JOBS`], whose full-queue drop reports
+    // `ferroan_diag::REGION_ITEM_DELETE_JOBS`
+    // (docs/limits/region.item-delete-jobs.md).
+    tokio::sync::mpsc::channel(crate::item_delete::ITEM_DELETE_JOBS)
+}
+
 fn terrain_channel() -> (
     tokio::sync::mpsc::Sender<TerrainSaveJob>,
     tokio::sync::mpsc::Receiver<TerrainSaveJob>,
@@ -2639,6 +2713,35 @@ pub(crate) enum Request {
     LegacySitOffsets {
         legacy_sit_offsets: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// One region chat delivered through the region's listens, and the script
+    /// each post it made named. Tests only: the frame's manager is the one the
+    /// four listen calls register in and nothing else on the frame's thread
+    /// reads it, so the request channel cannot show what `llListenControl` did
+    /// to a registration without this. The delivery is the region-chat kind,
+    /// whose unlimited range skips the distance test and the speaker's position
+    /// lookup, as the manager's own cases deliver it.
+    #[cfg(test)]
+    ListenDeliver {
+        channel: i32,
+        message: String,
+        reply: Sender<Vec<Uuid>>,
+    },
+    /// One script item's listen registrations released at an end the pin
+    /// releases on (Q366's review FIX): the script thread's drive asks for it at
+    /// the point the session's own listen count goes back, and the frame applies
+    /// it on the thread that owns the registrations (D39). It is a request of
+    /// its own and not a `ScriptScene` because no LSL function reaches it — the
+    /// generated dispatch has one arm per binding marker, and a release is not a
+    /// binding. The reply exists so the drive's wait ends once the release has
+    /// landed, as a scene call's does, rather than on an argument about the
+    /// channel's ordering; `Request::SimulatorFacts` is the same shape for a
+    /// request that is not a scene call. `forget` is the pin's unload end and
+    /// also frees the item's listen-rate record.
+    ListenRelease {
+        item: Option<Uuid>,
+        forget: bool,
+        reply: Sender<()>,
     },
     /// `llDamage`'s body (Q474, P4.G8.11): the pin's shim defers it through
     /// `RunAsync` (`SyscallShim.cs` 7168-7175 at Pin10), so the lane worker
@@ -4044,6 +4147,11 @@ pub struct TerrainFrame {
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
+    /// Inventory item deletes the frame has accepted and the region's delete
+    /// worker has not taken (Q571d), bounded by
+    /// [`crate::item_delete::ITEM_DELETE_JOBS`]. Handed out once by
+    /// [`Self::item_delete_inbox`].
+    item_delete_rx: Mutex<Option<tokio::sync::mpsc::Receiver<ItemDelete>>>,
     /// Heightmaps the frame's terrain tick and bakes have handed off and
     /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
@@ -6323,6 +6431,14 @@ impl TerrainFrame {
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
+    }
+
+    /// `ObjectDrop` (114, Q571d): the local id the viewer dropped, with the
+    /// circuit's own agent as the wearer. One inbound slot, no answer, as
+    /// `Client_OnObjectDrop` (`AttachmentsModule.cs` 1537–1546) invokes the
+    /// module and returns nothing.
+    pub fn object_drop(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDrop { agent, local_id })
     }
 
     /// `ParcelSelectObjects` (Q705). One inbound slot, no answer. The owner
@@ -9385,6 +9501,45 @@ fn answer(
             // logins and `seat_avatar` reads the scene's value at the seat,
             // which is the pin's per-presence copy taken at login (1205).
             scene.legacy_sit_offsets = legacy_sit_offsets;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ListenDeliver {
+            channel,
+            message,
+            reply,
+        } => {
+            let mut posted = PostedCounter::default();
+            scene.listens.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel,
+                    speaker_name: "Speaker",
+                    // A speaker that is no part in the scene, so the chain's
+                    // own-prim rule does not skip the registration and the
+                    // position lookup has nothing to answer for either.
+                    speaker_key: Uuid::nil(),
+                    message: &message,
+                    speaker_position: [0.0; 3],
+                    destination: Uuid::nil(),
+                },
+                &|_| None,
+                &|_| None,
+                &mut posted,
+            );
+            let _ = reply.send(posted.0);
+        }
+        Request::ListenRelease {
+            item,
+            forget,
+            reply,
+        } => {
+            // The listen release a script end asks for (Q366's review FIX):
+            // the pin's `Remove(UUID)` or `Forget`, applied here where the
+            // registrations live, and answered once they have gone so the
+            // drive's wait ends and its next slice arms the fresh state's own
+            // against an empty item.
+            scene.scene_listen_release(item, forget);
             let _ = reply.send(());
         }
         // Q474's two lane calls (P4.G8.11): the lane worker's body asks the
@@ -15560,16 +15715,36 @@ impl Scene {
     /// `FlushAppearanceSaveOnClose` (144) skips a child on removal as well. Both
     /// of those paths reach this function, so the guard is here.
     fn queue_save(&self, agent: Uuid) {
-        let Some(viewer) = self.viewers.get(&agent) else {
+        // `SaveAppearance`'s null-presence leg (`AvatarFactoryModule.cs`
+        // 893–899): the presence went away between queueing and firing, so
+        // the change can no longer be read and is lost. The pin's comment
+        // above it names `FlushAppearanceSaveOnClose` as what makes the leg
+        // unreachable on a normal close, and Q571d's row makes the drop a
+        // reported one and not a silent one — a `tracing::warn!` carrying the
+        // agent id and the reason, with no limit id, the decision the row
+        // gives both of its drops (docs/found/Q571d.md). The pin resolves the
+        // presence and reads the outfit from it; Ferroan's job carries the
+        // look the viewer link holds, so the presence test comes first and
+        // the viewer read stays where the payload needs it.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: dropping queued appearance save for {agent}: no presence when the save fired. The change is lost."
+            );
             return;
-        };
+        }
         if self
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.body.is_child())
         {
+            // The authoritative write barrier (902–912), which the pin logs at
+            // debug level and Ferroan stays quiet about, as it does the
+            // queue-time child guard in [`Self::set_appearance`].
             return;
         }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
         let Some(tx) = &self.save_tx else {
             return;
         };
@@ -15612,9 +15787,33 @@ impl Scene {
             .appearance
             .get_mut(&agent)
             .is_some_and(|timing| timing.save.take().is_some());
-        if pending {
-            self.queue_save(agent);
+        // The `take` above is the pin's `TryRemove` (132), which takes the
+        // agent out of `m_savequeue` — a dictionary of its own, `m_sendqueue`
+        // being the other (56–57). Ferroan holds both deadlines in one entry,
+        // so the entry leaves only when the send half is not pending either:
+        // the condition [`Self::appearance_due`]'s retain (14541–14542) already
+        // applies, and nothing is kept for a later close.
+        if !self
+            .appearance
+            .get(&agent)
+            .is_some_and(|timing| timing.send.is_some() || timing.save.is_some())
+        {
+            self.appearance.remove(&agent);
         }
+        if !pending {
+            return;
+        }
+        // `FlushAppearanceSaveOnClose`'s null-presence leg (135–141): the
+        // entry was pending and the presence is already gone, so the change
+        // cannot be read and is lost. The pin's own warning, which Q571d's
+        // row decides reports as a logged loss with no limit id.
+        if !self.presences.contains_key(&agent) {
+            tracing::warn!(
+                "ferroan-scene: pending appearance change for {agent} could not be flushed on close - no presence. The change is lost."
+            );
+            return;
+        }
+        self.queue_save(agent);
     }
 
     /// `CopyBundleToInventory` 623–640's reply: the deleter's own client when
@@ -19360,6 +19559,10 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_LISTEN => self.scene_listen(call),
+            SCENE_LISTEN_CONTROL => self.scene_listen_control(call),
+            SCENE_LISTEN_REMOVE => self.scene_listen_remove(call),
+            SCENE_OS_LISTEN_REGEX => self.scene_os_listen_regex(call),
             SCENE_HTTP_REQUEST => self.scene_http_request(call),
             SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
@@ -19469,6 +19672,10 @@ impl Scene {
             SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
             SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
             SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
+            // The Q482 agent rotation: the trigger-gated write and the
+            // granter's read, in their own module `scene_agent_rot`.
+            SCENE_SET_AGENT_ROT => self.scene_set_agent_rot(call),
+            SCENE_GET_AGENT_ROT => self.scene_get_agent_rot(call),
             // The Q475 controls and permission key: the grant-gated take and
             // the release write the presence's control state and the stored
             // item's grant, and the key reads the stored item.
@@ -19597,6 +19804,15 @@ impl Scene {
             SCENE_MODIFY_LAND => self.scene_modify_land(call),
             SCENE_SET_GROUND_TEXTURE => self.scene_set_ground_texture(call),
             SCENE_GET_GROUND_TEXTURE => self.scene_get_ground_texture(call),
+            // Q480a's two constant getters: the pin's bodies are the two
+            // literals the scripting crate's camera bodies carry, relayed
+            // over the bridge the way the wallclock's is (D181: a float
+            // answer exists only on a scene marker). The two handlers live
+            // in their own module, `frame/scene_camera_constants.rs`, as
+            // Q528's and Q456's rows' do; this file carries the declaration
+            // and the arms.
+            SCENE_GET_CAMERA_ASPECT => self.scene_get_camera_aspect(),
+            SCENE_GET_CAMERA_FOV => self.scene_get_camera_fov(),
             SCENE_GET_POS => self.scene_get_pos(call),
             SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
             SCENE_GET_ROT => self.scene_get_rot(call),
@@ -19676,6 +19892,16 @@ impl Scene {
             | SCENE_GET_SCRIPT_NAME
             | SCENE_SET_OBJECT_DESC
             | SCENE_SET_OBJECT_NAME => self.scene_identity_getters(call),
+            // Q484a's names row — the three scene bindings of P4.G9.10a the
+            // frame's own name facts answer, `llKey2Name`, `llGetUsername` and
+            // `llGetDisplayName` at ids 48400-48402. One arm and one call, as
+            // the identity row above: the bodies are the `impl Scene` methods
+            // in `frame/scene_name_facts.rs`, and the three ids arrive through
+            // the glob at the top of this file (Q806), so this arm adds no name
+            // list to it.
+            SCENE_KEY2NAME | SCENE_GET_USERNAME | SCENE_GET_DISPLAY_NAME => {
+                self.scene_name_facts(call)
+            }
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -19690,6 +19916,12 @@ impl Scene {
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
             SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
+            SCENE_GET_AGENT_INFO => self.scene_get_agent_info(call),
+            SCENE_GET_AGENT_SIZE => self.scene_get_agent_size(call),
+            SCENE_GET_AGENT_LANGUAGE => self.scene_get_agent_language(call),
+            SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
+            SCENE_IS_FRIEND => self.scene_is_friend(call),
+            SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -33443,6 +33675,8 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_info_replay;
+    mod agent_rot_replay;
     mod animation_replay;
     mod attachments;
     mod ban_enforcement;
@@ -33451,6 +33685,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
@@ -33462,6 +33697,7 @@ mod tests {
 
     mod creation_replay;
     mod damage_health_replay;
+    mod detach;
     mod detected_identity_replay;
     mod detected_pose_replay;
     mod dialog_replay;
@@ -33471,6 +33707,7 @@ mod tests {
     mod email_part_facts;
     mod estate_bans;
     mod estate_flag_write;
+    mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_edits_replay;
@@ -33499,6 +33736,7 @@ mod tests {
     mod link_replay;
     mod link_unlink_replay;
     mod linkset_data_replay;
+    mod listen_handles_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
@@ -33693,6 +33931,11 @@ mod tests {
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290); a test scene with no config takes the
+            // code defaults, as the manager's own cases do.
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -33712,6 +33955,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
@@ -55521,11 +55765,19 @@ mod tests {
                 // own `llTakeControls`, never on an arrival, and reports no
                 // agent id: the packet's one DataBlock names the controls
                 // word and the two flags, which the controls tests read
-                // straight off the feed. The light-share push (Q569d) falls
-                // on an environment refresh and names the method, not an
-                // agent id, in the packet's own `MethodData`.
+                // straight off the feed.
+                // The two ground-detach replies (Q571d) fall on the viewer's
+                // own `ObjectDrop`, never on an arrival, and report no agent
+                // id: 270's DataBlock names the item that left the inventory
+                // and 160's names the object whose scripted camera was
+                // cleared, which the detach tests read straight off the feed.
+                // The light-share push (Q569d) falls on an environment
+                // refresh and names the method, not an agent id, in the
+                // packet's own `MethodData`.
                 | AvatarPacket::ScriptControlChange(_)
-                | AvatarPacket::GenericMessage(_) => None,
+                | AvatarPacket::GenericMessage(_)
+                | AvatarPacket::RemoveInventoryItem(_)
+                | AvatarPacket::ClearFollowCamProperties(_) => None,
             })
             .collect()
     }
@@ -57486,6 +57738,11 @@ mod tests {
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290); a test scene with no config takes the
+            // code defaults, as the manager's own cases do.
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -57505,6 +57762,7 @@ mod tests {
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
+            delete_tx: None,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,

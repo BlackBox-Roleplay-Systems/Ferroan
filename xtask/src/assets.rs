@@ -425,6 +425,7 @@ pub(crate) struct GridServiceDatabases<'a> {
     /// A copy of the UserProfiles fixture the regions' `ProfileServiceURL`
     /// points at (Q34f). `[UserProfilesService]` alone selects the service.
     pub(crate) profiles: Option<&'a Path>,
+    pub(crate) inventory: Option<&'a Path>,
 }
 
 /// One `ferroan-robust` for the grid `--rust` services named here.
@@ -436,8 +437,9 @@ pub(crate) struct GridServiceDatabases<'a> {
 /// `os_groups_Store` the regions' remote connector posts to: `[Groups]` alone
 /// selects the connector in an ini without a connector list, the way the
 /// estate and Experience connectors are selected, and a griduser database
-/// beside it is what the members read. Asset-only keeps the ini the harness
-/// used before accounts were wired.
+/// beside it is what the members read. An inventory database is a copy of the
+/// `XInventoryStore` fixture, which the pin ships as an empty schema.
+/// Asset-only keeps the ini the harness used before accounts were wired.
 #[cfg(target_os = "linux")]
 pub(crate) fn start_grid_services(
     databases: GridServiceDatabases<'_>,
@@ -518,6 +520,10 @@ pub(crate) fn start_grid_services(
 /// The `ferroan-robust` ini for the services `databases` names, built in the
 /// order the sections appear in the file. Split out of `start_grid_services`
 /// so the grid flag line and the section separators carry a unit test (Q29f).
+/// The inventory section carries `AllowDelete`, the value the C# Robust ini
+/// in `xtask/src/grid.rs` writes for the same service; a missing key reads as
+/// true at the pin (`XInventoryService.cs` 45, read at 77) and
+/// `ferroan-services` refuses a value that is not a boolean.
 #[cfg(target_os = "linux")]
 fn services_ini(
     databases: GridServiceDatabases<'_>,
@@ -534,6 +540,7 @@ fn services_ini(
         avatar: avatar_database,
         groups: groups_database,
         profiles: profiles_database,
+        inventory: inventory_database,
     } = databases;
     if !grid_service
         && asset_database.is_none()
@@ -544,9 +551,10 @@ fn services_ini(
         && avatar_database.is_none()
         && groups_database.is_none()
         && profiles_database.is_none()
+        && inventory_database.is_none()
     {
         return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar, groups or profiles database, or the grid service"
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar, inventory, groups or profiles database, or the grid service"
                 .to_string(),
         );
     }
@@ -709,6 +717,32 @@ fn services_ini(
              StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
              ConnectionString = \"Data Source={db};Version=3;\"\n    \
              UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n"
+        ));
+    }
+    if let Some(database) = inventory_database {
+        if asset_database.is_some()
+            || account_database.is_some()
+            || auth_database.is_some()
+            || griduser_database.is_some()
+            || agentprefs_database.is_some()
+            || avatar_database.is_some()
+            || grid_service
+            || groups_database.is_some()
+            || profiles_database.is_some()
+        {
+            ini.push('\n');
+        }
+        // `[InventoryService]` carries the in-process service the C# Robust
+        // ini drops when `--rust inventory` points the regions and login at
+        // the connector (Q28g); `AllowDelete` is the value the local section
+        // in `xtask/src/grid.rs` writes, read at the pin.
+        let db = database.display();
+        ini.push_str(&format!(
+            "[InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source={db};Version=3;\"\n    \
+             AllowDelete = true\n"
         ));
     }
     if let Some(metrics) = metrics_port {
@@ -1141,6 +1175,7 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: None,
+                inventory: None,
             },
             8080,
             None,
@@ -1174,6 +1209,7 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: None,
+                inventory: None,
             },
             8080,
             Some(8081),
@@ -1198,6 +1234,7 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: None,
+                inventory: None,
             },
             8080,
             None,
@@ -1224,6 +1261,7 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: Some(Path::new("profiles.db")),
+                inventory: None,
             },
             8080,
             None,
@@ -1253,12 +1291,110 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: Some(Path::new("profiles.db")),
+                inventory: None,
             },
             8080,
             None,
         )
         .unwrap();
         assert!(behind.contains("Version=3;\"\n\n[UserProfilesService]"));
+    }
+
+    /// Q28g: `--rust inventory` hands `ferroan-robust` its own copy of the
+    /// inventory store, and the section written for it names the in-process
+    /// service the C# Robust ini drops.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_rust_inventory_database_writes_its_own_service_section() {
+        let inventory = Path::new("/tmp/XInventoryStore.db");
+        let alone = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        // Alone, the section follows [Network] with the one blank line and no
+        // separator of its own.
+        assert_eq!(
+            alone,
+            "[Network]\n    port = 4321\n    bind_ip_address = \"127.0.0.1\"\n\n\
+             [InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source=/tmp/XInventoryStore.db;Version=3;\"\n    \
+             AllowDelete = true\n"
+        );
+
+        // With a service above it the separator still appears exactly once,
+        // between the two sections and after the one [Network] already took.
+        let both = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(Path::new("/tmp/Avatar.db")),
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+            },
+            4321,
+            Some(9411),
+        )
+        .unwrap();
+        assert!(both.contains("\n\n[AvatarService]\n"), "{both}");
+        assert!(
+            both.contains(
+                "ConnectionString = \"Data Source=/tmp/Avatar.db;Version=3;\"\n\n\
+                 [InventoryService]\n"
+            ),
+            "{both}"
+        );
+        assert_eq!(both.matches("[InventoryService]").count(), 1, "{both}");
+        assert!(
+            both.ends_with(
+                "AllowDelete = true\n\n[Monitoring]\n    Metrics = true\n    Listen = \"127.0.0.1:9411\"\n"
+            ),
+            "{both}"
+        );
+
+        // Asset-only keeps the ini the harness used before the other services
+        // were wired: no inventory section, and no trailing separator.
+        let asset_only = services_ini(
+            GridServiceDatabases {
+                asset: Some(Path::new("/tmp/Assets.db")),
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(!asset_only.contains("[InventoryService]"), "{asset_only}");
+        assert!(
+            asset_only.ends_with("Data Source=/tmp/Assets.db;Version=3;\"\n"),
+            "{asset_only}"
+        );
     }
 
     fn capture(request: &[u8], response: &[u8]) -> Vec<u8> {
