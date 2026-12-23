@@ -49,8 +49,11 @@ fn each_create_statement_is_the_pins_text_without_newlines() {
 }
 
 /// 312, 331, 384 write `` ` (`` and 353 writes `` `( ``. The asymmetry is the
-/// pin's and is reproduced, because the four statements are compared against the
-/// pin's text by the oracle.
+/// pin's and is reproduced character for character. Nothing compares the two
+/// texts at run time: MySQL parses the spacing either way, and the oracle reads
+/// `TABLE_NAME` and `TABLE_COMMENT` out of `INFORMATION_SCHEMA.TABLES` and never
+/// a `CREATE`, so these assertions are the whole of the comparison and their
+/// expected strings are transcriptions of the pin's literals.
 #[test]
 fn the_transactions_create_has_no_space_before_its_parenthesis() {
     assert!(schema::create_transactions().starts_with("CREATE TABLE `transactions`("));
@@ -60,9 +63,10 @@ fn the_transactions_create_has_no_space_before_its_parenthesis() {
 }
 
 /// The column declarations, including the pin's own double and triple spaces:
-/// `` `type`   tinyint(2)  NOT NULL DEFAULT 0 `` at 317 and
-/// `` `senderBalance`   int(10) NOT NULL DEFAULT -1 `` at 758. A statement that
-/// normalised them would not be the pin's, and the oracle compares text.
+/// `` `type`   tinyint(2)  NOT NULL DEFAULT 0 `` at 320 in the `balances`
+/// `CREATE` and `` `senderBalance`   int(10) NOT NULL DEFAULT -1 `` at 362 in
+/// the `transactions` one. A statement that normalised them would not be the
+/// pin's text; nothing compares the two, so the literals below are the witness.
 #[test]
 fn each_create_statement_declares_the_columns_the_pin_declares() {
     let balances = schema::create_balances();
