@@ -1290,6 +1290,30 @@ impl Animator {
         self.set_movement(Movement::Sit);
     }
 
+    /// `PhysicsSitResponse`'s pair (`ScenePresence.cs` 3785–3790 at Pin10): the
+    /// sit animation the status picks — `"SIT_GROUND"` against a wide top,
+    /// `"SIT"` otherwise — then `SetMovementAnimations("SIT")`, which plays the
+    /// presence's sit animation (`ScenePresenceAnimator.cs` 227–229). The
+    /// movement state is `"SIT"` on both, so this differs from
+    /// [`Self::sit_on_ground`] (the `HandleAgentSitOnGround` pair, whose state is
+    /// `"SITGROUND"` and whose animation is the constrained
+    /// `"SIT_GROUND_CONSTRAINED"` at 3948) in the name alone.
+    pub fn sit_object_with(&mut self, animation: &'static str) {
+        self.sit_animation = animation;
+        self.set_movement(Movement::Sit);
+    }
+
+    /// The presence's sit animation name, which `PhysicsSitResponse`
+    /// (`ScenePresence.cs` 3785–3788 at Pin10) picks from the sit ray's status
+    /// and `StandUp` (3431) resets. The pin's own test reads it off the
+    /// presence, and this is the readback of the same field. Nothing in a region
+    /// reads it — the name reaches the viewer through the animator's own sit
+    /// state — so it exists for the test only.
+    #[cfg(test)]
+    pub(crate) fn sit_animation(&self) -> &'static str {
+        self.sit_animation
+    }
+
     /// `SetMovementAnimations`.
     pub fn set_movement(&mut self, movement: Movement) -> bool {
         self.current = movement;
