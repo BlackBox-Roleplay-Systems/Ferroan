@@ -3920,7 +3920,8 @@ mod p576_rules {
     /// `float.ToString()` on the nine vector members (2182–2194). `1E+20` is the
     /// pin's spelling and not Rust's expanded decimal, and the GridUser wire
     /// form's U+221E is not this one: a `Single` writes `Infinity`. The
-    /// recording's nine members carry exponents 0 to 3, far below either
+    /// recording's nine members are `0`, `128` and `25.960001` — 78, 26 and 13
+    /// of the 117 float texts `agents.json` carries — far below either
     /// formatter's threshold, so the scripting crate's probe is the authority
     /// and this test holds the probe's own answers (docs/found/Q693.md).
     #[test]
@@ -4222,6 +4223,17 @@ mod p576_rules {
     /// pin's name resolution throwing.
     #[tokio::test]
     async fn the_teleport_answers_each_destination_as_the_pin_answers_it() {
+        // A throw in this body is dispatched at the same callsite as the one the
+        // reset capture in `tests` above requires, and `tracing-core` caches each
+        // callsite's interest once per process, from the dispatchers live at its
+        // first use. This test holds a subscriber of its own, so that cache is
+        // never computed on a thread holding none.
+        let _capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::io::sink)
+                .finish(),
+        );
         let (frame, root, child) = seated_frame().await;
         let seen: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
         let recorder = Arc::clone(&seen);
