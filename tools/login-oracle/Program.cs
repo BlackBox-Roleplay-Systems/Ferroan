@@ -194,7 +194,7 @@ static class Program
     }
 
     /// <summary>Serialize as BaseHttpServer does: UTF-8 without a BOM, no formatting.</summary>
-    static byte[] Serialize(XmlRpcResponse response)
+    internal static byte[] Serialize(XmlRpcResponse response)
     {
         if (response.Value is Hashtable table && table is not OrderedTable)
             response.Value = Ordered(table);
@@ -444,8 +444,12 @@ static class Program
     /// `"Nowhere/Nothing;Asia/Tokyo"` selects a zone that has not observed
     /// daylight time since 1951, so `dst-none` and `dst-list` leave the member
     /// for the pin's real switch to write.
+    ///
+    /// The flow mode's success recordings (Q36g1) fix the same member to the
+    /// same value, and <c>tests/login_flow.rs</c> substitutes it into
+    /// Ferroan's own reply, so the constant is shared and not restated.
     /// </summary>
-    const int FixedSecondsSinceEpoch = 1796000000;
+    internal const int FixedSecondsSinceEpoch = 1796000000;
 
     const string FixedDaylightSavings = "fixed";
 
@@ -707,7 +711,7 @@ static class Program
     /// `service.GetAllFolders()` and the recording carries the whole tree in
     /// the pin's order behind an order-sensitive digest.
     /// </summary>
-    sealed class StubLibrary : ILibraryService
+    internal sealed class StubLibrary : ILibraryService
     {
         private readonly InventoryFolderImpl root;
         private readonly Dictionary<UUID, InventoryFolderImpl> folders = new();
@@ -725,6 +729,14 @@ static class Program
             var sit = LibraryFolder("00000112-000f-0000-0000-000100bba003", animations.ID, "Sit", 8, 1);
             folders.Add(sit.ID, sit);
         }
+
+        /// <summary>
+        /// The root's name, for the flow mode's success stubs block (Q36g1):
+        /// the recording names the tree the reply's library sections came
+        /// from, and the Rust side rebuilds the same tree from its Nini
+        /// fixture rather than reading the members back.
+        /// </summary>
+        public string RootName => root?.Name;
 
         public InventoryFolderImpl LibraryRootFolder => root;
 
@@ -1247,7 +1259,7 @@ static class Program
     /// every case: an <c>OSDMap</c> keeps insertion order, so that order is
     /// deterministic and is the one Ferroan's port reproduces.
     /// </summary>
-    static OSD OrderedOsd(OSD osd)
+    internal static OSD OrderedOsd(OSD osd)
     {
         if (osd is OSDMap map)
         {
@@ -2710,7 +2722,7 @@ static class Program
     /// strings enumerates in a per-process order (string hashes are
     /// randomized), and the serializer writes members in that order.
     /// </summary>
-    static object Ordered(object value)
+    internal static object Ordered(object value)
     {
         switch (value)
         {

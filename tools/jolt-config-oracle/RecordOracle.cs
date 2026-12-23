@@ -161,6 +161,13 @@
 // answered by the pin's own five-argument RaycastWorld, the three terrain-hit
 // bit groups the script-oracle stand-in scripts taken from the pin's capture
 // (CastRayTerrainOracle.cs).
+// It also writes balloon.txt (Q169, P3.23c): the harness balloon scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz balloon
+// with its own presets, from rest on level ground and no motor, lifted by its
+// hover under the region's own gravity over the scenario's 40 s - with the run's
+// effective vehicle parameters as the exact corrective commands, the scene's own
+// gravity, the lift and settle figures measured off the pin's samples and the
+// pin's own summary figures (BalloonOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -397,6 +404,10 @@ static partial class RecordOracle
         // release's glide of an airborne airplane, held up by buoyancy 1.
         manifest.Append("airplane").Append('\n');
         manifest.Append("cast-ray-terrain").Append('\n');
+        // Q169 (P3.23c): the balloon recording - the lift and the settle of the
+        // stock InWorldz balloon under the region's own gravity, with the
+        // run's effective vehicle parameters as the exact corrective commands.
+        manifest.Append("balloon").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -678,6 +689,13 @@ static partial class RecordOracle
         string castRayTerrain = CastRayTerrainText();
         RejectMachinePaths(castRayTerrain, reference);
         File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
+        // Q169 (P3.23c): the balloon channel, the lift and the settle of the
+        // stock InWorldz balloon under the region's own gravity, with the
+        // scenario's 40 s of heartbeats and the run's effective vehicle
+        // parameters as the exact corrective commands.
+        string balloon = BalloonText();
+        RejectMachinePaths(balloon, reference);
+        File.WriteAllText(Path.Combine(directory, "balloon.txt"), balloon);
     }
 
 

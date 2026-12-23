@@ -24,7 +24,7 @@ The tool references the pinned `OpenSim.Server.Handlers` and `OpenSim.Services.L
 
 Every reply is serialized as `BaseHttpServer` serializes it: `XmlRpcResponseSerializer` on an unformatted `XmlTextWriter` with UTF-8 and no byte-order mark. The writer's escapes are recorded by `fault-set-login-level-escapes.xml` and `fault-set-login-level-escapes-controls.xml`: the three entities, the controls XML 1.0 forbids in content as uppercase hex references (`&#xB;`), and everything else raw — the carriage return, tab, line feed and the no-break space included. Struct members are written in ordinal key order: a `Hashtable` of strings enumerates in a per-process order because .NET randomizes string hashes, so the live server's member order is not fixed either.
 
-## The flow mode (Q36b–Q36d)
+## The flow mode (Q36b–Q36g1)
 
 `cargo xtask login flow generate` and `cargo xtask login flow verify` run the
 same tool in a second mode, which writes `fixtures/login/flow/` instead of
@@ -33,9 +33,10 @@ serializer answer; this one constructs the pin's real `LLLoginService` and
 records what the **service** decides — its constructor's reads, its admission's
 reply and the order it called its services in, its exception path, the
 destination decision the launch consumes, recorded by driving its private
-`FindDestination` by reflection because no reply carries it — and, in the two
+`FindDestination` by reflection because no reply carries it — and, in the three
 launch cases, the wire the pin's real `SimulationServiceConnector` speaks to a
-region.
+region; the two success cases (Q36g1) add the tail's reply through both key
+sets.
 
 The constructor's plugin loads are pointed at this tool's own assembly, which
 holds no public type implementing any of the service interfaces, so
@@ -149,6 +150,39 @@ the raw float rule's spelling, `<1E-05, 1E+20, 30>` in both members and the
 access question's 413-byte count with them. The
 pin also sends `opensim-request-id` (WebUtil.cs 649) and the recording does
 not carry it: Ferroan omits it and `docs/found/Q36d.md` names the departure.
+
+The success cases (Q36g1) drive the pin's real `LLLoginService` past the
+launch's answer at 654 into the tail at 656–689 and record the reply the tail
+constructs through both key sets: `success-full.xml` is `ToHashtable` (492–610)
+as `BaseHttpServer` serializes it and `success-full.llsd` is `ToOSDMap`
+(612–732) through `OSDParser.SerializeLLSDXmlBytes`, the same pair for
+`success-no-services`. `full` configures everything the tail reads — the
+friends service with the four rows `ConvertFriendListItem` answers and skips,
+the gestures, the library and a registered external endpoint — and
+`no-services` configures none of them, the grid the pin's own null guards
+answer: its LLSD form is the catch's `InternalError` map over the library-root
+throw TB350 records while its XML form is the full success map, the asymmetry
+the two cases exist to show. `flow/success.json` carries each case's config,
+request, both replies, the stubs' configured inputs and the whole call sequence
+in order — thirteen calls for `full`, eleven for `no-services`, the two
+fewer being the friends fetch behind the guard at 658 and the home
+`GetRegionByUUID` the zero-`home_region` guard at 573 skips. Four members are
+substituted rather than captured, and `tests/login_flow.rs` substitutes the
+same fixed values into Ferroan's own reply before it compares: the circuit code
+(random per login, 990), the session (367), the caps path inside
+`seed_capability` (`CapsUtil.cs` 53–57) and the epoch (525, 631), which the
+oracle checks against its own clock inside the window the god-kill timestamp is
+checked in before it substitutes. A case that answers anything but a reply, and
+a success case that posted a god-kill, fail the run: the offline record keeps
+the second away. The friends recorder is the eighth `DispatchProxy` and the
+library goes through the constructor's own argument (276–280) as a plain
+object, because Ferroan's library is a value the reply reads and not a service
+the call sequence shows; the reply's library sections are the evidence of the
+read. The endpoint the reply's region fields carry is recorded beside the
+region rows that resolve one — `Util.getEndPoint` (`Util.cs` 1835–1883) over a
+registered literal address, the host name the pin's DNS lookup and its 300 s
+cache would serve for anything else, which no Ferroan code performs
+(docs/found/Q36e.md).
 
 The god-kill's `grid_instant_message` and the `MessageUrl` welcome download are
 real HTTP sends, so both land on a loopback listener the tool runs and the

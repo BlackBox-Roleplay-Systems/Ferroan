@@ -47,9 +47,12 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `XInventoryService`, over the Q28a SQLite store: the eleven reads the
-//! connector encodes (P1.5d) and its writes and their `POST /xinventory`
-//! forms (P1.5e). Every operation goes through [`InventoryStore`], whose
+//! `XInventoryService`, over whichever inventory store the configured
+//! `StorageProvider` names: the eleven reads the connector encodes (P1.5d) and
+//! its writes and their `POST /xinventory` forms (P1.5e). Every operation goes
+//! through [`InventoryData`], the trait over
+//! [`InventoryStore`](super::store::InventoryStore) and
+//! [`PostgresInventoryStore`](super::pgsql::PostgresInventoryStore), whose
 //! bounds the reply inherits; the conversions are the pin's
 //! `ConvertToOpenSim` and `ConvertFromOpenSim` and the property setters the
 //! row passes through on the way, because the connector encodes the converted
@@ -110,10 +113,13 @@
 //! different cell than the one found, because the plain-uuid setter branch
 //! leaves `CreatorData` where the request put it.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
+use super::data::InventoryData;
 use super::model::{Folder, Item};
-use super::store::{InventoryStore, StoreError};
+use super::store::StoreError;
 
 /// `InventoryFolderBase.ROOT_FOLDER_NAME`: the root-level folder `GetRootFolder`
 /// prefers, and the first root-level folder when no folder carries that name.
@@ -594,7 +600,10 @@ fn creator_fields(creator_id: &str) -> (String, String) {
 
 /// The reads and writes of `XInventoryService` the connector reaches.
 pub struct InventoryService {
-    store: InventoryStore,
+    /// The store the configured `StorageProvider` named at the open, behind the
+    /// trait the pin's `LoadPlugin<IXInventoryData>` (`XInventoryService.cs`
+    /// 101) picks an implementation for.
+    store: Arc<dyn InventoryData>,
     /// `m_AllowDelete` (45, read at 77): false refuses deletes and purges and
     /// restricts item updates and deletes to the link types, as the pin does.
     /// The Hypergrid subclasses do not turn it; they turn the field below.
@@ -608,7 +617,7 @@ pub struct InventoryService {
 }
 
 impl InventoryService {
-    pub fn new(store: InventoryStore, allow_delete: bool) -> Self {
+    pub fn new(store: Arc<dyn InventoryData>, allow_delete: bool) -> Self {
         Self {
             store,
             allow_delete,
@@ -616,7 +625,7 @@ impl InventoryService {
         }
     }
 
-    pub fn store(&self) -> &InventoryStore {
+    pub fn store(&self) -> &Arc<dyn InventoryData> {
         &self.store
     }
 

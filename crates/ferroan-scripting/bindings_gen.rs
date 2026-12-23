@@ -894,6 +894,18 @@ fn is_lane(marker: &Marker) -> bool {
     matches!(marker.kind, MarkerKind::Lane { .. })
 }
 
+// Whether the marker is an `ossl`-table scene marker whose pin body opens
+// with the gate: the generated arm runs the master-switch test in front of
+// it (Q530's shape), and the entry's frameless path runs the same test
+// through the `scene_ids::ossl_gate_check` generated from this one
+// condition (Q545), so the two paths name the same id set. The two
+// exceptions keep the plain arm — `gate=handler` (the pin's body runs the
+// gate itself and answers a denial instead of throwing, Q531) and
+// `gate=none` (the pin's body is ungated, Q546).
+fn ossl_gate_checked(marker: &Marker) -> bool {
+    marker.tables.iter().any(|table| table == "ossl") && marker.gate == Gate::Checked
+}
+
 // The marker's scene fields, for a scene marker; `None` for a pure or a lane
 // one, neither of which has a frame handler.
 fn scene_fields(marker: &Marker) -> Option<(&SceneMark, &[SceneArg], &SceneResult)> {
@@ -1161,9 +1173,10 @@ pub fn generate_ids(files: &[BindingFile]) -> String {
     out
 }
 
-// The generated scene-call constants, in id order. `lib.rs` wraps them in
-// the public `scene_ids` module the frame's handler matches on, so the frame
-// and the generated dispatch read the one scan's ids.
+// The generated scene-call constants, in id order, and the master-switch
+// test keyed by id. `lib.rs` wraps them in the public `scene_ids` module
+// the frame's handler matches on, so the frame and the generated dispatch
+// read the one scan's ids.
 pub fn generate_scene_ids(files: &[BindingFile]) -> String {
     let mut out = String::new();
     out.push_str(
@@ -1181,6 +1194,37 @@ pub fn generate_scene_ids(files: &[BindingFile]) -> String {
             "pub const SCENE_{}: std::ffi::c_int = {};\n",
             marker.name, marker.id
         ));
+    }
+    // The master-switch test the `ossl`-table scene arms run, keyed by the
+    // function id: the one scan and the one `gate=Checked` condition the
+    // arms were generated from, so the entry's frameless path and the arms
+    // name the same id set (Q545).
+    let gated: Vec<String> = markers_by_id(files)
+        .into_iter()
+        .filter(|(marker, _)| is_scene(marker) && ossl_gate_checked(marker))
+        .map(|(marker, _)| format!("SCENE_{}", marker.name))
+        .collect();
+    out.push_str(
+        "\n/// The master-switch test the `ossl`-table scene arms run, keyed\n\
+         /// by the function id. The scene-call entry runs it where the\n\
+         /// thread has no scene context and the dispatch never runs: the\n\
+         /// pin's bodies open with the gate before any host fact, so a\n\
+         /// frameless call dies with the master switch's text as the\n\
+         /// recording carries (Q545), and a thread that never received a\n\
+         /// gate passes, as the pin's `OsslGate(null)` does. The ids are the\n\
+         /// one scan's, from the same `gate=Checked` condition the arms\n\
+         /// carry, so the two paths test the same set.\n\
+         pub(crate) fn ossl_gate_check(func: std::ffi::c_int) -> Result<(), String> {\n",
+    );
+    if gated.is_empty() {
+        out.push_str("    let _ = func;\n    Ok(())\n}\n");
+    } else {
+        out.push_str("    match func {\n");
+        out.push_str(&format!(
+            "        {} => crate::executor::ossl_scene_gate_check(),\n",
+            gated.join(" | ")
+        ));
+        out.push_str("        _ => Ok(()),\n    }\n}\n");
     }
     out
 }
@@ -1293,10 +1337,12 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
         // `gate=none` names a pin body that reaches neither the gate nor a
         // helper that does (`osGetPSTWallclock`, Q546), because a test the
         // pin's body never runs would kill the script under
-        // `AllowOSFunctions = false` where the pin answers the reading.
-        let arm = if marker.tables.iter().any(|table| table == "ossl")
-            && marker.gate == Gate::Checked
-        {
+        // `AllowOSFunctions = false` where the pin answers the reading. The
+        // entry runs the same test for the gated ids where the dispatch
+        // never runs — a thread with no scene context — through
+        // `scene_ids::ossl_gate_check`, generated from this one condition
+        // (Q545).
+        let arm = if ossl_gate_checked(marker) {
             format!(
                 "    crate::scene_ids::SCENE_{name} => {{\n        if let Err(text) = ossl_scene_gate_check() {{\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }}\n        scene_arm(args, owner, session, item, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap)\n    }},",
                 name = marker.name,
