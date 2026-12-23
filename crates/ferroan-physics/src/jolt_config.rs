@@ -1703,6 +1703,29 @@ mod tests {
         }
     }
 
+    /// Q153c: each of the five `[Jolt]` avatar keys reaches the bundle
+    /// [`JoltConfig::avatar_tuning`] reads under its own name, and none of the
+    /// five is the default. Every value below is distinct and inside the
+    /// loader's clamps (`MIN_AVATAR_SPEED_FACTOR` 0.1 to
+    /// `MAX_AVATAR_SPEED_FACTOR` 10.0, and `[0.0, 100.0]` for the jump speed),
+    /// so no warning fires and a bundle that swapped two factors, dropped one,
+    /// or read a knob off a differently named key cannot pass.
+    /// `character_oracle::anchor_drop_factors` pins the other half — the
+    /// defaults against the recorded `fixtures/jolt-record/drop/config.txt` —
+    /// and neither test builds its expectation from the function it checks.
+    #[test]
+    fn the_five_avatar_keys_reach_the_bundle_their_own_names() {
+        let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nAvatarJumpSpeed = 7.5\nAvatarWalkSpeedFactor = 1.25\nAvatarRunSpeedFactor = 2.5\nAvatarFlySpeedFactor = 3.75\nAvatarFlyDownSpeedFactor = 4.25\n").unwrap();
+        let loaded = load(&config, 0.0909);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let tuning = loaded.config.avatar_tuning();
+        assert_eq!(tuning.jump_speed.to_bits(), 7.5f32.to_bits());
+        assert_eq!(tuning.factors.walk.to_bits(), 1.25f32.to_bits());
+        assert_eq!(tuning.factors.run.to_bits(), 2.5f32.to_bits());
+        assert_eq!(tuning.factors.fly.to_bits(), 3.75f32.to_bits());
+        assert_eq!(tuning.factors.fly_down.to_bits(), 4.25f32.to_bits());
+    }
+
     fn warn_lines(config: &Config) -> Vec<String> {
         load(config, 0.0909)
             .logged_warnings()

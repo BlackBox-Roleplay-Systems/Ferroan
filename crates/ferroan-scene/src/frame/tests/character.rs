@@ -555,6 +555,49 @@ fn the_feed_scales_the_request_by_the_workers_tuning() {
     assert!(!pushed.flying, "the presence is not flying");
 }
 
+/// The same claim on the worker's side, which the test above cannot make: the
+/// bundle `work_for` reads is the one the region's `[Jolt]` section carries and
+/// not `JoltConfig::default`'s. That test builds its expectation from `tuning()`
+/// — the function under test — so a factor swapped or dropped inside
+/// [`AvatarTuning`] would pass it green, and so would a `Physics::start` that
+/// handed back a default bundle instead of the one it loaded. Five distinct
+/// values inside the loader's clamp, read back off a started worker, close both.
+/// `ferroan_physics::jolt_config::tests` holds the same five values against
+/// `JoltConfig::load` without a worker, and
+/// `character_oracle::anchor_drop_factors` pins the defaults against the
+/// recorded `fixtures/jolt-record/drop/config.txt`.
+#[test]
+fn the_worker_answers_the_tuning_the_ini_carried() {
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nAvatarJumpSpeed = 7.5\nAvatarWalkSpeedFactor = 1.25\nAvatarRunSpeedFactor = 2.5\nAvatarFlySpeedFactor = 3.75\nAvatarFlyDownSpeedFactor = 4.25\n").expect("the region's ini parses");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    let tuning = physics.avatar_tuning();
+    assert_eq!(
+        tuning.jump_speed.to_bits(),
+        7.5f32.to_bits(),
+        "AvatarJumpSpeed"
+    );
+    assert_eq!(
+        tuning.factors.walk.to_bits(),
+        1.25f32.to_bits(),
+        "AvatarWalkSpeedFactor"
+    );
+    assert_eq!(
+        tuning.factors.run.to_bits(),
+        2.5f32.to_bits(),
+        "AvatarRunSpeedFactor"
+    );
+    assert_eq!(
+        tuning.factors.fly.to_bits(),
+        3.75f32.to_bits(),
+        "AvatarFlySpeedFactor"
+    );
+    assert_eq!(
+        tuning.factors.fly_down.to_bits(),
+        4.25f32.to_bits(),
+        "AvatarFlyDownSpeedFactor"
+    );
+}
+
 /// The answer: the position through `KeepInRegion`, the velocity into the pose
 /// and the body, and the ground contact into the body — all from the one state,
 /// which is what makes "on ground" for an animation the same source as the pose.
