@@ -13,7 +13,8 @@ use std::time::Instant;
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
     BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, StoredLand,
-    remove_group, save_groups, store_default_parcel_if_absent, store_land_object,
+    remove_group, remove_land_object, save_groups, store_default_parcel_if_absent,
+    store_land_object,
 };
 use uuid::Uuid;
 
@@ -97,12 +98,22 @@ async fn run_backup_writer(
         while let Some(queued) = rx.recv().await {
             let finish = queued.finish;
             if let Some(land) = queued.land {
-                // Q648: a default-parcel edit's store write. This store is not
-                // written (P2.9b is MySQL and PostgreSQL); the edit stays in
-                // memory, as a backup-off region's does.
+                // Q648: a parcel edit's store write. This store is not written,
+                // so the edit stays in memory, as a backup-off region's does.
+                // All three store kinds write since Q75b, so this arm is the
+                // shape's guard and not a live path.
                 tracing::warn!(
-                    "ferroan-region: default parcel {} was not stored: this store is not written",
+                    "ferroan-region: parcel {} was not stored: this store is not written",
                     land.parcel.id
+                );
+            }
+            if !queued.removals.is_empty() {
+                // Q224: the removals are dropped with the batch. The `land` rows
+                // stay, so the next load reads back parcels this region no
+                // longer holds.
+                tracing::warn!(
+                    "ferroan-region: {} parcel removal(s) were not run: this store is not written",
+                    queued.removals.len()
                 );
             }
             if let Some(done) = queued.done {
@@ -118,18 +129,16 @@ async fn run_backup_writer(
         tracing::error!("ferroan-region: default parcel was not stored: {error}");
     }
     while let Some(queued) = rx.recv().await {
-        // Q648: a land write runs before the batch in the same message; an
-        // edit queues it alone, and at shutdown the region's batch message
-        // carries whatever the frame's flush could not send (the `Backup(true)`
-        // answer's land write), ahead of the finish message this loop exits on.
-        // The batch runs even when the land write failed: the pin's
-        // `StoreLandObject` and the object backup are separate calls and one
-        // failing never stops the other. The ack keeps the first error; a
-        // batch failure that follows a land failure joins it.
-        let land_result = match queued.land {
-            Some(land) => write_land(&store, region, &land).await,
-            None => Ok(()),
-        };
+        // Q648 and Q224: the land phase runs before the batch in the same
+        // message; an edit queues its store alone and a join queues its
+        // removals, and at shutdown the region's batch message carries whatever
+        // the frame's flush could not send (the `Backup(true)` answer's land
+        // writes), ahead of the finish message this loop exits on. The batch runs
+        // even when the land phase failed: the pin's `StoreLandObject`,
+        // `RemoveLandObject` and the object backup are separate calls and one
+        // failing never stops the others. The ack keeps the first error; a batch
+        // failure that follows a land failure joins it.
+        let land_result = write_land(&store, region, queued.land.as_ref(), &queued.removals).await;
         let batch_result = write_batch(&store, region, &queued.batch).await;
         let result = match (land_result, batch_result) {
             (Ok(()), Ok(())) => Ok(()),
@@ -148,13 +157,37 @@ async fn run_backup_writer(
     }
 }
 
-/// Q648: one default-parcel edit's `StoreLandObject`. The frame queues the
-/// write and runs no SQL (D6, Q74); this is its statement.
-async fn write_land(store: &ObjectStore, region: Uuid, land: &StoredLand) -> Result<(), String> {
+/// Q648 and Q224: one message's land phase — the parcel's `StoreLandObject`
+/// upsert and then each `RemoveLandObject`, in the order
+/// `LandManagementModule.Clear` gives (874-897: the default parcel is created and
+/// stored at 888, then `TriggerLandObjectRemoved` fires for every old parcel at
+/// 891-895). One pool for the whole phase, as a batch gets one, so a join's
+/// slaves cost one open and not one each. The frame queues the writes and runs
+/// no SQL (D6, Q74); this is their statement.
+async fn write_land(
+    store: &ObjectStore,
+    region: Uuid,
+    land: Option<&StoredLand>,
+    removals: &[Uuid],
+) -> Result<(), String> {
+    if land.is_none() && removals.is_empty() {
+        return Ok(());
+    }
     let pool = open_pool(store).await?;
-    let result = store_land_object(&pool, region, land)
-        .await
-        .map_err(|error| error.to_string());
+    let result = async {
+        if let Some(land) = land {
+            store_land_object(&pool, region, land)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        for parcel in removals {
+            remove_land_object(&pool, *parcel)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+    .await;
     pool.close().await;
     result
 }

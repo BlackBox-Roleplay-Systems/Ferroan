@@ -2150,6 +2150,7 @@ mod tests {
             .send(QueuedBackup {
                 batch,
                 land: answer.land,
+                removals: answer.removals,
                 done: Some(tx),
                 finish: false,
             })

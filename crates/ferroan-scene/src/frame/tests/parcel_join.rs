@@ -325,3 +325,80 @@ async fn the_first_gate_reads_the_region_setting_for_a_join() {
     assert_eq!(heard, 1, "the manager stands over the union and hears once");
     assert_eq!(chunk_sequences(&overlays(&feed)), vec![0, 1, 2, 3]);
 }
+
+/// Q224: the pin's `performFinalLandJoin` removes each slave (916,
+/// `TriggerLandObjectRemoved` → `RemoveLandObject` through `Scene.cs` 953) and
+/// then stores the master (917, `UpdateLandObject` → `TriggerLandObjectAdded` →
+/// `StoreLandObject` through `Scene.cs` 952). The frame answers those two events
+/// with two messages on the persistence channel, removals first, which is the
+/// pin's own order; a store and a removal in one message would run the other way
+/// round, because the writer stores before it removes.
+#[tokio::test]
+async fn a_parcel_join_queues_the_slaves_removals_then_the_masters_store() {
+    let owner = default_parcel_owner();
+    let parcels = join_cover(owner);
+    let mut scene = scene_with(&parcels);
+    let held: Vec<Uuid> = parcels.parcels().iter().map(|parcel| parcel.id).collect();
+    assert!(held.len() > 1, "the cover holds more than one parcel");
+
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+
+    let first = take_queued(&mut scene).expect("the join queues the removals");
+    assert!(
+        first.land.is_none(),
+        "the removals go out before the master is stored, as 916 precedes 917"
+    );
+    assert!(
+        !first.removals.is_empty(),
+        "the join dropped parcels, so it removes them"
+    );
+    let joined: Vec<(Uuid, i32, i32)> = scene
+        .parcels
+        .as_ref()
+        .unwrap()
+        .parcels()
+        .iter()
+        .map(|parcel| (parcel.id, parcel.local_id, parcel.area))
+        .collect();
+    for id in &first.removals {
+        assert!(held.contains(id), "a removal names a parcel the region held");
+        let (_, local_id, _) = joined
+            .iter()
+            .find(|(parcel, _, _)| parcel == id)
+            .expect("the removed parcel keeps its slot");
+        assert_eq!(
+            *local_id, 0,
+            "and the slot is zeroed, as `Join::removed` records: {id}"
+        );
+    }
+
+    let second = take_queued(&mut scene).expect("the join queues the master's store");
+    let land = second.land.expect("the master is stored");
+    let (_, master_local_id, master_area) = joined
+        .iter()
+        .find(|(parcel, _, _)| *parcel == land.parcel.id)
+        .expect("the master stands in the joined map");
+    assert_ne!(*master_local_id, 0, "the master keeps its local id");
+    assert_eq!(
+        *master_area, land.parcel.area,
+        "and the stored row is the union the map now holds"
+    );
+    assert!(
+        !first.removals.contains(&land.parcel.id),
+        "the master is stored, not removed"
+    );
+    assert!(
+        second.removals.is_empty(),
+        "one join, one removal message and one store message"
+    );
+    assert!(take_queued(&mut scene).is_none(), "and nothing else");
+}

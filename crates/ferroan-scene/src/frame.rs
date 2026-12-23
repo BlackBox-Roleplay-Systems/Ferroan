@@ -8968,6 +8968,7 @@ fn answer(
             // sees the frame's pending slot (docs/found/Q648.md).
             scene.flush_pending_land();
             let land = scene.land_queue.pending.take();
+            let removals = std::mem::take(&mut scene.land_queue.removals);
             scene.note_occupancy();
             let mut clock = crate::viewer_cache::utc_ticks;
             let prepared = scene.objects.collect_backup(
@@ -8984,6 +8985,7 @@ fn answer(
             let _ = reply.send(crate::persist::ForcedBackupAnswer {
                 batch: prepared.batch,
                 land,
+                removals,
             });
         }
         Request::Frames { reply } => {
@@ -15757,7 +15759,7 @@ impl Scene {
         // Q648: the stored edit reaches the store the way the pin's
         // `UpdateLandObject` does — through the event chain to
         // `StoreLandObject` — for the default parcel, D39's ordinary path.
-        let queued = Self::default_parcel_store_write(&next, local_id);
+        let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
         if let Some(land) = queued {
             self.queue_land_write(land);
@@ -16093,7 +16095,7 @@ impl Scene {
             // Q648: `SetParcelOtherCleanTime` stores the one field and then
             // calls `UpdateLandObject` (LandManagementModule.cs 2387-2389),
             // which reaches the store the same way the properties edit does.
-            let queued = Self::default_parcel_store_write(&next, local_id);
+            let queued = Self::stored_land_write(&next, local_id);
             self.parcels = Some(Arc::new(next));
             if let Some(land) = queued {
                 self.queue_land_write(land);
@@ -16218,7 +16220,20 @@ impl Scene {
         };
         let created = outcome.created.local_id;
         let parent = outcome.parent.local_id;
-        self.parcels = Some(Arc::new(outcome.map));
+        let next = Arc::new(outcome.map);
+        self.parcels = Some(Arc::clone(&next));
+        // Q224: `Subdivide` ends at `AddLandObject(newLand)` (1316), which fires
+        // `TriggerLandObjectAdded` (825) and so `StoreLandObject` through
+        // `Scene.cs` 952 — the created parcel is an add event and gets its store
+        // write here. The parent's `UpdateLandObject` at 1313 is the *edit*
+        // chain, which [`Self::queue_land_write`] reaches from the two edit
+        // doors; the divide does not go through them, so the parent's shrunken
+        // row is not stored by this path and docs/found/Q224.md records the
+        // gap with its lines rather than widening this one into a multi-store
+        // queue Q648's single pending slot cannot carry.
+        if let Some(land) = Self::stored_land_write(&next, created) {
+            self.queue_land_write(land);
+        }
         self.send_land_update_over(created);
         self.send_land_update_over(parent);
         for (agent, _local) in self.viewer_order() {
@@ -30801,6 +30816,7 @@ impl Scene {
         match self.backup_tx.try_send(crate::persist::QueuedBackup {
             batch: prepared.batch,
             land: None,
+            removals: Vec::new(),
             done: None,
             finish: false,
         }) {
@@ -30812,46 +30828,99 @@ impl Scene {
         }
     }
 
-    /// Queue one stored edit of the default parcel for the store (Q648): the
-    /// pin's `UpdateLandObject` reaches `StoreLandObject` through
+    /// Queue one stored parcel's `StoreLandObject` (Q648, opened to every
+    /// parcel by Q224): the pin's `UpdateLandObject` reaches it through
     /// `TriggerLandObjectUpdated` (LandObject.cs 719, LandManagementModule.cs
-    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring). D39's
-    /// ordinary path writes the default parcel only — the rule
-    /// [`crate::parcels::ParcelMap::default_local_id`] states — so a stored
-    /// edit of another parcel queues nothing and waits on P2.0e4.w1. The frame
-    /// posts; the region task writes (D6, Q74).
+    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 952 wiring), and
+    /// `AddLandObject`'s `TriggerLandObjectAdded` (825, 1977) reaches the same
+    /// handler through `Scene.cs` 952. The frame posts; the region task writes
+    /// (D6, Q74).
     fn queue_land_write(&mut self, land: crate::persist::StoredLand) {
         self.land_queue.pending = Some(land);
         self.flush_pending_land();
     }
 
-    /// Try the pending default-parcel write. A full channel keeps it for the
-    /// next flush — the heartbeat and `ForcedBackup` both flush, the latest
-    /// edit has already replaced anything older, the row upsert being
-    /// idempotent, and `ForcedBackup` hands back whatever is still pending in
-    /// its answer (Q648) so the region's blocking sends deliver it before the
-    /// finish message. A closed channel drops it once with a warning: no writer
-    /// is left to take it, and C#'s synchronous store has no window like this
-    /// one (docs/found/Q648.md records the difference).
-    fn flush_pending_land(&mut self) {
-        let Some(land) = self.land_queue.pending.take() else {
+    /// Queue the `RemoveLandObject` calls for parcels that left the region's map
+    /// (Q224): `Scene.cs` 953 wires `OnLandObjectRemoved` to
+    /// `simDataService.RemoveLandObject`, and `LandManagementModule` fires that
+    /// event from `removeLandObject` (866) and from `Clear` for every old parcel
+    /// (894). A join removes its slaves this way (`parcels/join.rs`'s `Join::removed`,
+    /// the local ids `removeLandObject` 916 dropped).
+    ///
+    /// The ids come from the mutation's own record of what it dropped, not from a
+    /// difference of the two maps: Ferroan's `ParcelMap` is immutable and replaced
+    /// wholesale, so the pin's per-parcel events have no site to hang on, and a
+    /// removed parcel keeps its slot in the new map's vector with its local id
+    /// zeroed. `Join::removed` is that record, in the order `performFinalLandJoin`
+    /// ran it.
+    ///
+    /// The list is bounded by [`crate::persist::MAX_LAND_REMOVALS`] and the
+    /// excess is refused through `region.land-removals`: a removal the writer
+    /// never runs leaves a `land` row the next load reads back as a parcel the
+    /// region no longer holds. The pin's own list is unbounded
+    /// (`LandManagementModule.cs` 876-895), so this is Ferroan's bound and not a
+    /// reproduction of one.
+    fn queue_land_removals(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        self.requeue_removals(ids.into_iter().collect());
+        self.flush_pending_land();
+    }
+
+    /// Append removals to the pending list, keeping as many as
+    /// [`crate::persist::MAX_LAND_REMOVALS`] admits and letting
+    /// [`crate::persist::land_removals_accepted`] report the excess. The
+    /// writer's full channel hands its own list back here, so both doors share
+    /// the one bound.
+    fn requeue_removals(&mut self, incoming: Vec<Uuid>) {
+        if incoming.is_empty() {
             return;
-        };
+        }
+        let accepted =
+            crate::persist::land_removals_accepted(self.land_queue.removals.len(), incoming.len());
+        self.land_queue
+            .removals
+            .extend(incoming.into_iter().take(accepted));
+    }
+
+    /// Try the pending land writes. A full channel keeps them for the next
+    /// flush — the heartbeat and `ForcedBackup` both flush, the latest edit has
+    /// already replaced the pending store, the row upsert being idempotent, and
+    /// `ForcedBackup` hands back whatever is still pending in its answer (Q648,
+    /// removals included, Q224) so the region's blocking sends deliver them
+    /// before the finish message. A closed channel drops them once with a
+    /// warning: no writer is left to take them, and C#'s synchronous store and
+    /// removal have no window like this one (docs/found/Q648.md records the
+    /// difference).
+    fn flush_pending_land(&mut self) {
+        if self.land_queue.pending.is_none() && self.land_queue.removals.is_empty() {
+            return;
+        }
+        let land = self.land_queue.pending.take();
+        let removals = std::mem::take(&mut self.land_queue.removals);
         match self.backup_tx.try_send(crate::persist::QueuedBackup {
             batch: crate::persist::BackupBatch::default(),
-            land: Some(land),
+            land,
+            removals,
             done: None,
             finish: false,
         }) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
-                self.land_queue.pending = queued.land;
+                let crate::persist::QueuedBackup { land, removals, .. } = queued;
+                if self.land_queue.pending.is_none() {
+                    self.land_queue.pending = land;
+                }
+                self.requeue_removals(removals);
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
                 if !self.land_queue.dropped_warned {
                     self.land_queue.dropped_warned = true;
                     log::warn!(
-                        "ferroan-scene: dropped the pending land write for parcel {}: the backup writer is gone",
+                        "ferroan-scene: dropped the pending land write{} for parcel {}: the backup writer is gone",
+                        if queued.removals.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" and {} removal(s)", queued.removals.len())
+                        },
                         queued
                             .land
                             .as_ref()
@@ -30862,18 +30931,21 @@ impl Scene {
         }
     }
 
-    /// The default parcel's store write for one stored edit, when the edit
-    /// landed on the parcel D39's ordinary path covers. The payload is the
-    /// stored parcel as the map now holds it plus the `Bitmap` bytes its land
-    /// row arrived with (Q648); `None` for another parcel, which waits on
-    /// P2.0e4.w1.
-    fn default_parcel_store_write(
+    /// One parcel's store write for a stored edit (Q648, opened to every parcel
+    /// by Q224). The payload is the stored parcel as the map now holds it plus
+    /// the `Bitmap` bytes its land row arrived with; `None` when the map holds no
+    /// parcel at that local id.
+    ///
+    /// Q648 gated this on D39's ordinary path, which writes the default
+    /// whole-region parcel only. The pin has no such gate: `Scene.cs` 952 wires
+    /// `OnLandObjectAdded` to `simDataService.StoreLandObject` for every parcel
+    /// the land module adds or updates, and `StoreLandObject`
+    /// (`SQLiteSimulationData.cs` 1073-1125) finds its row by `GlobalID` and
+    /// upserts it whatever the parcel is. P2.0e4.w1 removes the gate.
+    fn stored_land_write(
         map: &crate::parcels::ParcelMap,
         local_id: i32,
     ) -> Option<crate::persist::StoredLand> {
-        if map.default_local_id() != Some(local_id) {
-            return None;
-        }
         let parcel = map.by_local_id(local_id)?.clone();
         Some(crate::persist::StoredLand {
             parcel,
@@ -61457,11 +61529,14 @@ mod tests {
         assert!(take_queued(&mut scene).is_none());
     }
 
-    /// D39's ordinary path writes the default parcel only, so an edit that
-    /// landed on another parcel — here the generated remainder at local id 3,
-    /// which P2.0e4.w1 owns — stores in memory and queues nothing.
+    /// Q224 removed D39's gate: the pin wires `OnLandObjectAdded` to
+    /// `StoreLandObject` for every parcel (`Scene.cs` 952) and
+    /// `SQLiteSimulationData.StoreLandObject` (1073-1125) upserts the row its
+    /// `GlobalID` names whatever the parcel is, so an edit that landed on another
+    /// parcel — here the generated remainder at local id 3 — stores in memory
+    /// *and* queues the write. Q648 asserted the opposite and named this row.
     #[tokio::test]
-    async fn an_edit_of_a_non_default_parcel_queues_nothing() {
+    async fn an_edit_of_a_non_default_parcel_is_stored_too() {
         let parcels = loaded_region_parcels().await;
         let mut scene = scene_with(&parcels);
         let owner = default_parcel_owner();
@@ -61500,7 +61575,15 @@ mod tests {
             stored.name, "Generated edit",
             "the in-memory edit stores as Q647 does"
         );
-        assert!(take_queued(&mut scene).is_none());
+        let queued = take_queued(&mut scene).expect("the non-default edit queues its write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, stored.id, "the parcel the edit landed on");
+        assert_eq!(land.parcel.local_id, generated);
+        assert_eq!(land.parcel.name, "Generated edit");
+        assert!(
+            queued.removals.is_empty(),
+            "an edit removes no parcel: one store, no removal"
+        );
     }
 
     /// A refused edit stores nothing, so it queues nothing either: the pin's
@@ -61548,6 +61631,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -61599,6 +61683,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -61761,6 +61846,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })

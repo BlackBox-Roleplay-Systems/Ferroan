@@ -86,10 +86,40 @@ impl Scene {
         ) else {
             return;
         };
-        self.parcels = Some(Arc::new(outcome.map));
+        // Q224: the pin's `performFinalLandJoin` (899-918) sums the slave's dwell
+        // into the master, then `removeLandObject(slave)` (916) and
+        // `UpdateLandObject(master)` (917) — the first firing
+        // `TriggerLandObjectRemoved`, which `Scene.cs` 953 wires to
+        // `RemoveLandObject`, the second firing `TriggerLandObjectUpdated` and so
+        // `TriggerLandObjectAdded`, which `Scene.cs` 952 wires to
+        // `StoreLandObject`. `Join::removed` is the pin's own list of the local
+        // ids 916 dropped; the id each removal takes is that parcel's
+        // `GlobalID`, read from the map the join replaces, because a removed
+        // parcel keeps its slot in the new map's vector with its local id
+        // zeroed. The master is stored from the new map.
+        //
+        // The pin removes each slave and then stores the master, per slave; this
+        // queues the removals and then the one store. The two sets are disjoint
+        // parcels — a slave's `GlobalID` is its own — so the order changes no
+        // row either backend writes.
+        let crate::parcels::join::Join {
+            master,
+            removed,
+            map: joined,
+        } = outcome;
+        let removed: Vec<Uuid> = removed
+            .iter()
+            .filter_map(|local_id| map.by_local_id(*local_id).map(|parcel| parcel.id))
+            .collect();
+        let next = Arc::new(joined);
+        self.parcels = Some(Arc::clone(&next));
+        self.queue_land_removals(removed);
+        if let Some(land) = Self::stored_land_write(&next, master.local_id) {
+            self.queue_land_write(land);
+        }
         // 1412: the master's properties to the avatars over the result — the
         // union is already in the grid, so `ContainsPoint` reads it.
-        self.send_land_update_over(outcome.master.local_id);
+        self.send_land_update_over(master.local_id);
         // 1413: the overlay to every client.
         for (agent, _local) in self.viewer_order() {
             self.send_parcel_overlay(agent);

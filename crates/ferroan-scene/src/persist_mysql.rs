@@ -81,8 +81,8 @@ use crate::error::ObjectError;
 use crate::objects::{InventoryItem, ObjectGroup, ObjectPart};
 use crate::persist::{
     DEFAULT_BITMAP_LEN, DEFAULT_PARCEL_AREA, DEFAULT_PARCEL_FLAGS, DEFAULT_PARCEL_LANDING_TYPE,
-    DEFAULT_PARCEL_MEDIA_TYPE, DEFAULT_PARCEL_NAME, DefaultParcel, bit, channel, explicit_sit,
-    looped_sound, uuid_text,
+    DEFAULT_PARCEL_MEDIA_TYPE, DEFAULT_PARCEL_NAME, DefaultParcel, StoredLand, bit, channel,
+    explicit_sit, looped_sound, uuid_text,
 };
 
 /// `StoreObject`'s `replace into prims` (103 columns, the pin's order).
@@ -145,6 +145,34 @@ SeeAVs, AnyAVSounds, GroupAVSounds, environment) VALUES (?, ?, ?, ?, ?, ?, ?, ?,
 /// [`crate::persist`]; PostgreSQL builds its `MediaSize` from the two widths
 /// inside its own statement, so it needs no cell of its own.
 const DEFAULT_PARCEL_MEDIA_SIZE: &str = "0,0";
+
+/// `StoreLandObject`'s access delete (818): `delete from landaccesslist where
+/// LandUUID = ?UUID`. Every entry of the parcel's list is then re-inserted,
+/// with no deduplication — SQLite's `HashSet` at 1114-1118 has no counterpart
+/// here, so a list that names one avatar twice with the same flags writes two
+/// rows on this backend and three-column SQLite writes one.
+const MYSQL_DELETE_LAND_ACCESS: &str = "DELETE FROM landaccesslist WHERE LandUUID = ?";
+
+/// `StoreLandObject`'s access insert (823-825): four columns, where SQLite's
+/// `landaccesslist` has three. MySQL's table carries `Expires int(11) NOT NULL
+/// DEFAULT '0'` (`RegionStore.migrations` 209-214) and `FillLandAccessCommand`
+/// (1956-1963) writes it, so the load reads it back (1900-1907). The pin binds
+/// `entry.Expires.ToString()`, a string MySQL coerces into the integer column;
+/// this binds the same integer, which is what the column holds either way.
+const MYSQL_INSERT_LAND_ACCESS: &str =
+    "INSERT INTO landaccesslist (LandUUID, AccessUUID, Flags, Expires) VALUES (?, ?, ?, ?)";
+
+/// `RemoveLandObject`'s only statement (769): `delete from land where UUID
+/// = ?UUID`. **This backend's removal does not touch `landaccesslist`** — the
+/// pin has no second delete here, on SQLite (1055-1064) or PostgreSQL (879-886)
+/// — so a removed parcel's access rows stand behind it as orphans on MySQL and
+/// on no other backend. They are loadable: `LoadLandObjects` (1017-1053) reads
+/// the region's `land` rows and then access rows only for a parcel that is
+/// there, so an orphan is never returned, and the next `StoreLandObject` for
+/// that id deletes it at 818. The orphan is recorded in
+/// [docs/found/Q224.md](../../../docs/found/Q224.md) rather than cleaned up,
+/// because cleaning it would change the rows this backend leaves behind.
+const MYSQL_DELETE_LAND: &str = "DELETE FROM land WHERE UUID = ?";
 
 /// `unchecked((sbyte)(value))`, the pin's cast of `ObjectSaleType`,
 /// `ClickAction` and `Material` into their `tinyint` columns.
@@ -244,6 +272,135 @@ pub(crate) async fn store_default_parcel_if_absent(
         insert_default_parcel(&mut tx, &region_text, parcel).await?;
     }
     tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`crate::persist::store_land_object`] on a MySQL pool:
+/// `MySQLSimulationData.StoreLandObject` (779-837) for one parcel, the default
+/// whole-region parcel or any other (Q224). One transaction holding the pin's
+/// three statements in its own order — `REPLACE INTO land` of `FillLandCommand`'s
+/// 45 named values through the 44-column statement, the `landaccesslist` delete,
+/// then one insert per entry of the parcel's access list with **no**
+/// deduplication.
+///
+/// The pin runs the three outside any transaction, each on its own
+/// `ExecuteNonQuery` under one opened connection (783-834); Ferroan wraps them
+/// as D72's write rule wraps `StoreObject`, so a failure halfway leaves the
+/// parcel as it was instead of stored-without-its-access-list. The difference is
+/// recorded in [docs/found/Q224.md](../../../docs/found/Q224.md): the pin's
+/// intermediate state is one this backend's own load reads back correctly, so
+/// nothing observable is lost by not reproducing it.
+///
+/// The 44 binds pair with `MYSQL_REPLACE_LAND`'s positional placeholders in the
+/// statement's column order, not in `FillLandCommand`'s add order: the two differ
+/// at `MediaType`/`MediaDescription` (35/36) and at `MediaSize` (37), which the
+/// pin builds with `CONCAT(?MediaWidth, ',', ?MediaHeight)` and this builds as
+/// one cell the way the SQLite path does. As Q75 records for the prim statements,
+/// a bind reordered or dropped here reddens nothing until a container runs; the
+/// guard is `cargo xtask regionstore cross`.
+pub(crate) async fn store_land_object(
+    pool: &Pool,
+    region: Uuid,
+    land: &StoredLand,
+) -> Result<(), ObjectError> {
+    let Some(mysql) = pool.mysql() else {
+        return Err(ObjectError::Store("connection is not MySQL".to_owned()));
+    };
+    let parcel = &land.parcel;
+    let region_text = uuid_text(region);
+    let bitmap = land
+        .bitmap
+        .clone()
+        .unwrap_or_else(|| vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+    let mut tx = mysql.begin().await.map_err(store)?;
+    sqlx::query(MYSQL_REPLACE_LAND)
+        .bind(uuid_text(parcel.id))
+        .bind(&region_text)
+        .bind(i64::from(parcel.local_id))
+        .bind(&bitmap)
+        .bind(&parcel.name)
+        .bind(&parcel.description)
+        .bind(uuid_text(parcel.owner))
+        .bind(bit(parcel.group_owned))
+        .bind(i64::from(parcel.area))
+        .bind(i64::from(parcel.auction))
+        .bind(i64::from(parcel.category))
+        .bind(i64::from(parcel.claim_date))
+        .bind(i64::from(parcel.claim_price))
+        .bind(uuid_text(parcel.group))
+        .bind(i64::from(parcel.sale_price))
+        .bind(i64::from(parcel.status))
+        .bind(i64::from(parcel.flags))
+        .bind(i64::from(parcel.landing_type))
+        .bind(i64::from(parcel.media_auto_scale))
+        .bind(uuid_text(parcel.media_id))
+        .bind(&parcel.media_url)
+        .bind(&*parcel.music_url)
+        .bind(f64::from(parcel.pass_hours))
+        .bind(i64::from(parcel.pass_price))
+        .bind(uuid_text(parcel.snapshot))
+        .bind(f64::from(parcel.location[0]))
+        .bind(f64::from(parcel.location[1]))
+        .bind(f64::from(parcel.location[2]))
+        .bind(f64::from(parcel.look_at[0]))
+        .bind(f64::from(parcel.look_at[1]))
+        .bind(f64::from(parcel.look_at[2]))
+        .bind(uuid_text(parcel.auth_buyer))
+        .bind(i64::from(parcel.other_clean_time))
+        // The pin binds `land.Dwell`, a float, into this backend's `int(11)`
+        // column and lets the server round it (measured on mysql:8.4: 6.5 -> 7,
+        // -6.5 -> -7, 2.5 -> 3, half away from zero). Binding the float
+        // reproduces that; SQLite's `INTEGER` column converts client side in
+        // .NET, which rounds half to even, and so does PostgreSQL's server
+        // (measured on postgres:16: 6.5 -> 6, 7.5 -> 8, -6.5 -> -6, 2.5 -> 2).
+        // A dwell that arrives from the store is integral, so the three agree
+        // on every value this path carries today.
+        .bind(f64::from(parcel.dwell))
+        .bind(&parcel.media_type)
+        .bind(&parcel.media_description)
+        .bind(format!("{},{}", parcel.media_size[0], parcel.media_size[1]))
+        .bind(bit(parcel.media_loop))
+        .bind(bit(parcel.obscure_music))
+        .bind(bit(parcel.obscure_media))
+        .bind(bit(parcel.see_avs))
+        .bind(bit(parcel.any_av_sounds))
+        .bind(bit(parcel.group_av_sounds))
+        .bind(parcel.environment.as_deref().unwrap_or(""))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    sqlx::query(MYSQL_DELETE_LAND_ACCESS)
+        .bind(uuid_text(parcel.id))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    for entry in &parcel.access {
+        sqlx::query(MYSQL_INSERT_LAND_ACCESS)
+            .bind(uuid_text(parcel.id))
+            .bind(uuid_text(entry.agent))
+            .bind(i64::from(entry.flags))
+            .bind(i64::from(entry.expires))
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?;
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`crate::persist::remove_land_object`] on a MySQL pool:
+/// `MySQLSimulationData.RemoveLandObject` (759-777), the one delete and **no
+/// access delete** — [`MYSQL_DELETE_LAND`]'s doc records what that leaves
+/// behind and why the port keeps it.
+pub(crate) async fn remove_land_object(pool: &Pool, parcel: Uuid) -> Result<(), ObjectError> {
+    let Some(mysql) = pool.mysql() else {
+        return Err(ObjectError::Store("connection is not MySQL".to_owned()));
+    };
+    sqlx::query(MYSQL_DELETE_LAND)
+        .bind(uuid_text(parcel))
+        .execute(mysql)
+        .await
+        .map_err(store)?;
     Ok(())
 }
 
@@ -567,6 +724,7 @@ mod tests {
             (MYSQL_REPLACE_PRIMSHAPES, 30, 29),
             (MYSQL_INSERT_PRIMITEMS, 20, 20),
             (MYSQL_REPLACE_LAND, 44, 44),
+            (MYSQL_INSERT_LAND_ACCESS, 4, 4),
         ] {
             let (list, values) = statement
                 .split_once(") VALUES (")
@@ -585,6 +743,31 @@ mod tests {
                 "placeholder count"
             );
         }
+    }
+
+    /// Q224: the two differences this backend shows against the other two. Its
+    /// access insert names the fourth column SQLite's `landaccesslist` does not
+    /// have (`RegionStore.migrations` 209-214 carries `Expires int(11) NOT NULL
+    /// DEFAULT '0'`; SQLite's 195-198 has three columns), and its removal is one
+    /// delete with no access half — `MySQLSimulationData.cs` 759-777 against
+    /// SQLite's 1055-1064 and PostgreSQL's 879-886 — so a removed parcel's access
+    /// rows stand behind it here and nowhere else.
+    #[test]
+    fn the_mysql_access_list_pair_is_four_columns_and_the_removal_has_no_second_delete() {
+        assert_eq!(
+            MYSQL_INSERT_LAND_ACCESS.matches('?').count(),
+            4,
+            "LandUUID, AccessUUID, Flags, Expires"
+        );
+        assert!(
+            MYSQL_INSERT_LAND_ACCESS.contains("Expires"),
+            "the column SQLite's table has no counterpart for"
+        );
+        assert_eq!(MYSQL_DELETE_LAND.matches('?').count(), 1);
+        assert!(
+            !MYSQL_DELETE_LAND.contains("landaccesslist"),
+            "the pin's MySQL removal has no access delete"
+        );
     }
 
     /// `unchecked((sbyte)(value))` wraps past 127 the way the pin's cast does:

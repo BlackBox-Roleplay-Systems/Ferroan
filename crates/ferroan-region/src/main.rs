@@ -755,12 +755,21 @@ async fn send_shutdown_backup(
 ) -> Result<(), String> {
     let mut failure = None;
     if let Some(answer) = answer
-        && let Err(error) = send_backup(live, answer.batch, answer.land, false).await
+        && let Err(error) =
+            send_backup(live, answer.batch, answer.land, answer.removals, false).await
     {
         tracing::error!("ferroan-region: shutdown backup failed: {error}");
         remember(&mut failure, error);
     }
-    if let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), None, true).await {
+    if let Err(error) = send_backup(
+        live,
+        ferroan_scene::BackupBatch::default(),
+        None,
+        Vec::new(),
+        true,
+    )
+    .await
+    {
         tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
         remember(&mut failure, error);
     }
@@ -781,6 +790,7 @@ async fn send_backup(
     live: &LiveBackup,
     batch: ferroan_scene::BackupBatch,
     land: Option<ferroan_scene::StoredLand>,
+    removals: Vec<uuid::Uuid>,
     finish: bool,
 ) -> Result<(), String> {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -788,6 +798,7 @@ async fn send_backup(
         .send(ferroan_scene::QueuedBackup {
             batch,
             land,
+            removals,
             done: Some(done_tx),
             finish,
         })
@@ -6386,6 +6397,7 @@ mod tests {
             .try_send(ferroan_scene::QueuedBackup {
                 batch: ferroan_scene::BackupBatch::default(),
                 land: None,
+                removals: Vec::new(),
                 done: Some(done_tx),
                 finish: false,
             })
@@ -6474,6 +6486,7 @@ mod tests {
                 .try_send(ferroan_scene::QueuedBackup {
                     batch: ferroan_scene::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -6628,6 +6641,7 @@ mod tests {
                 delete: vec![group],
             },
             land: Some(land),
+            removals: Vec::new(),
             done: Some(done_tx),
             finish: false,
         })

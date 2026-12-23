@@ -480,6 +480,7 @@ async fn queue_store_deletes(
             delete: uuids,
         },
         land: None,
+        removals: Vec::new(),
         done: None,
         finish: false,
     };
@@ -1847,6 +1848,7 @@ mod tests {
                     delete: Vec::new(),
                 },
                 land: None,
+                removals: Vec::new(),
                 done: Some(tx),
                 finish: false,
             })
@@ -2196,6 +2198,7 @@ mod tests {
             .send(QueuedBackup {
                 batch,
                 land: None,
+                removals: Vec::new(),
                 done: Some(tx),
                 finish: false,
             })

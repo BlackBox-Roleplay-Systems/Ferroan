@@ -1,0 +1,53 @@
+### Parcel removal and stored parcels other than the default one
+
+`StoreLandObject` and `RemoveLandObject` are ported for every parcel, not only the
+default whole-region one, and on all three databases (Q224, P2.0e4.w1).
+`Scene.cs` 952-953 wires `OnLandObjectAdded` to `simDataService.StoreLandObject`
+and `OnLandObjectRemoved` to `simDataService.RemoveLandObject`, and
+`LandManagementModule` fires those events from `AddLandObject` (825), from
+`removeLandObject` (866), from `performFinalLandJoin` (916-917) and from `Clear`
+for every old parcel (894). Ferroan's parcel map is immutable and replaced
+wholesale, so it has no event bus to subscribe to: each mutation names what it
+changed and the frame turns those names into writes on the persistence channel
+Q648 built. A join queues a removal per local id in `Join::removed` — the ids the
+pin's `removeLandObject` 916 dropped — read as `GlobalID`s from the map the join
+replaced, and then the master's store; a divide queues the created parcel's
+store, the pin's `AddLandObject` at 1316. The parcel-properties and clean-time
+edit doors now queue a store for **any** parcel, Q648 having gated them on D39's
+ordinary path and named this row.
+
+The three backends do not do the same thing and the port follows each.
+`SQLiteSimulationData.RemoveLandObject` (1029-1067) deletes the `land` row and
+every matching `landaccesslist` row in one `Commit()`. `PGSQLSimulationData`
+(869-887) deletes the same two, on two connections and no transaction.
+**`MySQLSimulationData.RemoveLandObject` (759-777) deletes the `land` row only** —
+it has no access delete — so a removed parcel's access rows stand behind it as
+orphans on that backend and on no other. They are loadable everywhere: each
+backend's `LoadLandObjects` selects the region's `land` rows and reads access rows
+only for a parcel that is there. On the store side SQLite is the only backend
+whose `landaccesslist` has no `Expires` column (`RegionStore.migrations` 195-198,
+against MySQL's 209-214 and PostgreSQL's 147-151 with `Expires` added at 1103),
+the only one that deduplicates the access list through a `HashSet` in
+first-occurrence order (1114-1118), and the only one whose load reads `Expires`
+back as zero (`buildLandAccessData` 2195-2202 assigns `entry.Expires = 0`). MySQL
+and PostgreSQL write the column and do not deduplicate, so a list naming one
+avatar twice with the same flags writes two rows there and one on SQLite.
+`Dwell` reaches an integer column three ways: SQLite converts client side in .NET
+(half to even), PostgreSQL's server rounds half to even and MySQL's server rounds
+half away from zero, all three measured on the pinned schemas' column types at
+the versions this repository runs (postgres:16, mysql:8.4); the port binds the
+float on the two servers and rounds in Rust on SQLite, which reproduces each.
+
+Ferroan wraps each backend's land writes in one transaction, where the pin runs
+SQLite's two adapter updates, MySQL's three statements and PostgreSQL's three
+connections without one. A crash between the pin's steps leaves the orphan state
+above, which every backend's load reads back correctly, so the transaction
+removes a window whose only observable is a state the reference can load; the
+divergence is recorded in [docs/found/Q224.md](../../../docs/found/Q224.md) rather
+than reproduced. The frame's pending removal list is bounded at
+[`region.land-removals`](../../../docs/limits/region.land-removals.md) and the
+excess is refused with the observed count; the pin's list
+(`LandManagementModule.cs` 876-895) is unbounded, so that bound is Ferroan's own.
+One gap stays open and is named there: the pin's `Subdivide` also updates the
+parent at 1313, and Q648's single pending store slot cannot carry two different
+parcels' stores, so the divide queues the created parcel alone.

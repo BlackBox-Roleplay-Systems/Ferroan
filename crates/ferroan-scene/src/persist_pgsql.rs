@@ -129,10 +129,11 @@ use uuid::Uuid;
 
 use crate::error::ObjectError;
 use crate::objects::{InventoryItem, ObjectGroup, ObjectPart};
+use crate::parcels::Parcel;
 use crate::persist::{
     DEFAULT_BITMAP_LEN, DEFAULT_PARCEL_AREA, DEFAULT_PARCEL_FLAGS, DEFAULT_PARCEL_LANDING_TYPE,
-    DEFAULT_PARCEL_MEDIA_TYPE, DEFAULT_PARCEL_NAME, DefaultParcel, bit, channel, explicit_sit,
-    looped_sound,
+    DEFAULT_PARCEL_MEDIA_TYPE, DEFAULT_PARCEL_NAME, DefaultParcel, StoredLand, bit, channel,
+    explicit_sit, looped_sound,
 };
 
 /// `StoreSceneObjectPrim`'s `UPDATE prims` arm: 90 of `CreatePrimParameters`' 97 values, in the pin's order. `OMITTED_ON_UPDATE` names the six it leaves alone.
@@ -243,6 +244,16 @@ const PGSQL_DELETE_LAND: &str = r##"delete from land where "UUID"=$1"##;
 
 /// `RemoveLandObject`'s second delete. `StoreLandObject` runs it; Ferroan's default-parcel path writes no access row, so under its guard it finds nothing.
 const PGSQL_DELETE_LAND_ACCESS: &str = r##"delete from landaccesslist where "LandUUID"=$1"##;
+
+/// `StoreLandObject`'s access insert (849), one execution per entry of the
+/// parcel's list and no deduplication — SQLite's `HashSet` at 1114-1118 has no
+/// counterpart here. Four columns: this backend's `landaccesslist` gained
+/// `"Expires" integer NOT NULL DEFAULT 0` at `RegionStore.migrations` 1103, and
+/// `CreateLandAccessParameters` (1778-1790) writes it, so the load reads it back
+/// (`BuildLandAccessData`, 1560-1567 area). SQLite's table has no such column at
+/// all (`RegionStore.migrations` 195-198), which is the one place the three
+/// schemas differ on the access list.
+const PGSQL_INSERT_LAND_ACCESS: &str = r##"INSERT INTO landaccesslist ("LandUUID","AccessUUID","Flags","Expires") VALUES ($1,$2,$3,$4)"##;
 
 /// `RemoveObject`'s first delete.
 const PGSQL_DELETE_PRIMSHAPES: &str = r##"DELETE FROM PRIMSHAPES WHERE "UUID" in (SELECT "UUID" FROM PRIMS WHERE "SceneGroupID" = $1)"##;
@@ -515,6 +526,76 @@ macro_rules! bind_land_values {
     };
 }
 
+/// One stored parcel's 45 values (Q224): [`bind_land_values!`]'s list over a
+/// [`Parcel`] instead of the fixture's [`DefaultParcel`], in the same
+/// `CreateLandParameters` add order, so `PGSQL_INSERT_LAND`'s `$35`/`$36` swap
+/// reads the same two columns from either.
+struct StoredParcelValues<'a> {
+    parcel: &'a Parcel,
+    region: Uuid,
+    bitmap: &'a [u8],
+}
+
+/// `CreateLandParameters`' 45 binds for a stored parcel. The three sound columns
+/// bind `bool` and the statement casts them `::int::smallint`, as
+/// [`bind_land_values!`] does: the columns are `smallint`
+/// (`RegionStore.migrations` 1172-1174) and the pin sends C# `bool`s, which
+/// `DbtypeFromType` answers as `NpgsqlDbType.Boolean` (`PGSQLManager.cs` 82-85).
+/// `Dwell` binds the float and lets the server round it into the `integer`
+/// column, which Q224 measured on postgres:16 as half to even (6.5 -> 6, 7.5 ->
+/// 8, -6.5 -> -6, 2.5 -> 2) — the same rule .NET applies on the SQLite path and
+/// the rule MySQL does not apply, whose server rounds half away from zero.
+macro_rules! bind_stored_land_values {
+    ($query:expr, $v:expr) => {
+        $query
+            .bind($v.parcel.id)
+            .bind($v.region)
+            .bind($v.parcel.local_id)
+            .bind($v.bitmap)
+            .bind(&$v.parcel.name)
+            .bind(&$v.parcel.description)
+            .bind($v.parcel.owner)
+            .bind($v.parcel.group_owned)
+            .bind(i64::from($v.parcel.area))
+            .bind(i64::from($v.parcel.auction))
+            .bind($v.parcel.category)
+            .bind($v.parcel.claim_date)
+            .bind($v.parcel.claim_price)
+            .bind($v.parcel.group)
+            .bind($v.parcel.sale_price)
+            .bind($v.parcel.status)
+            .bind(i64::from($v.parcel.flags))
+            .bind(i64::from($v.parcel.landing_type))
+            .bind(i32::from($v.parcel.media_auto_scale))
+            .bind($v.parcel.media_id)
+            .bind(&$v.parcel.media_url)
+            .bind(&*$v.parcel.music_url)
+            .bind(f64::from($v.parcel.pass_hours))
+            .bind($v.parcel.pass_price)
+            .bind($v.parcel.snapshot)
+            .bind(f64::from($v.parcel.location[0]))
+            .bind(f64::from($v.parcel.location[1]))
+            .bind(f64::from($v.parcel.location[2]))
+            .bind(f64::from($v.parcel.look_at[0]))
+            .bind(f64::from($v.parcel.look_at[1]))
+            .bind(f64::from($v.parcel.look_at[2]))
+            .bind($v.parcel.auth_buyer)
+            .bind($v.parcel.other_clean_time)
+            .bind(f64::from($v.parcel.dwell))
+            .bind(&$v.parcel.media_description)
+            .bind(&$v.parcel.media_type)
+            .bind($v.parcel.media_size[0])
+            .bind($v.parcel.media_size[1])
+            .bind($v.parcel.media_loop)
+            .bind($v.parcel.obscure_music)
+            .bind($v.parcel.obscure_media)
+            .bind($v.parcel.see_avs)
+            .bind($v.parcel.any_av_sounds)
+            .bind($v.parcel.group_av_sounds)
+            .bind($v.parcel.environment.as_deref().unwrap_or(""))
+    };
+}
+
 /// [`crate::persist::save_groups`] on a PostgreSQL pool: one transaction
 /// holding every group's prim and shape pair and each part's item replacement,
 /// in the batch's order. The batch counts are checked before the dispatcher
@@ -747,6 +828,80 @@ async fn insert_default_parcel(
     Ok(())
 }
 
+/// [`crate::persist::store_land_object`] on a PostgreSQL pool:
+/// `PGSQLSimulationData.StoreLandObject` (819-863) for one parcel, the default
+/// whole-region parcel or any other (Q224). The pin's three steps in its own
+/// order — `RemoveLandObject` (825), then its `INSERT INTO land` with
+/// `CreateLandParameters`' 45 values (828-847), then one
+/// `INSERT INTO landaccesslist` per entry (849-862) with no deduplication.
+///
+/// The pin runs those on **three separate connections**, opening and closing one
+/// per statement (841-847, 851-862) and `RemoveLandObject`'s two deletes on two
+/// more (872-886), with no transaction anywhere. Ferroan wraps the whole store in
+/// one, as Q75b already wrapped `RemoveObject` and as
+/// [`store_default_parcel_if_absent`] below wraps this same pair. A crash
+/// between the pin's steps therefore leaves a state the pin can produce and this
+/// cannot: a `land` row gone with its access rows standing, or a `land` row
+/// written with none of its access rows. Both are loadable — `LoadLandObjects`
+/// (772-813) reads the region's `land` rows and then access rows only for a
+/// parcel that is there — so nothing the reference can read back is lost, and
+/// [docs/found/Q224.md](../../../docs/found/Q224.md) records the divergence.
+pub(crate) async fn store_land_object(
+    pool: &Pool,
+    region: Uuid,
+    land: &StoredLand,
+) -> Result<(), ObjectError> {
+    let Some(postgres) = pool.postgres() else {
+        return Err(ObjectError::Store(
+            "connection is not PostgreSQL".to_owned(),
+        ));
+    };
+    let parcel = &land.parcel;
+    let bitmap = land
+        .bitmap
+        .clone()
+        .unwrap_or_else(|| vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+    let mut tx = postgres.begin().await.map_err(store)?;
+    remove_land(&mut tx, parcel.id).await?;
+    let values = StoredParcelValues {
+        parcel,
+        region,
+        bitmap: &bitmap,
+    };
+    bind_stored_land_values!(sqlx::query(PGSQL_INSERT_LAND), values)
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    for entry in &parcel.access {
+        sqlx::query(PGSQL_INSERT_LAND_ACCESS)
+            .bind(parcel.id)
+            .bind(entry.agent)
+            .bind(i64::from(entry.flags))
+            .bind(entry.expires)
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?;
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`crate::persist::remove_land_object`] on a PostgreSQL pool:
+/// `PGSQLSimulationData.RemoveLandObject` (869-887), the two deletes in the
+/// pin's order. Unlike MySQL's, this backend's removal takes the parcel's access
+/// list with it.
+pub(crate) async fn remove_land_object(pool: &Pool, parcel: Uuid) -> Result<(), ObjectError> {
+    let Some(postgres) = pool.postgres() else {
+        return Err(ObjectError::Store(
+            "connection is not PostgreSQL".to_owned(),
+        ));
+    };
+    let mut tx = postgres.begin().await.map_err(store)?;
+    remove_land(&mut tx, parcel).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
 fn store(error: sqlx::Error) -> ObjectError {
     ObjectError::Store(error.to_string())
 }
@@ -796,6 +951,7 @@ mod tests {
             (PGSQL_INSERT_LAND, 45, &[], 0),
             (PGSQL_DELETE_LAND, 1, &[], 0),
             (PGSQL_DELETE_LAND_ACCESS, 1, &[], 0),
+            (PGSQL_INSERT_LAND_ACCESS, 4, &[], 0),
             (PGSQL_DELETE_PRIMSHAPES, 1, &[], 0),
             (PGSQL_DELETE_PRIMITEMS_BY_GROUP, 1, &[], 0),
             (PGSQL_DELETE_PRIMS, 1, &[], 0),
@@ -825,6 +981,7 @@ mod tests {
             (PGSQL_INSERT_PRIMSHAPES, 29, 30),
             (PGSQL_INSERT_PRIMITEMS, 20, 20),
             (PGSQL_INSERT_LAND, 44, 45),
+            (PGSQL_INSERT_LAND_ACCESS, 4, 4),
         ] {
             let head = match statement.split_once('$') {
                 Some((head, _)) => head,
