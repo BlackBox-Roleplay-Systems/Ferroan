@@ -13,9 +13,11 @@
 // `GetUserAccount(scopeID, firstName, lastName)` for its `PrincipalID`, or the
 // zero key for a null account (5188-5191).
 //
-// A name made only of spaces and dots splits to an empty array at the pin and
-// 5174's `parts[0]` raises `IndexOutOfRangeException` on it — the probe is in
-// `docs/found/Q484b.md` and the bug is recorded under
+// A name that is not whitespace and whose characters are all separators splits to
+// an empty array at the pin and 5174's `parts[0]` raises
+// `IndexOutOfRangeException` on it. A name that is only whitespace never reaches
+// the split: 5172 answers it the zero key, and the frame's handler carries that
+// guard too. The probe is in `docs/found/Q484b.md` and the bug is recorded under
 // `docs/tranquillity-bugs/`. Ferroan refuses the call, which stops the script
 // as the pin's exception stops it.
 //

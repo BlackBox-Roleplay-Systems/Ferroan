@@ -68,17 +68,17 @@
 //! whatever scripts the prim holds when it lands. `docs/found/Q484b.md`
 //! records it.
 //!
-//! And `llName2Key`'s split throws at the pin. `name.Trim().Split(new[] { ' ',
-//! '.' }, 2, StringSplitOptions.RemoveEmptyEntries)` answers an **empty array**
-//! for a name made only of spaces and dots — `" . "`, `"."`, `".."` — and
-//! 5174's `parts[0]` raises `IndexOutOfRangeException` on it, before the body's
-//! own scan and before `NeedsService`'s copy of the same split at 125-126 can
-//! answer anything. This module refuses the call instead of raising, which
-//! stops the script as the pin's exception stops it, and the bug is recorded in
-//! `docs/tranquillity-bugs/tb408-llname2key-separator-only-name.md`. The recording
-//! cannot carry the case: the harness's run helper requires every script to
-//! reach `Waiting` and to say every case, and a script the pin faults does
-//! neither.
+//! And `llName2Key`'s split throws at the pin, for a name that is not whitespace:
+//! 5172's `IsNullOrWhiteSpace` answers the zero key first, and this module's
+//! handler carries the same guard. For `" . "`, `"."`, `".."` — a name whose
+//! characters are all separators — `name.Trim().Split(new[] { ' ', '.' }, 2,
+//! StringSplitOptions.RemoveEmptyEntries)` answers an **empty array** and 5174's
+//! `parts[0]` raises `IndexOutOfRangeException`, before the body's scan and
+//! before `NeedsService`'s copy at 125-126 can answer anything. This module
+//! refuses the call instead, stopping the script as the pin's exception stops it;
+//! the bug is recorded in `docs/tranquillity-bugs/tb408-llname2key-separator-only-name.md`.
+//! The recording cannot carry it: the harness's run helper requires every script
+//! to reach `Waiting` and to say every case, and one the pin faults does neither.
 
 use super::*;
 
