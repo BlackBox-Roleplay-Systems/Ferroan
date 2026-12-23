@@ -1011,7 +1011,16 @@ pub(crate) fn post_body(
             }
         }
         if let (Some(at), Some(length)) = (declared, wanted) {
-            let end = at + length;
+            // The declared length is the server's to choose, so the sum is
+            // checked and not computed. A reply declaring a length near
+            // `usize::MAX` overflows the plain addition: it panics in the debug
+            // profile `cargo xtask` runs in, and in one with overflow checks off
+            // it wraps to a small offset and truncates the reply to garbage
+            // before `parse_response` ever sees it. A body that long cannot be
+            // read under `cap` either, so overflow and the cap are one error.
+            let Some(end) = at.checked_add(length) else {
+                return Err(format!("response exceeds http.query-bytes ({cap} bytes)"));
+            };
             if bytes.len() >= end {
                 bytes.truncate(end);
                 break;
@@ -2686,6 +2695,14 @@ mod tests {
             content_length_of(b"garbage\r\nContent-Length: 7\r\n"),
             Some(7)
         );
+        // A length a 64-bit pointer can hold is a length, and the caller has to
+        // survive adding it to a buffer offset.
+        assert_eq!(
+            content_length_of(
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {0}\r\n", usize::MAX).as_bytes()
+            ),
+            Some(usize::MAX)
+        );
     }
 
     /// The read loop stops at the body a reply declares and not at end of
@@ -2720,6 +2737,41 @@ mod tests {
         assert_eq!(reply.status, 200);
         assert_eq!(reply.content_type, "text/plain");
         assert_eq!(reply.body, "hello world");
+        server.join().expect("the server thread ends");
+    }
+
+    /// A declared length is the server's to choose, so adding it to a buffer
+    /// offset is checked and not computed. Before the check a reply declaring a
+    /// length near `usize::MAX` panicked in the debug profile `cargo xtask` runs
+    /// in, and in one with overflow checks off it wrapped to a small offset and
+    /// truncated the reply to garbage before `parse_response` ever saw it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_declared_length_near_usize_max_is_the_cap_error_and_not_an_overflow() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the client connects");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            let mut header = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n".to_vec();
+            header.extend_from_slice(format!("Content-Length: {0}\r\n\r\n", usize::MAX).as_bytes());
+            stream.write_all(&header).expect("the header is written");
+            let mut sink = [0u8; 64];
+            while stream.read(&mut sink).unwrap_or(0) > 0 {}
+        });
+        let error =
+            match super::post_body(port, "/xinventory", "POST", Some("a=1"), "text/plain", &[]) {
+                Err(error) => error,
+                Ok(_) => String::from("the reply was accepted"),
+            };
+        assert!(
+            error.contains("http.query-bytes"),
+            "a body that long cannot be read under the cap: {error}"
+        );
         server.join().expect("the server thread ends");
     }
 }
