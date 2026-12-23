@@ -5630,6 +5630,26 @@ impl TerrainFrame {
         self.local_ids.allocate()
     }
 
+    /// Put the region's one id counter at a literal (Q466's replay seam).
+    ///
+    /// A recording asserts the target handles the C# server answered, and its
+    /// harness writes `m_lastAllocatedLocalId` back to 720000 before it creates
+    /// anything (`tools/script-oracle/Sets/Damage.cs` 120-122), so the first
+    /// handle that scene answers is 720001. This puts Ferroan's counter where
+    /// the pin's is, so [`TerrainFrame::allocate_local_id`] — the door the four
+    /// target registrations draw from — answers the same literals from the same
+    /// seed.
+    ///
+    /// Test-only, and the reason is the gate rather than the taste: production
+    /// has no caller for it, and a `pub(crate)` door with no caller is a
+    /// dead-code warning under `-D warnings`. The precedent for a `#[cfg(test)]`
+    /// `pub(crate)` door on a runtime type is `avatars.rs` 734-735 and
+    /// `bits.rs` 71-72.
+    #[cfg(test)]
+    pub(crate) fn seed_local_ids(&self, seed: u32) {
+        self.local_ids.seed(seed);
+    }
+
     /// The admitted groups retained by the simulation service.
     pub fn stored_groups(&self) -> Arc<Vec<ObjectGroup>> {
         Arc::clone(&self.objects.groups)
@@ -12058,6 +12078,24 @@ impl LocalIds {
                 return id;
             }
         }
+    }
+
+    /// Write the counter back to a literal, so the next [`LocalIds::allocate`]
+    /// answers `seed + 1` (Q466's replay seam).
+    ///
+    /// `SceneBase.AllocateIntId` (295-298) is an `Interlocked.Increment` over
+    /// the same field, so the harness writing 720000 into
+    /// `m_lastAllocatedLocalId` and Ferroan storing 720000 here leave the two
+    /// answering 720001 next. Handles are never recycled on either side, so a
+    /// seed only ever moves the counter forward from what a region has already
+    /// drawn; a replay seeds before it registers anything and draws nothing
+    /// else first.
+    ///
+    /// `cfg(test)` with its only caller, `TerrainFrame::seed_local_ids`: a
+    /// non-test build has neither and the dead-code gate refuses the pair.
+    #[cfg(test)]
+    fn seed(&self, seed: u32) {
+        self.0.store(seed, Ordering::Relaxed);
     }
 }
 
