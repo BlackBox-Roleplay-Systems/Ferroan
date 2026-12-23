@@ -1572,13 +1572,18 @@ const FOREIGN_REGION_CASE: &str = "the region name is another region's";
 /// out of the frame first, which is the row's first evidence item: a region up
 /// with two presences, and the two the recording seats.
 ///
-/// A child is attached before it is seated, and the order is the claim.
-/// `seat_view_child` builds a fresh avatar and keeps the viewer entry, and the
-/// row's name is formatted from the link's look
-/// (`crates/ferroan-scene/src/frame.rs` `presence_name_parts`), so a child
-/// seated with no viewer answers the single space that format leaves between
-/// two empty parts. Attaching first is also the pin's own order: `CreateAgent`
-/// seats the client and `MakeChildAgent` demotes it after.
+/// A child is attached before it is seated, and the order is measured rather
+/// than assumed. `seat_view_child` builds a fresh avatar and keeps the viewer
+/// entry, and the row's name is formatted from the link's look
+/// (`crates/ferroan-scene/src/frame/scene_attachments.rs` 353,
+/// `presence_name_parts`), so a child seated with no viewer answers the single
+/// space that format leaves between two empty parts; skipping the attach for
+/// the child alone reddens [`assert_seated`] on `Second Child: the name`, left
+/// `" "` against the recording's `"Second Child"`. The pin reaches the same
+/// order from the other side: `MakeChildAgent` (`ScenePresence.cs` 1744) is
+/// called at `EntityTransferModule.cs` 1288, 1467 and 2143 and at the
+/// stale-root repair `Scene.cs` 4445, each on a presence the scene already
+/// holds, so a pin child is a root demoted and never one created as a child.
 ///
 /// The parcel comes from a map and not from a write. The pin stamps
 /// `currentParcelUUID` in `CompleteMovement` from the land object the presence
@@ -1593,16 +1598,20 @@ const FOREIGN_REGION_CASE: &str = "the region name is another region's";
 /// the recording carries that hand-off as one transfer line per case and the
 /// replay compares against it field for field. The landing is neither the
 /// body's nor this replay's. The frame's door queues the spec to the sink the
-/// region installs, which in production is the circuit's seat (Q482c) and needs
-/// a live session; and the pin's own recording cannot witness a landing either,
+/// region installs, which in production is `ServerTeleportHub::deliver`
+/// (`crates/ferroan-client/src/server_teleport.rs` 224) and the circuit answers
+/// it through `frame.teleport_local` — so a landing does happen, only further
+/// along than this body and behind a circuit's arrival, a session and a region
+/// handle (Q482c); and the pin's own recording cannot witness a landing either,
 /// because the oracle's transfer proxy records the call and performs no
-/// teleport — `RecordingTransfer` in `tools/remote-admin-oracle/Program.cs`
-/// 5530–5548 writes the line and returns null. That is measurable in the file:
-/// the case labelled "the position is given and the look is not" asks for
-/// 10.5/20.25/30.125, and the next case that carries a line still carries the
-/// seat's 128/128/25.960001, because the presence never moved. A landing is a
-/// `ferroan-bot` scenario in the live harness, the third shape P5.76d's row
-/// names, and docs/found/Q693a.md records the gap.
+/// teleport — `RecordingTransfer.Invoke` in
+/// `tools/remote-admin-oracle/Program.cs` 5535–5549 writes the line and returns
+/// null at 5548. That is measurable in the file: the case labelled "the
+/// position is given and the look is not" asks for 10.5/20.25/30.125, and the
+/// next case that carries a line still carries the seat's 128/128/25.960001,
+/// because the presence never moved. A landing is a `ferroan-bot` scenario in
+/// the live harness, the third shape P5.76d's row names, and
+/// docs/found/Q693a.md records the gap.
 #[tokio::test]
 async fn the_agents_and_the_teleport_answer_the_recording() {
     let recorded = fixture("agents.json");
