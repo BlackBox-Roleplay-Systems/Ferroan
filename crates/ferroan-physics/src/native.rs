@@ -55035,6 +55035,17 @@ mod tests {
         flags: u32,
         motor: [f32; 3],
         angular_motor: [f32; 3],
+        /// Whether the harness's `HoldMotor` sent the angular key on this run,
+        /// which is **not** `angular_motor_held`: that word is the controller's own
+        /// `AngularMotorSet`, and `ScriptMotorIgnored` (`VehicleController.cs`
+        /// 3538-3540, the guard at 617 and 676) clears it on a run whose driver is
+        /// in mouselook, so it reads 0 on `mouselook-hold` although the key was sent
+        /// there and the pin stored the direction it carried. The proof is the
+        /// recording's own two reads: the preset's `AngularMotorDirection` in
+        /// `vehicle_vecs`, taken when the run starts, is zero on all four channels
+        /// and `angular_motor`, taken at the second heartbeat after the first press,
+        /// is not, so the scenario's send is what moved it.
+        angular_sent: bool,
         angular_motor_held: bool,
         /// The angular motor direction the motor works on at the second
         /// heartbeat: the camera's share where the law set it, the script's
@@ -55180,6 +55191,29 @@ mod tests {
                 )
             })
             .collect();
+        // Whether `HoldMotor` sent the angular key, proved from the recording's own
+        // two reads rather than from the controller's post-hoc flag: the preset's
+        // stored direction when the run starts, and the recorded `angular_motor` at
+        // the second heartbeat after the first press. The two differ on all four of
+        // this row's channels, so the scenario's send is what moved it - and on
+        // `mouselook-hold` that send is stored while `ScriptMotorIgnored` keeps it
+        // off the motor, which is why `angular_motor_held` reads 0 there and must
+        // not gate the replay's call.
+        let preset_angular_direction = vecs
+            .iter()
+            .find(|(name, _)| name == "AngularMotorDirection")
+            .map(|(_, value)| *value)
+            .expect("the recording's preset angular motor direction");
+        let angular_sent = angular_motor != preset_angular_direction;
+        assert!(
+            angular_sent,
+            "the {} recording's angular key moved nothing: the preset stores {:?} and \
+             the run's recorded direction is {:?}, so this replay has no send to make \
+             and the premise that all four scenarios send the key does not hold",
+            fixture_word(text, "scenario"),
+            preset_angular_direction,
+            angular_motor
+        );
         let summary: Vec<&str> = fixture_word(text, "summary").split_whitespace().collect();
         let end_index = summary
             .iter()
@@ -55276,6 +55310,7 @@ mod tests {
                 .expect("the flag word"),
             motor,
             angular_motor,
+            angular_sent,
             angular_motor_held: fixture_word(text, "angular_motor_held") == "1",
             motor_in_effect,
             motor_heartbeats: fixture_word(text, "motor_heartbeats")
@@ -55790,12 +55825,19 @@ mod tests {
                         ),
                         "the motor is a vehicle call"
                     );
-                    // The turn or roll key, and only when the run held one:
-                    // `HoldMotor` takes a nullable angular argument
-                    // (`Harness.cs` 678-711) and all four mouselook scenarios send
-                    // it, but a replay that sent a zero the pin never sent would
-                    // feed the controller a call the pin did not make.
-                    if run.angular_motor_held {
+                    // The turn or roll key, sent because `HoldMotor`'s angular
+                    // argument is non-null on all four of this row's recordings: the
+                    // preset stores `AngularMotorDirection` as zero when the run
+                    // starts and the recording's own `angular_motor` word, taken
+                    // after the first press, is not. It is not gated on
+                    // `angular_motor_held`, which is the controller's
+                    // `AngularMotorSet` and reads 0 on `mouselook-hold` because
+                    // `ScriptMotorIgnored` (`VehicleController.cs` 3538-3540, the
+                    // guard at 676) swallowed the call there; the pin still stored
+                    // the direction and so does the port (`vehicle_step.rs` 629
+                    // against 633). A replay that sent a zero the pin never sent
+                    // would feed the controller a call it did not make.
+                    if run.angular_sent {
                         assert!(
                             scene.set_prim_vehicle_vector(
                                 local,
@@ -55818,7 +55860,7 @@ mod tests {
                         ),
                         "the release is a vehicle call"
                     );
-                    if run.angular_motor_held {
+                    if run.angular_sent {
                         assert!(
                             scene.set_prim_vehicle_vector(
                                 local,
