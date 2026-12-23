@@ -1958,6 +1958,159 @@ mod tests {
         assert!(sort_struct_members("<struct><member><name>a</name></member>").is_err());
     }
 
+    /// The refusal half of a `Result<ProbeReply, String>`, because
+    /// `ProbeReply` carries no `Debug` derive and this module is not the place
+    /// to add one for a test's sake.
+    fn the_refusal(result: Result<ProbeReply, String>) -> String {
+        match result {
+            Ok(_) => panic!("the reply parsed, expected a refusal"),
+            Err(error) => error,
+        }
+    }
+
+    /// The recording path's one helper without a test of its own is also the
+    /// one that reads outside input: `parse_probe` turns the pin's raw reply
+    /// into the status, the four recorded headers and the body bytes that go
+    /// into the committed fixture, and a mis-parse lands in that fixture on
+    /// the recording side and on the verify side alike, so the comparison
+    /// stays green and only the two replayed surfaces in
+    /// `crates/ferroan-robust/tests/hg_baseline.rs` would ever see it. The two
+    /// inputs below are the verbatim replies `docs/found/Q37a1b.md` carries
+    /// from the pin's own gatekeeper at Pin10, and each body is asserted
+    /// against the `Content-Length` the same capture printed above it — 697
+    /// and 300 — so a mistranscribed literal reddens the test instead of
+    /// passing quietly.
+    #[test]
+    fn the_probe_parser_reads_the_pins_captured_reply() {
+        // The known-name `link_region` answer: CORS present, no
+        // `X-Handlers-Provided`, and three headers the recording does not keep.
+        let captured = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Date: Tue, 22 Dec 2026 23:22:23 GMT\r\n",
+            "Content-Length: 697\r\n",
+            "Content-Type: text/xml\r\n",
+            "Connection: close\r\n",
+            "Access-Control-Allow-Origin: *\r\n",
+            "Server: OSWebServer\r\n",
+            "\r\n",
+            r#"<?xml version="1.0" encoding="utf-8"?><methodResponse><params><param><value><struct><member><name>result</name><value><string>False</string></value></member><member><name>uuid</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member><member><name>handle</name><value><string>0</string></value></member><member><name>size_y</name><value><string>256</string></value></member><member><name>size_x</name><value><string>256</string></value></member><member><name>external_name</name><value><string>http://127.0.0.1:26130/ Ferroan HG</string></value></member><member><name>region_image</name><value><string /></value></member></struct></value></param></params></methodResponse>"#
+        );
+        let reply = parse_probe(captured.as_bytes(), 26130).expect("the capture parses");
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.content_type, "text/xml");
+        assert_eq!(reply.connection, "close");
+        assert_eq!(reply.cors.as_deref(), Some("*"));
+        assert!(
+            reply.x_handlers.is_none(),
+            "this reply carries no handler header: {:?}",
+            reply.x_handlers
+        );
+        assert_eq!(
+            reply.body.len(),
+            697,
+            "the body is the capture's own length"
+        );
+        assert!(
+            reply
+                .body
+                .starts_with(b"<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params>")
+        );
+        assert!(
+            reply
+                .body
+                .ends_with(b"</struct></value></param></params></methodResponse>")
+        );
+
+        // The fault answer: neither optional header present, so the two `None`
+        // arms are read off a second capture and not off the first one's shape.
+        let fault = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Date: Tue, 22 Dec 2026 23:28:57 GMT\r\n",
+            "Content-Length: 300\r\n",
+            "Content-Type: text/xml\r\n",
+            "Connection: close\r\n",
+            "Server: OSWebServer\r\n",
+            "\r\n",
+            r#"<?xml version="1.0" encoding="utf-8"?><methodResponse><fault><value><struct><member><name>faultString</name><value><string>Requested method [link_region] not found</string></value></member><member><name>faultCode</name><value><i4>-32601</i4></value></member></struct></value></fault></methodResponse>"#
+        );
+        let reply = parse_probe(fault.as_bytes(), 26112).expect("the fault parses");
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.content_type, "text/xml");
+        assert!(reply.cors.is_none(), "the fault carries no CORS header");
+        assert!(reply.x_handlers.is_none());
+        assert_eq!(
+            reply.body.len(),
+            300,
+            "the body is the capture's own length"
+        );
+        assert!(
+            reply
+                .body
+                .ends_with(b"</struct></value></fault></methodResponse>")
+        );
+
+        // The header rules neither capture exercises: a name matched
+        // case-insensitively, a value trimmed, the handler header the `/helo`
+        // replies carry, and a header line without a colon skipped rather than
+        // refused.
+        let shaped = concat!(
+            "HTTP/1.1 200 OK\r\nCONTENT-TYPE:   text/html \r\n",
+            "X-Handlers-Provided: opensim-robust\r\nGarbage line\r\n",
+            "Connection: keep-alive\r\n\r\nbody"
+        );
+        let reply = parse_probe(shaped.as_bytes(), 26112).expect("the shaped reply parses");
+        assert_eq!(
+            reply.content_type, "text/html",
+            "the name folds and the value trims"
+        );
+        assert_eq!(reply.x_handlers.as_deref(), Some("opensim-robust"));
+        assert_eq!(reply.connection, "keep-alive");
+        assert!(reply.cors.is_none());
+        assert_eq!(reply.body, b"body".to_vec());
+
+        // The version arm's other accepted value.
+        let old = parse_probe(b"HTTP/1.0 404 NotFound\r\n\r\n", 26112).expect("1.0 parses");
+        assert_eq!(old.status, 404);
+
+        // Every refusal arm, each naming what it refused and the port.
+        let not_utf8 = the_refusal(parse_probe(b"HTTP/1.1 200 OK\r\n\r\n\xff\xfe", 26112));
+        assert!(not_utf8.contains("is not utf-8"), "{not_utf8}");
+        assert!(
+            not_utf8.contains("26112"),
+            "the refusal names the port: {not_utf8}"
+        );
+        let no_end = the_refusal(parse_probe(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n",
+            26112,
+        ));
+        assert!(no_end.contains("has no header end"), "{no_end}");
+        let not_http = the_refusal(parse_probe(b"HTTP/2 200 OK\r\n\r\n", 26112));
+        assert!(not_http.contains("is not HTTP/1"), "{not_http}");
+        let no_code = the_refusal(parse_probe(b"HTTP/1.1 \r\n\r\n", 26112));
+        assert!(no_code.contains("has no status code"), "{no_code}");
+        let bad_code = the_refusal(parse_probe(b"HTTP/1.1 OK\r\n\r\n", 26112));
+        assert!(bad_code.contains("has no status code"), "{bad_code}");
+    }
+
+    /// The three refusals `probe` makes before it writes a byte, so a label can
+    /// never put a control character into the request line. They sit ahead of
+    /// the connect, which is what lets them be witnessed here at all: every
+    /// call below refuses, so no test opens a socket and none races another
+    /// lane for a port.
+    #[test]
+    fn the_probe_refuses_a_request_before_it_connects() {
+        for method in ["get", "GeT", "", "GET "] {
+            let error = the_refusal(probe(1, method, "/get_grid_info", None, None));
+            assert!(error.starts_with("refusing method"), "{error}");
+        }
+        for path in ["get_grid_info", "/a b", "/a\nb", "/a\rb", ""] {
+            let error = the_refusal(probe(1, "GET", path, None, None));
+            assert!(error.starts_with("refusing path"), "{error}");
+        }
+        let error = the_refusal(probe(1, "GET", "/get_grid_info", None, Some("text/xml\n")));
+        assert!(error.starts_with("refusing content type"), "{error}");
+    }
+
     #[test]
     fn the_request_bodies_are_the_pins_shapes() {
         assert_eq!(
