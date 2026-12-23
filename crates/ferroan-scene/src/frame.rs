@@ -2903,9 +2903,12 @@ pub(crate) enum Request {
     /// scene-call replay test (Q459). Test-only: the publish closure writes
     /// the real one, and a replay installs the recording's own array instead
     /// of waiting for a beat the harness's inactive scene never publishes.
+    /// The length is the pin field's own — the recording installs the
+    /// forty-one viewer entries, and a replay may install the beat's
+    /// forty-eight (Q545).
     #[cfg(test)]
     ReportedStats {
-        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+        values: Option<Vec<f32>>,
         reply: oneshot::Sender<()>,
     },
     /// One `XmlRpcResetLand` request (P5.76b, Q696), parsed by the
@@ -7987,14 +7990,16 @@ impl TerrainFrame {
     }
 
     /// The array the region's stats reporter last published, installed for the
-    /// scene-call replay (Q459's `llGetSimStats`). Tests only: the publish
-    /// closure writes the real array on every beat, and a replay installs the
-    /// recording's own instead of waiting three seconds for a beat the
-    /// harness's inactive scene never publishes.
+    /// scene-call replay (Q459's `llGetSimStats`, Q545's `osGetRegionStats`).
+    /// Tests only: the publish closure writes the real array on every beat,
+    /// and a replay installs the recording's own instead of waiting three
+    /// seconds for a beat the harness's inactive scene never publishes. The
+    /// length is the pin field's own: the recordings install the forty-one
+    /// viewer entries, and Q545's replay installs the beat's forty-eight.
     #[cfg(test)]
     pub(crate) fn set_reported_stats(
         &self,
-        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+        values: Option<Vec<f32>>,
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ReportedStats { values, reply })?;
@@ -19259,6 +19264,23 @@ impl Scene {
             SCENE_GET_REGION_FLAGS => self.scene_get_region_flags(call),
             SCENE_GET_REGION_AGENT_COUNT => self.scene_get_region_agent_count(call),
             SCENE_GET_SIM_STATS => self.scene_get_sim_stats(call),
+            // Q545's two gated scene reads. Neither marker carries a `gate=`
+            // key, so the generated arm runs the master-switch test first;
+            // [`Self::scene_gated`] then runs the pin's own level —
+            // `OsslCheck(Moderate, "osGetRegionStats")` at
+            // `LSLSystemAPI.cs` 11798 and `OsslCheck(High,
+            // "osGetSimulatorVersion")` at 11808, Pin10 — in the D229
+            // stance, as Q546's grid URIs run theirs.
+            SCENE_GET_REGION_STATS => {
+                self.scene_gated(ThreatLevel::Moderate, "osGetRegionStats", || {
+                    self.scene_get_region_stats(call)
+                })
+            }
+            SCENE_GET_SIMULATOR_VERSION => {
+                self.scene_gated(ThreatLevel::High, "osGetSimulatorVersion", || {
+                    self.scene_get_simulator_version()
+                })
+            }
             SCENE_START_ANIMATION => self.scene_start_animation(call),
             SCENE_STOP_ANIMATION => self.scene_stop_animation(call),
             SCENE_GET_ANIMATION => self.scene_get_animation(call),
@@ -32904,6 +32926,7 @@ mod tests {
     mod script_accounting_replay;
     mod script_rez_queue;
     mod simulator_data_replay;
+    mod simulator_replay;
     mod speed_replay;
     mod status_replay;
     mod stored_arrival;
@@ -35425,8 +35448,11 @@ mod tests {
     /// through the frame's own startup, not a test call (Q418): an `os*`
     /// call in a region start stops the script with the pin's text, the one
     /// `fixtures/script-oracle/ossl.txt` recorded from Phlox at the pin, and
-    /// the start is refused with it. With the switch on, the same script
-    /// runs past the call.
+    /// the start is refused with it. With the switch on and the ceiling over
+    /// the call's level, the same script runs past the call: Q545 bound the
+    /// fixture's `osGetSimulatorVersion`, a High function under the pin, so
+    /// the switch-on ini carries that ceiling for the run to pass the gate —
+    /// the level the row's recording refuses at and allows over, both of it.
     #[test]
     fn the_region_ini_gate_stops_os_calls_in_a_region_start() {
         let source = include_bytes!("../../../fixtures/script-oracle/ossl-disabled.lsl");
@@ -35454,7 +35480,7 @@ mod tests {
         );
 
         let (outcome, notes) = region_start_on_ini(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\nOSFunctionThreatLevel = High\n",
             source,
         );
         assert!(

@@ -160,6 +160,10 @@ static class FileOracle
         manifest.Append("compile OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs\n");
         manifest.Append("compile OpenSim.Region.Framework/Scenes/SimStatsReporter.cs\n");
+        // Q545: the `StatsIndex` enum whose `ViewerArraySize` (41) and `ArraySize`
+        // (48) markers set the length of the array a beat publishes and
+        // `osGetRegionStats` copies whole.
+        manifest.Append("compile OpenSim.Framework/SimStats.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs\n");
         manifest.Append("compile OpenSim.Region.Framework/Scenes/SceneObjectPart.cs\n");
         manifest.Append("compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs\n");
@@ -407,6 +411,8 @@ static class FileOracle
         text.Append("branch SimStatsReporter.cs 312-317\n");
         text.Append("clock SimStatsReporter.cs 274-276\n");
         text.Append("step SimStatsReporter.cs 390\n");
+        text.Append("internal SimStatsReporter.cs 394-401\n");
+        text.Append("array SimStats.cs 150-160\n");
         text.Append("header SimStatsReporter.cs 1-26\n");
         text.Append("native not_called\n");
         text.Append("healthy_frame_ms ").Append(HealthyFrameMs.ToString("0", CultureInfo.InvariantCulture)).Append('\n');
@@ -526,6 +532,16 @@ static class FileOracle
             float stepMs = values[(int)StatsIndex.SimPhysicsStepMs];
             if (stepMs != 20f)
                 throw new InvalidOperationException("SimPhysicsStepMs was not 20");
+            // The array a beat on an active scene publishes: `StatsIndex.ArraySize`
+            // long, republished whole at `lastReportedSimStats`
+            // (SimStatsReporter.cs 258, 403), with the seven internal slots
+            // `statsHeartBeat` writes after the viewer ones (394-401). `osGetRegionStats`
+            // copies every element of this array (LSLSystemAPI.cs 11796-11803), so
+            // its length is the list a script indexed at `STATS_SCRIPT_NPCS`
+            // (LSL_Constants.cs 900) reads (Q545).
+            if (values.Length != (int)StatsIndex.ArraySize)
+                throw new InvalidOperationException(
+                    "the published array is not ArraySize long: " + values.Length);
             text.Append("\ncase ").Append(name).Append('\n');
             text.Append("normalized ").Append(normalized ? "1" : "0").Append('\n');
             text.Append("frame_time ").Append(FloatBits(frameTime)).Append('\n');
@@ -542,6 +558,26 @@ static class FileOracle
             text.Append("sim_fps ").Append(FloatBits(simFps)).Append('\n');
             text.Append("physics_fps ").Append(FloatBits(physicsFps)).Append('\n');
             text.Append("step_ms ").Append(FloatBits(stepMs)).Append('\n');
+            text.Append("array_length ").Append(values.Length.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            // The seven internal slots, 41 through 47, in `StatsIndex` order
+            // (SimStats.cs 150-160). Slot 41 is never written by the beat; the
+            // bare fixture scene leaves 43-47 at their zeros; `frame_dilation_2`
+            // is the transform's second rounding of `timeDilation` (396).
+            string[] internalNames = new[]
+            {
+                "internal_lsl_lines_per_second",
+                "frame_dilation_2",
+                "users_logging_in",
+                "total_geo_prim",
+                "total_mesh",
+                "script_engine_threads",
+                "npcs",
+            };
+            for (int i = 0; i < internalNames.Length; i++)
+            {
+                int slot = (int)StatsIndex.ViewerArraySize + i;
+                text.Append(internalNames[i]).Append(' ').Append(FloatBits(values[slot])).Append('\n');
+            }
             return;
         }
         throw new InvalidOperationException("stats elapsed left the controlled branch for " + name);

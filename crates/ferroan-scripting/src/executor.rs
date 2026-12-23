@@ -1800,7 +1800,7 @@ pub(crate) fn set_drive_facts(facts: Option<GateFacts>) {
 /// the script stop. The world is [`NoWorld`]: the estate, parcel and god
 /// tokens need Phase 5 data, and a call allowed only for one of them is
 /// refused with the pin's text, as the gate's own row records.
-fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
+pub(crate) fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
         return Ok(());
@@ -7748,6 +7748,20 @@ pub unsafe extern "C" fn ferroan_scene_call(
         answer
     });
     let Some(answer) = answer else {
+        // The pin's bodies open with the gate test, before any host fact, so
+        // a thread with no scene context still dies with the master switch's
+        // text under `AllowOSFunctions = false`. The dispatch's arm runs the
+        // same test, but the arm runs only under a context, and this entry
+        // is where a frameless call is refused — the routing recording's
+        // `disabled` section, whose function Q545 bound, drives one. The
+        // generated `scene_ids::ossl_gate_check` names the ids from the one
+        // marker scan the arms come from, so the two paths test the same
+        // set, and `gate=none` and `gate=handler` markers are in neither,
+        // as the pin's own bodies decide.
+        if let Err(text) = crate::scene_ids::ossl_gate_check(func) {
+            write_err(err, err_cap, &text);
+            return SCENE_KILL;
+        }
         write_err(
             err,
             err_cap,
@@ -9925,9 +9939,11 @@ fn format_gate_check() -> Result<(), String> {
 /// where the pin answers. `Err` carries the pin's thrown text, `(OWNER)`
 /// included; a denial dies as the pin's throw the tick catch stops the
 /// script with, the [`SCENE_KILL`] status the shim raises the text from as a
-/// kill. A thread that never received a gate runs with the switch on, as the
-/// pin's `OsslGate(null)` does.
-fn ossl_scene_gate_check() -> Result<(), String> {
+/// kill. The generated `scene_ids::ossl_gate_check` keys this by function id
+/// for the scene entry's frameless path, which runs it where the dispatch
+/// never runs (Q545). A thread that never received a gate runs with the
+/// switch on, as the pin's `OsslGate(null)` does.
+pub(crate) fn ossl_scene_gate_check() -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
         return Ok(());
