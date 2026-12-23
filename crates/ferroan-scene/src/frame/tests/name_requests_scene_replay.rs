@@ -835,6 +835,17 @@ fn a_root_presence_answers_the_key_and_hands_the_worker_nothing() {
 /// The job is the witness the presence-leg case cannot be: the two legs answer
 /// the same shape, and only the queue can tell them apart. `entered` counts the
 /// job the frame handed the worker, so it reads 1 here and 0 above.
+///
+/// The two counters are read **before** the answer is posted below, and that
+/// ordering is the case's and not a tidiness. `TerrainFrame::account_resolved`
+/// posts `Request::AccountFetched` and the worker does not wait (`frame.rs`
+/// 6316-6322), so the frame thread gives the place back on its own request loop
+/// and a read taken after the post races it: 1 while the answer is still in
+/// flight, 0 once it has landed. What this case witnesses is the take, and the
+/// take is synchronous with the call — the body enqueues the job before it hands
+/// back the key 4905 owes — so the read belongs beside it. The give-back is
+/// witnessed where it cannot race, by `name_requests_async_cap_replay.rs`, which
+/// waits for the cap to drain instead of reading it once.
 #[test]
 fn a_child_presence_falls_to_the_account_and_hands_the_worker_its_key() {
     let reach = Arc::new(RecordingReach::new());
@@ -844,6 +855,15 @@ fn a_child_presence_falls_to_the_account_and_hands_the_worker_its_key() {
 
     let answer = nr_call(&frame, SCENE_REQUEST_USERNAME, vec![nr_key_text(NR_CHILD)]);
     nr_assert_owed_key(answer, "a child presence's request");
+
+    // Read before the post at the foot of this case, for the reason the doc
+    // above gives: past it the place is already on its way back.
+    let stats = frame.name_request_stats();
+    assert_eq!(
+        (stats.places, stats.entered),
+        (1, 1),
+        "the account leg took neither a place nor a count"
+    );
 
     let job = nr_run_worker(&frame, &reach, &mut inbox, "the child's lookup");
     assert_eq!(
@@ -864,12 +884,6 @@ fn a_child_presence_falls_to_the_account_and_hands_the_worker_its_key() {
         Uuid::from_u128(NR_ITEM),
         "the job's asker is not the calling script, so the fan-out would mark \
          every script of the prim as answering another script's query"
-    );
-    let stats = frame.name_request_stats();
-    assert_eq!(
-        (stats.places, stats.entered),
-        (1, 1),
-        "the account leg took neither a place nor a count"
     );
 }
 
