@@ -6583,6 +6583,149 @@ mod tests {
         assert_eq!(stored.name, current.name, "the unedited fields stay");
     }
 
+    /// The shutdown path with a full writer channel and a **divide** — the case
+    /// Q224's bounded pending list exists for, and the one a single-store test
+    /// cannot reach. The frame's own divide builds an answer carrying two
+    /// stores, the parent's shrunken row and the cut's, and
+    /// [`send_shutdown_backup`]'s per-store loop puts both on the channel; the
+    /// reopened store then holds both rows, each with the area the divide gave
+    /// it.
+    ///
+    /// The helper is the line under test rather than a sequence written out
+    /// beside it, as in the test above, and the membership assert is what gives
+    /// it teeth: reduced to the first element the cut's row is never written and
+    /// the reopened map holds no parcel with its id. That loss is invisible in
+    /// the areas on their own — a store carrying one parcel of a region leaves
+    /// the rest unclaimed, and `ParcelMap::fill_unclaimed` (D80, in
+    /// `ferroan-scene`) grows the lone parcel to the whole region, so the
+    /// survivor reads back at the region's
+    /// area whether its own row landed or not — which is why the test checks
+    /// both ids are present before it checks either area.
+    #[tokio::test]
+    async fn a_full_channel_at_shutdown_stores_a_divide_s_both_rows() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-shutdown-divide");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let cover = parcels.by_local_id(1).cloned().expect("the seeded cover");
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+
+        // Four fillers, then the divide: both of its stores stay pending, which
+        // is the state Q648's one slot could not carry. Nothing drains until the
+        // writer spawns below.
+        for _ in 0..4 {
+            frame
+                .backup_sender()
+                .try_send(ferroan_scene::QueuedBackup {
+                    batch: ferroan_scene::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        frame.parcel_divide(owner, 0, 0, 128, 256).unwrap();
+
+        let answer = frame
+            .force_backup()
+            .expect("the frame takes the backup request")
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        let held = answer.land.clone();
+        assert_eq!(
+            held.len(),
+            2,
+            "the divide left both stores pending behind the full channel"
+        );
+        assert_ne!(held[0].parcel.id, held[1].parcel.id, "two parcels");
+
+        let live = LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: cover.id,
+                    owner: cover.owner,
+                    claim_date: cover.claim_date,
+                    local_id: cover.local_id,
+                },
+            ),
+        };
+        let saved = send_shutdown_backup(&live, Some(answer)).await;
+        assert!(saved.is_ok(), "{saved:?}");
+        drop(live.tx);
+        live.task.await.unwrap();
+        drop(frame);
+
+        // The pin stores the parent first (1313) and the cut second (1316), and
+        // the answer carries them in that order: the frame drains its pending
+        // list front to back, so the shutdown's first send is the parent's.
+        assert_eq!(held[0].parcel.id, cover.id, "the parent is stored first");
+        assert_ne!(
+            held[0].parcel.area, cover.area,
+            "and its row is the one the divide shrank it to"
+        );
+
+        // Both rows are in the reopened store. Membership comes first for every
+        // held parcel, because a store that lost one of them leaves the map with
+        // a single parcel and `ParcelMap::fill_unclaimed` (D80) then grows that
+        // parcel to the whole region and claims the remainder with it: the
+        // survivor reads back at the region's area whether its own row landed or
+        // not, so the areas below are witnesses only once both rows are in the
+        // map.
+        let map = ferroan_scene::parcels::open_stored_parcels_at(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+            1_700_000_000,
+        )
+        .await
+        .unwrap();
+        for land in &held {
+            assert!(
+                map.parcels().iter().any(|p| p.id == land.parcel.id),
+                "the shutdown stored parcel {}",
+                land.parcel.id
+            );
+        }
+        for land in &held {
+            let stored = map
+                .parcels()
+                .iter()
+                .find(|parcel| parcel.id == land.parcel.id)
+                .expect("the membership loop above found it");
+            assert_eq!(
+                stored.area, land.parcel.area,
+                "parcel {} carries the area the divide gave it",
+                land.parcel.id
+            );
+        }
+    }
+
     /// A failed land write must not take the object batch with it (Q648
     /// review round): the pin's `StoreLandObject` and the object backup are
     /// separate calls, and one `QueuedBackup` can carry both, which is what
