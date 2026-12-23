@@ -1,0 +1,46 @@
+# The physics sit host's evidence: `ScenePresence.PhysicsSit` (3673-3701) and
+# `PhysicsSitResponse` (3716-3793) over a real TestScene presence at Pin10, with
+# the four alert rows' `Util.StringToBytes256` bytes — two distinct texts, which the row's two
+# alerts are — and the composition's readback.
+# Regenerate with `cargo xtask physics-sit generate`; verify with `cargo xtask physics-sit verify`.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# columns: name kind status child shape_none no_actor returned seated pos_x pos_y pos_z rot_x rot_y rot_z rot_w world_x world_y world_z parented sitting presence_actor part_actor sit_animation alert_count alert_packet alert_text_bytes
+# kind 1 is `PhysicsSitResponse(status, part.LocalId, offset, orientation)` called directly, 2 is
+# `PhysicsSit(part, Vector3.Zero)` and 3 is `HandleAgentRequestSit`. `returned` is the bool 2
+# answers and 0 for the two void calls. `seated` is `sp.ParentPart != null` after the call.
+# `parented` is whether `sp.ParentID` is the seat part's own LocalId, 3750's assignment, which
+# is as far as a recording can go: `Scene` allocates LocalIds from a random start
+# (`Scene.cs` 870), so the number itself differs on every run and `verify` could never match it.
+# The `child` rows carry a 90° pitch on the part's `RotationOffset` and `0.5 0 0` on its
+# `OffsetPosition`, and the root an identity. That is what 3757-3759 compose: the seat
+# offset `0 0 0.5` turned by a +90° pitch about x lands on −y, plus the part's own puts
+# `0.5` back on x, and `m_bodyRot` (3775) is the pitch rather than the callback's
+# identity. An identity child would answer the callback's own figures for every one of
+# those, so a host that skipped the child's half would still match. The pin's y and z
+# carry that rotation's float noise, so a reader compares them by direction and the
+# consuming test equalles them against the packet and the presence, not against decimals.
+# `sitting` is `part.GetSittingAvatarsCount()`. The two actor columns are different objects and
+# both matter: `presence_actor` is `sp.PhysicsActor != null`, what 3738's
+# `RemoveFromPhysicalScene` takes away, and `part_actor` is `part.PhysActor != null`, the part's
+# own actor 3681 reads and the `no_actor` flag clears. `sit_animation` is `sp.sitAnimation` (292).
+# `alert_packet` is `AlertMessage` for `SendAlertMessage`'s `AlertMessagePacket`
+# (`LLClientView.cs` 3186-3192) or `AgentAlertMessage` for `SendAgentAlertMessage`'s
+# `AgentAlertMessagePacket` (3232-3243), whichever sender raised the event.
+# `alert_text_bytes` is `Util.StringToBytes256` (`Util.cs` 2880-2883) of the text the sit code
+# handed that sender, which is what the capture holds: `TestClient` overrides both senders and
+# raises the event with the caller's text (`Mock/TestClient.cs` 916-924). That is the wire field
+# for the modal alert, whose sender adds nothing (3189), and one byte short for the agent alert,
+# whose sender prepends its "/" before the same builder (3236-3237); the rule that adds it is
+# pinned by `fixtures/alert-bytes`, not restated here. `-` marks an absent column.
+response-ignore-root 1 -1 0 0 0 0 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 1 SIT 0 - -
+response-no-surface-root 1 0 0 0 0 0 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 1 SIT 1 AlertMessage 205468657265206973206e6f207375697461626c65207375726661636520746f20736974206f6e2c2074727920616e6f746865722073706f742e00
+response-seated-root 1 1 0 0 0 0 1 0 0 0.5 0 0 0 1 128 128 25.5 1 1 0 1 SIT 0 - -
+response-wide-top-root 1 3 0 0 0 0 1 0 0 0.5 0 0 0 1 128 128 25.5 1 1 0 1 SIT_GROUND 0 - -
+response-ignore-child 1 -1 1 0 0 0 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 1 SIT 0 - -
+response-no-surface-child 1 0 1 0 0 0 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 1 SIT 1 AlertMessage 205468657265206973206e6f207375697461626c65207375726661636520746f20736974206f6e2c2074727920616e6f746865722073706f742e00
+response-seated-child 1 1 1 0 0 0 1 0.5 -0.50000006 -5.9604645E-08 0.7071068 0 0 0.7071068 128.5 127.5 25 1 1 0 1 SIT 0 - -
+response-wide-top-child 1 3 1 0 0 0 1 0.5 -0.50000006 -5.9604645E-08 0.7071068 0 0 0.7071068 128.5 127.5 25 1 1 0 1 SIT_GROUND 0 - -
+response-seat-gone 1 1 0 0 0 0 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 1 SIT 0 - -
+physics-sit-none-shape-no-actor 2 0 1 1 1 1 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 0 SIT 1 AlertMessage 205468657265206973206e6f207375697461626c65207375726661636520746f20736974206f6e2c2074727920616e6f746865722073706f742e00
+physics-sit-prim-shape-no-actor 2 0 1 0 1 0 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 0 SIT 0 - -
+request-scripted-sit-only 3 0 0 0 0 0 0 128 128 25.960001 0 0 0.021197397 0.9997753 128 128 25.960001 0 0 1 1 SIT 1 AgentAlertMessage 5468657265206973206e6f207375697461626c65207375726661636520746f20736974206f6e2c2074727920616e6f746865722073706f742e00

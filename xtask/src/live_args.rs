@@ -313,6 +313,12 @@ enum Command {
     /// `live experience`: the pinned C# Robust with
     /// `ExperienceServiceConnector` on a MySQL `Experience` store (Q640).
     Experience,
+    /// `live hg-pair`: the Pin10-to-Pin10 hypergrid baselines — two HG
+    /// grids from the one template, probed, linked both ways and recorded
+    /// into `fixtures/hg-baseline/baselines.json` (Q37a1b).
+    HgPair {
+        write: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -434,6 +440,7 @@ fn execute(command: Command) -> ExitCode {
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
         Command::Gate => crate::gate::run(),
         Command::Experience => crate::experience_live::run(),
+        Command::HgPair { write } => live::finish(crate::grid::hg_pair::run(write)),
     }
 }
 
@@ -644,6 +651,12 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             }
             Ok(Command::Experience)
         }
+        ["hg-pair"] => Ok(Command::HgPair { write: false }),
+        ["hg-pair", "--write"] => Ok(Command::HgPair { write: true }),
+        ["hg-pair", ..] => Err(ParseFail::Message(
+            "hg-pair takes only --write; it re-records the committed fixture and nothing else"
+                .to_string(),
+        )),
         ["run", rest @ ..] => parse_run(rest),
         ["compare", service, rest @ ..] => {
             if service.starts_with('-') {
@@ -1633,6 +1646,34 @@ mod tests {
             args.extend(flag.iter());
             assert!(
                 matches!(parse(&args), Err(ParseFail::Usage)),
+                "accepted {args:?}"
+            );
+        }
+    }
+
+    /// Q37a1b: `live hg-pair` is the pair's recording run form; its only
+    /// flag is `--write`, and every other token is refused with the message
+    /// that says so.
+    #[test]
+    fn hg_pair_takes_only_write() {
+        assert_eq!(
+            parse(&["hg-pair"]).unwrap(),
+            Command::HgPair { write: false }
+        );
+        assert_eq!(
+            parse(&["hg-pair", "--write"]).unwrap(),
+            Command::HgPair { write: true }
+        );
+        for extra in [
+            vec!["--hg"],
+            vec!["--write", "--write"],
+            vec!["extra"],
+            vec!["--db", "mysql"],
+        ] {
+            let mut args = vec!["hg-pair"];
+            args.extend(extra.iter());
+            assert!(
+                matches!(parse(&args), Err(ParseFail::Message(text)) if text.contains("--write")),
                 "accepted {args:?}"
             );
         }

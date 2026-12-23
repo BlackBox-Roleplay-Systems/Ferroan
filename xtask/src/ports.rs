@@ -30,14 +30,16 @@ pub(crate) const ENV: &str = "FERROAN_LIVE_PORT_BASE";
 /// Width of one run's block. Adjacent bases this far apart never share a port.
 pub(crate) const SPAN: u16 = 32;
 
-/// Where dynamic allocations start on a run that does not start the second
-/// grid. The slots that always exist are 0 to 17 (the last is [`Slot::OtelHttp`]);
-/// offsets 18 to 20 are the second grid's (Q37a1a) and are taken only under
-/// `--hg`. A run that does not take them keeps the whole tail — the fourteen
-/// offsets 18 to 31 — for dynamic allocation. That is the room the widest
-/// command needs: the default `live compare presence` allocates twelve dynamic
-/// ports in one process (`form_compare.rs`: the SQLite prelude's two plus five
-/// for each of the MySQL and PostgreSQL engines).
+/// Where dynamic allocations start on a run that starts neither hypergrid
+/// grid. The slots that always exist are 0 to 17 (the last is
+/// [`Slot::OtelHttp`]); offsets 18 to 20 are the second grid's (Q37a1a) and
+/// are taken only under `--hg`, and 21 to 23 are the hypergrid pair's partner
+/// grid's (Q37a1b), taken only by `cargo xtask live hg-pair`. A run that does
+/// not take them keeps the whole tail — the fourteen offsets 18 to 31 — for
+/// dynamic allocation. That is the room the widest command needs: the default
+/// `live compare presence` allocates twelve dynamic ports in one process
+/// (`form_compare.rs`: the SQLite prelude's two plus five for each of the
+/// MySQL and PostgreSQL engines).
 const DYNAMIC_FREE_TAIL: u8 = Slot::OtelHttp as u8 + 1;
 
 /// Where dynamic allocations start once the second grid's slots (offsets 18 to
@@ -46,6 +48,13 @@ const DYNAMIC_FREE_TAIL: u8 = Slot::OtelHttp as u8 + 1;
 /// the slots and allocates no dynamic port, so this floor is set to keep that
 /// invariant rather than reached.
 const DYNAMIC_AFTER_SECOND_GRID: u8 = Slot::HGRegion as u8 + 1;
+
+/// Where dynamic allocations start once the hypergrid pair's six slots
+/// (offsets 18 to 23, Q37a1b) are taken: the eight offsets 24 to 31. The pair
+/// run is the widest taker of fixed slots, and it allocates two dynamic ports
+/// of its own (the stalled-listener and dead-port listeners), so this floor is
+/// reached on that run rather than only set.
+const DYNAMIC_AFTER_HG_PAIR: u8 = Slot::HGPairRegion as u8 + 1;
 
 const CANONICAL_HOME: u16 = 9000;
 const CANONICAL_NEIGHBOUR: u16 = 9001;
@@ -84,6 +93,17 @@ pub(crate) enum Slot {
     HGRobustPrivate = 19,
     /// The second grid's region port, HTTP and UDP alike (Q37a1a).
     HGRegion = 20,
+    /// The hypergrid pair's partner grid's HG Robust public port (Q37a1b).
+    /// `cargo xtask live hg-pair` starts two HG grids from the one
+    /// `grid_hg.rs` template: the harness's second grid on the three slots
+    /// above, and this partner on these three. Added after every slot that
+    /// existed before; no existing offset moved.
+    HGPairRobustPublic = 21,
+    /// The hypergrid pair's partner grid's HG Robust private port (Q37a1b).
+    HGPairRobustPrivate = 22,
+    /// The hypergrid pair's partner grid's region port, HTTP and UDP alike
+    /// (Q37a1b).
+    HGPairRegion = 23,
 }
 
 impl Slot {
@@ -96,6 +116,7 @@ impl Slot {
                 | Self::StandalonePublic
                 | Self::ConsolePublic
                 | Self::HGRegion
+                | Self::HGPairRegion
         )
     }
 
@@ -122,6 +143,9 @@ impl Slot {
             18 => Self::HGRobustPublic,
             19 => Self::HGRobustPrivate,
             20 => Self::HGRegion,
+            21 => Self::HGPairRobustPublic,
+            22 => Self::HGPairRobustPrivate,
+            23 => Self::HGPairRegion,
             _ => return None,
         })
     }
@@ -146,11 +170,17 @@ impl Slot {
             | Self::StandalonePrivate
             | Self::ConsolePrivate
             | Self::FerrobotHttp
-            // The second grid records no fixture port yet (Q37a1a); its
-            // hypergrid scenarios are later rows and will name their own.
+            // The hypergrid grids record no fixture port through this table
+            // (Q37a1a, Q37a1b): the pair baseline's own recording names its
+            // four canonical tokens per grid in `xtask/src/hg_pair.rs`, and
+            // the grids' hypergrid scenarios are later rows and will name
+            // theirs.
             | Self::HGRobustPublic
             | Self::HGRobustPrivate
-            | Self::HGRegion => return None,
+            | Self::HGRegion
+            | Self::HGPairRobustPublic
+            | Self::HGPairRobustPrivate
+            | Self::HGPairRegion => return None,
         })
     }
 
@@ -401,12 +431,12 @@ pub(crate) fn alloc_slots(slots: &[Slot]) -> Result<Vec<u16>, String> {
     Ok(ports)
 }
 
-/// The dynamic floor once the second grid's slots are taken: never below
-/// [`DYNAMIC_AFTER_SECOND_GRID`], and never pulling a counter that already sits
-/// above it back. Pure, so a test drives the raise without the process-wide
-/// allocator state (`alloc_second_grid` is the only caller).
-fn raise_dynamic_floor(next: u8) -> u8 {
-    next.max(DYNAMIC_AFTER_SECOND_GRID)
+/// The dynamic floor once a run's fixed slots are taken: never below `floor`,
+/// and never pulling a counter that already sits above it back. Pure, so a
+/// test drives the raise without the process-wide allocator state (the two
+/// `alloc_*grid*` functions are the only callers).
+fn raise_dynamic_floor(next: u8, floor: u8) -> u8 {
+    next.max(floor)
 }
 
 /// The second grid's three slots (Q37a1a), allocated together under `--hg`.
@@ -420,7 +450,30 @@ pub(crate) fn alloc_second_grid() -> Result<Vec<u16>, String> {
     let mut next = DYNAMIC_NEXT
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    *next = raise_dynamic_floor(*next);
+    *next = raise_dynamic_floor(*next, DYNAMIC_AFTER_SECOND_GRID);
+    Ok(ports)
+}
+
+/// The hypergrid pair's six slots (Q37a1b): the harness's second grid's three
+/// (18 to 20) and its partner's three (21 to 23), allocated together by
+/// `cargo xtask live hg-pair`, which starts both grids from the one template.
+/// Taking all six moves the dynamic floor past them to the eight offsets 24 to
+/// 31; the pair run allocates two dynamic ports of its own (the stalled
+/// listener and the dead port its refusal cases record), so this floor is the
+/// one run that reaches it. A run that starts neither grid never calls this.
+pub(crate) fn alloc_hg_pair() -> Result<Vec<u16>, String> {
+    let ports = alloc_slots(&[
+        Slot::HGRobustPublic,
+        Slot::HGRobustPrivate,
+        Slot::HGRegion,
+        Slot::HGPairRobustPublic,
+        Slot::HGPairRobustPrivate,
+        Slot::HGPairRegion,
+    ])?;
+    let mut next = DYNAMIC_NEXT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    *next = raise_dynamic_floor(*next, DYNAMIC_AFTER_HG_PAIR);
     Ok(ports)
 }
 
@@ -837,7 +890,10 @@ mod tests {
         assert_eq!(Slot::from_offset(18), Some(Slot::HGRobustPublic));
         assert_eq!(Slot::from_offset(19), Some(Slot::HGRobustPrivate));
         assert_eq!(Slot::from_offset(20), Some(Slot::HGRegion));
-        assert_eq!(Slot::from_offset(21), None);
+        // Offset 21 onward belongs to the hypergrid pair (Q37a1b), pinned in
+        // `the_hg_pair_slots_follow_the_second_grid_ones`; nothing exists
+        // past the pair's last slot.
+        assert_eq!(Slot::from_offset(24), None);
         assert!(Slot::HGRegion.carries_udp());
         assert!(!Slot::HGRobustPublic.carries_udp());
         assert!(!Slot::HGRobustPrivate.carries_udp());
@@ -859,6 +915,44 @@ mod tests {
         assert_eq!(based.port_of(Slot::HGRobustPublic), Some(25042));
         assert_eq!(based.port_of(Slot::HGRobustPrivate), Some(25043));
         assert_eq!(based.port_of(Slot::HGRegion), Some(25044));
+    }
+
+    /// Q37a1b: the hypergrid pair's partner grid sits on the three slots
+    /// after the second grid's, the pair's dynamic floor clears all six, and
+    /// no offset that existed before moved.
+    #[test]
+    fn the_hg_pair_slots_follow_the_second_grid_ones() {
+        assert_eq!(Slot::HGPairRobustPublic as u8, 21);
+        assert_eq!(Slot::HGPairRobustPrivate as u8, 22);
+        assert_eq!(Slot::HGPairRegion as u8, 23);
+        // Every slot that existed before keeps its offset.
+        assert_eq!(Slot::OtelHttp as u8, 17);
+        assert_eq!(Slot::HGRegion as u8, 20);
+        assert_eq!(Slot::from_offset(21), Some(Slot::HGPairRobustPublic));
+        assert_eq!(Slot::from_offset(22), Some(Slot::HGPairRobustPrivate));
+        assert_eq!(Slot::from_offset(23), Some(Slot::HGPairRegion));
+        assert_eq!(Slot::from_offset(24), None);
+        assert!(Slot::HGPairRegion.carries_udp());
+        assert!(!Slot::HGPairRobustPublic.carries_udp());
+        assert!(!Slot::HGPairRobustPrivate.carries_udp());
+        // The pair baseline records its ports through its own canonical
+        // tokens, not this table.
+        assert_eq!(Slot::HGPairRobustPublic.canonical(), None);
+        assert_eq!(Slot::HGPairRobustPrivate.canonical(), None);
+        assert_eq!(Slot::HGPairRegion.canonical(), None);
+        // The pair's dynamic floor clears all six taken slots, and the tail
+        // it leaves is the eight offsets 24 to 31 — the room the pair run's
+        // two dynamic ports need.
+        assert_eq!(DYNAMIC_AFTER_HG_PAIR, Slot::HGPairRegion as u8 + 1);
+        const {
+            assert!(DYNAMIC_AFTER_HG_PAIR > Slot::HGPairRegion as u8);
+            assert!(DYNAMIC_AFTER_HG_PAIR > DYNAMIC_AFTER_SECOND_GRID);
+        };
+        assert_eq!(SPAN - u16::from(DYNAMIC_AFTER_HG_PAIR), 8);
+        let based = Plan::parse(Some("25024"), None).unwrap();
+        assert_eq!(based.port_of(Slot::HGPairRobustPublic), Some(25045));
+        assert_eq!(based.port_of(Slot::HGPairRobustPrivate), Some(25046));
+        assert_eq!(based.port_of(Slot::HGPairRegion), Some(25047));
     }
 
     /// Q37a1a: the dynamic tail keeps the whole block remainder on a run that
@@ -895,6 +989,17 @@ mod tests {
         }
         assert_eq!(handed, 11);
         assert_eq!(taken, SPAN as u8);
+        // Once the hypergrid pair's six slots are taken (Q37a1b) the floor
+        // moves past all of them, and that tail is the eight offsets 24 to 31:
+        // eight keys, then refusal. The pair run itself takes two of them.
+        assert_eq!(DYNAMIC_AFTER_HG_PAIR, Slot::HGPairRegion as u8 + 1);
+        let mut taken = DYNAMIC_AFTER_HG_PAIR;
+        let mut handed = 0;
+        while take_dynamic_key(&mut taken).is_ok() {
+            handed += 1;
+        }
+        assert_eq!(handed, 8);
+        assert_eq!(taken, SPAN as u8);
     }
 
     /// Q37a1a: the floor raise `alloc_second_grid` applies is pure, and it is
@@ -908,21 +1013,38 @@ mod tests {
         // A run that has not allocated dynamically sits at the free-tail floor;
         // taking the slots moves it past them.
         assert_eq!(
-            raise_dynamic_floor(DYNAMIC_FREE_TAIL),
+            raise_dynamic_floor(DYNAMIC_FREE_TAIL, DYNAMIC_AFTER_SECOND_GRID),
             DYNAMIC_AFTER_SECOND_GRID
         );
         // The raised floor clears the second grid's last slot, and is the offset
         // the widest-command test drives the taken tail from.
-        assert!(raise_dynamic_floor(DYNAMIC_FREE_TAIL) > Slot::HGRegion as u8);
+        assert!(
+            raise_dynamic_floor(DYNAMIC_FREE_TAIL, DYNAMIC_AFTER_SECOND_GRID)
+                > Slot::HGRegion as u8
+        );
         // Already at the floor: unchanged.
         assert_eq!(
-            raise_dynamic_floor(DYNAMIC_AFTER_SECOND_GRID),
+            raise_dynamic_floor(DYNAMIC_AFTER_SECOND_GRID, DYNAMIC_AFTER_SECOND_GRID),
             DYNAMIC_AFTER_SECOND_GRID
         );
         // A counter the allocator has already pushed above the floor is never
         // pulled back (the max, not an assignment).
         let above = DYNAMIC_AFTER_SECOND_GRID + 1;
-        assert_eq!(raise_dynamic_floor(above), above);
+        assert_eq!(raise_dynamic_floor(above, DYNAMIC_AFTER_SECOND_GRID), above);
+        // The pair's raise (Q37a1b) is the same max against the pair's floor:
+        // the free tail moves past all six slots, a counter at the second
+        // grid's floor moves to the pair's, and one above the pair's floor is
+        // left alone.
+        assert_eq!(
+            raise_dynamic_floor(DYNAMIC_FREE_TAIL, DYNAMIC_AFTER_HG_PAIR),
+            DYNAMIC_AFTER_HG_PAIR
+        );
+        assert_eq!(
+            raise_dynamic_floor(DYNAMIC_AFTER_SECOND_GRID, DYNAMIC_AFTER_HG_PAIR),
+            DYNAMIC_AFTER_HG_PAIR
+        );
+        let above = DYNAMIC_AFTER_HG_PAIR + 1;
+        assert_eq!(raise_dynamic_floor(above, DYNAMIC_AFTER_HG_PAIR), above);
     }
 
     #[test]
