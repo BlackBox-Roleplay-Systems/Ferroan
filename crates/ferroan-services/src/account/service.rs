@@ -502,8 +502,8 @@ impl AccountService {
         // 1010 reads `m_AvatarService.GetAppearance` with no null test and sits
         // outside the `try` that opens at 1019, so the pin raises a
         // `NullReferenceException` here when the ini names no avatar plugin.
-        // Ferroan answers the same refusal as an error; the account row stored
-        // at 791 stays either way.
+        // Ferroan answers an error instead; the row at 791 stays. `D-Q813b`
+        // records this divergence and the sites beside it.
         let Some(avatar) = &self.plugins.avatar else {
             return Err(StoreError::NoAvatarPlugin);
         };
@@ -554,9 +554,9 @@ impl AccountService {
     /// the branch tests for, and the `AddFolder` it would make is unreachable.
     ///
     /// The attachment order is the appearance's own sorted point order. The
-    /// pin iterates whatever `GetAttachments` answers, and none of the
-    /// recording's eleven cases has an attachment, so no capture fixes the
-    /// order and the sorted one is the deterministic choice.
+    /// pin enumerates a `Dictionary`, and the recording's twelfth case carries
+    /// one attachment, where order is unobservable, so no capture fixes it;
+    /// `D-Q813b` records the order and the unguarded reads beside it.
     async fn copy_wearables_and_attachments(
         &self,
         destination: Uuid,

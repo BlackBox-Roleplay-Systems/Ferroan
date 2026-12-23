@@ -44,8 +44,8 @@ pub enum StoreError {
     /// The null the pin dereferences. `GetFolderForType` answers null when the
     /// principal has no root folder, and `CreateDefaultAppearanceEntries` reads
     /// `bodyPartsFolder.ID` at 870 without a test, so `NullReferenceException`
-    /// escapes `CreateUser`. Ferroan answers the same refusal as an error rather
-    /// than a panic, and the account row stored at 791 stays either way.
+    /// escapes `CreateUser`. Ferroan answers an error instead and the row at
+    /// 791 stays; `D-Q813b` records this divergence and its four raise sites.
     #[error("no {0} folder for the new principal, where the pin dereferences a null answer")]
     MissingFolder(&'static str),
     /// `EstablishAppearance` reads `m_AvatarService.GetAppearance` at 1010 with no
@@ -54,7 +54,7 @@ pub enum StoreError {
     /// `no-avatar-service` case leaves the model empty, so it reaches
     /// `CreateDefaultAppearanceEntries`, which does test at 962 — and Ferroan
     /// answers it as this error: the account row stays and the call fails, which
-    /// is the shape the pin's exception leaves.
+    /// is the shape the pin's exception leaves. `D-Q813b` records it.
     #[error("the account names a model and this process serves no avatar plugin")]
     NoAvatarPlugin,
     /// The pin's own `throw new Exception("Model does not have wearables")` at
