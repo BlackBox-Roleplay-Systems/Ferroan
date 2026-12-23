@@ -34,13 +34,17 @@
 //! `GetHealth` calls `CheckHeartbeat()` (`Scene.cs` 6062, defined
 //! 6134–6141) before it reads anything: when the first heartbeat is done and
 //! the frame has not ticked for more than [`WATCHDOG_WINDOW_MS`], it calls
-//! `Start()`, which restarts the heartbeat thread and, past ten restarts,
-//! kills the process (`Scene.cs` 1659–1677). Ferroan's frame thread has no
-//! restart, so [`FrameHealth::read`] is pure and the watchdog's restart is
-//! left to Q692 (shutdown and restart), which the row puts after this one.
-//! The consequence is recorded rather than hidden: a stalled frame in the pin
-//! is restarted and then reads healthy, while here it reads without the frame
-//! bit for as long as it stays stalled.
+//! `Start()`. Nothing is restarted. `Start(bool)` returns at its guard
+//! `if (IsRunning) return;` (1651–1652), and `m_isRunning` is written at
+//! exactly one place in the whole file — `= true` at 1654, read by the
+//! property at 497–501 — so after the first start it is true forever, `Close`
+//! never clears it, and every later `Start()` returns at once. The restart
+//! block that counts `m_hbRestarts` and calls `Environment.Exit(1)` past ten
+//! (1659–1663) is therefore unreachable from `GetHealth` as well as from
+//! anywhere else. A stalled frame at the pin stays stalled and answers a low
+//! health, and so does here: [`FrameHealth::read`] is pure, the restart
+//! itself is left to Q692 (shutdown and restart), which the row puts after
+//! this one, and the two read paths agree.
 //!
 //! The pin's two packet stamps are the LLUDP server's thread aliveness, not
 //! traffic: `ThreadAlive(1)` and `ThreadAlive(2)` are the first statement of
@@ -71,10 +75,12 @@ pub const PACKET_WINDOW_MS: u64 = 6000;
 /// `Scene.cs` 6109: with all three bits set, a login within this many
 /// milliseconds adds one to the health and sets no flag.
 pub const LOGIN_WINDOW_MS: u64 = 240000;
-/// `Scene.cs` 6139: `CheckHeartbeat` restarts the heartbeat thread when the
-/// frame has not ticked for longer than this. Ferroan's frame does not
-/// restart, so nothing reads this; it is named so the number the pin carries
-/// is on record beside the one it does not have (Q692 owns the restart).
+/// `Scene.cs` 6139: `CheckHeartbeat` calls `Start()` when the frame has not
+/// ticked for longer than this, and `Start` returns at its `IsRunning` guard
+/// (1651–1652) so nothing is restarted — the module doc says why. Ferroan's
+/// frame does not restart either, so nothing reads this; it is named so the
+/// number the pin carries is on record beside the one it does not have (Q692
+/// owns the restart).
 pub const WATCHDOG_WINDOW_MS: u64 = 5000;
 
 /// `Scene.cs` 6057: the health starts at 1, "we're up", before any bit is
