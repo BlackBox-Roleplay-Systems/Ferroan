@@ -424,7 +424,7 @@ pub trait SceneBridge: Send + Sync {
     /// removal [`Self::release_listens`] carries; `CancelPermissionRequests`
     /// (3186-3194), reached from `ReleaseScriptResources` at 837 under
     /// `end != ScriptEnd.StateChange`, ends the item's open question, and
-    /// `EndPermissions` (3472-3503) releases the controls taken under the grant
+    /// `EndPermissions` (3472-3502) releases the controls taken under the grant
     /// and zeroes the grant's two words. This is those two, in that order, and
     /// it posts no event: neither half of the pin's raises one.
     ///

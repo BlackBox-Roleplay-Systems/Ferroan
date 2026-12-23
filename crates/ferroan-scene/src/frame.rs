@@ -3208,7 +3208,7 @@ pub(crate) enum Request {
     /// grant the answer wrote and any controls taken under it. The script
     /// thread's drive asks for it beside the listen release of the same reset
     /// (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`: `CancelPermissionRequests`
-    /// at 837 inside `ReleaseScriptResources`, then `EndPermissions` at 694), and
+    /// at 837 inside `ReleaseScriptResources`, then `EndPermissions` at 695), and
     /// the frame applies it on the thread that owns the grant, the question and
     /// the registrations (D39). Like [`Request::ListenRelease`] it is a request of
     /// its own and not a `ScriptScene`, because no LSL function reaches it, and
@@ -10145,7 +10145,7 @@ fn answer(
         Request::PermsEnd { owner, item, reply } => {
             // The permission end a script reset asks for (Q809's review FIX):
             // the pin's `CancelPermissionRequests` (837) and
-            // `EndPermissions(ALL_PERMISSIONS, ...)` (694, 3472-3503), applied
+            // `EndPermissions(ALL_PERMISSIONS, ...)` (695, 3472-3502), applied
             // here where the question, the grant and the registrations live, and
             // answered once they have gone so the drive's wait ends and its next
             // slice runs the fresh `state_entry` against the ended permissions.

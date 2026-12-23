@@ -18,7 +18,7 @@
 //! The pin's bodies are, all at Pin10 `7dbaf74dd6`: `LSLSystemAPI.cs`
 //! 3324-3404 (`llRequestPermissions`), 3301-3322 (`handleScriptAnswer`),
 //! 3201-3222 (`PermsChange`), 3238-3264 (`GetImplicitPermissions`),
-//! 3266-3285 (`RequestImplicitPermissions`), 3472-3503 (`EndPermissions`),
+//! 3266-3285 (`RequestImplicitPermissions`), 3472-3502 (`EndPermissions`),
 //! 3509-3522 (`ControlsHolder`), 3413-3419 (`llGetPermissions`), with the
 //! region's own `LLClientView.SendScriptQuestion` (`LLClientView.cs`
 //! 12481-12499) and `HandleScriptAnswerYes` (10121-10125). The grant is written
@@ -480,7 +480,7 @@ impl Scene {
         0
     }
 
-    /// `EndPermissions` (3472-3503 at Pin10) with `releaseControls` and
+    /// `EndPermissions` (3472-3502 at Pin10) with `releaseControls` and
     /// `forgetControls` both true, which is the only shape every caller in
     /// `llRequestPermissions` and `handleScriptAnswer` uses. The grant end is
     /// the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
@@ -562,7 +562,7 @@ impl Scene {
     /// `CancelPermissionRequests` (`LSLSystemAPI.cs` 3186-3194 at Pin10
     /// `7dbaf74dd6`, called from `ReleaseScriptResources` at 837 under the
     /// `end != ScriptEnd.StateChange` guard at 829) and then `EndPermissions`
-    /// (694, 3472-3503) with every permission, the controls released and the
+    /// (695, 3472-3502) with every permission, the controls released and the
     /// record forgotten. [`Scene::scene_request_permissions`] and
     /// [`Scene::script_answer`] reach [`Scene::end_permissions`] from a request
     /// or an answer; this reaches it from the drive's reset arm, through
@@ -611,7 +611,7 @@ impl Scene {
         let Some(local_id) = self.scene_owner_local(owner) else {
             return;
         };
-        // 694: `EndPermissions(ALL_PERMISSIONS, releaseControls: true,
+        // 695: `EndPermissions(ALL_PERMISSIONS, releaseControls: true,
         // forgetControls: true)`, the one shape every caller here uses and the
         // one [`Scene::end_permissions`] documents.
         self.end_permissions(local_id, item, ALL_PERMISSIONS);

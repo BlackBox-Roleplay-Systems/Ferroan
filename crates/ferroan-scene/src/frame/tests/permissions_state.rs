@@ -45,7 +45,7 @@
 //!
 //! The pin's bodies are `LSLSystemAPI.cs` 3324-3404 (`llRequestPermissions`),
 //! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`),
-//! 3472-3503 (`EndPermissions`), 3238-3264 (`GetImplicitPermissions`) and
+//! 3472-3502 (`EndPermissions`), 3238-3264 (`GetImplicitPermissions`) and
 //! 3266-3285 (`RequestImplicitPermissions`) at Pin10 `7dbaf74dd6`, with
 //! `LLClientView.SendScriptQuestion` 12481-12499.
 //!
@@ -957,7 +957,7 @@ fn a_no_answer_releases_the_controls_registered_on_the_granted_item() {
 /// the guard at 829) drops the open question, which is the reason the pin's own
 /// comment at 3308 gives for an answer after a reset writing nothing;
 /// `EndPermissions(ALL_PERMISSIONS, releaseControls: true, forgetControls: true)`
-/// (694, 3472-3503) then lets go of the controls the grant took and zeroes its
+/// (695, 3472-3502) then lets go of the controls the grant took and zeroes its
 /// two words. So this case opens a question, takes the controls under a grant
 /// that answers for it, raises the end and reads all three observables: the
 /// reply, which is what ends the drive's wait and lets its next slice run the

@@ -8523,7 +8523,7 @@ pub unsafe extern "C" fn ferroan_scene_release_listens(forget: c_int) -> c_int {
 /// `ReleaseScriptResources(ScriptEnd.Reset)` — whose `CancelPermissionRequests`
 /// at 837 ends the question under `end != ScriptEnd.StateChange` — and then
 /// `EndPermissions(ALL_PERMISSIONS, releaseControls: true, forgetControls: true)`
-/// (3472-3503). [`ferroan_scene_release_listens`] is that release's listen half;
+/// (3472-3502). [`ferroan_scene_release_listens`] is that release's listen half;
 /// this is the other two, and it posts no event because neither half of the pin's
 /// raises one.
 ///

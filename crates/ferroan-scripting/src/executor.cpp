@@ -2448,7 +2448,7 @@ int32_t ferroan_scene_release_listens(int32_t forget);
 /// `ReleaseScriptResources(ScriptEnd.Reset)`, whose `CancelPermissionRequests`
 /// (837) ends the question under the `end != ScriptEnd.StateChange` guard at
 /// 829, and then `EndPermissions(ALL_PERMISSIONS, releaseControls: true,
-/// forgetControls: true)` (3472-3503). `ferroan_scene_release_listens` is that
+/// forgetControls: true)` (3472-3502). `ferroan_scene_release_listens` is that
 /// release's listen half, and this is the other two; neither half of the pin's
 /// posts an event. The drive runs it from its reset arm alone — a state change
 /// (704) and a fresh start (703) end nothing — and the part and the item are the
@@ -13672,7 +13672,7 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // CancelPermissionRequests (837, under the end != StateChange guard
             // at 829) drops the question the item left open against its
             // granter's viewer, and EndPermissions(ALL_PERMISSIONS,
-            // releaseControls: true, forgetControls: true) (3472-3503) lets go
+            // releaseControls: true, forgetControls: true) (3472-3502) lets go
             // of the controls taken under the grant and zeroes its two words, so
             // the fresh state's llGetPermissions reads 0. Both halves are frame
             // state under D39 and both are reached the way the release above is
