@@ -142,9 +142,11 @@ server its connector is built with, and the bodies come from
 `JsonGetGridInfoMethod` 250, `RestGridStatsHandler` 330 and
 `XmlRpcGridInfoMethod` 190. In this harness that is C# Robust's public port,
 because `grid.rs`'s `robust_ini` templates the connector and its
-`[GridInfoService]` section unconditionally. `ferroan-robust` serves the same
-three routes (`crates/ferroan-robust/src/status.rs` 340 and 430) but only from an
-ini carrying `[GridInfoService]`, which `assets.rs`'s `services_ini` never
+`[GridInfoService]` section unconditionally. `ferroan-robust` answers the same
+three surfaces — `/get_grid_info` and `/json_grid_info` as routes and the
+XML-RPC method on the root dispatch (`crates/ferroan-robust/src/status.rs`
+438–439 and 457, all behind `grid_info_enabled` at 340, read at 430) — but only
+from an ini carrying `[GridInfoService]`, which `assets.rs`'s `services_ini` never
 writes, and it refuses that section beside `[LoginService]`
 (`crates/ferroan-robust/src/main.rs` 238–252): axum gives a path one owner, and
 the pin answers the root by content type. So the login port answers neither the
