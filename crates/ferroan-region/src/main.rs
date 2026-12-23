@@ -2403,6 +2403,19 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
                 }
+                // The two follow-cam packets (Q480c) reach the granting
+                // viewer alone: the frame built each one whole from a
+                // granted `llSetCameraParams` or `llClearCameraParams`, and
+                // neither carries an `AgentData`, so as with the parcel media
+                // packets above there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::SetFollowCamProperties(packet) => {
+                    out.push(ferroan_client::AvatarPacket::SetFollowCamProperties(packet));
+                }
+                ferroan_scene::AvatarPacket::ClearFollowCamProperties(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ClearFollowCamProperties(
+                        packet,
+                    ));
+                }
             }
         }
         out

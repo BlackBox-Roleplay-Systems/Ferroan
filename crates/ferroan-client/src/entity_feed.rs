@@ -311,6 +311,19 @@ pub enum AvatarPacket {
     /// category writes it reliable and zero-coded
     /// (`LLClientView.cs` 6975–7007, template 57).
     ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
+    /// `SendSetFollowCamProperties` (Q480c, `LLClientView.cs` 13103-13121):
+    /// the granting viewer's `SetFollowCamProperties` (159), the object's
+    /// root UUID and the camera parameter pairs its granted
+    /// `llSetCameraParams` built (`LSLSystemAPI.cs` 3666). The `Task`
+    /// category (13120) and `Unencoded` (`message_template.msg` 3632) make
+    /// it reliable and not zero-coded; the packet carries no `AgentData`, so
+    /// there is no session to stamp.
+    SetFollowCamProperties(Box<ferroan_protocol::msgs::SetFollowCamProperties>),
+    /// `SendClearFollowCamProperties` (Q480c, `LLClientView.cs` 13123-13128):
+    /// the granting viewer's `ClearFollowCamProperties` (160), the object's
+    /// root UUID a granted `llClearCameraParams` names (`LSLSystemAPI.cs`
+    /// 3678). The same category and marking, and no `AgentData` either.
+    ClearFollowCamProperties(Box<ferroan_protocol::msgs::ClearFollowCamProperties>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`

@@ -2019,6 +2019,20 @@ impl State {
                 // apply as written. The packet carries no AgentData, so there
                 // is no session for this side to stamp.
                 AvatarPacket::ParcelObjectOwners(packet) => encode_payload(packet)?,
+                // `SendSetFollowCamProperties` (Q480c) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 13120) and the template marks 159
+                // `Trusted Unencoded` (`message_template.msg` 3632), so
+                // `encode_payload`'s two rules both apply as written and the
+                // repeated `CameraProperty` block goes out under the one-byte
+                // count the template's `Variable` block gives it. The packet
+                // carries no AgentData, so there is no session for this side
+                // to stamp.
+                AvatarPacket::SetFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
+                // `SendClearFollowCamProperties` (Q480c) is the same shape
+                // with the count gone: `OutPacket` on the `Task` category
+                // (13127), 160 marked `Trusted Unencoded` (3646).
+                AvatarPacket::ClearFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,

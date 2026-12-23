@@ -1,0 +1,785 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q480c's replay of `fixtures/script-oracle/camera-params.txt`: the two
+//! follow-cam calls, `llSetCameraParams` and `llClearCameraParams`
+//! (`LSLSystemAPI.cs` 3637-3667 and 3669-3679 at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), through the frame's own
+//! region-start path against the pin's Phlox recording.
+//!
+//! The recording's five sections are the grant's legs — `no-grant`,
+//! `wrong-bit`, `left-region`, `child-agent` and `granted` — and every one of
+//! them runs the same script, which makes seventeen `llSetCameraParams` calls
+//! and one `llClearCameraParams` and then says `done`. Neither body shouts, so
+//! every section asserts no DEBUG_CHANNEL line as well as its own send counts;
+//! that assertion is the recording's proof of the pin's silence at
+//! 3641-3644 and 3672-3677, and a port that shouted would go red on all five.
+//!
+//! What is compared, and how:
+//!
+//! * every `set` line against the `SetFollowCamProperties` packets the
+//!   granter's viewer received, in emission order, pair by pair — the code as
+//!   the packet's `S32` and the value as **the bits the wire carries**, not
+//!   the float. The bits are the point: .NET's NaN is `0xffc00000` with its
+//!   sign bit set where Rust's is `0x7fc00000`, and the recording's
+//!   `code=text@bits` pairs are what tells a port answering Rust's NaN from
+//!   the one answering the pin's.
+//! * every `clear` line against the `ClearFollowCamProperties` packets, and
+//!   each packet's object id against the root UUID of the part the replay's
+//!   own scene rezzes — the relation the recording carries as `object root`,
+//!   its harness's prim UUID being random (SchedulerHarness.cs 118).
+//! * the four refused sections send nothing at all, and the granted section
+//!   sends seventeen and one.
+//! * the one channel-0 say per section, byte for byte.
+//!
+//! The grant is injected the way the recording injects it and the way
+//! `camera_getters_replay.rs` does: the rezzed item's own `perms_granter` and
+//! `perms_mask`, on the part the script runs on. Ferroan's setting half of the
+//! grant has no production caller — the gap [docs/found/Q480b.md](../../../../../docs/found/Q480b.md)
+//! records for the manager and [docs/found/Q480c.md](../../../../../docs/found/Q480c.md)
+//! carries — so neither side gates on it.
+//!
+//! The child-agent section is not a presence that has not arrived; it is an
+//! arrived one whose flag the section flips. Every section logs in and arrives,
+//! and then this one sets `IsChildAgent` the way the recording's rig does —
+//! `Require(!sp.IsChildAgent, …)` before `sp.IsChildAgent = true`
+//! (`Sets/CameraParams.cs` 298-300) — through `TerrainFrame::set_child`, the
+//! provisional `IsChildAgent` inbound (`EntityTransferModule.cs` 1418, restored
+//! at 1435 when the hop fails) that turns `Motion`'s child flag and nothing
+//! else. Skipping the arrival is not that state and was measured not to be:
+//! `Body::new` starts `child: false, actor: true` (`motion.rs` 468-470) and the
+//! login pose holds it, so a presence that never arrived is a root, sent all
+//! seventeen packets and the clear, and failed the count. The section's
+//! zero-send assertion is what witnesses the flag: a gate that ignored it sends
+//! everything.
+
+use super::*;
+use ferroan_scripting::{DEBUG_CHANNEL, RanEvent, RegionNote};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// The pin the recording was written at, as every replay in this folder pins it.
+const CAM_PARAM_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// How long one section's script run may take. The granted section runs
+/// seventeen calls through the scene bridge on the frame thread.
+const CAM_PARAM_WAIT: Duration = Duration::from_secs(60);
+
+/// The replay's fixed ids: the part's own UUID, its owner, and the granter the
+/// recording's sections hang their grants off. The part's UUID is the root the
+/// recorded sends must name.
+const CAM_PARAM_PART: u128 = 0x480c_0001;
+const CAM_PARAM_OWNER: u128 = 0x2222;
+const CAM_PARAM_GRANTER: u128 = 0x480c_0021;
+
+/// The granter's place, far from the origin so a body position cannot be
+/// mistaken for a camera word.
+const CAM_PARAM_GRANTER_AT: [f32; 3] = [12.5, 62.0, 23.0];
+
+const CAM_PARAM_SECTIONS: [&str; 5] = [
+    "no-grant",
+    "wrong-bit",
+    "left-region",
+    "child-agent",
+    "granted",
+];
+
+/// The one script every section rez's, the recording's own `Inputs`.
+const CAM_PARAM_SOURCE: &str =
+    include_str!("../../../../../fixtures/script-oracle/camera-params.lsl");
+
+/// One `code=text@bits` pair of a recorded `set` line.
+#[derive(Debug, Clone, PartialEq)]
+struct CamParamPair {
+    code: i32,
+    bits: u32,
+    text: String,
+}
+
+/// One recorded section.
+struct CamParamSection {
+    name: String,
+    granter: Uuid,
+    mask: i32,
+    item: Uuid,
+    asset: Uuid,
+    presence: bool,
+    child: bool,
+    departed: bool,
+    /// The `SetFollowCamProperties` packets, in emission order.
+    sets: Vec<Vec<CamParamPair>>,
+    /// The `ClearFollowCamProperties` packets, in emission order.
+    clears: usize,
+    /// The channel-0 says, in emission order, as UTF-8 bytes.
+    says: Vec<Vec<u8>>,
+}
+
+impl CamParamSection {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The whole recording.
+struct CamParamRecording {
+    pin: String,
+    source: String,
+    sections: Vec<CamParamSection>,
+}
+
+impl CamParamRecording {
+    fn section(&self, name: &str) -> &CamParamSection {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+    }
+}
+
+fn cam_param_word<'a, T: std::str::FromStr>(
+    words: &mut impl Iterator<Item = &'a str>,
+    what: &str,
+) -> T {
+    let word = words
+        .next()
+        .unwrap_or_else(|| panic!("{what} ran out of words"));
+    word.parse()
+        .unwrap_or_else(|_| panic!("{what} does not parse: {word}"))
+}
+
+fn cam_param_hex_decode(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "a hex word has an odd length: {text}");
+    (0..text.len() / 2)
+        .map(|index| {
+            u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                .unwrap_or_else(|error| panic!("a hex word is not hex: {error}"))
+        })
+        .collect()
+}
+
+fn cam_param_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// One `code=text@bits` word of a `set` line.
+fn cam_param_pair(word: &str, what: &str) -> CamParamPair {
+    let (code, rest) = word
+        .split_once('=')
+        .unwrap_or_else(|| panic!("{what} holds no '=': {word}"));
+    let (text, bits) = rest
+        .split_once('@')
+        .unwrap_or_else(|| panic!("{what} holds no '@': {word}"));
+    CamParamPair {
+        code: code
+            .parse()
+            .unwrap_or_else(|error| panic!("{what}'s code is not an integer: {error}")),
+        bits: u32::from_str_radix(bits, 16)
+            .unwrap_or_else(|error| panic!("{what}'s bits are not hex: {error}")),
+        text: text.to_owned(),
+    }
+}
+
+/// The recording, parsed line by line. Every line the file holds is one this
+/// parser knows, so an unrecognised line fails the run rather than being
+/// skipped: the file is the expectation, and a line it grew would otherwise be
+/// silently unmatched.
+fn cam_param_recording() -> CamParamRecording {
+    let text = include_str!("../../../../../fixtures/script-oracle/camera-params.txt");
+    let mut pin = String::new();
+    let mut source = String::new();
+    let mut sections: Vec<CamParamSection> = Vec::new();
+    let mut current: Option<CamParamSection> = None;
+    for (number, line) in text.lines().enumerate() {
+        let mut words = line.split_whitespace();
+        let Some(head) = words.next() else {
+            continue;
+        };
+        match head {
+            "pin" => {
+                assert!(sections.is_empty(), "a pin line follows a section");
+                pin = cam_param_word(&mut words, "a pin line");
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            "section" => {
+                let name = cam_param_word::<String>(&mut words, "a section line");
+                assert!(words.next().is_none(), "a section line has extra words");
+                assert!(
+                    CAM_PARAM_SECTIONS.contains(&name.as_str()),
+                    "line {}: the section `{name}` is not one of the recording's five",
+                    number + 1
+                );
+                // The previous section closes here: a recording's sections do
+                // not nest, so an open one at a new `section` line is the one
+                // just finished.
+                if let Some(done) = current.take() {
+                    sections.push(done);
+                }
+                current = Some(CamParamSection {
+                    name,
+                    granter: Uuid::nil(),
+                    mask: 0,
+                    item: Uuid::nil(),
+                    asset: Uuid::nil(),
+                    presence: false,
+                    child: false,
+                    departed: false,
+                    sets: Vec::new(),
+                    clears: 0,
+                    says: Vec::new(),
+                });
+            }
+            "engine" | "item" | "presence" | "object" | "child-agent" | "departed" => {
+                let section = current.as_mut().expect("a line outside a section");
+                match head {
+                    "engine" => {
+                        let _: String = cam_param_word(&mut words, "an engine line");
+                        assert!(words.next().is_none(), "an engine line has extra words");
+                    }
+                    "item" => {
+                        section.item = cam_param_word::<Uuid>(&mut words, "an item line's item id");
+                        assert_eq!(
+                            words.next(),
+                            Some("asset"),
+                            "an item line's second word is not `asset`"
+                        );
+                        section.asset =
+                            cam_param_word::<Uuid>(&mut words, "an item line's asset id");
+                        assert!(words.next().is_none(), "an item line has extra words");
+                    }
+                    "presence" => {
+                        let who = cam_param_word::<Uuid>(&mut words, "a presence line's id");
+                        assert_eq!(
+                            who, section.granter,
+                            "a presence line names {who}, not the section's granter"
+                        );
+                        section.presence = true;
+                        assert!(words.next().is_none(), "a presence line has extra words");
+                    }
+                    "object" => {
+                        let relation = cam_param_word::<String>(&mut words, "an object line");
+                        assert_eq!(relation, "root", "an object line is not `object root`");
+                        assert!(words.next().is_none(), "an object line has extra words");
+                    }
+                    "child-agent" => {
+                        section.child = true;
+                        assert!(words.next().is_none(), "a child-agent line has extra words");
+                    }
+                    "departed" => {
+                        section.departed = true;
+                        assert!(words.next().is_none(), "a departed line has extra words");
+                    }
+                    // Unreachable: the arm above lists the six heads this group
+                    // takes. It is here so a seventh head added to that list
+                    // fails loudly instead of being read as a departure.
+                    group_head => panic!(
+                        "line {}: `{group_head}` is in the section-line group and has no arm",
+                        number + 1
+                    ),
+                }
+            }
+            "grant" => {
+                let section = current.as_mut().expect("a line outside a section");
+                section.granter = cam_param_word(&mut words, "a grant line's granter");
+                section.mask = cam_param_word(&mut words, "a grant line's mask");
+                assert!(words.next().is_none(), "a grant line has extra words");
+            }
+            "script" => {
+                // Every section rez's the one source, so the line is the same
+                // in all five and the parser keeps the last; the per-section
+                // check in the drive compares it against the file the replay
+                // itself compiles in.
+                current.as_mut().expect("a line outside a section");
+                source = cam_param_word(&mut words, "a script line");
+                assert!(words.next().is_none(), "a script line has extra words");
+            }
+            "set" => {
+                let section = current.as_mut().expect("a line outside a section");
+                let mut pairs = Vec::new();
+                for word in words {
+                    pairs.push(cam_param_pair(
+                        word,
+                        &format!("a set line of {}", section.name),
+                    ));
+                }
+                section.sets.push(pairs);
+            }
+            "clear" => {
+                let section = current.as_mut().expect("a line outside a section");
+                let relation = cam_param_word::<String>(&mut words, "a clear line");
+                assert_eq!(relation, "root", "a clear line is not `clear root`");
+                assert!(words.next().is_none(), "a clear line has extra words");
+                section.clears += 1;
+            }
+            "said" => {
+                let section = current.as_mut().expect("a line outside a section");
+                let channel: i32 = cam_param_word(&mut words, "a said line's channel");
+                assert_eq!(channel, 0, "a said line is not on channel 0");
+                let hex: String = cam_param_word(&mut words, "a said line's hex");
+                section.says.push(cam_param_hex_decode(&hex));
+            }
+            other => panic!("line {}: unrecognised recording line `{other}`", number + 1),
+        }
+    }
+    assert!(!pin.is_empty(), "the recording holds no pin line");
+    assert!(!source.is_empty(), "the recording holds no script line");
+    if let Some(done) = current.take() {
+        sections.push(done);
+    }
+    assert_eq!(
+        sections.len(),
+        CAM_PARAM_SECTIONS.len(),
+        "the recording holds {} sections, the row's five",
+        sections.len()
+    );
+    for (index, name) in CAM_PARAM_SECTIONS.iter().enumerate() {
+        assert_eq!(
+            sections[index].name, *name,
+            "the recording's section {index} is `{}`",
+            sections[index].name
+        );
+    }
+    CamParamRecording {
+        pin,
+        source,
+        sections,
+    }
+}
+
+/// The section's part, under the section's own grant: the rezzed item's
+/// `perms_granter` and `perms_mask`, the words the pin's `GetInventorySelf`
+/// (527-555) reads off the task-inventory row.
+fn cam_param_part(section: &CamParamSection) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(CAM_PARAM_PART);
+    part.owner_id = Uuid::from_u128(CAM_PARAM_OWNER);
+    let mut script = crate::xml::blank_item(1);
+    script.item_id = section.item;
+    script.inv_type = crate::region_start::INV_TYPE_LSL;
+    script.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    script.running = true;
+    script.perms_granter = section.granter;
+    script.perms_mask = section.mask;
+    part.items.push(script);
+    part
+}
+
+/// A frame holding one group with the section's part.
+fn cam_param_frame(section: &CamParamSection) -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![cam_param_part(section)],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// The section's script through the frame's region-start path: the start's own
+/// answer, every say the sink handed over, and the receiver left open so the
+/// caller can drain the notes a settle window adds. The two say lists are not
+/// additive — a synchronous drive leaves the answer's says in the sink's
+/// channel before its reply, so the answer is the head of the run and not a
+/// part of it (`camera_getters_replay.rs` 813-819 reads it the same way, and
+/// concatenating the two was measured to double every say).
+fn run_cam_param_script(
+    frame: &TerrainFrame,
+    section: &CamParamSection,
+) -> (
+    Vec<HostSay>,
+    Vec<HostSay>,
+    std::sync::mpsc::Receiver<RegionNote>,
+) {
+    let item = RegionScriptItem {
+        item_id: section.item,
+        part_id: Uuid::from_u128(CAM_PARAM_PART),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(
+            item,
+            CAM_PARAM_SOURCE.as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the script started");
+    let answer = match outcome {
+        RegionScriptOutcome::Started { says, .. } => says,
+        other => panic!("the {} section did not start: {other:?}", section.name()),
+    };
+    let mut run: Vec<HostSay> = Vec::new();
+    let mut finished = false;
+    let deadline = Instant::now() + CAM_PARAM_WAIT;
+    while !finished {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(RegionNote::Says(says)) => run.extend(says),
+            Ok(RegionNote::Ran(ran)) => {
+                finished = ran
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok)
+            }
+            Ok(other) => panic!("the {} section's sink got {other:?}", section.name()),
+            Err(error) => panic!(
+                "the {} section's start did not finish within {CAM_PARAM_WAIT:?}: {error}, \
+                 after {} said lines",
+                section.name(),
+                run.len()
+            ),
+        }
+    }
+    (answer, run, rx)
+}
+
+/// One section's whole replay: the part under the recorded grant, the viewer
+/// logged in and arrived when the section has one and marked a child agent
+/// after the arrival when the section says so, the departure when the section
+/// carries one, the script run through the region-start path, the viewer's
+/// packets read off its feed, and every count and byte against the recording.
+fn run_cam_param_section(recording: &CamParamRecording, name: &str) {
+    let section = recording.section(name);
+    assert_eq!(
+        recording.source,
+        cam_param_sha256(CAM_PARAM_SOURCE.as_bytes()),
+        "the {} section's script hash is not the recording's",
+        name
+    );
+    // The recording's own fixed ids, checked before anything runs: the
+    // granter every section but the zero-granter one hangs its grant off, and
+    // each section's item and asset pair derived from its ordinal — the ids
+    // the rig numbers its sections with, so a recording that renumbered them
+    // would not replay against the part this drive rezzes.
+    assert_eq!(
+        section.granter,
+        if name == "no-grant" {
+            Uuid::nil()
+        } else {
+            Uuid::from_u128(CAM_PARAM_GRANTER)
+        },
+        "the {} section's granter is not the one the rig granted",
+        name
+    );
+    let ordinal = CAM_PARAM_SECTIONS
+        .iter()
+        .position(|held| *held == name)
+        .expect("a section the recording's five does not hold") as u128;
+    assert_eq!(
+        section.item,
+        Uuid::from_u128(0x480c_0100 + ordinal + 1),
+        "the {} section's item id is not the pinned one",
+        name
+    );
+    assert_eq!(
+        section.asset,
+        Uuid::from_u128(0x480c_0200 + ordinal + 1),
+        "the {} section's asset id is not the pinned one",
+        name
+    );
+    let frame = cam_param_frame(section);
+    let granter = section.granter;
+    let mut feed: Option<Arc<ViewerFeed>> = None;
+    if section.presence {
+        login(&frame, granter, pose_at(CAM_PARAM_GRANTER_AT));
+        // Every section arrives before it runs, the rig asserting the presence
+        // is a root first (`Require(!sp.IsChildAgent, …)`,
+        // `Sets/CameraParams.cs` 298). `Body::new` starts `child: false`, so an
+        // arrival is what the pin's rig reads as a root; skipping it here leaves
+        // the flag down and the gate sending.
+        reuse(&frame, granter);
+        let (_local_id, attached, _seeds) = attach(&frame, granter);
+        if section.child {
+            // The rig's own `sp.IsChildAgent = true` (300) on an arrived
+            // presence: the provisional inbound that turns the body's child
+            // flag and nothing else (`EntityTransferModule.cs` 1418).
+            frame
+                .set_child(granter, true)
+                .expect("the frame is running");
+            wait_frames(&frame, 2);
+        }
+        feed = Some(attached);
+    }
+    if section.departed {
+        let leaving = frame
+            .remove(granter)
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the removal was answered");
+        assert!(
+            leaving.is_some(),
+            "the {} section's granter was not in the frame to leave",
+            name
+        );
+    }
+    let (answer, mut run, rx) = run_cam_param_script(&frame, section);
+    wait_frames(&frame, 3);
+    // The notes the settle window added, drained after it and not before: a say
+    // the frame emits past the run's end lands here, where the compare below
+    // refuses it, instead of going unseen.
+    while let Ok(note) = rx.try_recv() {
+        if let RegionNote::Says(says) = note {
+            run.extend(says);
+        }
+    }
+    assert!(
+        run.starts_with(&answer),
+        "the {} section's answer is not the head of its run: the answer holds {} \
+         lines, the run {}",
+        name,
+        answer.len(),
+        run.len()
+    );
+
+    let (mut sets, mut clears) = (Vec::new(), Vec::new());
+    if let Some(feed) = feed.as_ref() {
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::SetFollowCamProperties(packet) => sets.push(packet),
+                AvatarPacket::ClearFollowCamProperties(packet) => clears.push(packet),
+                _ => {}
+            }
+        }
+    }
+    let root = Uuid::from_u128(CAM_PARAM_PART);
+
+    assert_eq!(
+        sets.len(),
+        section.sets.len(),
+        "the {} section sent {} SetFollowCamProperties, the pin recorded {}",
+        name,
+        sets.len(),
+        section.sets.len()
+    );
+    for (index, (got, want)) in sets.iter().zip(&section.sets).enumerate() {
+        assert_eq!(
+            got.object_data.object_id, root,
+            "set {index} of the {} section names {} as its object, not the root {}",
+            name, got.object_data.object_id, root
+        );
+        assert_eq!(
+            got.camera_property.len(),
+            want.len(),
+            "set {index} of the {} section carries {} pairs, the pin recorded {}",
+            name,
+            got.camera_property.len(),
+            want.len()
+        );
+        for (pair, recorded) in got.camera_property.iter().zip(want) {
+            assert_eq!(
+                pair.type_, recorded.code,
+                "set {index} of the {} section: the pair's code",
+                name
+            );
+            assert_eq!(
+                pair.value.to_bits(),
+                recorded.bits,
+                "set {index} of the {} section: the pair's bits are {:08x}, \
+                 the pin recorded {} at {:08x}",
+                name,
+                pair.value.to_bits(),
+                recorded.text,
+                recorded.bits
+            );
+        }
+    }
+    assert_eq!(
+        clears.len(),
+        section.clears,
+        "the {} section sent {} ClearFollowCamProperties, the pin recorded {}",
+        name,
+        clears.len(),
+        section.clears
+    );
+    for (index, got) in clears.iter().enumerate() {
+        assert_eq!(
+            got.object_data.object_id, root,
+            "clear {index} of the {} section names {} as its object, not the root {}",
+            name, got.object_data.object_id, root
+        );
+    }
+
+    let says: Vec<Vec<u8>> = run
+        .iter()
+        .filter(|say| say.channel == 0)
+        .map(|say| say.message.clone())
+        .collect();
+    assert_eq!(
+        says, section.says,
+        "the {} section's channel-0 says are not the recording's",
+        name
+    );
+    let shouted: Vec<Vec<u8>> = run
+        .iter()
+        .filter(|say| say.channel == DEBUG_CHANNEL)
+        .map(|say| say.message.clone())
+        .collect();
+    assert!(
+        shouted.is_empty(),
+        "the {} section shouted {:?}; neither body runs ScriptShoutError",
+        name,
+        shouted
+    );
+}
+
+#[test]
+fn the_recording_is_the_pins_and_the_one_source() {
+    let recording = cam_param_recording();
+    assert_eq!(recording.pin, CAM_PARAM_PIN, "the recording's pin");
+    assert_eq!(
+        recording.sections.len(),
+        CAM_PARAM_SECTIONS.len(),
+        "the recording's section count"
+    );
+    // The one source every section rez's, as the hash the recording carries.
+    // Without this the four drive tests would each be replaying a script the
+    // recording never ran, and their counts would still match.
+    assert_eq!(
+        recording.source,
+        cam_param_sha256(CAM_PARAM_SOURCE.as_bytes()),
+        "the recording's script hash is not the source this replay compiles in"
+    );
+}
+
+#[test]
+fn the_no_grant_section_sends_nothing() {
+    run_cam_param_section(&cam_param_recording(), "no-grant");
+}
+
+#[test]
+fn the_wrong_bit_section_sends_nothing_and_shouts_nothing() {
+    run_cam_param_section(&cam_param_recording(), "wrong-bit");
+}
+
+#[test]
+fn the_left_region_section_sends_nothing() {
+    run_cam_param_section(&cam_param_recording(), "left-region");
+}
+
+#[test]
+fn the_child_agent_section_sends_nothing() {
+    run_cam_param_section(&cam_param_recording(), "child-agent");
+}
+
+#[test]
+fn the_granted_section_matches_the_recording_pair_by_pair() {
+    run_cam_param_section(&cam_param_recording(), "granted");
+}
+
+// ── The wire bytes against the captured packets ─────────────────────────────
+//
+// `fixtures/oracle/packet/` already holds both packets as the C# server wrote
+// them, and the protocol's manifest-driven round trip re-encodes each. What
+// neither proves is that the packet **this row builds** encodes to them, so
+// these two feed the captured file's own inputs through the frame's builders
+// and compare every byte from the message number on.
+//
+// The layout is read off the two files and off `packet.rs`, and named here so
+// a reader can check it against them by eye. Both datagrams carry the
+// six-byte header the circuit writes — flags `0x40` reliable at 0, a zero
+// sequence at 1..5 and a zero extra length at 5 — and then the message number,
+// which the template marks `Low` for both (159 and 160) and `MsgId::Low`
+// writes as `ff ff` plus the number big-endian, four bytes at 6..10. The
+// object id, `m_host.ParentUUID`, is the next sixteen bytes at 10..26 and is
+// `00112233-4455-6677-8899-aabbccddeeff` in both. The setter then carries the
+// `CameraProperty` block: a one-byte count of one at 26, the pair's type as
+// four little-endian bytes at 27..31 and its value as four more at 31..35,
+// which is the whole of its 35 bytes. The clearer's body ends at the object,
+// its 26 bytes.
+//
+// The sequence is the viewer's, so the compare starts at the message number
+// and the header's flags are asserted separately.
+
+/// The captured `SetFollowCamProperties` datagram, 35 bytes.
+const CAM_PARAM_SET_CAPTURE: &[u8] =
+    include_bytes!("../../../../../fixtures/oracle/packet/SetFollowCamProperties.bin");
+
+/// The captured `ClearFollowCamProperties` datagram, 26 bytes.
+const CAM_PARAM_CLEAR_CAPTURE: &[u8] =
+    include_bytes!("../../../../../fixtures/oracle/packet/ClearFollowCamProperties.bin");
+
+/// The captured packets' object id: `m_host.ParentUUID`, the object's root,
+/// the sixteen bytes at 10..26 — after the six-byte header and the four-byte
+/// message number.
+fn cam_param_captured_object(capture: &[u8]) -> Uuid {
+    assert!(
+        capture.len() >= 26,
+        "a captured follow-cam datagram is {} bytes, too short to hold an object id",
+        capture.len()
+    );
+    Uuid::from_slice(&capture[10..26]).expect("the captured object id is sixteen bytes")
+}
+
+/// Encode one message the way the circuit's `encode_payload` does — the
+/// message number, then the body — and answer the bytes from the number on.
+fn cam_param_encode<M: ferroan_protocol::Msg>(message: &M) -> Vec<u8> {
+    let mut writer = ferroan_protocol::Writer::new();
+    M::ID.encode(&mut writer.buf);
+    message.encode_body(&mut writer);
+    writer.buf
+}
+
+#[test]
+fn the_set_packet_encodes_to_the_captured_datagram() {
+    assert_eq!(
+        CAM_PARAM_SET_CAPTURE[0], 0x40,
+        "the captured packet's flags"
+    );
+    assert_eq!(
+        CAM_PARAM_SET_CAPTURE[1..6],
+        [0, 0, 0, 0, 0],
+        "the captured packet's sequence and extra length"
+    );
+    let object = cam_param_captured_object(CAM_PARAM_SET_CAPTURE);
+    let mut parameters = std::collections::BTreeMap::new();
+    // The capture's own pair, read off its bytes at 27..35: the type as the
+    // four little-endian bytes `04 03 02 01` and the value as `00 00 c0 3f`,
+    // which little-endian is `1.5f32`. The type is the file's and not a camera
+    // code this row chose — the fixture is synthetic, its object id read off
+    // the same file at 10..26 included — so the test reads it off the capture
+    // instead of naming a code, and the claim stays the one the brief asks
+    // for: these bytes out of Ferroan's builder are the bytes the C# server's
+    // capture holds.
+    parameters.insert(
+        i32::from_le_bytes([0x04, 0x03, 0x02, 0x01]),
+        f32::from_le_bytes([0x00, 0x00, 0xc0, 0x3f]),
+    );
+    let packet = crate::frame::scene_camera_params::follow_cam_set_packet(object, &parameters);
+    assert_eq!(
+        cam_param_encode(&packet),
+        &CAM_PARAM_SET_CAPTURE[6..],
+        "Ferroan's SetFollowCamProperties is not the captured C# packet's bytes"
+    );
+}
+
+#[test]
+fn the_clear_packet_encodes_to_the_captured_datagram() {
+    assert_eq!(
+        CAM_PARAM_CLEAR_CAPTURE[0], 0x40,
+        "the captured packet's flags"
+    );
+    assert_eq!(
+        CAM_PARAM_CLEAR_CAPTURE[1..6],
+        [0, 0, 0, 0, 0],
+        "the captured packet's sequence and extra length"
+    );
+    let object = cam_param_captured_object(CAM_PARAM_CLEAR_CAPTURE);
+    let packet = crate::frame::scene_camera_params::follow_cam_clear_packet(object);
+    assert_eq!(
+        cam_param_encode(&packet),
+        &CAM_PARAM_CLEAR_CAPTURE[6..],
+        "Ferroan's ClearFollowCamProperties is not the captured C# packet's bytes"
+    );
+}

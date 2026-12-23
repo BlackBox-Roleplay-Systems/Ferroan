@@ -1120,6 +1120,11 @@ pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
 pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
 /// The bytes one scene-call key argument may carry (Q432c).
 pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
+/// The camera parameter pairs one granted `llSetCameraParams` may put on the
+/// wire (Q480c): the template's `Variable` block spells its count in one byte
+/// and the generated encoder takes `.len().min(255)`, so a walk that would
+/// carry the packet past that count is refused rather than truncated.
+pub const SCRIPT_SCENE_CAMERA_PARAMS: &str = "script.scene-camera-params";
 /// The rule × prim applications one prim-params setter walk runs (Q501):
 /// the pin bounds no walk's workload, and the frame thread answers the scene
 /// call, so the walk counts its applications and a rule whose applications

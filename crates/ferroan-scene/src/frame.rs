@@ -341,6 +341,11 @@ mod scene_attachments;
 mod scene_animation;
 mod scene_bot_nav;
 mod scene_camera_getters;
+// Q480c's follow-cam row: the two scene calls, the parameter walk with the
+// pin's code-9 mix-up kept and the one-viewer send. New methods of this row
+// land in `scene_camera_params.rs` and not in this file; the declaration and
+// the dispatch arms below are the only edits it carries.
+mod scene_camera_params;
 // Q474's damage and health row: the two scene calls, the two lane calls' frame
 // half and the per-call delivery. New methods of this row land there and not in
 // this file, which is busy; the declarations, the import names and the dispatch
@@ -19595,6 +19600,14 @@ impl Scene {
             // frame's own kept camera state (`motion.rs`'s `handle_camera`).
             SCENE_GET_CAMERA_POS => self.scene_get_camera_pos(call),
             SCENE_GET_CAMERA_ROT => self.scene_get_camera_rot(call),
+            // Q480c's two follow-cam calls (P4.G9.6c): the granting viewer
+            // gets one packet per granted call. The bodies are the Phlox
+            // faces in `LSLSystemAPI.cs` 3637-3667 and 3669-3679, ported in
+            // `scene_camera_params.rs`, and neither refused leg shouts — the
+            // pin returns silently on every one of them (3641-3644 for the
+            // setter's three, 3672-3677 for the clearer's three).
+            SCENE_SET_CAMERA_PARAMS => self.scene_set_camera_params(call),
+            SCENE_CLEAR_CAMERA_PARAMS => self.scene_clear_camera_params(call),
             SCENE_SET_POS => self.scene_set_pos(call),
             SCENE_SET_ROT => self.scene_set_rot(call),
             SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
@@ -33436,6 +33449,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_params_replay;
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
@@ -55506,7 +55520,13 @@ mod tests {
                 // on an environment refresh and names the method, not an
                 // agent id, in the packet's own `MethodData`.
                 | AvatarPacket::ScriptControlChange(_)
-                | AvatarPacket::GenericMessage(_) => None,
+                | AvatarPacket::GenericMessage(_)
+                // Both follow-cam packets (Q480c) fall on the granting
+                // viewer's own granted call, never on an arrival, and report
+                // no agent id: the setter's blocks name the camera parameter
+                // codes and the clearer names the object's root UUID.
+                | AvatarPacket::SetFollowCamProperties(_)
+                | AvatarPacket::ClearFollowCamProperties(_) => None,
             })
             .collect()
     }
