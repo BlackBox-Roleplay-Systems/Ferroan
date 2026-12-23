@@ -525,7 +525,16 @@ jobs:
     # on the green maximum run would have reached 48m00s. The same 1.5
     # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.45, rounded up).
     # Its table is in docs/found/Q591c.md.
-    timeout-minutes: 70
+    # Q28g adds a 27th step, `Check login with the Rust inventory service`,
+    # the avatar step's shape one flag over: this worktree measured it at
+    # 1m45s and 2m35s warm on a loaded box, and CI measured the sibling
+    # avatar step at 0m39s to 0m56s over the 36 runs above. The cancelled
+    # run's 46.30 min estimate plus the larger local measurement, 48.88 min,
+    # times the same 1.5 headroom makes 75 (48.88 x 1.5 = 73.32, rounded
+    # up); the CI anchor makes 70.85, also 75. The re-sizing is Q28g's and
+    # its record is docs/found/Q28g.md; the table above stays the 26-step
+    # sample's.
+    timeout-minutes: 75
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -559,6 +568,8 @@ jobs:
         run: cargo xtask live run login grid
       - name: Check login with the Rust avatar service
         run: cargo xtask live run login grid --rust avatar
+      - name: Check login with the Rust inventory service
+        run: cargo xtask live run login grid --rust inventory
       - name: Compare C# and Ferroan authentication services
         run: cargo xtask live compare auth
       - name: Compare C# and Ferroan grid-user services
