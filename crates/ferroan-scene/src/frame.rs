@@ -373,6 +373,11 @@ mod scene_render_material;
 // `impl Scene` from the start and this file carries only the declaration and
 // the two dispatch arms, the shape Q528's and Q456's rows set.
 mod scene_camera_constants;
+// Q483's agent-information row: the six scene handlers of P4.G9.9 and their
+// constants. New methods of this row land there and not in this file, which is
+// busy; the declarations and the dispatch arms below are the only edits it
+// carries, as the Q795c split asks and Q490's and Q495's rows did.
+mod scene_agent_information;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -19774,6 +19779,12 @@ impl Scene {
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
             SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
+            SCENE_GET_AGENT_INFO => self.scene_get_agent_info(call),
+            SCENE_GET_AGENT_SIZE => self.scene_get_agent_size(call),
+            SCENE_GET_AGENT_LANGUAGE => self.scene_get_agent_language(call),
+            SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
+            SCENE_IS_FRIEND => self.scene_is_friend(call),
+            SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -33527,6 +33538,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_info_replay;
     mod agent_rot_replay;
     mod animation_replay;
     mod attachments;

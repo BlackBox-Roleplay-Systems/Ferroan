@@ -882,11 +882,13 @@ struct RuntimeObjects {
     /// store the way `??= new LinksetData()` (17175) does. The parsed
     /// payload `ObjectPart.linkset` is a different figure — the store the
     /// object XML read carried and the link plan's collection merged
-    /// (`payloads::merge_linkset_data`, `link.rs` 452) — and bridging the
-    /// two, reading a stored store live and routing a live store into the
-    /// `prims.linksetdata` cell, is the column work
-    /// [Q667's note](../../../docs/found/Q667.md) records; the stage-2 plan
-    /// defers the save-and-reopen check to P5.50. The entry retires with its owner at
+    /// (`payloads::merge_linkset_data`, `link.rs` 452) — and the two are
+    /// bridged at the column since Q668 (P5.50a): [`Self::admit`] reads a
+    /// stored cell into this overlay and [`Self::stamp_linkset_column`] routes
+    /// it back into the `prims.linksetdata` cell as the backup prepares the
+    /// group, the two ends the pin reads and writes the column at, so an
+    /// emptied store writes no cell and a child keeps the text the load read
+    /// ([Q668's note](../../../docs/found/Q668.md)). The entry retires with its owner at
     /// `commit_link`, where the pin's `LinkPartsToGroup` 4335-4350 merge
     /// runs on it, and at every site that drops a group's runtime state.
     /// `commit_solo` keeps it: the pin's delink path touches no store —
@@ -2406,7 +2408,7 @@ impl StoredScene {
             }
         }
         let spans = group_spans(&groups, &parts);
-        Self {
+        let scene = Self {
             groups,
             parts,
             by_local_id,
@@ -2431,7 +2433,36 @@ impl StoredScene {
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
+        };
+        // Q668, the read half of the column bridge: every admitted root's
+        // `prims.linksetdata` cell is read into the overlay here, which is
+        // where the pin reads it — `BuildPrim` on MySQL (`MySQLSimulationData.cs`
+        // 1286–1290) and on PostgreSQL (`PGSQLSimulationData.cs` 1484–1491)
+        // each assign `DeserializeLinksetData` of the cell, and
+        // `SQLiteSimulationData.cs` does the same at 1952–1958. The write half
+        // is [`Self::stamp_linkset_column`], which the backup calls.
+        //
+        // A cell that is NULL, whitespace, or not a document the pin's
+        // `DeserializeLinksetData` 69–115 answers a store for leaves no entry,
+        // and the pin's null store answers the same through every
+        // `llLinksetData*` call, so the two figures stay equal. A cell past
+        // [`LinksetStore::from_column`]'s bound is refused there and reports
+        // through `region.linkset-column-bytes`, and also leaves no entry.
+        {
+            let mut runtime = scene.runtime();
+            for group in scene.groups.iter() {
+                let Some(root) = group.parts.first() else {
+                    continue;
+                };
+                let Some(text) = root.raw.linkset_data.as_deref() else {
+                    continue;
+                };
+                if let Some(store) = LinksetStore::from_column(text) {
+                    runtime.linkset.insert(root.local_id, store);
+                }
+            }
         }
+        scene
     }
 
     /// The ticks `IsViewerCachable` compares against and `HasGroupChanged`
@@ -9469,6 +9500,7 @@ impl StoredScene {
             }
             let rewritten = self.rewrite_attach_state(root, &mut group);
             crate::persist::stamp_backup_copy(&mut group, &mut *clock);
+            self.stamp_linkset_column(root, &mut group);
             prepared.full.extend(rewritten);
             prepared.batch.save.push(group);
             prepared.roots.push(root);
@@ -9481,6 +9513,69 @@ impl StoredScene {
                 .any(|group| group.parts.first().is_some_and(|part| part.uuid == *uuid))
         });
         prepared
+    }
+
+    /// The `prims.linksetdata` cell this backup carries (Q668, the write half
+    /// of the column bridge): the root's live store, serialised, or nothing.
+    ///
+    /// Both C# stores bind the part's live field and nothing else. MySQL
+    /// (`MySQLSimulationData.cs` 1765–1771) tests `prim.LinksetData is not
+    /// null` and then adds `SerializeLinksetData`, or adds a null parameter;
+    /// PostgreSQL (`PGSQLSimulationData.cs` 1982–1985) does the same through
+    /// `CreateParameter`, which turns a null argument into empty text
+    /// (`PGSQLManager.cs` 269). `SerializeLinksetData` (`LinksetData.cs`
+    /// 60–67) answers null for a null `Data` and for an empty store, so a null
+    /// store and an empty store both reach the cell as NULL on MySQL and as
+    /// empty text on PostgreSQL, and the two backends' binds keep that
+    /// difference (`persist.rs` 760, `persist_mysql.rs` 378,
+    /// `persist_pgsql.rs` 398).
+    ///
+    /// The overlay at [`RuntimeObjects::linkset`] is that field: [`Self::admit`]
+    /// reads a stored cell into it and [`Self::linkset_write`] creates it the
+    /// way `??= new LinksetData()` does, so an entry here is a non-null store
+    /// and no entry is the pin's null. [`LinksetStore::to_column`] is therefore
+    /// the whole figure, and the stored text the load passed through is not
+    /// carried alongside it — the pin re-serialises what it loaded rather than
+    /// echoing the cell, and a cell this bridge did not read into a store
+    /// (NULL, whitespace, or one `DeserializeLinksetData` answers no store for)
+    /// is a cell the pin writes as NULL too. A cell past
+    /// [`LinksetStore::column_past_bound`] is the one exception the match below
+    /// makes: the pin bounds nothing, so it would load that cell and
+    /// re-serialise it, Ferroan cannot, and the text the load read stays rather
+    /// than being deleted by a bound on a read (Q668).
+    ///
+    /// Only the root is stamped. The overlay is keyed by the root's local id,
+    /// as the pin's `SceneObjectGroup.LinksetData` re-reads off the root part,
+    /// and a child's own cell is not addressable by any `llLinksetData*` call;
+    /// it keeps the text the load read, which is byte-exact against the cell
+    /// the store holds.
+    fn stamp_linkset_column(&self, root: u32, group: &mut crate::ObjectGroup) {
+        let column = {
+            let Some(root_part) = group.parts.first() else {
+                return;
+            };
+            let loaded = root_part.raw.linkset_data.as_deref();
+            match self.runtime().linkset.get(&root) {
+                Some(store) => store.to_column(),
+                // No entry, so the cell is the pin's null store and nothing is
+                // written for it — unless the load refused the cell on the bound
+                // rather than on the document. A NULL cell, a whitespace cell and
+                // a document `DeserializeLinksetData` 69–115 catches are all
+                // null at the pin, which writes nothing for them and so does
+                // this. A cell past [`LinksetStore::column_past_bound`] is the
+                // one figure where the two cannot be equal (the other is a
+                // document the pin parses where `from_column` refuses, recorded
+                // in docs/found/Q668.md), because the pin bounds
+                // nothing and would load it and re-serialise it; Ferroan cannot
+                // load it, and deleting it would turn a bound on a read into a
+                // loss of the cell, so the text the load read stays (Q668).
+                None if loaded.is_some_and(LinksetStore::column_past_bound) => return,
+                None => None,
+            }
+        };
+        if let Some(part) = group.parts.first_mut() {
+            part.raw.linkset_data = column;
+        }
     }
 
     pub(crate) fn commit_backup(&self, roots: &[u32]) {
