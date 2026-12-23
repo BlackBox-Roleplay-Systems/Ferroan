@@ -59,6 +59,8 @@ The FSAssets live comparison runs both HTTP services with separate file stores a
 
 `live run <scenario> grid --hg` (Q37a1a) brings the harness's second grid up beside the first in the one run: an HG Robust templated from `GridServer.HG.ini.example`, its own SQLite stores, one provisioned estate-owner account and one `Ferroan HG` region that registers with that grid's grid service. The second grid carries no proxies, captures, metrics or Rust services, and its region keeps the shipped `Grid.ini`; the report gains two `second grid:` lines witnessing it. The verification's whole-log read is capped and refuses past the bound under [`live.hg-log-bytes`](../docs/limits/live.hg-log-bytes.md). `--hg` is refused with the Docker run and the handoff scenarios, and the default CI run does not use it. [docs/LIVE.md](../docs/LIVE.md)'s Grid mode section carries the full behaviour.
 
+`live run login grid --rust inventory` serves inventory from `ferroan-robust` on its own copy of `fixtures/db/sqlite/XInventoryStore.db` (Q28g). C# login and the account service use `XInventoryServicesConnector`, which reads `[InventoryService] InventoryServerURI`; the harness drops Robust's `InventoryInConnector`, so its private port no longer answers `POST /xinventory` and the account skeleton is posted to the Rust service. C# Robust does not open that file. Each region's `InventoryServerURI` is rewritten to that URI, as `--rust avatar` rewrites `AvatarServerURI`, so a region's inventory reads go to the Rust service too. `docs/found/Q28g.md` records the rest of the row.
+
 `live up --assets ferroan` leaves a C# region and `ferroan-robust` running on a seeded asset store; `live run assets --running` checks that setup and `live down` stops both.
 
 ## Phase gate
