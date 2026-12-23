@@ -294,7 +294,7 @@ impl Scene {
         let Some(thread) = self.script_clock.thread.as_ref() else {
             // No script thread, so no item can hold a post. The frame loop's
             // own http pump answers the same absence and logs nothing
-            // (`frame/run.rs` 607-655); a target registered before a thread
+            // (`frame/run.rs` 607-656); a target registered before a thread
             // that then failed to start stays stored and unchecked.
             return;
         };
