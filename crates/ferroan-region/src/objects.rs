@@ -187,11 +187,11 @@ async fn run_backup_writer(
 ///
 /// A removal that fails twice is reported and the store is **skipped**, for the
 /// same reason: the master's union over rows still standing is that state. The
-/// retry is one and fixed, not a bound on work arriving from outside — SQLite can
-/// answer `SQLITE_BUSY`, and PostgreSQL's `RemoveLandObject` deletes its two
-/// tables on two connections with no transaction, so a second attempt can finish
-/// what the first started. A skipped store loses the message's removals, since
-/// the writer consumes the message either way (`objects.rs` 141-153): the error
+/// retry is one and fixed, not a bound on work arriving from outside, and buys
+/// a transient failure — `SQLITE_BUSY`, a dropped connection — and not a
+/// half-done delete: every backend's removal is atomic, so the second attempt
+/// finishes nothing. A skipped store loses the message's removals, since the
+/// writer consumes the message either way (`objects.rs` 141-153): the error
 /// goes to the ack where one was sent, to the log at 151-152 where none was.
 /// What that error quotes is bounded and the rest counted, because the removal
 /// list is bounded at `region.land-removals`'s 65,536 and an outage refuses
@@ -201,7 +201,7 @@ async fn run_backup_writer(
 /// default parcel is stored at 888 and `TriggerLandObjectRemoved` fires for every
 /// old parcel at 891-895 — and that sequence belongs to P2.0e4.6b, which has not
 /// wired `Clear` to this writer. `queue_land_removals` has exactly one caller
-/// today, the join (`frame/scene_parcel_join.rs` 116), so no message reaching
+/// today, the join in `frame/scene_parcel_join.rs`, so no message reaching
 /// this phase carries `Clear`'s pairing; when `Clear` is wired it must carry its
 /// own order rather than inherit this one. docs/found/Q224.md records the tests.
 /// The phase's glue is row-tested at the foot of this file, over a temp copy of
@@ -593,6 +593,17 @@ mod tests {
     /// The row is asserted unchanged rather than merely present, which holds both
     /// halves at once — a removal that had taken would have deleted it, and a
     /// store that had run would have renamed it.
+    ///
+    /// The retry between the two attempts is Ferroan's own; the pin has none.
+    /// Nothing here drives its middle case — a first attempt that fails and a
+    /// second that succeeds — and SQLite cannot produce one. `RAISE(ABORT)`
+    /// rolls back the trigger program's own bookkeeping, a trigger body may not
+    /// write a qualified table, and the removal runs inside one transaction
+    /// (`persist.rs` 838-851), so an aborted attempt leaves the retry nothing to
+    /// finish and no condition that can differ between the two. Both ends are
+    /// covered: this test's always-failing trigger skips the store, and
+    /// `a_message_naming_one_parcels_in_both_lists_leaves_the_row_stored` runs
+    /// it after a removal that succeeded.
     #[tokio::test]
     async fn a_failed_removal_skips_the_store_rather_than_cover_the_row() {
         let writer = land_writer();
