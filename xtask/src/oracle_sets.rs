@@ -14,11 +14,12 @@
 //! because the two files never touched one line. A `dotnet build` is the only
 //! thing that notices, and no CI step ran one for the script oracle.
 //!
-//! Five other projects under `tools/` share the shape, and [`PROJECTS`] lists
-//! them with the type each shares: the script oracle's own `Program` across
+//! Five projects under `tools/` share the shape, and [`PROJECTS`] lists them
+//! with the type each shares: the script oracle's own `Program` across
 //! `Program.cs` and every file in `Sets/`, `region-write-oracle`'s `Program`
 //! across two files, `reference-oracle`'s `PacketCases` across two, the Jolt
-//! record oracle's `RecordOracle` across 48 files in two directories, and
+//! record oracle's `RecordOracle` across 49 files in two directories — 48 in
+//! `tools/jolt-config-oracle` and one linked from `tools/jolt-oracle` — and
 //! `npc-oracle`'s five stub types across `Stubs.cs` and `BotStubs.cs`.
 //!
 //! This module reads those files as text and answers the question the compiler
@@ -30,12 +31,11 @@
 //! declarations of one name in one partial type are a collision unless every
 //! one of them is a method and their parameter lists differ, because that is
 //! the one shape C# accepts in a single partial type. The script oracle carries
-//! seventeen such cross-file overload pairs today (`Bits(uint)` against
+//! seventeen such cross-file overload names today (`Bits(uint)` against
 //! `Bits(float)`, four `RunSection`s, and so on), and refusing them would mean
-//! renaming private helpers in fourteen sets no row names. What the test refuses
-//! is the shape
-//! that broke the tool: a name claimed twice where C# would report CS0102 or
-//! CS0111.
+//! renaming private helpers in sets no row names. What the test refuses is the
+//! shape that broke the tool: a name claimed twice where C# would report CS0102
+//! or CS0111.
 //!
 //! The scan is textual, so it is only as good as its reading of C#:
 //! [`structural`] blanks every comment and every string, character, verbatim,
@@ -1088,9 +1088,15 @@ mod tests {
             "the census holds {} members, which is not a whole tool",
             census.declarations.len()
         );
-        // The tool's own shared helpers live beside the sets, in `Program.cs`,
-        // `EventTap.cs` and `RecordingSet.cs`; a clash with one of them breaks
-        // the build the same way, so they are in the census too.
+        // The tool's own shared helpers live beside the sets. `Program.cs`
+        // declares the same `partial class Program`, so a clash between it and a
+        // set breaks the build the same way, and it is in the census as asserted
+        // below. `EventTap.cs` and `RecordingSet.cs` declare their own `sealed`
+        // and `abstract` classes, which are not partial, so they contribute no
+        // member to `Program` and no name of theirs can clash with a set's: the
+        // census reads every `.cs` file under the tool and keeps the ones that
+        // declare the shared type, which is why its file count is the folder's
+        // minus those three.
         assert!(
             census
                 .files
@@ -1205,8 +1211,9 @@ internal static partial class Program
 
     #[test]
     fn a_pair_of_overloads_is_not_a_clash() {
-        // The tree carries seventeen of these, and the compiler accepts them in
-        // one partial type: the same name with different parameter lists.
+        // The script oracle's `Program` carries seventeen names like these, each
+        // claimed by more than one file, and the compiler accepts them in one
+        // partial type: the same name with different parameter lists.
         let method = |file: &str, line: usize, name: &str, signature: &str| Declaration {
             file: file.to_owned(),
             line,
