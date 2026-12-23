@@ -628,9 +628,12 @@ impl TerrainFrame {
     /// held for their outstanding account lookups, the requests waiting for one,
     /// the lookups handed to the region's account worker, and the sessions with
     /// a lookup outstanding. The frame thread writes all four and no production
-    /// reader takes them; a replay reads them to compare the recording's
+    /// reader takes them; a replay reads three of them to compare the recording's
     /// `async-cap` section against the cap it describes, which is the same
-    /// reason [`Self::wall_override`] exists on this side.
+    /// reason [`Self::wall_override`] exists on this side. The fourth is the one
+    /// the section's `parked` line would need and no frame observable carries it,
+    /// so the line is left unmatched — `crates/ferroan-scene/src/name_requests.rs`
+    /// records why, and `docs/found/Q273.md` records the round.
     pub fn name_request_stats(&self) -> crate::name_requests::NameRequestStats {
         use std::sync::atomic::Ordering;
         let places = self.name_places.load(Ordering::Acquire);

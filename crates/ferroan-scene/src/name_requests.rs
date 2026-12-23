@@ -108,13 +108,15 @@ pub const NAME_REQUEST_WAITING: usize = ACCOUNT_JOBS;
 /// the pin's rig read: `workers` is the count of bodies the pin's async lane
 /// holds (`AsyncWorkerCount`), `queued` the count behind them
 /// (`AsyncQueueCount`), `parked` the count of scripts each held in its own call
-/// and `entered` the count that got as far as the body (`Gate.Entered`). The
-/// last two are Ferroan's own readings of the same two quantities, and
-/// [`docs/found/Q484b.md`](../../../docs/found/Q484b.md) records why: the
-/// bridge answers the query key inside the call, so a Ferroan script is not
-/// parked in a syscall the way the pin's is, and the region's one account
-/// worker runs one lookup at a time, so Ferroan's `entered` counts the lookups
-/// the frame handed the worker and not the six the pin's six workers entered.
+/// and `entered` the count that got as far as the body (`Gate.Entered`).
+/// [`docs/found/Q484b.md`](../../../docs/found/Q484b.md) records how far each
+/// reading carries. `entered` is Ferroan's own reading of the pin's quantity:
+/// the region's one account worker runs one lookup at a time, so it counts the
+/// lookups the frame handed the worker and not the six the pin's six workers
+/// entered. `parked` has no Ferroan observable and the replay leaves that line
+/// unmatched — the bridge answers the query key inside the call, so a Ferroan
+/// script is not parked in a syscall the way the pin's is, and
+/// `ferroan_scripting::RunState` has no variant that says so either.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NameRequestStats {
     /// The places held: requests the frame accepted whose answer has not landed.
@@ -122,8 +124,19 @@ pub struct NameRequestStats {
     /// The requests waiting for a place, in FIFO order.
     pub waiters: usize,
     /// The lookups handed to the region's account worker since the frame opened.
+    /// Scoped to the two requests and not to `llName2Key`, whose job is not
+    /// counted here however the queue takes it.
     pub entered: usize,
     /// `places + waiters`: the sessions with a lookup outstanding.
+    ///
+    /// No check reads it. It was what the recording's `parked 8` line was matched
+    /// against until a first-pass review of Q484b showed the match could not
+    /// fail: `places` and `waiters` are the two counters the section's other two
+    /// lines already read, so the expectation was decoded from the quantity under
+    /// test. The session read-back cannot replace it, because
+    /// `ferroan_scripting::RunState` has two variants and neither is the pin's
+    /// `Status.Syscall`. The field stays — a public field of a public readout —
+    /// and `docs/found/Q273.md` records the round.
     pub outstanding: usize,
 }
 

@@ -13,9 +13,10 @@
 //! the function and the pin posts the answer to the **prim**, so the name is a
 //! scene call and a lane worker cannot reach the delivery (D-Q370); the recorded
 //! expectations are compared here **unchanged**, line for line, against the
-//! quantities this row's cap produces. The recording file, its digest and its
-//! eight script hashes are asserted before anything runs, so the replay cannot
-//! drift from the bytes the pin wrote.
+//! quantities this row's cap produces, except the one number below that this row
+//! does not reproduce. The recording file, its digest and its eight script hashes
+//! are asserted before anything runs, so the replay cannot drift from the bytes
+//! the pin wrote.
 //!
 //! # What each recorded line is read against
 //!
@@ -23,21 +24,32 @@
 //! section's first four lines (`Service.cs` 438-442): `workers` is the async
 //! lane's live worker count, `queued` the count behind them, `parked` the number
 //! of scripts each held in its own call and `entered` the number that got as far
-//! as the body. This replay reads the same four from
+//! as the body. Three of the four are read here from
 //! [`TerrainFrame::name_request_stats`], which is the frame's own accounting of
 //! the cap the two requests take a place under
 //! ([`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES), the pin's
 //! `MAX_ASYNC_WORKERS`). Two of the four are Ferroan's reading of a pin
-//! quantity and not the same mechanism, and both are recorded rather than left
-//! for a reader:
+//! quantity and not the same mechanism; one of those two is matched with its
+//! divergence recorded, and the other is not matched at all:
 //!
-//!   * `parked` — the pin's eight scripts sit in `Status.Syscall` until their
-//!     bodies finish, because `RunAsync` completes the syscall in the body's
-//!     `finally` (`SyscallShim.cs` 1096-1104 at Pin10). Ferroan's call answers
-//!     the query key inside the call — the key is owed at `LSLSystemAPI.cs` 4905
-//!     before any lookup runs — so a Ferroan script is *not* parked in a syscall
-//!     while its lookup is outstanding. The quantity the line counts here is the
-//!     sessions with a lookup outstanding, which is the same eight.
+//!   * `parked` — **not reproduced, and this replay leaves the line unmatched.**
+//!     The pin's eight scripts sit in `Status.Syscall` until their bodies
+//!     finish, because `RunAsync` completes the syscall in the body's `finally`
+//!     (`SyscallShim.cs` 1096-1104 at Pin10). Ferroan's call answers the query
+//!     key inside the call — the key is owed at `LSLSystemAPI.cs` 4905 before any
+//!     lookup runs — so a Ferroan script is *not* parked in a syscall while its
+//!     lookup is outstanding, and no frame observable reads that state a second
+//!     way. The readout's own `outstanding` is `places + waiters`, the two
+//!     counters the other two lines already read, so matching it against this
+//!     line decodes the expectation from the quantity under test and passes
+//!     whatever the cap did. The session read-back cannot take its place either:
+//!     [`RunState`] has two variants, `Waiting` — "idle or queued"
+//!     (`crates/ferroan-scripting/src/thread.rs` 585-593) — and `Sleeping`, and
+//!     neither is the pin's `Syscall`, so all eight read `Waiting` whether or not
+//!     their lookups are outstanding and the value carries nothing about the
+//!     quantity. The eight sessions are started and every say they make is
+//!     compared below; how many of them hold a lookup outstanding is not
+//!     witnessed here.
 //!   * `entered` — the pin's six entered the service through six workers. The
 //!     region's account worker is one task that runs its lookups one at a time
 //!     (`crates/ferroan-region/src/account_drive.rs`), so Ferroan's count is the
@@ -434,17 +446,29 @@ fn the_async_cap_section_replays_against_the_frame() {
         says: Vec::new(),
     };
 
-    // The cap, saturated: six places held, two behind them, eight sessions with
-    // a lookup outstanding and six lookups handed to the region's worker. The
-    // recording's first four lines, compared unchanged.
+    // The cap, saturated: six places held, two behind them and six lookups handed
+    // to the region's worker. Three of the recording's first four lines are
+    // compared unchanged. The fourth, `parked`, is the one this replay does not
+    // reproduce, per the header, and asserting that the recording still carries
+    // exactly one of it is what reports the line's loss instead of letting it drop
+    // quietly out of the comparison below.
     let stats = frame.name_request_stats();
+    let not_reproduced: Vec<&String> = recorded
+        .iter()
+        .filter(|line| line.starts_with("parked "))
+        .collect();
+    assert_eq!(
+        not_reproduced.len(),
+        1,
+        "the recording carries one `parked` line; this replay leaves it unmatched, \
+         so nothing else would report its loss or its duplication"
+    );
     let mut matched: Vec<String> = Vec::new();
     for line in &recorded {
         let (key, value) = line.split_once(' ').unwrap_or((line.as_str(), ""));
         let observed = match key {
             "workers" if value == "6" => Some(stats.places),
             "queued" if value == "2" => Some(stats.waiters),
-            "parked" => Some(stats.outstanding),
             "entered" => Some(stats.entered),
             _ => None,
         };
@@ -453,7 +477,7 @@ fn the_async_cap_section_replays_against_the_frame() {
             matched.push(line.clone());
         }
     }
-    assert_eq!(matched.len(), 4, "the recording's four saturation lines");
+    assert_eq!(matched.len(), 3, "the recording's three reproduced lines");
 
     // The gate opens: every job the frame handed the worker is answered with the
     // name the recording says. Each answer gives its place back and lets the
@@ -544,20 +568,30 @@ fn the_async_cap_section_replays_against_the_frame() {
 
     // Coverage: every recorded line of the section is matched once and nothing
     // else is claimed — the check Q273's own test ran over the whole recording,
-    // narrowed here to the section this file owns.
+    // narrowed here to the section this file owns. The lines this replay does not
+    // reproduce are subtracted from the recording rather than left to fail the
+    // comparison, and the assertion above holds them to exactly one each.
     let mut want: HashMap<&str, usize> = HashMap::new();
     for line in &matched {
         *want.entry(line.as_str()).or_default() += 1;
     }
     let mut got: HashMap<&str, usize> = HashMap::new();
     for line in &recorded {
+        if not_reproduced.iter().any(|skipped| *skipped == line) {
+            continue;
+        }
         *got.entry(line.as_str()).or_default() += 1;
     }
     assert_eq!(
         got, want,
         "a recorded line is neither matched by the frame, or one is matched twice"
     );
-    assert_eq!(matched.len(), recorded.len(), "every line is matched once");
+    assert_eq!(
+        matched.len(),
+        recorded.len() - not_reproduced.len(),
+        "every recorded line but the ones this replay does not reproduce is \
+         matched once"
+    );
 
     // And nothing the recording does not carry was said: the fan-out posts every
     // answer to all eight scripts and each of them says only its own line, so
