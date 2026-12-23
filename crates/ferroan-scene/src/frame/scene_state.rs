@@ -717,6 +717,14 @@ pub(super) struct Scene {
     /// the receiver. The value is held for its drop, so nothing reads it.
     pub(super) _notecard_asset_hold:
         Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
+    /// Landmark assets `llRequestInventoryData` admitted, bound for the
+    /// region's landmark worker (Q448), bounded by
+    /// [`crate::inventory_edits::LANDMARK_JOBS`].
+    pub(super) landmark_tx: tokio::sync::mpsc::Sender<crate::inventory_edits::LandmarkJob>,
+    /// Keeps the landmark channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _landmark_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.

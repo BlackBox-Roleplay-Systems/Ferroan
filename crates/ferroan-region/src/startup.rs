@@ -81,6 +81,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         mut remote_load_drive,
         mut response_drive,
         mut notecard_drive,
+        mut landmark_drive,
         region_write_drive,
         teleport_hub,
     ) = stage_workers(
@@ -156,6 +157,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut remote_load_drive,
         &mut response_drive,
         &mut notecard_drive,
+        &mut landmark_drive,
         &mut http,
         stop_http,
         &mut metrics_task,
@@ -198,6 +200,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &mut region_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
+        &mut landmark_drive,
         &mut start_chat,
         &mut http,
         stop_http,
@@ -709,7 +712,7 @@ async fn stage_caps(
 }
 
 /// The simulation state and the region's workers: the admission
-/// queue, the thirteen worker tasks and the frame senders.
+/// queue, the fifteen worker tasks and the frame senders.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_workers(
@@ -730,6 +733,7 @@ async fn stage_workers(
     (
         SimulationState,
         mpsc::Receiver<AcceptedAgent>,
+        Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
@@ -772,6 +776,7 @@ async fn stage_workers(
     let mut remote_load_drive = None;
     let mut response_drive = None;
     let mut notecard_drive = None;
+    let mut landmark_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
     // the two sides: the frame checks the presence and queues the spec to
@@ -1248,6 +1253,40 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the notecard queue was already taken");
             }
         }
+        // The landmark fetch worker (Q448). `llRequestInventoryData`'s hits
+        // queue their asset read here, as the pin queues every one on the
+        // thread pool (`LSLSystemAPI.cs` 5912), and the worker runs the asset
+        // GET the frame thread may not (D39). A missing asset service URI
+        // leaves the queue without a worker: the inbox drops with this block,
+        // the frame's queue closes, and every hit answers its query key with no
+        // event and the frame's own log line — the row's one refusal, and not
+        // `region.landmark-fetch-jobs`, which bounds the queue only while a
+        // worker holds it open.
+        match frame.landmark_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match assets {
+                    Some(assets) => {
+                        landmark_drive = Some(ferroan_region::landmark_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: landmark fetches will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the landmark queue was already taken");
+            }
+        }
         let caps_out = caps.clone();
         let installed = frame.set_parcel_sender(Arc::new(move |agent, element| {
             if let Err(error) = caps_out.enqueue_raw_for(agent, element, "parcel-properties") {
@@ -1328,6 +1367,7 @@ async fn stage_workers(
         remote_load_drive,
         response_drive,
         notecard_drive,
+        landmark_drive,
         region_write_drive,
         teleport_hub,
     ))
@@ -1760,6 +1800,7 @@ async fn stage_register(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
     metrics_task: &mut Option<tokio::task::JoinHandle<std::io::Result<()>>>,
@@ -1859,6 +1900,13 @@ async fn stage_register(
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The landmark fetch worker goes with it (Q448): a fetch in flight is
+        // abandoned the way the notecard worker's is, and the answers it owed
+        // are left without their events as the pin leaves them.
+        if let Some(task) = landmark_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1990,6 +2038,7 @@ async fn stage_shutdown(
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -2079,6 +2128,10 @@ async fn stage_shutdown(
     // abandoned the way the buy worker's is, and the reads it owed are left
     // without their events as the pin leaves them.
     if let Some(task) = notecard_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = landmark_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

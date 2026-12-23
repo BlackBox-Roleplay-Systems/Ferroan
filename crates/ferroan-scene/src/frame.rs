@@ -416,6 +416,7 @@ mod scene_camera_getters;
 mod scene_damage_health;
 mod scene_detected_pose;
 mod scene_engine_identity;
+mod scene_inventory_edits;
 mod scene_inventory_getters;
 mod scene_link_inventory;
 mod scene_object_animation;
@@ -2765,6 +2766,14 @@ pub(crate) enum Request {
         item: Uuid,
         reply: oneshot::Sender<Option<Uuid>>,
     },
+    /// One landmark fetch's answer, posted by the region's landmark worker
+    /// with the job it took (Q448). The frame parses the landmark's text and
+    /// answers the asker's prim through the dataserver fan-out; the worker does
+    /// not wait. A stopped frame refuses the post.
+    LandmarkFetched {
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
+    },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
     },
@@ -4221,6 +4230,9 @@ pub struct TerrainFrame {
     /// Notecard assets the frame has accepted and the region's asset worker
     /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
     notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
+    /// Landmark assets the frame has accepted and the region's landmark worker
+    /// has not taken (Q448). Handed out once by [`Self::landmark_inbox`].
+    landmark_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -6174,6 +6186,18 @@ impl TerrainFrame {
         fetch: NotecardFetch,
     ) -> Result<(), TerrainError> {
         self.request(Request::NotecardFetched { job, fetch })
+    }
+
+    /// One landmark fetch's answer, posted by the region's landmark worker with
+    /// the job it took (Q448). The frame parses the landmark's text and posts
+    /// the answer through the dataserver fan-out; the worker does not wait. A
+    /// stopped frame refuses the post.
+    pub fn landmark_fetched(
+        &self,
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::LandmarkFetched { job, fetch })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -9593,6 +9617,9 @@ fn answer(
         }
         Request::ItemExperience { reply, .. } => {
             let _ = reply.send(item_experience);
+        }
+        Request::LandmarkFetched { job, fetch } => {
+            scene.landmark_fetched(job, fetch);
         }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
@@ -20076,6 +20103,15 @@ impl Scene {
             SCENE_GET_INVENTORY_DESC => self.scene_get_inventory_desc(call),
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
+            // The three inventory writes (Q448): each lands on the part the
+            // call addresses through `StoredScene`'s own change path, and the
+            // fourth of the row — `llRequestInventoryData` — reads the scene
+            // too and hands its asset fetch to the region's worker. The four
+            // handlers live in `scene_inventory_edits.rs`, as the split asks.
+            SCENE_REMOVE_INVENTORY => self.scene_remove_inventory(call),
+            SCENE_ALLOW_INVENTORY_DROP => self.scene_allow_inventory_drop(call),
+            SCENE_SET_INVENTORY_PERM_MASK => self.scene_set_inventory_perm_mask(call),
+            SCENE_REQUEST_INVENTORY_DATA => self.scene_request_inventory_data(call),
             SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
             SCENE_GET_AGENT_INFO => self.scene_get_agent_info(call),
             SCENE_GET_AGENT_SIZE => self.scene_get_agent_size(call),
@@ -33900,6 +33936,7 @@ mod tests {
     mod incoming_create;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_edits_replay;
     mod inventory_names_replay;
     mod inventory_replay;
     mod iw_inventory_replay;
@@ -34025,6 +34062,8 @@ mod tests {
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -34166,6 +34205,8 @@ mod tests {
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
+            landmark_tx,
+            _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             chat_throttle: true,
@@ -57822,6 +57863,8 @@ mod tests {
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -57970,6 +58013,8 @@ mod tests {
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
+            landmark_tx,
+            _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             chat_throttle: true,

@@ -615,6 +615,19 @@ pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
 /// here rather than under [`REGEX_MATCH_TIMEOUT`], which D131 gives the
 /// script regex calls that keep the pin's per-match shape.
 pub const REGION_NOTECARD_WALK_TIMEOUT: &str = "region.notecard-walk-timeout";
+/// The landmark asset fetch jobs one region's queue holds and the region's
+/// landmark worker has not taken yet (Q448). The pin queues every
+/// `llRequestInventoryData` hit on the process-wide thread pool with no bound;
+/// a full queue still answers the query key and still leaves the script's
+/// second, and the event never comes.
+pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
+/// The landmark asset's bytes one fetched text may run to before the frame
+/// parses it (Q448). `asset.remote-body` (16 MiB) bounds the body before the
+/// region's worker reads it; this is the frame thread's own ceiling, because the
+/// pin runs its walk inside the queued body and Ferroan runs the walk and the
+/// lossy copy on the frame thread. A body past it is answered the empty text the
+/// pin's null-asset branch posts, and reports here.
+pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
