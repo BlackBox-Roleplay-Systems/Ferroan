@@ -441,6 +441,261 @@ async fn a_clipped_bounding_cube_places_the_objects_an_unclipped_one_would_skip(
     assert_eq!(placed(&load).len(), 2);
 }
 
+/// A multi-region control file: one row and three regions, so the walk puts
+/// `west` at cell (0, 0), `east` at (1, 0) and `north` at (2, 0) relative to the
+/// root (`oar/control.rs` 200-224 for the rows, 314-328 for the cell each region
+/// resolves to), and files a member under `regions/<dir>/` to that scene
+/// (337-353). Every other test in this file loads one region, so the per-scene
+/// loop at `oar/objects.rs` 433-463 — one context per scene in walk order, one
+/// clear per scene, the counts summed per scene, the break at 457-461 and the
+/// guard at 434-443 — needs an archive that reaches three: with three, a loop
+/// that ran on past a stop, or a clear that ran once for the whole load, is
+/// visible instead of merely different.
+fn three_region_control() -> Vec<u8> {
+    b"<archive major_version=\"1\" minor_version=\"0\">\n\
+      <regions><row><region>\n\
+      <id>11111111-1111-1111-1111-111111111111</id>\n\
+      <dir>west</dir>\n\
+      <size_in_meters>256,256</size_in_meters>\n\
+      </region><region>\n\
+      <id>22222222-2222-2222-2222-222222222222</id>\n\
+      <dir>east</dir>\n\
+      <size_in_meters>256,256</size_in_meters>\n\
+      </region><region>\n\
+      <id>33333333-3333-3333-3333-333333333333</id>\n\
+      <dir>north</dir>\n\
+      <size_in_meters>256,256</size_in_meters>\n\
+      </region></row></regions></archive>\n"
+        .to_vec()
+}
+
+/// The root and the three scenes the control file resolves to: `west` at (0, 0),
+/// `east` at (1, 0) and `north` at (2, 0), the root itself at (0, 0).
+fn three_regions() -> (SimulatorRegion, Vec<SimulatorRegion>) {
+    let west = SimulatorRegion {
+        id: Uuid::from_u128(0x1111),
+        loc_x: 0,
+        loc_y: 0,
+    };
+    let east = SimulatorRegion {
+        id: Uuid::from_u128(0x2222),
+        loc_x: 1,
+        loc_y: 0,
+    };
+    let north = SimulatorRegion {
+        id: Uuid::from_u128(0x3333),
+        loc_x: 2,
+        loc_y: 0,
+    };
+    (west, vec![west, east, north])
+}
+
+/// One uncompressed tar over that control file, its members named under
+/// `regions/<dir>/` so the walk files each to its own scene.
+fn three_region_archive(members: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut bytes = member("archive.xml", &three_region_control());
+    for (name, data) in members {
+        bytes.extend(member(name, data));
+    }
+    bytes.extend(vec![0u8; 1024]);
+    bytes
+}
+
+/// The live state for the ids named, each of those scenes empty.
+fn scene_live(seeded: &[Uuid]) -> HashMap<Uuid, SceneObjects> {
+    seeded
+        .iter()
+        .map(|id| (*id, SceneObjects::default()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_multi_region_load_clears_and_counts_each_scene_in_walk_order() {
+    let documents = objects();
+    let (root, scenes) = three_regions();
+    let bytes = three_region_archive(&[
+        (
+            "regions/west/objects/0.xml".to_string(),
+            documents[0].clone().into_bytes(),
+        ),
+        (
+            "regions/east/objects/0.xml".to_string(),
+            documents[1].clone().into_bytes(),
+        ),
+        (
+            "regions/north/objects/0.xml".to_string(),
+            documents[1].clone().into_bytes(),
+        ),
+    ]);
+    // West starts holding a root the scene no longer has. A clear that ran once
+    // for the whole load instead of once per scene leaves it in the list, and a
+    // placement that mirrored into the wrong scene doubles one list.
+    let stale = Uuid::from_u128(0xdead);
+    let mut live = scene_live(&[scenes[0].id, scenes[1].id, scenes[2].id]);
+    live.get_mut(&scenes[0].id)
+        .expect("west is seeded")
+        .roots
+        .push(stale);
+    let load = load_oar_objects(
+        &mut resolver(),
+        &root,
+        &scenes,
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &ObjectOptions::new([256, 256]).with_bounding_origin([0.0, 0.0, 0.0]),
+    )
+    .await;
+    assert!(load.report.error.is_none(), "{:?}", load.report.error);
+    assert_eq!(load.loaded, 3, "one object per scene");
+    // One clear per scene in the order the walk met them, each ahead of that
+    // scene's own placements, and nothing else (444-452).
+    assert_eq!(load.events.len(), 6, "{:?}", load.events);
+    for index in 0..scenes.len() {
+        let base = index * 2;
+        assert!(
+            matches!(load.events[base], ObjectEvent::Clear),
+            "scene {index} is cleared before it places"
+        );
+        assert!(
+            matches!(load.events[base + 1], ObjectEvent::Place(_)),
+            "scene {index} places"
+        );
+    }
+    // The scenes ran in the order the walk met them, which the documents show:
+    // west carries the fixture's first document and east and north its second,
+    // so a scene order that was reversed or sorted places a different document
+    // first and the sequence is not the walk's.
+    let before = pin_groups();
+    let first = root_id(&before[0]).expect("the first document has a root");
+    let second = root_id(&before[1]).expect("the second document has a root");
+    let after = placed(&load);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0].archived_root, first, "west ran first");
+    assert_eq!(after[1].archived_root, second, "east ran second");
+    assert_eq!(after[2].archived_root, second, "north ran third");
+    // Each scene's own list: west's stale root is gone and each holds the one
+    // object placed into it (449, 677).
+    for scene in &scenes {
+        assert_eq!(
+            live[&scene.id].roots.len(),
+            1,
+            "scene {} holds its own object",
+            scene.id
+        );
+    }
+    assert!(!live[&scenes[0].id].roots.contains(&stale));
+    let mut all: Vec<Uuid> = scenes
+        .iter()
+        .map(|scene| live[&scene.id].roots[0])
+        .collect();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 3, "three distinct roots, one per scene");
+}
+
+#[tokio::test]
+async fn an_unreadable_member_in_the_first_scene_stops_the_load_before_the_next() {
+    let documents = objects();
+    let (root, scenes) = three_regions();
+    let bytes = three_region_archive(&[
+        (
+            "regions/west/objects/bad.xml".to_string(),
+            b"<SceneObjectGroup></SceneObjectGroup>".to_vec(),
+        ),
+        (
+            "regions/east/objects/0.xml".to_string(),
+            documents[1].clone().into_bytes(),
+        ),
+        (
+            "regions/north/objects/0.xml".to_string(),
+            documents[0].clone().into_bytes(),
+        ),
+    ]);
+    let mut live = scene_live(&[scenes[0].id, scenes[1].id, scenes[2].id]);
+    let load = load_oar_objects(
+        &mut resolver(),
+        &root,
+        &scenes,
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &ObjectOptions::new([256, 256]).with_bounding_origin([0.0, 0.0, 0.0]),
+    )
+    .await;
+    assert!(load.unreadable.is_some(), "{:?}", load.unreadable);
+    assert!(load.report.error.is_some());
+    assert_eq!(
+        load.loaded, 0,
+        "nothing is placed once a member does not parse"
+    );
+    // West's clear ran, then the throw returned from its scene and the break at
+    // 457-461 stopped the loop. East and north get no clear and no placement,
+    // which is what separates this from the four skips that cost one object.
+    assert_eq!(load.events.len(), 1, "{:?}", load.events);
+    assert!(matches!(load.events[0], ObjectEvent::Clear));
+    for scene in &scenes[1..] {
+        assert!(
+            live[&scene.id].roots.is_empty(),
+            "scene {} never ran",
+            scene.id
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_scene_the_caller_did_not_seed_stops_the_load_and_keeps_the_first() {
+    let documents = objects();
+    let (root, scenes) = three_regions();
+    let bytes = three_region_archive(&[
+        (
+            "regions/west/objects/0.xml".to_string(),
+            documents[0].clone().into_bytes(),
+        ),
+        (
+            "regions/east/objects/0.xml".to_string(),
+            documents[1].clone().into_bytes(),
+        ),
+        (
+            "regions/north/objects/0.xml".to_string(),
+            documents[0].clone().into_bytes(),
+        ),
+    ]);
+    // The walk resolves east's member to east and north's to north, because the
+    // control file puts those regions at the cells east and north occupy, but the
+    // caller seeded west and north only. C# cannot represent that state
+    // (435-437), so the guard is this side's own and its text is not the pin's.
+    let mut live = scene_live(&[scenes[0].id, scenes[2].id]);
+    let load = load_oar_objects(
+        &mut resolver(),
+        &root,
+        &scenes,
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &ObjectOptions::new([256, 256]).with_bounding_origin([0.0, 0.0, 0.0]),
+    )
+    .await;
+    let error = load.report.error.clone().unwrap_or_default();
+    assert!(
+        error.contains("the load has no live objects for scene"),
+        "{error}"
+    );
+    assert!(
+        error.contains(&scenes[1].id.to_string()),
+        "{error} names the scene the caller did not seed"
+    );
+    assert_eq!(load.loaded, 1, "west's object is placed before the guard");
+    assert_eq!(load.events.len(), 2, "{:?}", load.events);
+    // The guard returns rather than continuing, and north is after east in the
+    // walk, so a loop that ran on would clear and place into north too.
+    assert!(
+        live[&scenes[2].id].roots.is_empty(),
+        "north never ran: the guard stops the load"
+    );
+    assert_eq!(live.len(), 2, "east is not created by the load");
+}
+
 #[tokio::test]
 async fn a_displacement_past_the_region_is_ignored() {
     let documents = objects();
