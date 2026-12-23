@@ -27,16 +27,16 @@
 //! what makes the save's write of the pin's constants observable rather than a
 //! restatement of what was already there.
 //!
-//! No test here is oracle-backed and none skips, so all ten run in
-//! `cargo xtask check` with no environment set. Seven of them copy
+//! No test here is oracle-backed and none skips, so all eleven run in
+//! `cargo xtask check` with no environment set. Eight of them copy
 //! `fixtures/regionstore/settings.db` per test through `copied_settings_db`,
-//! two of those seven also read `fixtures/regionstore/settings.json` through
+//! two of those eight also read `fixtures/regionstore/settings.json` through
 //! `include_str!`, and three start no store at all — one over a file that
 //! exists and is not a database, one with `None` for the store, and one with no
 //! worker. The crate's oracle-backed tests in `region_info_write.rs` do gate on
 //! `FERROAN_REGIONSTORE=1` and `FERROAN_REGIONSTORE_ORACLE`; these do not,
 //! because the fixture is the recorded read the C# side wrote and has read back
-//! rather than a run of the oracle, and a gate here would move ten proofs out
+//! rather than a run of the oracle, and a gate here would move eleven proofs out
 //! of the gate that runs them. An earlier header on this file claimed two of
 //! them were oracle-backed and skipped; no test in it read either variable, so
 //! the claim is corrected here rather than the tests gated.
@@ -866,6 +866,120 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
         "the worker went back to the settings leg after a viewer-driven job"
     );
     assert!(!stored_use_estate_sun(&connection).await);
+
+    drop(jobs);
+    worker.await.expect("the worker ends");
+}
+
+/// The settings leg closing is not the worker's stop. The frame's sender for
+/// the queue lives on `Scene`, so it closes when the scene does and the write
+/// queue may still hold jobs, which is why `run_worker` swaps the closed
+/// receiver for one that never yields instead of returning.
+///
+/// No test could reach that branch from the frame's own side: the worker holds
+/// an `Arc<TerrainFrame>`, so dropping the test's handle does not drop the
+/// scene. Of the eleven tests here seven start a worker and four start none,
+/// so four cannot reach the loop at all; of the six that started one before
+/// this test, every one closes the *write* queue at its end, and that arm
+/// returns from the loop at `region_info_write.rs` 474 before the settings
+/// receiver ever yields `None`. This
+/// drives the same state one step earlier — a receiver whose only sender is
+/// already gone — and then puts a viewer-driven job through the worker and
+/// reads its row write, so the `None => closed = true` arm at
+/// `region_info_write.rs` 488 is reached and the write queue is proved served
+/// after it.
+///
+/// What this does not prove is that deleting the swap would redden it. With
+/// the `if closed` block gone, `closed` is written and never read, which
+/// `cargo clippy --workspace --all-targets -- -D warnings` refuses as an
+/// unused assignment, so that mutation belongs to the lint and not to the
+/// test. Changing the arm to `None => return` instead is caught here, and not
+/// by the timeout below: the worker leaves and drops the write queue's
+/// receiver with it, so the post fails with `SendError` before the poll
+/// starts. A worker that left between the post and the row write would show
+/// up as the poll's timeout instead, and both are failures.
+///
+/// Both halves are measured, and the first draw of the second is the reason
+/// for the ordering below. Deleting the swap reddens clippy with 101 —
+/// "variable `closed` is assigned to, but never used" and "value assigned to
+/// `closed` is never read" — and leaves this test green, as claimed.
+/// `None => return` was run against the test as it was first written and the
+/// test **passed**: one control and one mutation in that draw, green apiece,
+/// so the mutation survived. The cause is `tokio::select!`'s own tie-break:
+/// with the settings leg closed before the spawn and the covenant job posted
+/// straight after, both legs were ready at the worker's first poll, and a
+/// select with two ready branches picks between them at random, so the job
+/// went through on the coin toss and the closed leg was never the worker's
+/// next step. `Sender::send` on a channel with room is what put the job there
+/// first — it completes without yielding. The yields after the spawn remove
+/// the tie: the write queue is empty when the leg closes, so the `None` arm
+/// is the only branch that can be taken. The current-thread flavor is what
+/// makes a yield exact rather than a hope, since a spawned task on that
+/// runtime cannot run until this one yields, and the flavor is declared here
+/// rather than left to the attribute's default because the test's correctness
+/// now depends on it. Three controls and three mutations after the fix:
+/// `0,0,0` and `101,101,101`, each mutation run panicking at the post in
+/// 0.01 s rather than one green in three.
+#[tokio::test(flavor = "current_thread")]
+async fn the_workers_settings_leg_closing_does_not_stop_the_write_queue() {
+    let (_dir, connection) = copied_settings_db("ferroan-q803-legclosed");
+    let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+    let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+
+    // The settings leg, closed before the worker starts: the channel the frame
+    // would hand over, with its one sender dropped.
+    let (settings_tx, settings) = mpsc::channel::<ferroan_scene::SettingsSaveJob>(1);
+    drop(settings_tx);
+
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }),
+        STORED_REGION,
+    );
+
+    // Let the worker reach its first `select!` with the write queue still
+    // empty, so the closed settings leg is the only branch it can take. The
+    // count is margin: one yield parks it, since the `None` arm, the swap and
+    // the second poll all complete inside that first run.
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+
+    let covenant = Uuid::from_u128(0x80302);
+    let at = 1_700_000_789i32;
+    jobs.send(RegionWriteJob::Covenant(
+        ferroan_region::region_info_write::CovenantWriteJob {
+            ids: vec![covenant],
+            at,
+        },
+    ))
+    .await
+    .expect("the write queue takes the job");
+
+    let row = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            if let SettingsSource::Row(Some(row)) =
+                open_region_settings(&connection, STORED_REGION, ObjectStoreKind::Sqlite)
+                    .await
+                    .expect("the store reads")
+                && row.covenant == covenant
+            {
+                break *row;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the worker served the write queue with its settings leg closed");
+    assert_eq!(
+        row.covenant_datetime, at,
+        "the job ran to its row write, so the closed leg did not stop it"
+    );
 
     drop(jobs);
     worker.await.expect("the worker ends");
