@@ -592,16 +592,19 @@ async fn the_member_count_bound_refuses_before_any_object_is_parsed() {
     let bytes = archive(&owned);
     let mut live = scene_state(Uuid::nil(), &[], 0);
     let before = limit_hits(OAR_OBJECTS);
+    let walk = super::Walk {
+        root: &root,
+        scenes: &[root],
+        bytes: &bytes,
+        source: OarSource::TarNoSeek,
+        objects_max: 1,
+        bytes_max: MAX_OAR_OBJECT_XML_BYTES,
+    };
     let load = load_within(
         &mut resolver(),
-        &root,
-        &[root],
-        &bytes,
-        OarSource::TarNoSeek,
+        &walk,
         &mut live,
         &ObjectOptions::new([256, 256]).with_bounding_origin([0.0, 0.0, 0.0]),
-        1,
-        MAX_OAR_OBJECT_XML_BYTES,
     )
     .await;
     assert_eq!(
@@ -626,16 +629,19 @@ async fn the_member_byte_bound_refuses_before_any_object_is_parsed() {
     let bytes = archive(&owned);
     let mut live = scene_state(Uuid::nil(), &[], 0);
     let before = limit_hits(OAR_OBJECT_XML_BYTES);
+    let walk = super::Walk {
+        root: &root,
+        scenes: &[root],
+        bytes: &bytes,
+        source: OarSource::TarNoSeek,
+        objects_max: MAX_OAR_OBJECTS,
+        bytes_max: 8,
+    };
     let load = load_within(
         &mut resolver(),
-        &root,
-        &[root],
-        &bytes,
-        OarSource::TarNoSeek,
+        &walk,
         &mut live,
         &ObjectOptions::new([256, 256]).with_bounding_origin([0.0, 0.0, 0.0]),
-        MAX_OAR_OBJECTS,
-        8,
     )
     .await;
     assert_eq!(
@@ -644,6 +650,61 @@ async fn the_member_byte_bound_refuses_before_any_object_is_parsed() {
     );
     assert!(load.events.is_empty());
     assert_eq!(limit_hits(OAR_OBJECT_XML_BYTES), before + 1);
+}
+
+#[tokio::test]
+async fn a_clear_empties_the_held_roots_and_a_replace_drops_the_collided_one() {
+    let documents = objects();
+    let first_root = crate::from_xml2(&documents[0]).unwrap().parts[0].uuid;
+    let owned: Vec<(String, Vec<u8>)> = documents
+        .iter()
+        .enumerate()
+        .map(|(index, text)| (format!("objects/{index}.xml"), text.clone().into_bytes()))
+        .collect();
+    let root = region();
+    let bytes = archive(&owned);
+    let plain = ObjectOptions::new([256, 256]).with_bounding_origin([0.0, 0.0, 0.0]);
+
+    // A non-merge load deletes every live group first (556), so the list the
+    // next load's collision test reads is the placements alone.
+    let stale = Uuid::from_bytes([3; 16]);
+    let mut live = scene_state(Uuid::nil(), &[stale, first_root], 0);
+    let clear = load_oar_objects(
+        &mut resolver(),
+        &root,
+        &[root],
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &plain,
+    )
+    .await;
+    assert_eq!(clear.loaded, 2);
+    assert!(!live[&root.id].roots.contains(&stale));
+    assert!(!live[&root.id].roots.contains(&first_root));
+    assert_eq!(live[&root.id].roots.len(), 2);
+
+    // A merge replace deletes the colliding object (701), and the list loses it
+    // with the rest of the deleted roots.
+    let mut live = scene_state(Uuid::nil(), &[first_root], 0);
+    let replace = load_oar_objects(
+        &mut resolver(),
+        &root,
+        &[root],
+        &bytes,
+        OarSource::TarNoSeek,
+        &mut live,
+        &ObjectOptions {
+            merge: true,
+            merge_replace_objects: true,
+            ..plain
+        },
+    )
+    .await;
+    assert_eq!(replace.mergeskip, 1);
+    assert_eq!(replace.loaded, 2);
+    assert!(!live[&root.id].roots.contains(&first_root));
+    assert_eq!(live[&root.id].roots.len(), 2);
 }
 
 fn limit_hits(id: &str) -> u64 {

@@ -241,10 +241,13 @@ pub struct SceneObjects {
     /// matched no loaded object.
     pub spawn_points: Vec<SpawnPoint>,
     /// The root ids the scene graph holds (`Scene.Entities`, group entities
-    /// only), in entity order. The merge collision test reads it; the load's
-    /// own placements join it as it goes, and the caller's delete events are
-    /// not applied here — a caller that refuses a delete leaves the id held, as
-    /// the pin's scene does when `DeleteSceneObject` finds nothing to remove.
+    /// only), in entity order. The merge collision test reads it, and the load
+    /// keeps it mirroring them: a clear empties it, a merge replace drops the
+    /// id it deleted, and every placement joins it. The caller's scene is not
+    /// edited here — it applies the events — so a caller that refuses a delete
+    /// or a place leaves this list ahead of its own scene, and the next load's
+    /// collision test answers as the pin's `Entities` would only if the caller
+    /// applied the event.
     pub roots: Vec<Uuid>,
 }
 
@@ -342,39 +345,41 @@ pub async fn load_oar_objects<L: OwnerLookups>(
     live: &mut HashMap<Uuid, SceneObjects>,
     options: &ObjectOptions,
 ) -> ObjectLoad {
-    load_within(
-        resolver,
+    let walk = Walk {
         root,
         scenes,
         bytes,
         source,
-        live,
-        options,
-        MAX_OAR_OBJECTS,
-        MAX_OAR_OBJECT_XML_BYTES,
-    )
-    .await
+        objects_max: MAX_OAR_OBJECTS,
+        bytes_max: MAX_OAR_OBJECT_XML_BYTES,
+    };
+    load_within(resolver, &walk, live, options).await
 }
 
-/// [`load_oar_objects`] with the two budgets supplied, so a test can trip
-/// either without building an archive that large.
-async fn load_within<L: OwnerLookups>(
-    resolver: &mut OwnerResolver<L>,
-    root: &SimulatorRegion,
-    scenes: &[SimulatorRegion],
-    bytes: &[u8],
+/// The archive a load walks, and the two bounds it counts over. The bounds are
+/// fields so a test can trip either without building an archive that large.
+struct Walk<'a> {
+    root: &'a SimulatorRegion,
+    scenes: &'a [SimulatorRegion],
+    bytes: &'a [u8],
     source: OarSource,
-    live: &mut HashMap<Uuid, SceneObjects>,
-    options: &ObjectOptions,
     objects_max: usize,
     bytes_max: usize,
+}
+
+/// [`load_oar_objects`] with the walk supplied.
+async fn load_within<L: OwnerLookups>(
+    resolver: &mut OwnerResolver<L>,
+    walk: &Walk<'_>,
+    live: &mut HashMap<Uuid, SceneObjects>,
+    options: &ObjectOptions,
 ) -> ObjectLoad {
     let mut load = ObjectLoad {
         report: load_oar_with(
-            root,
-            scenes,
-            bytes,
-            source,
+            walk.root,
+            walk.scenes,
+            walk.bytes,
+            walk.source,
             |_, _, _, relative, use_entry| {
                 use_entry && !options.no_objects && relative.starts_with("objects/")
             },
@@ -415,11 +420,11 @@ async fn load_within<L: OwnerLookups>(
             by_scene.entry(scene).or_default().push(index);
         }
     }
-    if let Some(error) = refuse_limit(OAR_OBJECTS, objects_max, kept) {
+    if let Some(error) = refuse_limit(OAR_OBJECTS, walk.objects_max, kept) {
         load.report.error = Some(error);
         return load;
     }
-    if let Some(error) = refuse_limit(OAR_OBJECT_XML_BYTES, bytes_max, xml_bytes) {
+    if let Some(error) = refuse_limit(OAR_OBJECT_XML_BYTES, walk.bytes_max, xml_bytes) {
         load.report.error = Some(error);
         return load;
     }
@@ -436,6 +441,10 @@ async fn load_within<L: OwnerLookups>(
         };
         if !options.merge {
             load.events.push(ObjectEvent::Clear);
+            // `DeleteAllSceneObjects` empties the scene's group entities, so the
+            // list mirrors them: a later merge load's collision test must not
+            // still see the roots this one deleted.
+            state.roots.clear();
         }
         let indices: &[usize] = by_scene.get(&scene).map_or(&[], Vec::as_slice);
         let (events, counters) = load_scene(resolver, &load.report, indices, state, options).await;
@@ -527,6 +536,9 @@ async fn load_scene<L: OwnerLookups>(
                     root: archived_root,
                 });
                 held.remove(&archived_root);
+                // `DeleteSceneObject` (701) takes it out of `Entities`, so the
+                // list loses it with the rest of the deleted roots.
+                state.roots.retain(|root| *root != archived_root);
             } else {
                 continue;
             }
