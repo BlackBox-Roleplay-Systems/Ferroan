@@ -2032,11 +2032,11 @@ fn the_gating_modes_select_the_same_section() {
 #[test]
 fn the_refusal_names_the_module_and_the_reads_keep_the_pin_texts() {
     let mut config = Config::default();
-    config.set(SECTION, "LocalServiceModule", PIN_MODULE);
+    config.set(SECTION, "LocalServiceModule", "Some.Other.dll:OtherService");
     let setup = LoginSetup::open(&config).expect("opened");
     assert_eq!(
         setup.refusal(),
-        "the login section names OpenSim.Services.LLLoginService.dll:LLLoginService; this build does not serve a login service yet"
+        "the login section names Some.Other.dll:OtherService; this build serves only OpenSim.Services.LLLoginService.dll:LLLoginService"
     );
 
     config.set(SECTION, "LocalServiceModule", "");

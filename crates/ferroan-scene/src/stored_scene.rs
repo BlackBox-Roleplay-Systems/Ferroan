@@ -912,6 +912,18 @@ struct RuntimeObjects {
     /// over the stored blob; a runtime part carries its motion on its own live
     /// part and has no entry. Retired with its owner, beside `text` and `sale`.
     keyframe: HashMap<u32, Option<KeyframeMotion>>,
+    /// `SceneObjectGroup.Damage` written onto an admitted root by `llSetDamage`
+    /// (Q474, P4.G8.11). The admitted group stays immutable, so the value a
+    /// script sets rides here and [`StoredScene::part_damage`] reads it over the
+    /// stored snapshot, whose `m_damage` is the `-1.0` the field initializer
+    /// leaves (`SceneObjectPart.cs` 359 at Pin10); a runtime part carries its
+    /// damage on its own live part and has no entry. No column and no XML
+    /// element carries it, so a restored part reads `-1.0` again. Keyed by the
+    /// root's local id, because the pin writes the root and reads it back
+    /// through the root (`SceneObjectGroup.cs` 2069-2074). Retired with its
+    /// owner, beside `keyframe` and `sound_radius`, because local ids come from
+    /// one region-wide allocator.
+    damage: HashMap<u32, f32>,
     /// A part's vehicle parameter store, written by its own script (Q472): the
     /// pin's `SceneObjectPart.m_vehicleParams`, an `SOPVehicle` that exists
     /// only once `SetVehicleType` runs a type other than `TYPE_NONE`
@@ -2944,6 +2956,36 @@ impl StoredScene {
         None
     }
 
+    /// Every LSL script item id on every part of the group `local_id` sits in,
+    /// in the order the pin's `AttachmentScripts` walks them (Q474,
+    /// P4.G8.11): `foreach (SceneObjectGroup attachment in
+    /// presence.GetAttachments())` skipping a deleted group, then `foreach
+    /// (SceneObjectPart part in attachment.Parts)` — the group's parts with the
+    /// root first, as [`Self::group_parts`] resolves them — and inside each, the
+    /// `TaskInventory` rows whose `Type` is `AssetType.LSLText` or 10
+    /// (`PhloxEngine.cs` 1938-1956 at Pin10 7dbaf74dd6), in the inventory's
+    /// enumeration order, which Ferroan's stored order is.
+    ///
+    /// The pin's `IsDeleted` skip needs no branch here: a deleted group's parts
+    /// are in [`StoredScene::hidden`], and [`Self::group_parts`] answers none
+    /// for one, so the walk finds nothing and returns empty — the same answer
+    /// the skip gives. An unknown or removed address is empty for the same
+    /// reason, and the two the pin cannot tell apart.
+    pub(crate) fn group_script_items(&self, local_id: u32) -> Vec<Uuid> {
+        let mut items = Vec::new();
+        let Some((_root, parts)) = self.group_parts(local_id) else {
+            return items;
+        };
+        for part in parts {
+            for item in &part.items {
+                if item.asset_type == ASSET_TYPE_LSL_TEXT {
+                    items.push(item.item_id);
+                }
+            }
+        }
+        items
+    }
+
     /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571).
     /// The physical branch — the root carries the `Physics` flag and the
     /// worker reports its actor — forwards the actor's base data: the mass,
@@ -3511,6 +3553,76 @@ impl StoredScene {
             return false;
         }
         runtime.keyframe.insert(local_id, motion);
+        true
+    }
+
+    /// `SceneObjectGroup.Damage` for the group the addressed part sits in
+    /// (Q474): the root part's `m_damage`, which is the one the group property
+    /// reads (`SceneObjectGroup.cs` 2069-2074 at Pin10) and the one
+    /// `PrimDamage` answers through `Math.Max(0f, part.ParentGroup?.Damage ??
+    /// 0f)` (`LSLSystemAPI.cs` 6716). The pin keeps `-1.0` for "none" and deals
+    /// only damage above 0, so this answers the held value and not the clamped
+    /// one; the clamp is the write's, in [`Self::set_part_damage`]. A hidden or
+    /// unknown part is absent, as every live-state read is, and a part whose
+    /// group is gone is absent with it.
+    ///
+    /// No production caller yet. The pin reads the value back through
+    /// `PrimDamage` (`LSLSystemAPI.cs` 6716), which serves two rows that are not
+    /// merged: the `PRIM_DAMAGE` prim-params rule (set 8273-8275, get
+    /// 9162-9164), which is Q504's, and `llDetectedDamage`'s detect record,
+    /// which is Q493's. The scene's collision damage reads `ParentGroup.Damage`
+    /// too, and Ferroan's collision batch takes its contacts from a caller
+    /// callback, so the read has no seat there either. This row's replay reads
+    /// it to compare the clamp `llSetDamage` wrote — the same shape
+    /// `add_attachment`'s allow is.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn part_damage(&self, local_id: u32) -> Option<f32> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&root) {
+                return Some(prim.part.damage);
+            }
+            if let Some(&value) = runtime.damage.get(&root) {
+                return Some(value);
+            }
+        }
+        let &index = self.by_local_id.get(&root)?;
+        Some(self.parts[index].snapshot.damage)
+    }
+
+    /// `group.Damage = Math.Clamp(damage, 0f, 100f)` as `PrimSetDamage` writes
+    /// it (`LSLSystemAPI.cs` 6708-6714 at Pin10, through `llSetDamage`'s
+    /// `if (m_host == null) return;` at 6696-6700), the clamp the caller has
+    /// already run — this stores what it is handed, on the root, as the pin's
+    /// group property does. The pin marks no group changed and keeps no column,
+    /// so this stamps nothing either and the write reaches a backup with the
+    /// next edit that does dirty the root, as in C#. A runtime part takes the
+    /// value on its live part; an admitted part takes it on the runtime overlay
+    /// [`Self::part_damage`] reads back, the admitted group staying immutable. A
+    /// hidden or unknown part changes nothing and answers false, the pin's null
+    /// host; so does a part whose group is gone, because the pin's
+    /// `part.ParentGroup` null check returns before the write.
+    pub(crate) fn set_part_damage(&self, local_id: u32, damage: f32) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        let stored = self.by_local_id.contains_key(&root);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&root) {
+            prim.part.damage = damage;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.damage.insert(root, damage);
         true
     }
 
@@ -4420,6 +4532,12 @@ impl StoredScene {
             runtime.keyframe.remove(id);
             runtime.vehicle.remove(id);
             runtime.sound_radius.remove(id);
+            // Q474: the damage overlay retires with the rest, as `keyframe`
+            // and `sound_radius` do. A part absorbed into a runtime linkset
+            // takes the live part's own `m_damage`, which is the snapshot's
+            // -1.0 — the same loss the two overlays beside it take, and the
+            // pin's own `LinkToGroup` rebuilds the part around.
+            runtime.damage.remove(id);
             runtime.sound_flags.remove(id);
             runtime.sound_queueing.remove(id);
             runtime.selected.remove(id);
@@ -4480,6 +4598,8 @@ impl StoredScene {
         runtime.keyframe.remove(&id);
         runtime.vehicle.remove(&id);
         runtime.sound_radius.remove(&id);
+        // Q474: retired with the rest, as in `commit_link` above.
+        runtime.damage.remove(&id);
         runtime.sound_flags.remove(&id);
         runtime.sound_queueing.remove(&id);
         runtime.selected.remove(&id);
@@ -7948,6 +8068,9 @@ impl StoredScene {
                     runtime.keyframe.remove(id);
                     runtime.vehicle.remove(id);
                     runtime.sound_radius.remove(id);
+                    // Q474: the damage overlay retires with the rest, beside
+                    // the two above it.
+                    runtime.damage.remove(id);
                     runtime.sound_flags.remove(id);
                     runtime.sound_queueing.remove(id);
                     runtime.selected.remove(id);
@@ -8024,6 +8147,12 @@ impl StoredScene {
             runtime.look_at.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
+            // Q474: this admitted-only path retires the damage overlay too.
+            // The local ids come from one region-wide allocator, so an entry
+            // left here would answer for the next part to take the id; the
+            // four overlays above are retired on the paths that drop a runtime
+            // part, and this one does not drop any, so nothing else rides here.
+            runtime.damage.remove(&id);
             runtime.collision_parts.remove(&id);
         }
         runtime.collision_groups.remove(&root_local_id);
