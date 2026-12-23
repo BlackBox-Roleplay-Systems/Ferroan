@@ -1728,10 +1728,7 @@ mod tests {
                 };
                 let mut buf = [0u8; 1024];
                 let mut head = Vec::new();
-                loop {
-                    let Ok(read) = stream.read(&mut buf).await else {
-                        break;
-                    };
+                while let Ok(read) = stream.read(&mut buf).await {
                     if read == 0 {
                         break;
                     }
