@@ -453,10 +453,10 @@ pub(crate) struct CharacterSlot {
     /// Reports dropped at [`AVATAR_REPORT_CAP`] in the step now running,
     /// reported through `physics.avatar-contact-reports` by
     /// [`report_step_report_drops`], which `finish_character_contacts` calls
-    /// after its per-note report loop and not before it, so the readout is of
-    /// the whole step. Unlike [`Self::queued`], which `step_character` resets,
-    /// nothing else clears this: a drop is reported once, in the step that
-    /// raised it.
+    /// after its per-note report loop and not before it. Unlike [`Self::queued`],
+    /// which `step_character` resets, nothing else clears this: a drop is
+    /// reported once. The read covers the step's first two sources and not its
+    /// third — the post-loop `RefreshContacts` pass, which waits a step.
     report_drops: u64,
 }
 
@@ -837,15 +837,15 @@ unsafe fn queue_character_report(slot: &mut CharacterSlot, report: super::Stored
 ///
 /// Where this is called from is the whole reason it is its own function.
 /// `finish_character_contacts` calls it once on each of its two exits, and only
-/// after every report the step queues has been made: the `End`s and the
-/// avatar-vs-avatar reports the extended update raised from inside its
-/// callbacks, and then the per-note report that function makes for each contact
-/// at 3410 — which `docs/limits/physics.avatar-contact-reports.md` names as
-/// "the last of the three sources to run". A read taken before that loop would
-/// report a count that does not describe the step it was raised for, and leave
-/// the loop's own drops in the slot for the next step's readout to report as
-/// its own, or lose them outright when `remove_character` frees the slot before
-/// anything reads them again.
+/// after every report the extended update and that loop queue: the `End`s and
+/// the avatar-vs-avatar reports the update raised from inside its callbacks, and
+/// then the per-note report it makes for each contact at 3410 — which
+/// `docs/limits/physics.avatar-contact-reports.md` names as "the last of the
+/// three sources to run". A read above that loop would report a count that does
+/// not describe the step it was raised for, and leave the loop's own drops for
+/// the next step's readout to report as its own, or lose them when
+/// `remove_character` frees the slot first. The step's third source — the
+/// `RefreshContacts` pass after this function — is a recorded gap, not covered.
 fn report_step_report_drops(slot: &mut CharacterSlot) {
     let report_drops = slot.report_drops;
     slot.report_drops = 0;
@@ -2758,8 +2758,8 @@ impl RegionScene {
             // bounds one step and one avatar, as the row's brief asks. This is
             // the step's one unconditional reset; `finish_character_contacts`
             // reads and zeroes the drop count in `report_step_report_drops`,
-            // after its per-note report loop and on its no-contact exit, so the
-            // readout is of the whole step. Nothing else clears it.
+            // after its per-note report loop and on its no-contact exit. The
+            // `RefreshContacts` pass below is a third source, recorded as a gap.
             (*slot).queued = 0;
         }
         // The Z-up remap of the stair settings (4242-4254), behind the
