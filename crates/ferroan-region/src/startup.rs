@@ -712,7 +712,7 @@ async fn stage_caps(
 }
 
 /// The simulation state and the region's workers: the admission
-/// queue, the thirteen worker tasks and the frame senders.
+/// queue, the fifteen worker tasks and the frame senders.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_borrow)]
 async fn stage_workers(
@@ -733,6 +733,7 @@ async fn stage_workers(
     (
         SimulationState,
         mpsc::Receiver<AcceptedAgent>,
+        Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
