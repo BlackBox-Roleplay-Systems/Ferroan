@@ -168,6 +168,17 @@
 // effective vehicle parameters as the exact corrective commands, the scene's own
 // gravity, the lift and settle figures measured off the pin's samples and the
 // pin's own summary figures (BalloonOracle.cs).
+// It also writes mouselook-turn.txt, mouselook-hold.txt, mouselook-hold-out.txt and
+// mouselook-bank.txt (Q168, P3.23b): the harness's three mouselook scenarios at physics
+// rate 0 with the shipped [Jolt] section, plus `mouselook-hold` run a fourth time with
+// the driver out of mouselook, which is the transition the row names and no scenario of
+// its own carries. Each carries the driver's camera the run fed - read back off the live
+// actor through the pin's own `TryGetCameraData`, the call `JoltPrim.DriverCameraAxis`
+// makes - the run's effective vehicle parameters as the exact corrective commands, the
+// angular motor direction the camera's share left on the motor, and the pin's own
+// summary figures. The turn run uses the pin's own CI parameters for the scenario, so
+// the pin's committed baseline for `iw-mouselook-turn` witnesses its summary
+// (MouselookOracle.cs).
 // It also writes motorcycle.txt (Q171, P3.24a): InWorldz's VEHICLE_TYPE_MOTORCYCLE
 // (10002) with the shipped presets at physics rate 0 - the pin's harness has no
 // motorcycle scenario, so the recorder assembles one from the pin's own Scenario
@@ -423,6 +434,13 @@ static partial class RecordOracle
         // stock InWorldz balloon under the region's own gravity, with the
         // run's effective vehicle parameters as the exact corrective commands.
         manifest.Append("balloon").Append('\n');
+        // Q168 (P3.23b): the mouselook recordings - the driver's camera above the dead
+        // zone steering and banking, below it holding, and the same camera with the
+        // driver out of mouselook, which is the transition the row names.
+        manifest.Append("mouselook-turn").Append('\n');
+        manifest.Append("mouselook-hold").Append('\n');
+        manifest.Append("mouselook-hold-out").Append('\n');
+        manifest.Append("mouselook-bank").Append('\n');
         manifest.Append("motorcycle").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -718,6 +736,24 @@ static partial class RecordOracle
         string balloon = BalloonText();
         RejectMachinePaths(balloon, reference);
         File.WriteAllText(Path.Combine(directory, "balloon.txt"), balloon);
+        // Q168 (P3.23b): the mouselook channels, the driver's camera's integrated
+        // trace. The turn runs the pin's own CI parameters for the scenario, so the
+        // pin's committed baseline for `iw-mouselook-turn` witnesses its summary; the
+        // hold and the hold-out are the same camera with the driver in and out of
+        // mouselook, which is the transition the row names; the bank run's airplane is
+        // held up by the scenario's own buoyancy 1 and never released.
+        string mouselookTurn = MouselookTurnText();
+        RejectMachinePaths(mouselookTurn, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-turn.txt"), mouselookTurn);
+        string mouselookHold = MouselookHoldText();
+        RejectMachinePaths(mouselookHold, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-hold.txt"), mouselookHold);
+        string mouselookHoldOut = MouselookHoldOutText();
+        RejectMachinePaths(mouselookHoldOut, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-hold-out.txt"), mouselookHoldOut);
+        string mouselookBank = MouselookBankText();
+        RejectMachinePaths(mouselookBank, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-bank.txt"), mouselookBank);
         // Q171 (P3.24a): the motorcycle channel, the InWorldz type's preset as
         // its own case over time. The pin's harness has no motorcycle scenario,
         // so the recorder assembles one from the pin's own Scenario and Run API
