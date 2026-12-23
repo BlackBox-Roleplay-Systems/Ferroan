@@ -789,22 +789,41 @@ fn assert_single_stanza_diff(src: &Path, revision: &str, stanza: &[u8]) -> Resul
             )
         ));
     }
-    let status = git(src, &["status", "--porcelain"])?;
-    let lines: Vec<&str> = status.lines().collect();
-    if lines.len() != 1 {
+    // The paths that differ from the revision, asked for as plain path lists
+    // and not as `status --porcelain` lines. That format prefixes every line
+    // with a two-column index and worktree status, so an unstaged change — the
+    // one shape the override produces — starts with a space, and the
+    // shared `git` helper trims the whole output, so the space goes with it and
+    // the path lands a column early. The three lists cover the same ground
+    // without a prefix to misread: tracked files whose worktree differs from
+    // the revision, tracked files whose index does, and untracked ones.
+    // Ignored paths stay excluded, so a published tree's `bin`, `obj` and
+    // `publish` directories are not counted as drift.
+    let mut paths: Vec<String> = Vec::new();
+    let lists: [&[&str]; 3] = [
+        &["diff", "--name-only", "HEAD"],
+        &["diff", "--name-only", "--cached", "HEAD"],
+        &["ls-files", "--others", "--exclude-standard"],
+    ];
+    for args in lists {
+        for line in git(src, args)?.lines() {
+            if !paths.iter().any(|seen| seen == line) {
+                paths.push(line.to_string());
+            }
+        }
+    }
+    paths.sort();
+    if paths.len() != 1 {
         return Err(format!(
-            "the cross-leg clone differs from {revision} in {} paths, expected exactly one (global.json):\n{status}",
-            lines.len()
+            "the cross-leg clone differs from {revision} in {} paths, expected exactly one (global.json):\n{}",
+            paths.len(),
+            paths.join("\n")
         ));
     }
-    let line = lines[0];
-    let path = line
-        .get(3..)
-        .filter(|rest| line.as_bytes().get(2) == Some(&b' ') && !rest.is_empty())
-        .ok_or_else(|| format!("unexpected git status line {line:?}"))?;
-    if path != "global.json" {
+    if paths[0] != "global.json" {
         return Err(format!(
-            "the cross-leg clone's only change is {path}, expected global.json"
+            "the cross-leg clone's only change is {}, expected global.json",
+            paths[0]
         ));
     }
     let held = src.join("global.json");
@@ -2665,6 +2684,121 @@ mod tests {
         assert!(process_start_time(pid).is_none());
         // Repeated cleanup of a reaped handle never signals a reused PID.
         stop_child(&mut child);
+    }
+
+    /// The cross leg's witness, driven over a real repository. The override it
+    /// writes is an unstaged change to one tracked file, which is the shape
+    /// `git status --porcelain` prints with a leading space; a round of this
+    /// item ran the real clone and the witness refused it, because the shared
+    /// `git` helper trims the whole output and the path landed a column early.
+    /// So the first case below is the regression. The rest are what the witness
+    /// owes: a staged override reads as the same one change, a second changed
+    /// file and an untracked file refuse and name the count, a HEAD left at
+    /// another revision refuses naming it, and an ignored build output — which
+    /// a published tree carries and the warm path therefore witnesses — is not
+    /// drift.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_single_stanza_diff_witness_reads_the_override_it_writes() {
+        fn git_at(dir: &Path, args: &[&str]) -> String {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-stanza");
+        let src = dir.path().to_path_buf();
+        git_at(&src, &["init", "-b", "main"]);
+        git_at(&src, &["config", "user.email", "ferroan@example.invalid"]);
+        git_at(&src, &["config", "user.name", "Ferroan"]);
+        // What the revision ships and what the pin ships: both are one `sdk`
+        // stanza, so `require_sdk_shape` accepts either and the byte comparison
+        // is what tells them apart.
+        let shipped = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestFeature\",\n    \"version\": \"10.0.400\"\n  }\n}\n".to_vec();
+        let stanza = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestMajor\",\n    \"version\": \"10.0.113\"\n  }\n}\n".to_vec();
+        fs::write(src.join("global.json"), &shipped).unwrap();
+        git_at(&src, &["add", "global.json"]);
+        git_at(
+            &src,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "the revision"],
+        );
+        let revision = git_at(&src, &["rev-parse", "HEAD"]);
+        // The other revision, for the HEAD case below.
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        git_at(&src, &["add", "global.json"]);
+        git_at(
+            &src,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "another"],
+        );
+        let other = git_at(&src, &["rev-parse", "HEAD"]);
+        git_at(&src, &["checkout", "--quiet", revision.as_str()]);
+        // The harness's own order: write the override, then witness it. It is
+        // unstaged, which is the case the trimmed status line could not read.
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza),
+            Ok(()),
+            "the unstaged override must read as the one allowed change"
+        );
+        // The same override staged reads the same way: the index differs from
+        // the revision just as the worktree does.
+        git_at(&src, &["add", "global.json"]);
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza),
+            Ok(()),
+            "a staged override is the same one change"
+        );
+        // A second changed file refuses, and names the count.
+        fs::write(src.join("other.json"), "{}\n").unwrap();
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains("in 2 paths"), "{error}");
+        fs::remove_file(src.join("other.json")).unwrap();
+        // An untracked file refuses too, and an ignored path would not: the
+        // published tree's build output is ignored, so it is not drift.
+        fs::write(src.join("stray.json"), "{}\n").unwrap();
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains("in 2 paths"), "{error}");
+        fs::remove_file(src.join("stray.json")).unwrap();
+        // A HEAD left at another revision refuses before any path is read, and
+        // names the revision the clone is actually at.
+        git_at(&src, &["checkout", "--quiet", other.as_str()]);
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains(&other), "{error}");
+        // An ignored path is not drift. The warm path witnesses a tree that has
+        // already been published, and the revision's own `.gitignore` covers
+        // its `bin`, `obj` and `publish` directories, so the path lists have to
+        // exclude what git ignores rather than count it.
+        git_at(&src, &["checkout", "--quiet", revision.as_str()]);
+        fs::write(src.join(".gitignore"), "ignored.json\nbin/\n").unwrap();
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        git_at(&src, &["add", ".gitignore"]);
+        git_at(
+            &src,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "ignore one path",
+            ],
+        );
+        let head = git_at(&src, &["rev-parse", "HEAD"]);
+        fs::write(src.join("ignored.json"), "{}\n").unwrap();
+        fs::create_dir_all(src.join("bin")).unwrap();
+        fs::write(src.join("bin/out.dll"), b"x").unwrap();
+        assert_eq!(
+            assert_single_stanza_diff(&src, &head, &stanza),
+            Ok(()),
+            "an ignored build output is not drift"
+        );
     }
 
     #[test]
