@@ -24,5 +24,11 @@ mod zone;
 
 pub use authorize::router as authorization_router;
 pub use http::AuthHttp;
+#[cfg(test)]
+pub(crate) use model::AuthKind;
 pub use open::{AuthError, open_authorization};
 pub(crate) use open::{config_bool_either, refuse_transport};
+#[cfg(test)]
+pub(crate) use service::AuthService;
+#[cfg(test)]
+pub(crate) use store::AuthStore;

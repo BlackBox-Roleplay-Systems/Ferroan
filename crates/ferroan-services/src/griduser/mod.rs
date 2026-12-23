@@ -54,6 +54,8 @@ mod wire;
 pub use http::GridUserHttp;
 pub use model::{BATCH_SIZE, DATA_COLUMNS, DEFAULT_REALM, GridUser, ONLINE_TRUE};
 pub use open::GridUserError;
+#[cfg(test)]
+pub(crate) use service::{GridUserService, SystemClock};
 pub use store::{GridUserStore, StoreError};
 pub(crate) use wire::{FAILURE_XML, SUCCESS_XML};
 pub use wire::{Vec3, format_f32, parse_vector};
