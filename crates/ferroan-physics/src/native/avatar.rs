@@ -5421,8 +5421,32 @@ mod tests {
     /// one, so a run that fills the per-avatar bound must leave the scene-wide
     /// ring untouched — that is the difference between the two bounds and the
     /// last assertion here.
+    ///
+    /// The value is pinned by a literal in the test and not only in the limit
+    /// file, and the loop and every expectation are driven from that literal
+    /// rather than from the constants under test: changing either cap fails this
+    /// test instead of being followed by it, which is what makes the number the
+    /// limit id documents a number something stands on.
     #[test]
     fn the_per_avatar_report_bound_drops_past_its_cap() {
+        // 256 is Jolt's own `CharacterVirtual::mMaxNumHits` default
+        // (`vendor/JoltPhysics/Jolt/Physics/Character/CharacterVirtual.h` 53 in
+        // `oxijolt-sys` 1.6.0), which the pin never overrides
+        // (`MakeCharacterSettings` 3172-3187 sets no `MaxNumHits`), and which
+        // `docs/limits/physics.avatar-contact-reports.md` names as the id's
+        // value. It is a literal here so that neither constant can move without
+        // this test going red.
+        const DOCUMENTED: usize = 256;
+        assert_eq!(
+            AVATAR_CONTACT_CAP, DOCUMENTED,
+            "the note cap is no longer Jolt's own mMaxNumHits default, which \
+             docs/limits/physics.avatar-contact-reports.md names"
+        );
+        assert_eq!(
+            AVATAR_REPORT_CAP, DOCUMENTED,
+            "the per-avatar report bound is no longer the value its own limit \
+             id documents"
+        );
         let law = super::super::ContactLaw::new(
             std::ptr::null_mut(),
             super::super::GRAVITY_Z,
@@ -5456,28 +5480,28 @@ mod tests {
             child_user_b: 11,
             sub_shape: 0,
         };
-        for _ in 0..(AVATAR_REPORT_CAP + 5) {
+        for _ in 0..(DOCUMENTED + 5) {
             // SAFETY:
             // Ownership: this test owns both `law` and `slot`; the slot's `law`
             // is that law's address and nothing else holds either.
             // Lifetime: both outlive the loop and the reads below.
             // Threading: one thread; no callback runs, so the ring mutex is
             // uncontended.
-            // Bounds: one report at a time, `AVATAR_REPORT_CAP + 5` of them.
+            // Bounds: one report at a time, `DOCUMENTED + 5` of them.
             unsafe { queue_character_report(&mut slot, report()) };
         }
         let (held, dropped) = law.drain_reports();
         assert_eq!(
             held.len(),
-            AVATAR_REPORT_CAP,
-            "the per-avatar bound held more than its cap"
+            DOCUMENTED,
+            "the per-avatar bound held more than the cap its limit id documents"
         );
         assert_eq!(
             slot.report_drops, 5,
             "the reports past the cap were not counted"
         );
         assert_eq!(
-            slot.queued, AVATAR_REPORT_CAP as u32,
+            slot.queued, DOCUMENTED as u32,
             "the queue counted past its own cap"
         );
         assert_eq!(
