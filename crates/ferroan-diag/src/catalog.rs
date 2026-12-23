@@ -971,6 +971,10 @@ pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 /// Avatars one `jolt avatarstatus` report may hold.
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
+/// Contacts one character's update may note for `FinishCharacterContacts`.
+pub const PHYSICS_AVATAR_CONTACTS: &str = "physics.avatar-contacts";
+/// Hits the avatar strike pass keeps from its two casts.
+pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.
 pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";

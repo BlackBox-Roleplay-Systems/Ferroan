@@ -139,9 +139,32 @@ use ferroan_scripting::{
     unix_seconds,
     wallclock_seconds,
 };
+// The four the test-only delivery names. `PostedCounter` and its request are
+// gated together, so an ungated import of any of them would be unused in every
+// non-test build and the workspace's `-D warnings` would refuse it there. The
+// manager's two types ride the same gate: `scene_open.rs` builds the region's
+// in its own and `scene_state.rs` names the field's, and this file's two test
+// scene constructors are the only other place that names them.
+#[cfg(test)]
+use ferroan_scripting::{CHAT_REGION, Chat, ListenEvent, ListenLimits, ListenManager, ListenSink};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+/// What one test-only delivery posted: the item of every event it matched, in
+/// post order. The length is the whole of what the flag a control sets decides,
+/// and the item beside it is the script `SetActive`'s own `m_itemID` argument
+/// scopes by, so a post to another script cannot pass for this one's.
+#[cfg(test)]
+#[derive(Default)]
+struct PostedCounter(Vec<Uuid>);
+
+#[cfg(test)]
+impl ListenSink for PostedCounter {
+    fn post(&mut self, event: ListenEvent) {
+        self.0.push(event.item);
+    }
+}
 
 use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
@@ -321,10 +344,25 @@ mod scene_estate_bans;
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
 // asks; the port of `LandManagementModule.Join` is `parcels::join`.
 mod scene_parcel_join;
+// Q746's own module, beside the join's as the same rule asks: the three
+// ownership posts (abandon, reclaim, deed) and the frame's apply behind them,
+// while this file is being split (Q795c); the port of the three pin handlers
+// and their gates is `parcels::ownership`.
+mod scene_parcel_ownership;
 // Q528's own module, not a Q795 move: the row adds no banner group to this
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
 mod scene_npc_movement;
+// Q366's (P4.F3.3) own module, beside Q528's and for the same reason: the
+// row's four listen handlers — `llListen`, `llListenControl`, `llListenRemove`
+// and `osListenRegex`, over the region's `ListenManager` — were never a banner
+// group of this file's `impl Scene`, and the busy-file rule for the row puts
+// them in their own `impl Scene` from the start. What this file adds for the
+// row is this line, the four `scene_ids` names Q806's glob import above
+// brings in, the four dispatch arms in `Scene::scene_call`, the `listens`
+// field `scene_state.rs` declares and `scene_open.rs` builds, and the
+// test-only delivery request below.
+mod scene_listen;
 // Q456's return-object bindings. Not a Q795c move: no banner group left this
 // file for it, and the row added no method here — the two `impl Scene`
 // handlers and the region's return charge are all in the child, and this file
@@ -343,6 +381,19 @@ mod scene_attachments;
 // arm and the two viewer packets' sends. The inventory form, its two helpers
 // and the deferred tail are the row's second part.
 mod scene_detach;
+// Q484a's own module, not a Q795 move and not a Q495 extension: the three
+// names the frame can answer — `llKey2Name`, `llGetUsername` and
+// `llGetDisplayName` — read the frame's own name facts, so their bodies live
+// in their own `impl Scene` and this file carries only the declaration and
+// the one dispatch arm below that reaches them. The scene ids come from the
+// glob at the top of this file (Q806), so the declaration adds no name list.
+mod scene_name_facts;
+// Q482's (P4.G9.8) own module, not a Q795 move: the row adds no banner group
+// to this file, so `llSetAgentRot` and `llGetAgentRot` and the immediate terse
+// send they share live in their own `impl Scene` from the start, and this file
+// carries only the declaration, the two `scene_ids` names the dispatch below
+// matches on and the two arms themselves.
+mod scene_agent_rot;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -376,6 +427,11 @@ mod scene_render_material;
 // `impl Scene` from the start and this file carries only the declaration and
 // the two dispatch arms, the shape Q528's and Q456's rows set.
 mod scene_camera_constants;
+// Q483's agent-information row: the six scene handlers of P4.G9.9 and their
+// constants. New methods of this row land there and not in this file, which is
+// busy; the declarations and the dispatch arms below are the only edits it
+// carries, as the Q795c split asks and Q490's and Q495's rows did.
+mod scene_agent_information;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -1633,6 +1689,60 @@ pub struct Seat {
     pub camera: [f32; 3],
 }
 
+/// One presence as the remote admin's agent list reads it (Q693, P5.76): the
+/// members `XmlRpcGetAgentsMethod` takes off a `ScenePresence`
+/// (`RemoteAdminPlugin.cs` 2145–2208 at Pin10 `7dbaf74dd6`), plus the two name
+/// parts `XmlRpcTeleportAgentMethod`'s name lookup compares
+/// (`SceneGraph.cs` 1027–1037). The frame reads them on its own thread and
+/// answers the whole list at once, so the ported body holds the pin's filter
+/// and lookup rather than the frame doing either.
+///
+/// The order of a [`TerrainFrame::presence_rows`] answer is Ferroan's own: the
+/// pin walks `SceneGraph.m_scenePresenceList`, cached from a `Dictionary`'s
+/// `Values` (`SceneGraph.cs` 963–975), which is insertion order until a removal
+/// reuses a slot and is not reproducible between runs. Ferroan's map is a hash
+/// map, so the rows come back sorted by [`Self::uuid`] — deterministic, and the
+/// row's own evidence carries one presence, where the two orders agree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresenceRow {
+    /// `ScenePresence.Name` (1202): `"{Firstname} {Lastname}"`, the two parts
+    /// read off the controlling client at 1200–1201. A presence whose two parts
+    /// are both empty — a view child seated before any attach — is named by a
+    /// single space, which is what that format leaves between them.
+    pub name: String,
+    /// `ScenePresence.UUID` (`m_uuid`, the client's `AgentId`, 1203).
+    pub uuid: Uuid,
+    /// `ScenePresence.PresenceType` (130–137), whose `.ToString()` the reply
+    /// spells `User` or `Npc`.
+    pub kind: crate::npc::PresenceType,
+    /// `ScenePresence.currentParcelUUID` (197–219). `None` is the pin's
+    /// `UUID.Zero` field initial at 197, which its `.ToString()` spells as the
+    /// nil uuid.
+    pub parcel: Option<Uuid>,
+    /// `ScenePresence.AbsolutePosition`.
+    pub position: [f32; 3],
+    /// `ScenePresence.Lookat` (648–655): the stored camera at axis with Z
+    /// dropped and normalised, through [`crate::terse::look_at`].
+    pub look_at: [f32; 3],
+    /// `ScenePresence.Velocity`.
+    pub velocity: [f32; 3],
+    /// `ScenePresence.Flying` (328–336): true only with a physics actor that
+    /// flies.
+    pub flying: bool,
+    /// `ScenePresence.SitGround` (362).
+    pub sit_ground: bool,
+    /// `ScenePresence.IsSatOnObject` (1019): `ParentID != 0`.
+    pub sat_on_object: bool,
+    /// `ScenePresence.IsChildAgent` (1001), the flag the agent list filters on
+    /// and the root lookups require clear.
+    pub child: bool,
+    /// `ScenePresence.Firstname` and `.Lastname` (659–660), which
+    /// `GetScenePresence(firstName, lastName)` compares as two parts rather
+    /// than as the joined [`Self::name`].
+    pub first: String,
+    pub last: String,
+}
+
 /// One inbound child `AgentPosition` after the source-cell shift.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChildViewUpdate {
@@ -2685,6 +2795,35 @@ pub(crate) enum Request {
         legacy_sit_offsets: bool,
         reply: oneshot::Sender<()>,
     },
+    /// One region chat delivered through the region's listens, and the script
+    /// each post it made named. Tests only: the frame's manager is the one the
+    /// four listen calls register in and nothing else on the frame's thread
+    /// reads it, so the request channel cannot show what `llListenControl` did
+    /// to a registration without this. The delivery is the region-chat kind,
+    /// whose unlimited range skips the distance test and the speaker's position
+    /// lookup, as the manager's own cases deliver it.
+    #[cfg(test)]
+    ListenDeliver {
+        channel: i32,
+        message: String,
+        reply: Sender<Vec<Uuid>>,
+    },
+    /// One script item's listen registrations released at an end the pin
+    /// releases on (Q366's review FIX): the script thread's drive asks for it at
+    /// the point the session's own listen count goes back, and the frame applies
+    /// it on the thread that owns the registrations (D39). It is a request of
+    /// its own and not a `ScriptScene` because no LSL function reaches it — the
+    /// generated dispatch has one arm per binding marker, and a release is not a
+    /// binding. The reply exists so the drive's wait ends once the release has
+    /// landed, as a scene call's does, rather than on an argument about the
+    /// channel's ordering; `Request::SimulatorFacts` is the same shape for a
+    /// request that is not a scene call. `forget` is the pin's unload end and
+    /// also frees the item's listen-rate record.
+    ListenRelease {
+        item: Option<Uuid>,
+        forget: bool,
+        reply: Sender<()>,
+    },
     /// `llDamage`'s body (Q474, P4.G8.11): the pin's shim defers it through
     /// `RunAsync` (`SyscallShim.cs` 7168-7175 at Pin10), so the lane worker
     /// that runs it asks the frame thread — which owns the scene state (D39) —
@@ -3034,6 +3173,14 @@ pub(crate) enum Request {
         part: Uuid,
         root: Uuid,
         reply: oneshot::Sender<usize>,
+    },
+    /// Every presence as the remote admin's agent list reads it (Q693, P5.76):
+    /// `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), the shared list the
+    /// pin walks, root and child together. The frame answers the whole list and
+    /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
+    /// the one a recording compares against.
+    PresenceRows {
+        reply: oneshot::Sender<Vec<PresenceRow>>,
     },
     /// One body inserted before the next simulate. The answer is the view
     /// after that step.
@@ -4369,6 +4516,18 @@ impl TerrainFrame {
     pub fn admin_agent_count(&self) -> Result<Pending<i32>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AdminAgentCount { reply })?;
+        Ok(answer)
+    }
+
+    /// Every presence the frame holds, as [`PresenceRow`] (Q693, P5.76): the
+    /// pin's `Scene.GetScenePresences()`, root and child together and in the
+    /// pin's own member set. The remote admin's agent list and its teleport
+    /// lookup both read this one answer, so the filter and the name match stay
+    /// in the ported body beside the C# they follow. A stopped frame refuses
+    /// the question.
+    pub fn presence_rows(&self) -> Result<Pending<Vec<PresenceRow>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PresenceRows { reply })?;
         Ok(answer)
     }
 
@@ -9470,6 +9629,45 @@ fn answer(
             scene.legacy_sit_offsets = legacy_sit_offsets;
             let _ = reply.send(());
         }
+        #[cfg(test)]
+        Request::ListenDeliver {
+            channel,
+            message,
+            reply,
+        } => {
+            let mut posted = PostedCounter::default();
+            scene.listens.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel,
+                    speaker_name: "Speaker",
+                    // A speaker that is no part in the scene, so the chain's
+                    // own-prim rule does not skip the registration and the
+                    // position lookup has nothing to answer for either.
+                    speaker_key: Uuid::nil(),
+                    message: &message,
+                    speaker_position: [0.0; 3],
+                    destination: Uuid::nil(),
+                },
+                &|_| None,
+                &|_| None,
+                &mut posted,
+            );
+            let _ = reply.send(posted.0);
+        }
+        Request::ListenRelease {
+            item,
+            forget,
+            reply,
+        } => {
+            // The listen release a script end asks for (Q366's review FIX):
+            // the pin's `Remove(UUID)` or `Forget`, applied here where the
+            // registrations live, and answered once they have gone so the
+            // drive's wait ends and its next slice arms the fresh state's own
+            // against an empty item.
+            scene.scene_listen_release(item, forget);
+            let _ = reply.send(());
+        }
         // Q474's two lane calls (P4.G8.11): the lane worker's body asks the
         // frame thread for the door's raise half, and the frame answers with the
         // post's remains and returns to its loop. The worker owns the door's
@@ -9863,6 +10061,9 @@ fn answer(
                 None => 0,
             };
             let _ = reply.send(offered);
+        }
+        Request::PresenceRows { reply } => {
+            let _ = reply.send(scene.presence_rows());
         }
         Request::QueueBody { placed, reply } => {
             if held_len(scene) >= REQUEST_QUEUE {
@@ -15578,6 +15779,62 @@ impl Scene {
         walked
     }
 
+    /// Every presence the frame holds as [`PresenceRow`] (Q693, P5.76): the
+    /// pin's `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), which answers
+    /// the scene graph's shared list — root and child presences together, its
+    /// own remark at 5770–5777 saying so. The members are the ones
+    /// `XmlRpcGetAgentsMethod` reads (2145–2208) and the two name parts the
+    /// teleport's lookup compares; the `IsChildAgent` filter and the name match
+    /// stay in the caller, beside the C# they follow.
+    ///
+    /// The order is Ferroan's own. The pin walks a list cached from a
+    /// `Dictionary`'s `Values` (`SceneGraph.cs` 963–975), which is insertion
+    /// order until a removal reuses a slot and is not reproducible between
+    /// runs; Ferroan's presence map is a hash map, so the rows come back sorted
+    /// by uuid and [`PresenceRow`] records that. The row's own evidence carries
+    /// one presence, where the two orders agree.
+    ///
+    /// The list is the frame's own presences and carries no cap of its own. What
+    /// bounds it is the region's own avatar limit and not a new one here:
+    /// `region.root-agents` admits at most 40 root sessions
+    /// (`RegionSettings.AgentLimit`), and a child admission holds one of
+    /// `region.dispatch-children`' 61 child places while it runs, so the rows
+    /// are bounded before the reply is built and nothing is cut silently.
+    fn presence_rows(&self) -> Vec<PresenceRow> {
+        let mut rows: Vec<PresenceRow> = self
+            .presences
+            .iter()
+            .map(|(agent, avatar)| {
+                // `ScenePresence.Name` (1202) is `String.Format("{0} {1}",
+                // Firstname, Lastname)`, and [`Self::presence_name_parts`]
+                // answers the two parts Q571b's name lookup already reads. A
+                // row is a presence the pin would hold a `ScenePresence` for,
+                // and that always takes its parts off a controlling client
+                // (1200–1201), so the no-look case — which the pin has no
+                // answer for — still answers the format's own single space
+                // rather than a text of its own.
+                let (first, last) = self.presence_name_parts(*agent, avatar);
+                PresenceRow {
+                    name: format!("{first} {last}"),
+                    uuid: *agent,
+                    kind: avatar.presence,
+                    parcel: avatar.parcel,
+                    position: avatar.pose.position,
+                    look_at: crate::terse::look_at(avatar.body.camera_at_axis()),
+                    velocity: avatar.pose.velocity,
+                    flying: avatar.body.flying(),
+                    sit_ground: avatar.body.view().sit_ground,
+                    sat_on_object: avatar.body.sits_on_object(),
+                    child: avatar.body.child_agent(),
+                    first,
+                    last,
+                }
+            })
+            .collect();
+        rows.sort_by_key(|row| row.uuid);
+        rows
+    }
+
     /// The estate handler's teleport targets (Q663), behind the pin's one
     /// gate. `Some(prey)` is `EstateRequestHandler.TeleportHomeOneUser`'s leg
     /// (`EstateRequestHandler.cs` 193-194 at Pin10 `7dbaf74dd6`:
@@ -19489,6 +19746,10 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_LISTEN => self.scene_listen(call),
+            SCENE_LISTEN_CONTROL => self.scene_listen_control(call),
+            SCENE_LISTEN_REMOVE => self.scene_listen_remove(call),
+            SCENE_OS_LISTEN_REGEX => self.scene_os_listen_regex(call),
             SCENE_HTTP_REQUEST => self.scene_http_request(call),
             SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
@@ -19598,6 +19859,10 @@ impl Scene {
             SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
             SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
             SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
+            // The Q482 agent rotation: the trigger-gated write and the
+            // granter's read, in their own module `scene_agent_rot`.
+            SCENE_SET_AGENT_ROT => self.scene_set_agent_rot(call),
+            SCENE_GET_AGENT_ROT => self.scene_get_agent_rot(call),
             // The Q475 controls and permission key: the grant-gated take and
             // the release write the presence's control state and the stored
             // item's grant, and the key reads the stored item.
@@ -19814,6 +20079,16 @@ impl Scene {
             | SCENE_GET_SCRIPT_NAME
             | SCENE_SET_OBJECT_DESC
             | SCENE_SET_OBJECT_NAME => self.scene_identity_getters(call),
+            // Q484a's names row — the three scene bindings of P4.G9.10a the
+            // frame's own name facts answer, `llKey2Name`, `llGetUsername` and
+            // `llGetDisplayName` at ids 48400-48402. One arm and one call, as
+            // the identity row above: the bodies are the `impl Scene` methods
+            // in `frame/scene_name_facts.rs`, and the three ids arrive through
+            // the glob at the top of this file (Q806), so this arm adds no name
+            // list to it.
+            SCENE_KEY2NAME | SCENE_GET_USERNAME | SCENE_GET_DISPLAY_NAME => {
+                self.scene_name_facts(call)
+            }
             // The eight inventory getters (Q447): every one reads the calling
             // part's own task inventory (`m_host.TaskInventory`), so each arm
             // is a plain read with no gate — the `ll` table carries no
@@ -19828,6 +20103,12 @@ impl Scene {
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
             SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
+            SCENE_GET_AGENT_INFO => self.scene_get_agent_info(call),
+            SCENE_GET_AGENT_SIZE => self.scene_get_agent_size(call),
+            SCENE_GET_AGENT_LANGUAGE => self.scene_get_agent_language(call),
+            SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
+            SCENE_IS_FRIEND => self.scene_is_friend(call),
+            SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -33581,6 +33862,8 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_info_replay;
+    mod agent_rot_replay;
     mod animation_replay;
     mod attachments;
     mod ban_enforcement;
@@ -33611,6 +33894,7 @@ mod tests {
     mod email_part_facts;
     mod estate_bans;
     mod estate_flag_write;
+    mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_edits_replay;
@@ -33639,6 +33923,7 @@ mod tests {
     mod link_replay;
     mod link_unlink_replay;
     mod linkset_data_replay;
+    mod listen_handles_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
@@ -33657,6 +33942,7 @@ mod tests {
     mod parcel_experience_entries;
     mod parcel_join;
     mod parcel_media_music_replay;
+    mod parcel_ownership_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
@@ -33835,6 +34121,11 @@ mod tests {
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290); a test scene with no config takes the
+            // code defaults, as the manager's own cases do.
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -57638,6 +57929,11 @@ mod tests {
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290); a test scene with no config takes the
+            // code defaults, as the manager's own cases do.
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,

@@ -194,7 +194,7 @@ impl PostgresContainer {
     fn start(run: &Run) -> Result<Self, String> {
         let name = &run.name;
         let _ = Command::new("docker")
-            .args(["rm", "-f", name])
+            .args(["rm", "-f", "-v", name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -223,7 +223,7 @@ impl PostgresContainer {
             .map_err(|error| format!("could not run docker: {error}"))?;
         if !status.success() {
             let _ = Command::new("docker")
-                .args(["rm", "-f", name])
+                .args(["rm", "-f", "-v", name])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -267,7 +267,7 @@ impl PostgresContainer {
 impl Drop for PostgresContainer {
     fn drop(&mut self) {
         let _ = Command::new("docker")
-            .args(["rm", "-f", &self.name])
+            .args(["rm", "-f", "-v", &self.name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
