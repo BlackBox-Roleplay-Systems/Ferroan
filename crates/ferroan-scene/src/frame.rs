@@ -77,13 +77,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
-    REGION_ACCOUNT_LOOKUP_JOBS,
-    PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
-    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
-    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
-    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
-    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
+    PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
+    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
+    REGION_ITEM_DELETE_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
+    REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
+    REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
     SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
@@ -201,9 +200,7 @@ use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
-use crate::name_requests::{
-    AccountAnswer, AccountInbox, AccountJob, AccountNames, ACCOUNT_JOBS,
-};
+use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountInbox, AccountJob, AccountNames};
 use crate::notecard::{
     Card, NOTECARD_EOF, NOTECARD_NAK, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox,
     NotecardJob, NotecardQ376Answer, NotecardQ376Read, NotecardRead, count_miss_sleep,
@@ -6043,7 +6040,11 @@ impl TerrainFrame {
     /// asker's prim through the dataserver fan-out or drops it where the part is
     /// gone, and answers the `ByName` answer's parked `llName2Key` call; the
     /// worker does not wait. A stopped frame refuses the post.
-    pub fn account_resolved(&self, job: AccountJob, answer: AccountAnswer) -> Result<(), TerrainError> {
+    pub fn account_resolved(
+        &self,
+        job: AccountJob,
+        answer: AccountAnswer,
+    ) -> Result<(), TerrainError> {
         self.request(Request::AccountFetched { job, answer })
     }
 

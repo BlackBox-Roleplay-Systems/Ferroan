@@ -65,7 +65,7 @@
 
 use super::*;
 
-use crate::name_requests::{AccountAnswer, AccountJob, AccountQuery, NamePresence, ACCOUNT_JOBS};
+use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountJob, AccountQuery, NamePresence};
 
 /// The pause the pin's `SysReturn` leaves on the call at 4905: the query key
 /// comes back a tenth of a second after the call was made, whatever the lookup
@@ -91,9 +91,7 @@ impl Scene {
     /// request body whole, so the two ids name one arm each and one body.
     pub(super) fn scene_name_requests(&mut self, call: &SceneCall) -> SceneAnswer {
         match call.func {
-            SCENE_REQUEST_USERNAME | SCENE_REQUEST_DISPLAY_NAME => {
-                self.name_request_username(call)
-            }
+            SCENE_REQUEST_USERNAME | SCENE_REQUEST_DISPLAY_NAME => self.name_request_username(call),
             SCENE_NAME2KEY => self.name_name2key(call),
             other => SceneAnswer::Failed(
                 format!("scene call {other} has no name-requests handler").into(),
@@ -265,7 +263,9 @@ impl Scene {
                 "ferroan-scene: an llName2Key account lookup is already parked; this one answers the zero key"
             );
             let _ = reply.send(SceneAnswer::Value(SceneValue::Key(NAME_ZERO_KEY.to_vec())));
-            return SceneAnswer::Failed("a parked llName2Key lookup has no answer of its own".into());
+            return SceneAnswer::Failed(
+                "a parked llName2Key lookup has no answer of its own".into(),
+            );
         }
         let job = AccountJob {
             query: AccountQuery::ByName(first, last),
@@ -382,7 +382,12 @@ impl Scene {
                     // no event is raised. The key went back at 4905 already.
                     return;
                 };
-                self.notecard_fanout(job.part, job.asker, &job.query_id, &format!("{first} {last}"));
+                self.notecard_fanout(
+                    job.part,
+                    job.asker,
+                    &job.query_id,
+                    &format!("{first} {last}"),
+                );
             }
             (AccountQuery::ByName(..), AccountAnswer::Key(account)) => {
                 let Some(reply) = self.pending_name_reply.take() else {
@@ -392,7 +397,9 @@ impl Scene {
                     return;
                 };
                 let key = account.unwrap_or_else(Uuid::nil);
-                let _ = reply.send(SceneAnswer::Value(SceneValue::Key(key.to_string().into_bytes())));
+                let _ = reply.send(SceneAnswer::Value(SceneValue::Key(
+                    key.to_string().into_bytes(),
+                )));
             }
             (query, answer) => {
                 // A worker that answered the wrong query. It cannot happen over

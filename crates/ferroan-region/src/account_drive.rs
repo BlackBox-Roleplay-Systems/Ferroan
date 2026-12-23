@@ -33,7 +33,9 @@
 use std::sync::Arc;
 
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::name_requests::{AccountAnswer, AccountInbox, AccountJob, AccountNames, AccountQuery};
+use ferroan_scene::name_requests::{
+    AccountAnswer, AccountInbox, AccountJob, AccountNames, AccountQuery,
+};
 
 /// Spawn the one account worker. The inbox comes from
 /// [`TerrainFrame::account_inbox`] and `accounts` is the region's user-account
@@ -49,11 +51,7 @@ pub fn spawn(
     })
 }
 
-async fn run(
-    frame: Arc<TerrainFrame>,
-    mut inbox: AccountInbox,
-    accounts: Arc<dyn AccountNames>,
-) {
+async fn run(frame: Arc<TerrainFrame>, mut inbox: AccountInbox, accounts: Arc<dyn AccountNames>) {
     while let Some(job) = inbox.recv().await {
         let answer = lookup(&accounts, &job).await;
         if let Err(error) = frame.account_resolved(job, answer) {
@@ -66,7 +64,9 @@ async fn run(
 /// frame, as `notecard_drive`'s `fetch_card` is.
 async fn lookup(accounts: &Arc<dyn AccountNames>, job: &AccountJob) -> AccountAnswer {
     match &job.query {
-        AccountQuery::ByKey(agent) => AccountAnswer::Name(accounts.name_by_key(job.scope, *agent).await),
+        AccountQuery::ByKey(agent) => {
+            AccountAnswer::Name(accounts.name_by_key(job.scope, *agent).await)
+        }
         AccountQuery::ByName(first, last) => {
             AccountAnswer::Key(accounts.key_by_name(job.scope, first, last).await)
         }

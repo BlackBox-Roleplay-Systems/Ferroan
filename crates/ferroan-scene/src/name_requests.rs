@@ -69,12 +69,7 @@ pub trait AccountNames: Send + Sync {
     /// fallback (5189-5191): the account's `PrincipalID`, which
     /// `UserAccount.PrincipalID` parses leniently and a null account leaves the
     /// body answering `UUID.Zero`.
-    fn key_by_name(
-        &self,
-        scope: Uuid,
-        first: &str,
-        last: &str,
-    ) -> AccountFuture<'_, Option<Uuid>>;
+    fn key_by_name(&self, scope: Uuid, first: &str, last: &str) -> AccountFuture<'_, Option<Uuid>>;
 }
 
 /// One presence's name facts, as the frame's scan and its one-key lookup both

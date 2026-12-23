@@ -1270,7 +1270,9 @@ async fn stage_workers(
             match frame.set_account_names(Some(Arc::clone(&accounts))) {
                 Ok(pending) => {
                     if let Err(error) = pending.wait().await {
-                        tracing::warn!("ferroan-region: the account reach was not installed: {error}");
+                        tracing::warn!(
+                            "ferroan-region: the account reach was not installed: {error}"
+                        );
                     }
                 }
                 Err(error) => {
