@@ -237,6 +237,21 @@ fn parse_recording(value: &serde_json::Value) -> Result<Recording, String> {
     if seed.is_empty() || forms.is_empty() {
         return Err("the fixture carries no seed or no form".to_string());
     }
+    // A statement the fixture puts after its last form has no form to run before:
+    // `post_forms` runs one before each form and iterates the forms, so a statement
+    // placed at `forms.len()` is never reached and would be dropped in silence. That
+    // is the same failure `apply_seed` refuses one step later, where a statement the
+    // store turns down is an error and not a skip, so it is refused here by position
+    // rather than replayed against a state the pin was never recorded in. The
+    // committed fixture ends on a form — measured over its 288 steps: the last is a
+    // post and all 94 of its sql steps sit at or before the 287th — so this refuses a
+    // shape the recording does not have and moves no figure the compare reports.
+    if let Some((at, _)) = late.iter().find(|(position, _)| *position >= forms.len()) {
+        return Err(format!(
+            "the fixture places a statement at {at}, after its last form, where the replay \
+             posts nothing and would drop the statement in silence"
+        ));
+    }
     Ok(Recording {
         seed,
         late,
