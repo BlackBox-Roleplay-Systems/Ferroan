@@ -450,8 +450,14 @@ const ASSET_TYPE_LINK: i32 = 24;
 /// as the four above were.
 #[cfg(any(target_os = "linux", test))]
 const INV_TYPE_WEARABLE: i32 = 18;
-/// The creation date every seeded row carries. The recording's own items use
-/// 1700000000, and a fixed value keeps a read's answer off the run's clock.
+/// The creation date every seeded row carries. The recording's own posted forms
+/// carry it, not its seed: 31 of its 194 forms post `CreationDate=1700000000`,
+/// 17 `ADDITEM` and 14 `UPDATEITEM`, while the other 163 carry no `CreationDate`
+/// field at all and its 33 seed item inserts carry 33 distinct dates, only one of
+/// them this one. The items those 31 forms wrote are the 607 of the recording's
+/// 1108 expected item-table entries and the 15 of its 32 final item rows that
+/// carry the date, so a fixed value keeps a read's answer off the run's clock and
+/// stays the date the recording itself shows.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) const SEEDED_CREATION: i64 = 1700000000;
 #[cfg(any(target_os = "linux", test))]
@@ -1923,10 +1929,26 @@ mod tests {
             .iter()
             .filter(|row| row.starts_with("insert into inventoryitems"))
             .count();
-        // Two agents, each a root, the nineteen system folders, Friends and All,
-        // and the two folders of the cycle chain over the first agent's Objects.
-        assert_eq!(folders, 2 * (1 + SKELETON.len() + 2) + 2, "{folders}");
-        assert_eq!(items, 2 * DEFAULT_ITEMS.len() * 2, "{items}");
+        // The two figures are literals and not `SKELETON.len()` and
+        // `DEFAULT_ITEMS.len()`, because an expected count computed from a
+        // constant of the module under test shrinks together with it: a dropped
+        // skeleton entry or a dropped default-appearance item would lower the
+        // seed and the expectation by the same amount and leave this test green.
+        // The pin's own calls give the same two figures. `CreateUserInventoryLocked`
+        // (`XInventoryService.cs` 146-213) writes the root at 158, the nineteen
+        // `EnsureSystemFolder` calls at 166-210 and Friends and All under Calling
+        // Cards at 173-174, so 22 folders an agent; the two folders of the cycle
+        // chain this row adds over the first agent's Objects make 46.
+        // `CreateDefaultAppearanceEntries` (`UserAccountService.cs` 856-960) adds
+        // six items at 877, 893, 909, 925, 943 and 959, each followed by its
+        // Current Outfit link at 878, 894, 910, 926, 944 and 960, so 12 rows an
+        // agent and 24 for the two. What those counts are made of is pinned
+        // elsewhere and not here: the nineteen name and type pairs by
+        // `the_skeleton_is_the_pins_nineteen_and_the_cases_name_their_folders`
+        // and `the_skeleton_pairs_are_the_ones_the_fixture_records`, the six
+        // names, their asset ids and their four rows each by the loops below.
+        assert_eq!(folders, 46, "{folders}");
+        assert_eq!(items, 24, "{items}");
         for name in [
             "Default Eyes",
             "Default Shape",
@@ -1957,13 +1979,27 @@ mod tests {
         assert!(rows.iter().any(|row| row.contains("'Cycle Parent'")));
         assert!(rows.iter().any(|row| row.contains("'Cycle Child'")));
         // The seeded creation date keeps a read off the run's clock, and the two
-        // permission masks are the pin's own.
+        // permission masks are the pin's own. All three figures are written below
+        // as the literals they are and not read back out of `SEEDED_CREATION`,
+        // `PERMS_ALL` and `PERMS_COPY`, for the reason the two counts above give:
+        // an expectation taken from a constant of the module under test moves
+        // with it, so a retyped mask or date leaves this test green. The decimal
+        // spellings are what `item_sql` renders an `i64` as. `PermissionMask.Copy`
+        // is `1 << 15`, 32768 (`Util.cs` 80), and the six Current Outfit links
+        // carry it in all five permission fields (`UserAccountService.cs`
+        // 1215-1219); `PermissionMask.All` is `0x8e000`, 581632 (`Util.cs` 86),
+        // and the six wearables carry it in all five (`UserAccountService.cs`
+        // 871-875). The date is the one the recording's own posted forms carry,
+        // counted and cited at `SEEDED_CREATION` rather than repeated here.
+        const CREATION_DATE: &str = "1700000000";
+        const PERMISSIONS_ALL: &str = "581632";
+        const PERMISSIONS_COPY: &str = "32768";
         for row in rows
             .iter()
             .filter(|row| row.starts_with("insert into inventoryitems"))
         {
-            assert!(row.contains(&SEEDED_CREATION.to_string()), "{row}");
-            assert!(row.contains(&PERMS_ALL.to_string()) || row.contains(&PERMS_COPY.to_string()));
+            assert!(row.contains(CREATION_DATE), "{row}");
+            assert!(row.contains(PERMISSIONS_ALL) || row.contains(PERMISSIONS_COPY));
         }
     }
 

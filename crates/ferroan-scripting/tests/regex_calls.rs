@@ -746,6 +746,7 @@ fn the_owner_grant_reads_the_facts() {
             creator_id: owner,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         }),
     };
 

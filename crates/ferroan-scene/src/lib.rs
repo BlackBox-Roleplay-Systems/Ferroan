@@ -301,15 +301,17 @@ pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
     ArchiveCandidate, ArchivePermissions, ArchivedRegion, AssetData, AssetReport, AssetWrite,
-    LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport,
-    OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain,
-    ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
-    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, ScenesGroup, SimulatorRegion,
-    UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming, can_archive_object,
-    create_control_file, gather_region_assets, land_data_path, load_oar, load_oar_settings,
-    load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan, object_body,
-    object_filename, object_path, parse_load_oar, parse_save_oar, request_assets, save_oar,
-    save_oar_to_file, save_object, terrain_body,
+    LoadOarOptions, LoadOarParse, LoadOarRegion, MAX_OAR_OBJECT_XML_BYTES, MAX_OAR_OBJECTS,
+    MemberKind, OarEntry, OarEstateWrite, OarObject, OarReport, OarSceneSettings, OarSettings,
+    OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain, ObjectEvent, ObjectLoad,
+    ObjectOptions, ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember,
+    SaveOarOptions, SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, SceneObjects,
+    ScenesGroup, SimulatorRegion, UuidGatherer, archivable, asset_member_id, asset_member_path,
+    asset_naming, can_archive_object, create_control_file, gather_region_assets, land_data_path,
+    load_oar, load_oar_objects, load_oar_settings, load_oar_terrain, load_oar_terrain_baked,
+    load_oar_with, member_plan, object_body, object_filename, object_path, parse_load_oar,
+    parse_save_oar, request_assets, reset_group_ids, save_oar, save_oar_to_file, save_object,
+    terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{

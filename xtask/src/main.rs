@@ -115,6 +115,15 @@
 //! SQLite. The differences Q28b and Q28c record are stated as rules the run must
 //! cover and every one of which must fire; `docs/found/Q28g1.md` states them.
 //!
+//! `useraccount service-generate` builds `tools/useraccount-oracle` and records
+//! what the pinned `UserAccountService` leaves in the three stores when it
+//! creates one account — the account row, the folders, the items, the links, the
+//! appearance rows and the log lines each case writes — over the pinned
+//! `XInventoryService` and `AvatarService` on SQLite. `service-verify` runs the
+//! pin again and requires the same file. There is no HTTP, no port and no live
+//! harness: Robust reaches the account service in process, so the suite calls
+//! `CreateUser` directly.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -489,6 +498,11 @@ mod oar;
 mod offlineim_oracle;
 mod oracle;
 mod oracle_reference;
+/// The class-level member census of the oracle projects that share one
+/// `partial` type over several files (Q810). Test-only: nothing but
+/// `cargo xtask check`'s test step reads it, and it needs no .NET.
+#[cfg(test)]
+mod oracle_sets;
 mod ossl_builtins;
 mod owner_lookups;
 mod persist;
@@ -508,6 +522,7 @@ mod slua_conformance;
 mod terrain_image_bmp;
 mod trailing_fixtures;
 mod twice;
+mod useraccount_oracle;
 mod xasset_live;
 mod yengine_globals;
 mod yengine_tokens;
@@ -603,6 +618,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
        cargo xtask inventory service-replay mysql|postgres
+       cargo xtask useraccount service-generate|service-verify
        cargo xtask offlineim service-generate|service-verify
        cargo xtask offlineim parsers-generate|parsers-verify
        cargo xtask offlineim cross
@@ -684,7 +700,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar verify
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
-       cargo xtask script-oracle generate|verify
+       cargo xtask script-oracle generate|verify   (build alone with `build`; Q810)
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
        cargo xtask attachments-oracle generate|verify
@@ -703,6 +719,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask give generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
+       cargo xtask oar-objects generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
@@ -813,6 +830,11 @@ fn main() -> ExitCode {
         ["script-oracle", "verify"] => {
             access_oracle::run_into("script", "ScriptOracle", "script-oracle", false)
         }
+        // Q810: the build half of the two above, with no recording run. CI
+        // runs it for a pull request or a batch that touches the tool, because
+        // the sets are one `partial class Program` and a member name two sets
+        // claim stops the tool compiling without any merge conflict saying so.
+        ["script-oracle", "build"] => access_oracle::build_only("script", "ScriptOracle"),
         ["ossl-gate-oracle", "generate"] => {
             access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", true)
         }
@@ -875,6 +897,8 @@ fn main() -> ExitCode {
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
         ["oar-owners", "verify"] => access_oracle::run("oar-owners", "OarOwnersOracle", false),
+        ["oar-objects", "generate"] => access_oracle::run("oar-objects", "OarObjectsOracle", true),
+        ["oar-objects", "verify"] => access_oracle::run("oar-objects", "OarObjectsOracle", false),
         ["creator-name", "generate"] => {
             access_oracle::run("creator-name", "CreatorNameOracle", true)
         }
@@ -1331,6 +1355,8 @@ fn main() -> ExitCode {
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
         ["inventory", "service-replay", backend] => inventory_replay::replay(backend),
+        ["useraccount", "service-generate"] => useraccount_oracle::useraccount_service(true),
+        ["useraccount", "service-verify"] => useraccount_oracle::useraccount_service(false),
         ["offlineim", "service-generate"] => offlineim_oracle::service(true),
         ["offlineim", "service-verify"] => offlineim_oracle::service(false),
         ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
@@ -1783,7 +1809,9 @@ mod tests {
         // skips the Windows and macOS jobs), the Windows job next to its
         // docs-only condition, and the Linux job, which has no needs edge;
         // macOS keeps its schedule- and manual-only condition, which already
-        // excludes drafts. In live.yml it guards scope and the gate; the
+        // excludes drafts. In live.yml it guards scope, the gate and the script
+        // oracle's compile step (Q810), which a pull request starts only for a
+        // diff that touches the tool; the
         // eleven work jobs instead carry `github.event_name != 'pull_request'
         // &&`, so a pull request never starts them and the full harness runs
         // only in the merge queue, on the push a landing produces, nightly or
@@ -1793,7 +1821,7 @@ mod tests {
             assert!(workflow.contains("types: [opened, synchronize, reopened, ready_for_review]"));
         }
         assert_eq!(ci.matches(draft_guard).count(), 3);
-        assert_eq!(live.matches(draft_guard).count(), 2);
+        assert_eq!(live.matches(draft_guard).count(), 3);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
         // Eleven, where this counted seven before Q591c split the `scenarios`
