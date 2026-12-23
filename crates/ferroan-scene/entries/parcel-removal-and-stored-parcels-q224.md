@@ -57,4 +57,23 @@ Neither the divide nor the join needs Q648's single pending store slot widened:
 messages and the slot carries one at a time, which is all either needs. A full
 writer channel hands the first back and the second replaces it, under the
 coalescing rule Q648's entry file already states — the latest edit wins, the row
-upsert being idempotent.
+upsert being idempotent. `a_full_channel_lets_the_divide_keep_only_the_latest_store`
+pins that rule on a divide: with the channel full, the parent's shrunken row does
+**not** reach the database in that window, only the cut's does, and the parent's
+edit is lost until the next one. That is Q648's coalescing, not this row's, and
+the test says so rather than asserting a stronger guarantee.
+
+The three backends' land statements are now measured against the pin rather than
+only read in it. `cargo xtask regionstore parcels-sqlite`, `parcels-mysql` and
+`parcels-postgres` write a second parcel with an access list — one agent allowed,
+one banned, one allowed until an expiry — and a third that the pin stores and then
+removes through its own `RemoveLandObject`, and `regionstore_parcels_sqlite_store_and_removal`
+compares Ferroan's reader with the pin's writer field by field on the SQLite pair.
+The comparison is two-directional on the two servers as well: the pin reads what
+Ferroan wrote into the second region and gets the cells it wrote itself. The
+fixtures show the removal asymmetry above — MySQL's dump keeps the removed
+parcel's access row as an orphan, the other two do not — and PostgreSQL's records
+that the pin's own `StoreLandObject` cannot write a non-empty access list at all,
+which is [TB98](../../../docs/tranquillity-bugs/tb98-a-postgres-parcel-access.md).
+[docs/testing/oracles/parcel-store-legs.md](../../../docs/testing/oracles/parcel-store-legs.md)
+describes the legs and `docs/found/Q224.md` the measurements.
