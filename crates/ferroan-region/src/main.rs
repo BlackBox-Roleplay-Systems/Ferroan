@@ -2273,7 +2273,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
                 // override are the circuit's, as they are for `RegionInfo`
-                // and `PreloadSound` above.
+                // and `PreloadSound` above. The second of the two, 160, is the
+                // packet Q480c's `llClearCameraParams` sends as well, so its
+                // arm is here and not down beside the setter's.
                 ferroan_scene::AvatarPacket::RemoveInventoryItem(packet) => {
                     out.push(ferroan_client::AvatarPacket::RemoveInventoryItem(packet));
                 }
@@ -2298,6 +2300,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
+                }
+                // The follow-cam setter (Q480c) reaches the granting viewer
+                // alone: the frame built it whole from a granted
+                // `llSetCameraParams`, and it carries no `AgentData`, so as
+                // with the parcel media packets above there is no session for
+                // the circuit to stamp.
+                ferroan_scene::AvatarPacket::SetFollowCamProperties(packet) => {
+                    out.push(ferroan_client::AvatarPacket::SetFollowCamProperties(packet));
                 }
             }
         }
