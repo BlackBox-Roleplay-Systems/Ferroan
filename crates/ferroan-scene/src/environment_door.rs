@@ -139,7 +139,8 @@ pub enum SettingsSave {
     /// [`RegionSettings`](crate::settings) holds `telehub_object` and nothing
     /// reads it back, so the write goes to the row and stops there. The pin's
     /// save persists the whole object, `m_telehubObject` included, and its
-    /// in-memory value then serves every later read; [docs/found/Q219b.md]
+    /// in-memory value then serves every later read;
+    /// [docs/found/Q219b.md](../../../docs/found/Q219b.md)
     /// records the gap and the row that would close it.
     Telehub(uuid::Uuid),
 }
