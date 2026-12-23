@@ -1160,20 +1160,26 @@ fn bounds(tree: &Tree, forms: &TreeForms, check: &ContentCheck) -> String {
     let items = u128::try_from(TREE_ITEMS).unwrap_or(0);
     let whole_tree = u128::try_from(per_row).unwrap_or(0) * items;
     format!(
-        "bounds: the largest single answer is {} bytes against http.query-bytes' 1048576, the \
-         size at which this harness stops reading a reply, and the largest of each class is \
-         skeleton {} bytes, folder content {} bytes and batched {} bytes; the largest batched \
-         answer carries {} items and asks COUNT={} against inventory.multi-ids' 4096, and its \
-         rows sit under inventory.reply-rows' 100000; the skeleton's store read carries {} rows \
-         against inventory.rows' 100000 and inventory.row-bytes' 64 MiB. One answer carrying all \
-         {} items would be about {} bytes at the {} bytes a batched answer's item row costs here, \
-         past http.query-bytes and past the 8 MiB inventory.reply puts on the region's own \
-         inventory client, which is why the tree is nested and the batch is chunked. The region's \
-         other inventory bounds — its 10000-row inventory.content-rows on one folder read, and \
-         its 256-item inventory.fetch-items and 64-folder inventory.fetch-folders on the \
-         FetchInventory2 capability — are not on this path either: the command posts to the \
-         service and reads the reply itself. The C# side caps none of these.",
+        "bounds: the largest single answer is {} bytes against http.query-bytes' {}, the size \
+         at which this harness stops reading a reply and the cap this run enforces, and the \
+         largest of each class is skeleton {} bytes, folder content {} bytes and batched {} \
+         bytes; the largest batched answer carries {} items and asks COUNT={} against \
+         inventory.multi-ids' 4096, and its rows sit under inventory.reply-rows' 100000; the \
+         skeleton's store read carries {} rows against inventory.rows' 100000 and \
+         inventory.row-bytes' 64 MiB. One answer carrying all {} items would be about {} bytes \
+         at the {} bytes a batched answer's item row costs here, past http.query-bytes and past \
+         the 8 MiB inventory.reply puts on the region's own inventory client, which is why the \
+         tree is nested and the batch is chunked. The region's other inventory bounds — its \
+         10000-row inventory.content-rows on one folder read, and its 256-item \
+         inventory.fetch-items and 64-folder inventory.fetch-folders on the FetchInventory2 \
+         capability — are not on this path either: the command posts to the service and reads \
+         the reply itself. The C# side caps none of these. Only the first figure above is one \
+         this run enforces, and it is formatted from ferroan_http::MAX_QUERY_BYTES rather than \
+         typed; the other eight are the values the docs/limits entry for each id carries and \
+         are not constants this crate can reach, so a limit that moves leaves them stale until \
+         that entry and this paragraph are re-read together.",
         check.largest_reply,
+        ferroan_http::MAX_QUERY_BYTES,
         check.largest_by_class[0],
         check.largest_by_class[1],
         check.largest_by_class[2],
@@ -1568,6 +1574,26 @@ mod tests {
         }
         assert!(text.contains("291846"), "{text}");
         assert!(text.contains("860"), "{text}");
+        // The one bound this run enforces is printed from the constant that
+        // enforces it, so a limit that moves moves the figure with it instead of
+        // leaving a typed literal to contradict the bound actually applied. The
+        // other eight figures belong to other crates' private constants, which
+        // this one cannot reach without editing code it does not own, so the
+        // paragraph names where they come from rather than implying otherwise.
+        let enforced = format!("http.query-bytes' {}", ferroan_http::MAX_QUERY_BYTES);
+        assert!(
+            text.contains(&enforced),
+            "the bounds text does not pair the id with {enforced}: {text}"
+        );
+        assert!(
+            text.contains("formatted from ferroan_http::MAX_QUERY_BYTES"),
+            "the bounds text does not name the source of its enforced figure: {text}"
+        );
+        let reachable = "the other eight are the values the docs/limits entry for each id carries";
+        assert!(
+            text.contains(reachable),
+            "the bounds text does not say the other figures are not reachable constants: {text}"
+        );
     }
 
     #[test]
