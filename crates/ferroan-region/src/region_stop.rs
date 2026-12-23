@@ -261,6 +261,20 @@ impl LiveBackup {
 /// joins it or cancels it" a property of the type rather than of every call
 /// site. The abort is a no-op once the task has exited, so the leg's own success
 /// passes through it unchanged.
+///
+/// Only this leg gets a guard, and the difference is what the task holds when its
+/// caller goes. The writer keeps the region's object store and a pool connection
+/// and keeps writing to them, so ending it is the repair. The tasks
+/// [`Parts::closes_join`] and [`Parts::chat_join`] keep are finite and
+/// self-terminating — each staged `DELETE` is its own `CLOSE_TIMEOUT`, ten
+/// seconds, and `StartChat::close` joins a delivery thread that ends when its
+/// channel closes — and what they hold is work the stop has already taken out of
+/// its book, so ending them would be the loss the slots exist to prevent:
+/// aborting the staged-close task on drop discards exactly the closes a crossing
+/// left with it, and joining both before answering `Stopped` puts the wait back
+/// on a request handler, which is the unbounded leg the bound is there to refuse.
+/// Both are left to finish; the detach when the last [`RegionStop`] handle goes is
+/// recorded at each slot rather than repaired.
 struct WriterGuard(tokio::task::JoinHandle<()>);
 
 impl Drop for WriterGuard {
@@ -537,7 +551,9 @@ struct Parts {
     /// the handle and detaches the task — still holding the closes it took, so
     /// they are still sent, with nothing left to observe them. That is the same
     /// residue the chat leg's task and the frame's own thread have, for the same
-    /// reason.
+    /// reason. This slot is deliberately not wrapped in a [`WriterGuard`]:
+    /// aborting on drop would discard the closes the slot exists to keep, and
+    /// [`WriterGuard`]'s own doc gives the difference.
     closes_join: Mutex<Option<tokio::task::JoinHandle<()>>>,
     chat: Option<Arc<std::sync::Mutex<StartChat>>>,
     /// The `spawn_blocking` task this region's chat leg started, kept here so the
@@ -559,7 +575,10 @@ struct Parts {
     /// answered. It is empty when the last [`RegionStop`] handle goes, which
     /// drops the task's handle and detaches it — the same residue the frame's own
     /// thread has, for the same reason, and the same reason the pin's `Close()`
-    /// returns while its heartbeat thread may still be inside one more frame.
+    /// returns while its heartbeat thread may still be inside one more frame. A
+    /// `spawn_blocking` handle ignores `abort()` in any case, so a [`WriterGuard`]
+    /// around this slot could not end the task even if ending it were right;
+    /// [`WriterGuard`]'s own doc says why it is not.
     chat_join: Mutex<Option<tokio::task::JoinHandle<()>>>,
     save: Mutex<Option<LiveBackup>>,
 }
