@@ -157,28 +157,52 @@ async fn run_backup_writer(
     }
 }
 
-/// Q648 and Q224: one message's land phase — the parcel's `StoreLandObject`
-/// upsert and then each `RemoveLandObject`, in the order
-/// `LandManagementModule.Clear` gives (874-897: the default parcel is created and
-/// stored at 888, then `TriggerLandObjectRemoved` fires for every old parcel at
-/// 891-895). One pool for the whole phase, as a batch gets one, so a join's
-/// slaves cost one open and not one each. The frame queues the writes and runs
-/// no SQL (D6, Q74); this is their statement.
+/// Q648 and Q224: one message's land phase — each `RemoveLandObject` and then
+/// the parcel's `StoreLandObject` upsert. One pool for the whole phase, as a
+/// batch gets one, so a join's slaves cost one open and not one each. The frame
+/// queues the writes and runs no SQL (D6, Q74); this is their statement.
 ///
-/// The store runs before the removals, so a message whose `land` and `removals`
-/// name the **same** parcel would delete the row it had just written. Nothing
-/// here refuses that pairing, because the frame is what keeps it from arising:
-/// each mutation splits into one message per order the pin gives — a join's
-/// slaves' removals leave before its master's store (`performFinalLandJoin` 916
-/// then 917), and a divide's parent store leaves before the cut's (1313 then
-/// 1316) — and the frame's `queue_land_write` flushes on its own, so the two
-/// orders are two messages and not one. The parcels a mutation stores and the
-/// ones it removes are disjoint, which is what makes the order inside a single
-/// message unobservable. docs/found/Q224.md records the two tests that hold the
-/// split; the phase's own glue is row-tested here, by the three tests over
-/// `LandWriter` at the foot of this file, which run the pool open, the
-/// store-before-remove order, the error join and the `done` ack over a temp copy
-/// of the persist fixture and a live writer task.
+/// **The removals run first, which is the pin's order for a message carrying
+/// both** (Q224's review FIX). A join queues its slaves' removals and then its
+/// master's store through two flushes, and `flush_pending_land` drains one store
+/// per message while gluing the whole removal list to the first (`frame.rs`
+/// 32017-32022); behind a full channel the master's store and the slaves'
+/// removals therefore arrive on **one** message, and the order inside it is the
+/// one `performFinalLandJoin` gives — `removeLandObject` at 916 for every slave,
+/// then `UpdateLandObject` at 917 for the master, whose trigger
+/// `EventManager.cs` 2057-2060 turns into the store. The two sets are disjoint
+/// parcels, so the order changes no row once both halves commit. What it changes
+/// is the state a crash or a failed removal leaves behind.
+///
+/// Store first, the master's union bitmap commits over slave rows still standing
+/// and the next load reads the **older** slave back: SQLite orders by `rowid`
+/// (`parcels.rs` 1609), `LAND_UPSERT` is `ON CONFLICT(UUID) DO UPDATE` so the
+/// master keeps the rowid it was created with, and `ParcelMap::insert` (829-834)
+/// drops a parcel whose bitmap overlaps one already inserted. The region comes
+/// back as the slave and the cells only the master owned are no longer that
+/// parcel; MySQL and PostgreSQL select with no `ORDER BY`, so which row survives
+/// is unspecified there. Removal first, the same crash leaves the slaves gone and
+/// the master on its pre-join bitmap — the join reads back as not having
+/// happened, which is the loss the pin itself would take.
+///
+/// A removal that fails twice is reported and the store is **skipped**, for the
+/// same reason: the master's union over rows still standing is that state. The
+/// retry is one and fixed, not a bound on work arriving from outside — SQLite can
+/// answer `SQLITE_BUSY`, and PostgreSQL's `RemoveLandObject` deletes its two
+/// tables on two connections with no transaction, so a second attempt can finish
+/// what the first started. A skipped store loses the message's removals, since
+/// the writer consumes the message either way (`objects.rs` 141-153); the ack
+/// carries the error and the frame logs it.
+///
+/// `LandManagementModule.Clear` (874-897) gives the **opposite** order — the
+/// default parcel is stored at 888 and `TriggerLandObjectRemoved` fires for every
+/// old parcel at 891-895 — and that sequence belongs to P2.0e4.6b, which has not
+/// wired `Clear` to this writer. `queue_land_removals` has exactly one caller
+/// today, the join (`frame/scene_parcel_join.rs` 116), so no message reaching
+/// this phase carries `Clear`'s pairing; when `Clear` is wired it must carry its
+/// own order rather than inherit this one. docs/found/Q224.md records the tests.
+/// The phase's glue is row-tested at the foot of this file, over a temp copy of
+/// the persist fixture and a live writer task.
 async fn write_land(
     store: &ObjectStore,
     region: Uuid,
@@ -190,13 +214,36 @@ async fn write_land(
     }
     let pool = open_pool(store).await?;
     let result = async {
+        // The pin's order: every slave goes before the master is stored, so a
+        // crash between the two leaves the join undone rather than an older slave
+        // covering the master's cells.
+        let mut refused: Vec<(Uuid, String)> = Vec::new();
+        for parcel in removals {
+            match remove_land_object(&pool, *parcel).await {
+                Ok(()) => {}
+                Err(first) => match remove_land_object(&pool, *parcel).await {
+                    Ok(()) => {}
+                    Err(second) => {
+                        refused.push((*parcel, format!("{first}; the retry answered {second}")));
+                    }
+                },
+            }
+        }
+        // A removal that did not take leaves its row standing, and storing the
+        // master's union over that row is the state the next load reads back as
+        // the slave. Skip the store and say so instead.
+        if !refused.is_empty() {
+            let detail: Vec<String> = refused
+                .iter()
+                .map(|(parcel, error)| format!("{parcel}: {error}"))
+                .collect();
+            return Err(format!(
+                "a land removal failed and the parcel's store was skipped: {}",
+                detail.join("; ")
+            ));
+        }
         if let Some(land) = land {
             store_land_object(&pool, region, land)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        for parcel in removals {
-            remove_land_object(&pool, *parcel)
                 .await
                 .map_err(|error| error.to_string())?;
         }
@@ -341,6 +388,9 @@ mod tests {
     struct LandWriter {
         _dir: ferroan_testkit::TempDir,
         connection: String,
+        /// The temp copy's own path, for the one test that has to run SQL the
+        /// writer's pool will not: a trigger that makes `DELETE FROM land` fail.
+        path: std::path::PathBuf,
         tx: tokio::sync::mpsc::Sender<QueuedBackup>,
         _writer: tokio::task::JoinHandle<()>,
     }
@@ -405,6 +455,7 @@ mod tests {
         LandWriter {
             _dir: dir,
             connection,
+            path,
             tx,
             _writer: writer,
         }
@@ -471,30 +522,83 @@ mod tests {
         assert_eq!(stored.area, 65536, "the bitmap came back whole");
     }
 
-    /// A message naming **one** parcel in both lists. The store runs first and
-    /// the removal after it, so the row the message wrote is the row the removal
-    /// deletes, access rows included, and the ack still answers `Ok` because
-    /// neither statement failed.
+    /// The phase's order, witnessed on real rows: a message naming **one** parcel
+    /// in both lists removes it and then stores it, so the row is there at the
+    /// end, access rows included. Under the store-then-remove order this same
+    /// message left no row, which is the order the FIX reverses.
     ///
-    /// `write_land`'s doc states the pairing cannot arise from the frame — every
-    /// mutation splits into one message per order the pin gives, and the frame's
-    /// `queue_land_write` flushes on its own, so the two orders leave as two
-    /// messages. This is what a message carrying both would do, and the reason
-    /// the order inside one message is the order the pin's `Clear` gives rather
-    /// than one anyone chose.
+    /// The pairing does not arise from the frame — `queue_land_removals`' one
+    /// caller is the join, whose master and slaves are disjoint parcels — but a
+    /// message that carries both is what a full channel collapses a join into,
+    /// and the order inside it is `performFinalLandJoin`'s (916 then 917). This
+    /// is the test that holds it.
     #[tokio::test]
-    async fn a_message_naming_one_parcels_in_both_lists_leaves_no_row() {
+    async fn a_message_naming_one_parcels_in_both_lists_leaves_the_row_stored() {
         let writer = land_writer();
         let land = seeded_land(&writer).await;
         let id = land.parcel.id;
         writer
             .send(Some(land), vec![id])
             .await
-            .expect("the phase ran: a store and a removal of the same row");
+            .expect("the phase ran: a removal and then the store of the same row");
         let held = writer.parcels().await;
         assert!(
-            held.iter().all(|parcel| parcel.id != id),
-            "the removal ran after the store, so the row it wrote is gone"
+            held.iter().any(|parcel| parcel.id == id),
+            "the removal ran before the store, so the row it removed is written back"
+        );
+    }
+
+    /// Makes every `DELETE FROM land` fail. That is the first statement
+    /// `remove_land_object` runs and the one `store_land_object` does not run at
+    /// all — its `DELETE` is over `landaccesslist` and its upsert is over `land`
+    /// — so the two halves of the phase are isolated and the store cannot be
+    /// blamed for the removal's failure.
+    async fn refuse_land_deletes(writer: &LandWriter) {
+        let url = format!("sqlite://{}", writer.path.display());
+        let pool = sqlx::SqlitePool::connect(&url)
+            .await
+            .expect("the temp copy opens for the trigger");
+        sqlx::query(
+            "CREATE TRIGGER q224_refuse_delete BEFORE DELETE ON land \
+             BEGIN SELECT RAISE(ABORT, 'q224 test refusal'); END",
+        )
+        .execute(&pool)
+        .await
+        .expect("the refusal trigger is created");
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
+    /// A removal that failed twice leaves its row standing, and the phase then
+    /// **skips** the store rather than committing the master's union over it:
+    /// that is the state the next load reads back as the slave, because SQLite
+    /// orders by `rowid` and `ParcelMap::insert` drops the overlapping parcel.
+    /// The row is asserted unchanged rather than merely present, which holds both
+    /// halves at once — a removal that had taken would have deleted it, and a
+    /// store that had run would have renamed it.
+    #[tokio::test]
+    async fn a_failed_removal_skips_the_store_rather_than_cover_the_row() {
+        let writer = land_writer();
+        refuse_land_deletes(&writer).await;
+        let mut land = seeded_land(&writer).await;
+        let id = land.parcel.id;
+        let before = land.parcel.name.clone();
+        land.parcel.name = "q224-must-not-land".to_owned();
+        let error = writer
+            .send(Some(land), vec![id])
+            .await
+            .expect_err("a removal that fails twice is reported on the ack");
+        assert!(
+            error.contains("store was skipped"),
+            "the ack names the skip, not just the failure: {error}"
+        );
+        let held = writer.parcels().await;
+        let parcel = held
+            .iter()
+            .find(|parcel| parcel.id == id)
+            .expect("the row the removal failed on is still there");
+        assert_eq!(
+            parcel.name, before,
+            "the store did not run, so the row still carries the bytes it arrived with"
         );
     }
 
