@@ -40,7 +40,11 @@ enum AssetBackend {
 /// ordinally there: `JoltModule.EngineName` at `JoltModule.cs` 31 is `"Jolt"`,
 /// `JoltScene.Initialise` reads `physics` against it at `JoltScene.cs` 424-425,
 /// and `meshing` must equal `"Meshmerizer"` at `JoltScene.cs` 427-432 or the
-/// module logs and throws "Invalid physics meshing option for Jolt". A
+/// module logs `[JOLT SCENE] [Startup] meshing must be set to "Meshmerizer" for
+/// the Jolt physics module.` at 430 and throws `Invalid physics meshing option
+/// for Jolt` at 431. The two are not the same text and only the first reaches
+/// the log: `live.rs`'s `JOLT_MESHING_REFUSAL` greps for the logged line, so an
+/// operator looking for the exception's own words finds nothing. A
 /// lowercase `jolt` is not the module's name and selects nothing, and the
 /// Ferroan side warns on it too (`jolt_config.rs` 363), so neither writer
 /// lowercases what it writes.
