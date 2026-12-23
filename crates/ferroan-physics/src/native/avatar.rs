@@ -7,17 +7,34 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
-//   SupportRadiusOf 3170, MakeCharacterSettings 3172-3187,
-//   LooseObjectInStep 3255-3281, BuildStandingCapsule 3744-3758,
+//   WireCharacter 3143-3166, SupportRadiusOf 3170,
+//   MakeCharacterSettings 3172-3187, NoteCharacterBodyContact 3223-3250,
+//   LooseObjectInStep 3255-3281, MoveOutOfCapsule 3283-3296,
+//   WakeWhatNoLongerRests 3300-3311, PointVelocity 3314-3318,
+//   StrikeSpeed 3322, CharacterFeetNormalZ 3326,
+//   FinishCharacterContacts 3340-3413, Strikes 3418, Strike 3424-3446,
+//   StrikeAvatarsInTheWay 3630-3646, StrikeAvatarInTheWay 3652-3696,
+//   SomethingNearer 3700-3715, BuildStandingCapsule 3744-3758,
 //   RemoveCharacter 3760-3793, SetCharacterTransform 3795-3807,
-//   ReGroundCharacter 3819-3839, CharacterShapeMaxPenetrationDepth 3862,
+//   SetCharacterWantsContactEvents 3810-3818, ReGroundCharacter
+//   3819-3839, CharacterShapeMaxPenetrationDepth 3862,
 //   SetShapeWithoutScratch 3864-3865, SetCharacterShape 3867-3902,
 //   SetCharacterMass 3904-3912, ReplaceCharacterForSupportRadius
-//   3917-3932, SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
-//   StepCharacter 4102-4319, SetClear 4335-4343,
-//   SetCharacterBuoyancy 4428-4434, DefaultCollideSettings 4734-4745,
+//   3917-3932, SetCharacterMovement 3954-3966, AddCharacterImpulse
+//   3968-3987, SetCharacterCarry 3989-3997, ArrivalCarryFadeSeconds
+//   4004, RelaxArrivalCarry 4008-4021, PushFadeOnGroundSeconds 4023,
+//   PushFadeFlyingSeconds 4024, ApplyPushes 4031-4062, StepCharacter
+//   4102-4319, SetClear 4335-4343, CarriedSpeedSlack 4346,
+//   CarriedVelocity 4352-4369, SetCharacterBuoyancy 4428-4434,
+//   FadePush 4508-4522, DefaultCollideSettings 4734-4745,
 //   OverlapBox 4776-4799, CollectUniqueBodies 4894-4912, the Step phase 1
-//   at 5131-5147 and the record at 5530-5589),
+//   at 5131-5147, the Step's strike call at 5154-5156, the record at
+//   5530-5589 and CharacterBodyContact at 5592),
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
+//   (AllowOutsideRegion 97, ApplyCharacterState 183-212 with its
+//   KeepInRegion call at 187, EdgeMargin 219, KeepInRegion 221-234,
+//   SetMomentum 378-388 with its SetCharacterCarry call at 387, AddForce
+//   466-471),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
@@ -118,62 +135,87 @@
 //! the box being pushed and moved out of the capsule — is the contact row's
 //! mechanism (P3.14c, Q149).
 //!
-//! Paths these recordings cannot reach are left to their own rows. Each
-//! is provably inert here because the state it reads has no writer in this
-//! port, and the scene holds no body that could produce it:
-//!   - the contact listener, `WireCharacter`, `NoteCharacterBodyContact`,
-//!     `FinishCharacterContacts`, `CarriedVelocity` and the loose-object
-//!     handling's push half (the contact row, P3.14c): the gate's sweep is
-//!     ported (Q148) and answers in a scene with dynamic bodies, but
-//!     `LooseAtSide` has no writer here, the controller's contact settings
-//!     stay Jolt's defaults, and no scenario recording places a dynamic body
-//!     an avatar meets, so the step-up stays on in every recorded step; the
-//!     loose object's own motion — the push, `MoveOutOfCapsule` and the
-//!     strike — is that row's mechanism;
+//! Q149 (P3.14c) landed the contact, strike, carry and push paths, and with
+//! them the four cases the row closes on, three of them by recording:
+//!   - `NoteCharacterBodyContact`'s note half (3223-3250) and the listener
+//!     `WireCharacter` (3143-3166) registers: every contact the controller's
+//!     update reports is noted with its body, sub-shape, point, normal, phase
+//!     and whether the body is loose, and a loose one writes the controller's
+//!     contact settings — `CanPushCharacter` from the phase, `StruckBy` and
+//!     `Placed` (3245), and `CanReceiveImpulses` false. The notes are the same
+//!     list `FinishCharacterContacts` (3340-3413) then deals with, with
+//!     `WakeWhatNoLongerRests` (3300-3311), `MoveOutOfCapsule` (3283-3296) and
+//!     `PointVelocity` (3314-3318) as its helpers.
+//!   - the arrival carry: `SetCharacterCarry` (3989-3997), the two
+//!     `StepCharacter` reads of it on the ground (4213-4214) and in flight
+//!     (4153-4159), `RelaxArrivalCarry` (4008-4021) and `CarriedVelocity`
+//!     (4352-4369), whose `CarriedSpeedSlack` (4346) is the clamp on a move the
+//!     carry outlives. Its pin-side writer is the arrival momentum,
+//!     `JoltCharacter.SetMomentum` (`JoltCharacter.cs` 378-388, the call at
+//!     387).
+//!   - the push: `AddCharacterImpulse` (3968-3987), which scales by the
+//!     largest component so a force past a float cannot overflow, spends
+//!     `min(size, PushAllowance)` and normalises the direction, and `FadePush`
+//!     (4508-4522), which takes back what the move blocked. `ApplyPushes`
+//!     (4031-4062) was already ported and `apply_pushes_matches_the_recording`
+//!     already closed its arithmetic against `avatar-pushes.txt` under three
+//!     caps; what was missing was its writer, and `avatar-push-up.txt` and
+//!     `avatar-push-flood.txt` are the harness's own two push scenarios.
+//!   - the strike: `StrikeAvatarsInTheWay` (3630-3646),
+//!     `StrikeAvatarInTheWay` (3652-3696), `SomethingNearer` (3700-3715),
+//!     `Strikes` (3418) and `Strike` (3424-3446), run from `RegionScene::update`
+//!     after the characters' own steps and before the system's update, as the
+//!     pin runs them at 5156.
+//!   - `SetCharacterWantsContactEvents` (3810-3818), the gate the pin's Persist
+//!     half reads, and `drain_characters`, the caller `KeepInRegion` never had:
+//!     `JoltCharacter.ApplyCharacterState` (187) clamps the avatar 0.01 m inside
+//!     the region (221-234) and writes a clamped pose back through
+//!     `SetCharacterTransform` (3795-3807), which also sets `Placed`. D188 left
+//!     that caller to this row and `avatar-run-mod-4.txt` is the channel that
+//!     reaches the edge.
+//!
+//! What is still left to its own row, and why it is inert here:
+//!   - `PushCharacterBodyContact` (3195-3216), `PushCharacterCharacterContact`
+//!     (3718-3739), the `_charVsChar` registration (1054, 3157-3161) and
+//!     `OnContactRemoved`'s `End` phase — the ring's avatar side, unlanded.
+//!     This paragraph named P3.18c (Q152) as its owner. That row landed as
+//!     `fbc56a1bf7` and built the consumer half only: `ActorSets::dispatch`'s
+//!     avatar block, `Actor.avatar` and `collision_plane` in `collision.rs`,
+//!     touching no file of the native layer. The producer is what is missing,
+//!     and the contact row named above (P3.14c, Q149) owns it. The scene's
+//!     contact ring carries a `body1`/`body2` scene-handle pair and only
+//!     `Begin` and `Persist` phases (`native.rs` 2398-2403, 2419-2434), and a
+//!     `CharacterVirtual` is not in the broad phase, so no avatar pair reaches
+//!     it; a report carrying `BodyId.Invalid` for the avatar has nowhere to
+//!     go. The listener registers only `OnContactAdded` and
+//!     `OnContactPersisted`, and its other nine procs are null, as
+//!     [`new_character_contact_listener`] records.
 //!   - `SweepCharacterAgainstSensors` (the sensor rows): the scene holds no
-//!     sensor;
-//!   - `StrikeAvatarsInTheWay` and `UpdateCastBySpeed` (the avatar rows):
-//!     nothing in the scene moves fast enough to strike and no second avatar
-//!     exists;
+//!     sensor.
 //!   - the hover spring and the constant force (`SetCharacterHover`,
 //!     `SetCharacterConstantForce`, `AdvanceForceCarry`, `CapLength`,
 //!     `FinishForceCarry`): `HoverAt` and `ForceAcceleration` have no writer
-//!     here, so `hovering` and `forced` are always false;
-//!   - the arrival carry, whole: the writer `SetCharacterCarry`
-//!     (3989-3997), `StepCharacter`'s reads of `Carry` on the ground
-//!     (4213-4214) and in flight (4154-4158) and `RelaxArrivalCarry`
-//!     (4008-4021) leave with the writer that brings them, the avatar push
-//!     row's: the pin's one caller is the arrival momentum,
-//!     `JoltCharacter.SetMomentum` (`JoltCharacter.cs` 378-389, the call at
-//!     387). Neither recording sets a carry and the pinned harness has no
-//!     carry scenario, so the fade's bits — including the
-//!     `MathF.Exp(-dt / 0.1)` ground branch — have no pin-side evidence
-//!     here, and a writerless fade would ship unreachable and unverified;
-//!   - `AddCharacterImpulse` and `FadePush` (the push row): nothing sets
-//!     `Push` or `PendingPush` in the scenario recordings, so `pushed` is
-//!     always false and `ApplyPushes` returns the velocity it was given
-//!     there. Its own arithmetic is not left unverified: the fourth
-//!     recording, `avatar-pushes.txt`, drives the pinned backend directly
-//!     and `apply_pushes_matches_the_recording` closes every vector's
-//!     returned velocity and written fields bit for bit, under three caps
-//!     (5, 0 and NaN). In the scenario recordings `ApplyPushes` still runs
-//!     in full: its `-0.0`-to-`+0.0` component adds are part of the
-//!     recorded bits, and its allowance refill runs every recorded step
-//!     exactly as the pin's does (4040) — though no recorded bit observes
-//!     the refill, because the pin's own bound is the cap (4047) and the
-//!     allowance's consumers (`AddCharacterImpulse` 3981-3984 and 3435)
-//!     are the push row's.
+//!     here, so `hovering` and `forced` are always false.
 //!
-//! `SetCharacterWantsContactEvents` waits for the contact row with the
-//! listener it gates.
+//! The listener's registration does not perturb a recording that never meets a
+//! loose body, and that is measured rather than argued: every avatar channel
+//! below was recorded and replayed before the listener existed, and every one
+//! of them still closes bit for bit after it. The reason is the gate's own
+//! shape — `loose` is false for terrain and for anything the avatar stands on
+//! (3231-3233), so a non-loose contact writes no setting and leaves Jolt's
+//! defaults alone. A loose body is the case that does write them, and no
+//! recording yet places one an avatar meets.
 
 use super::{
-    INVALID_BODY, LAYER_AVATAR, LAYER_DYNAMIC, LAYER_QUERY, NativeError, RegionScene,
-    convex_radius, identity_quat, native_vec, quarter_turn_x, system_lock, zero_vec,
+    INVALID_BODY, JOLT_COLLISION_TOLERANCE, JOLT_PENETRATION_TOLERANCE, LAYER_AVATAR,
+    LAYER_DYNAMIC, LAYER_QUERY, NativeError, QUERY_AVATAR, QUERY_DYNAMIC, QUERY_STATIC,
+    QUERY_TERRAIN, RegionScene, SWEEP_HIT_CAP, convex_radius, identity_quat, native_vec,
+    open_query_filter, quarter_turn_x, system_lock, zero_vec,
 };
 use crate::character::{MarkerDesc, at_least, lesser};
 use oxijolt_sys::*;
 use std::os::raw::c_void;
+use std::sync::Once;
 use std::sync::atomic::AtomicU32;
 
 /// `PushStrengthBaseNewtons` (714): the descriptor's push strength scales to
@@ -205,6 +247,388 @@ const CHARACTER_SHAPE_MAX_PENETRATION_DEPTH: f32 = f32::MAX;
 /// `MinQuaternionLengthSq` (2037): an orientation below this length squared
 /// is unusable.
 const MIN_QUATERNION_LENGTH_SQ: f32 = 1e-8;
+
+/// `StrikeSpeed` (3322): a loose object coming at the avatar faster than this
+/// (m/s) strikes it; slower, it is only touching, which the avatar may be
+/// pushing. A resting object's own jitter is far below it.
+const STRIKE_SPEED: f32 = 0.1;
+
+/// `CharacterFeetNormalZ` (3326): a character contact whose normal — from the
+/// avatar into what it touches — points down by more than this is under its
+/// feet. `0.5` is the cosine of a 60 degree face, the module's
+/// `AvatarFeetNormalZ` (`collision.rs`'s `AVATAR_FEET_NORMAL_Z` reads the same
+/// constant off `JoltScene.cs` 3424).
+const CHARACTER_FEET_NORMAL_Z: f32 = 0.5;
+
+/// `ArrivalCarryFadeSeconds` (4004): how fast (s) the velocity an avatar
+/// arrived with gives way, on the ground, to the velocity its controls ask
+/// for. Short: an avatar that lands from a jump with its key let go stops
+/// within a step.
+const ARRIVAL_CARRY_FADE_SECONDS: f32 = 0.1;
+
+/// `PushFadeOnGroundSeconds` (4023) and `PushFadeFlyingSeconds` (4024): how
+/// fast an avatar's push speed fades, on ground it can walk on and flying. In
+/// the air it keeps it.
+const PUSH_FADE_ON_GROUND_SECONDS: f32 = 0.25;
+const PUSH_FADE_FLYING_SECONDS: f32 = 1.0;
+
+/// `CarriedSpeedSlack` (4346): how much faster (m/s) than the bodies that
+/// pushed it carry it an avatar may move before the rest counts as set out.
+const CARRIED_SPEED_SLACK: f32 = 0.01;
+
+/// `MoveOutOfCapsule` (3289): the extra metres past the capsule radius and
+/// Jolt's character padding a body is left from, so an avatar that starts its
+/// move within its padding of a body is not held by it.
+const MOVE_OUT_EXTRA_CLEARANCE: f32 = 0.005;
+
+/// `MoveOutOfCapsule`'s no-move threshold (3291): a move below this length
+/// squared moves nothing.
+const MOVE_OUT_MIN_LENGTH_SQ: f32 = 1e-8;
+
+/// `RelaxArrivalCarry`'s settled threshold (4013): a carry within this length
+/// squared of the intent is the intent, and the carry is cleared.
+const CARRY_SETTLED_LENGTH_SQ: f32 = 1e-4;
+
+/// `FadePush`'s settled threshold (4521) and `FinishForceCarry`'s: a push
+/// below this length squared is none, and the avatar is as one never pushed.
+const PUSH_SETTLED_LENGTH_SQ: f32 = 1e-6;
+
+/// `letSleep`'s standing-still bound (3381): an avatar whose velocity squared
+/// is below this came to rest on what it holds up.
+const RESTING_SPEED_SQ: f32 = 0.0025;
+
+/// `SomethingNearer`'s and `StrikeAvatarInTheWay`'s degenerate-normal bound
+/// (3676, 3712): a penetration axis below this length is no direction.
+const AXIS_MIN_LENGTH: f32 = 1e-6;
+
+/// `loose_object_in_step`'s and `FinishCharacterContacts`'s level-length
+/// floor (3259, 3388): a level component below this is no direction.
+const LEVEL_MIN_LENGTH: f32 = 1e-3;
+
+/// `AvatarContacts` — the contacts one character's update may note, the
+/// `physics.avatar-contacts` bound. Jolt collects at most
+/// `CharacterVirtual::mMaxNumHits` of them and its default is 256
+/// (`vendor/JoltPhysics/Jolt/Physics/Character/CharacterVirtual.h` 53), which
+/// the pin never changes (`MakeCharacterSettings` 3172-3187 sets no
+/// `MaxNumHits`), so this is the pin's own count and not a tighter Ferroan
+/// one. A note past the cap is dropped and counted: the step-up gate's sweep
+/// and the strike path both read the list, and a dropped note leaves the
+/// avatar standing on what it dropped, as `LooseObjectInStep`'s own eight-body
+/// cap does.
+const AVATAR_CONTACT_CAP: usize = 256;
+
+/// `StrikeAvatarInTheWay`'s own cast bound. The pin asks
+/// `CollisionCollectorType.ClosestHit` (3669-3670), returns on an empty list
+/// and reads exactly `_avatarCastHits[0]` (3671-3673), so one hit is all it
+/// ever reads and a second is counted, not kept. The way cast beside it asks
+/// `AllHit` (3703-3704) and keeps [`SWEEP_HIT_CAP`]. Both casts report a hit
+/// past their cap through `physics.avatar-strike-cast-hits`, once each, the
+/// way the sensor sweep reports its own — that id is the sweep of fast bodies
+/// and names `native.rs`, so this pass reports under its own.
+const STRIKE_CAST_CAP: usize = 1;
+
+/// When a contact of the character's own update was noted. The pin's
+/// `ContactPhase` (`IPhysicsBackend.cs`), the same three `collision.rs`'s
+/// report carries.
+pub(crate) use crate::collision::ContactPhase;
+
+/// `CharacterBodyContact` (5592): one contact of the character's own update
+/// with a body, noted by the listener for `FinishCharacterContacts`. The
+/// normal points from the avatar into what it touches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CharacterBodyContact {
+    /// `BodyJoltId`: the touched body's Jolt id.
+    pub body_jolt_id: u32,
+    /// `SubShape`: the sub-shape of that body.
+    pub sub_shape: u32,
+    /// `Point`: the contact point in world space.
+    pub point: [f32; 3],
+    /// `Normal`: from the avatar into the body.
+    pub normal: [f32; 3],
+    /// `Phase`.
+    pub phase: ContactPhase,
+    /// `Loose`: a body the simulation moves, other than what the avatar
+    /// stands on (`NoteCharacterBodyContact` 3228-3234).
+    pub loose: bool,
+}
+
+/// The contact half of one character's record, in the raw-allocated block
+/// whose address the character contact listener's user data carries.
+///
+/// This is `JoltCharacterRecord`'s contact state (`Contacts`, `StruckBy` and
+/// `Placed`, 5530-5589) kept apart from [`CharacterEntry`] because the
+/// listener writes it from inside `JPH_CharacterVirtual_ExtendedUpdate`, on
+/// the thread that called it, while the scene is mutably borrowed by
+/// `step_character`. A separate allocation at a fixed address is the same
+/// rule [`StepHub`] follows (`native.rs` 14667): the pointer joltc holds comes
+/// from the allocation, never from a reborrow, so the callback's `&mut` cannot
+/// invalidate anything the scene holds.
+///
+/// `Resting` is not here: `WakeWhatNoLongerRests` and the let-sleep add run
+/// inside `FinishCharacterContacts`, outside the callback, and stay on the
+/// entry.
+pub(crate) struct CharacterSlot {
+    /// The scene's no-lock body interface, copied at create: the callback's
+    /// motion-type and object-layer reads (`NoteCharacterBodyContact` 3232).
+    /// The locking one would wait on a step that holds it, as `StepHub`'s copy
+    /// exists for the same reason.
+    bodies: *mut JPH_BodyInterface,
+    /// The listener registered on this character's controller, or null when
+    /// none is. Destroyed by `remove_character` and by the scene's `Drop`,
+    /// before the slot itself is freed.
+    pub(crate) listener: *mut JPH_CharacterContactListener,
+    /// `rec.Placed`: an avatar the caller has just put in place is set out of
+    /// a loose object in that same update (3243).
+    placed: bool,
+    /// `rec.StruckBy` (3343): the bodies that struck this avatar, read by
+    /// this update's contacts and written by the strikes from here on, for
+    /// the next update's contacts. The body table bounds it and the note cap
+    /// does not: the way pass writes one id per swept active body, which
+    /// `strike`'s own SAFETY comment counts.
+    struck_by: Vec<u32>,
+    /// `rec.Contacts` (4236): this update's noted contacts, cleared before
+    /// the move and emptied by `FinishCharacterContacts`.
+    contacts: Vec<CharacterBodyContact>,
+    /// Notes dropped at [`AVATAR_CONTACT_CAP`] since the last drain, reported
+    /// through `physics.avatar-contacts`. The pin's list does not cap.
+    contact_drops: u64,
+}
+
+impl CharacterSlot {
+    /// Whether `body` is a loose object on the terms `NoteCharacterBodyContact`
+    /// (3228-3234) gives: dynamic in motion and on the Dynamic layer, its
+    /// contact normal not pointing down past the feet threshold, and not the
+    /// ground the avatar is standing on.
+    ///
+    /// # Safety
+    /// `bodies` is the scene's no-lock body interface, alive until the scene
+    /// drops it. The callback runs on the thread inside `ExtendedUpdate`, so
+    /// no create or destroy runs during the reads.
+    unsafe fn is_loose(&self, bodies: *mut JPH_BodyInterface, body: u32, normal_z: f32) -> bool {
+        if body == INVALID_BODY {
+            return false;
+        }
+        // SAFETY: as above; the call reads one body's motion type.
+        let motion = unsafe { JPH_BodyInterface_GetMotionType(bodies, body) };
+        // SAFETY: as above; the call reads one body's object layer.
+        let layer = unsafe { JPH_BodyInterface_GetObjectLayer(bodies, body) };
+        motion == JPH_MotionType_Dynamic
+            && layer == LAYER_DYNAMIC
+            && normal_z >= -CHARACTER_FEET_NORMAL_Z
+    }
+}
+
+/// The process's one character-contact-procs table (Q149, P3.14c).
+///
+/// joltc keeps one table for the process, as it does for the body contact
+/// listener (`native.rs` 12656), so every character listener in the crate
+/// calls the same procs and each carries its own [`CharacterSlot`].
+///
+/// Three of the pin's eleven slots stay empty, each because the path that
+/// fills it belongs to a later row and nothing in this one reads it:
+///   - `OnContactRemoved` (3153) pushes an `End` report into the scene's
+///     contact ring. The ring carries no avatar side and no `End` phase
+///     (`native.rs` 2398-2403, 2419-2434): avatar contact reporting is
+///     unlanded, and Q152 (P3.18c) — the row that owns the feet threshold, the
+///     two recipients and the wire plane — landed its consumer half in
+///     `collision.rs` and no file of the native layer.
+///     `PushCharacterBodyContact` (3195) is therefore not ported, and
+///     with it `SetCharacterWantsContactEvents`'s observable half (3810) —
+///     the flag rides the record and the gate reads it, as the pin's does.
+///   - `OnCharacterContactAdded` and `OnCharacterContactPersisted` (3162-3165)
+///     push an avatar-vs-avatar report through `PushCharacterCharacterContact`
+///     (3718). No recording holds two avatars, and the report is the same
+///     unwired ring, so the avatar-pair registration
+///     (`CharacterVsCharacterCollisionSimple`, 1054 and 3157-3161) is left to
+///     that row too. One avatar registers nothing to collide with, so nothing
+///     this row can reach differs.
+///   - `OnAdjustBodyVelocity`, `OnContactValidate`,
+///     `OnCharacterContactValidate`, `OnContactSolve` and
+///     `OnCharacterContactSolve` (3143-3160): the pin does not subscribe to
+///     any of them.
+static CHARACTER_CONTACT_PROCS: JPH_CharacterContactListener_Procs =
+    JPH_CharacterContactListener_Procs {
+        OnAdjustBodyVelocity: None,
+        OnContactValidate: None,
+        OnCharacterContactValidate: None,
+        OnContactAdded: Some(on_character_contact_added),
+        OnContactPersisted: Some(on_character_contact_persisted),
+        OnContactRemoved: None,
+        OnCharacterContactAdded: None,
+        OnCharacterContactPersisted: None,
+        OnCharacterContactRemoved: None,
+        OnContactSolve: None,
+        OnCharacterContactSolve: None,
+    };
+
+/// Installs [`CHARACTER_CONTACT_PROCS`] once and creates the listener whose
+/// user data is `slot`. A null return is joltc's allocation failure.
+///
+/// # Safety
+/// `JPH_Init` has succeeded and the system exists. `slot` is boxed by the
+/// caller at that address and stays there until the listener is destroyed and
+/// the slot freed, in that order. The caller owns the returned listener.
+unsafe fn new_character_contact_listener(
+    slot: &mut CharacterSlot,
+) -> *mut JPH_CharacterContactListener {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        // SAFETY:
+        // Ownership: `CHARACTER_CONTACT_PROCS` is a process static; joltc keeps
+        // its address in the listener's procs table.
+        // Lifetime: the static lives for the process, longer than any listener.
+        // Threading: `Once` runs this on one thread, before the first character
+        // listener exists, so no `ExtendedUpdate` reads the table while it is
+        // written. No other code in the crate calls
+        // `JPH_CharacterContactListener_SetProcs`.
+        // Bounds: eleven slots; three are set, eight are empty as above.
+        unsafe { JPH_CharacterContactListener_SetProcs(&CHARACTER_CONTACT_PROCS) }
+    });
+    let user = (slot as *mut CharacterSlot).cast::<c_void>();
+    // SAFETY: as the function's own; joltc keeps the address for the listener's
+    // life and hands it back unchanged on every call.
+    unsafe { JPH_CharacterContactListener_Create(user) }
+}
+
+/// A contact the character's own update began this step.
+///
+/// # Safety
+/// joltc's arguments for this listener, live for this call: `user` is the
+/// user data of a listener made by [`new_character_contact_listener`],
+/// `character` the controller the listener is on, `contact` the contact Jolt
+/// collected, `settings` the per-contact settings it writes back.
+unsafe extern "C" fn on_character_contact_added(
+    user: *mut c_void,
+    character: *const JPH_CharacterVirtual,
+    contact: *const JPH_CharacterContact,
+    settings: *mut JPH_CharacterContactSettings,
+) {
+    // SAFETY: as this function's own; the phase is the one the pin's
+    // subscription at 3150 names.
+    unsafe { note_character_contact(user, character, contact, settings, ContactPhase::Begin) }
+}
+
+/// A contact the character's own update was already carrying.
+///
+/// # Safety
+/// As for [`on_character_contact_added`].
+unsafe extern "C" fn on_character_contact_persisted(
+    user: *mut c_void,
+    character: *const JPH_CharacterVirtual,
+    contact: *const JPH_CharacterContact,
+    settings: *mut JPH_CharacterContactSettings,
+) {
+    // SAFETY: as above; the phase is the one the pin's subscription at 3152
+    // names.
+    unsafe { note_character_contact(user, character, contact, settings, ContactPhase::Persist) }
+}
+
+/// `NoteCharacterBodyContact` (3223-3250): decide whether what the avatar
+/// touched is a loose object, hand Jolt the push terms for it, and note the
+/// contact for `FinishCharacterContacts`.
+///
+/// # Safety
+/// As for [`on_character_contact_added`]. `character` must be the controller
+/// this slot's listener is registered on.
+unsafe fn note_character_contact(
+    user: *mut c_void,
+    character: *const JPH_CharacterVirtual,
+    contact: *const JPH_CharacterContact,
+    settings: *mut JPH_CharacterContactSettings,
+    phase: ContactPhase,
+) {
+    if user.is_null() || character.is_null() || contact.is_null() || settings.is_null() {
+        return;
+    }
+    // SAFETY:
+    // Ownership: `user` is the address of this scene's boxed slot; the
+    // listener that carries it was created from that same address and is
+    // destroyed before the slot is freed.
+    // Lifetime: the slot outlives the call — the controller it is registered
+    // on is alive until `remove_character` or `Drop`, and this callback only
+    // runs from that controller's `ExtendedUpdate`.
+    // Threading: the callback runs on the thread that called
+    // `JPH_CharacterVirtual_ExtendedUpdate`, the physics thread, under
+    // `system_lock`; no step, create or destroy runs during it.
+    // Bounds: `contacts` is capped at [`AVATAR_CONTACT_CAP`] and a note past
+    // it drops and counts. `struck_by` is not capped here and does not need
+    // one: each id is added once (the `contains` above), the list is cleared
+    // every update, and a strike names a body that touches the avatar or would
+    // cross it within this one — the way pass casts from a body that has
+    // touched nothing yet (3652-3696), so the note cap does not bound the list
+    // — which leaves the bodies that can strike as the scene's own, the table
+    // `physics.scene-bodies` bounds and reports. The pin's `StruckBy` is a
+    // `HashSet<uint>` with no cap either (5582); this is a `Vec`, so the scan
+    // is over that same bound.
+    let slot = &mut *user.cast::<CharacterSlot>();
+    // SAFETY:
+    // Ownership: the getters take no ownership and copy one value out each.
+    // Lifetime: `character` is live for this call.
+    // Threading: as above.
+    // Bounds: one controller of this scene.
+    let ground = unsafe { JPH_CharacterBase_GetGroundBodyId(base(character.cast_mut())) };
+    // SAFETY: as the read above. The same controller of this scene, live for
+    // this call, one value copied out of it, no ownership taken, and this
+    // thread holds `system_lock`, so no step runs against it.
+    let ground_state = unsafe { JPH_CharacterBase_GetGroundState(base(character.cast_mut())) };
+    let point = [
+        (*contact).position.x,
+        (*contact).position.y,
+        (*contact).position.z,
+    ];
+    // Jolt 5.6 hands the listener `mContactNormal` pointing toward the
+    // character; v5.4 passed `-inContact.mContactNormal` (APIChanges.md,
+    // 20260506, over `WireCharacter` 3145-3147). The module's normal, from the
+    // avatar into what it touches, is the negation.
+    let normal = [
+        -(*contact).contactNormal.x,
+        -(*contact).contactNormal.y,
+        -(*contact).contactNormal.z,
+    ];
+    let body = (*contact).bodyB;
+    let sub_shape = (*contact).subShapeIDB;
+    // SAFETY: as above; the two reads go through the scene's no-lock body
+    // interface, which the slot copied at create.
+    let loose = unsafe { slot.is_loose(slot.bodies, body, normal[2]) }
+        // What the avatar last stood on is never loose, at any edge it
+        // touches: it rides that ground, so pushing it as well would feed back
+        // into the avatar's own speed (3229-3231).
+        && !(ground == body && ground_state == JPH_GroundState_OnGround);
+    if loose {
+        // Jolt moves the avatar out of the way of a body at the body's own
+        // speed. Not on first touch, before `FinishCharacterContacts` has
+        // slowed the body to the speed the avatar takes from it, unless the
+        // body has already struck the avatar and been slowed so, giving it a
+        // push (Strike): denied, Jolt's character held the avatar where it was,
+        // the push was lost as blocked, and a fast body struck before this
+        // update went on into the avatar and out past it. Never for an object
+        // on top of the avatar: with the ground below, Jolt's character took
+        // the two for opposing walls and could not move at all (3236-3241).
+        // SAFETY: `settings` is joltc's for this call; both fields are the two
+        // bytes of `JPH_CharacterContactSettings`.
+        unsafe {
+            (*settings).canPushCharacter =
+                (phase != ContactPhase::Begin || slot.struck_by.contains(&body) || slot.placed)
+                    && normal[2] <= CHARACTER_FEET_NORMAL_Z;
+            (*settings).canReceiveImpulses = false;
+        }
+    }
+    // A contact that is not loose leaves the settings alone: the `if (loose)`
+    // block at 3247 is the pin's only writer, so Jolt's own defaults stand and
+    // the avatar stands on what it touched.
+    if slot.contacts.len() >= AVATAR_CONTACT_CAP {
+        slot.contact_drops = slot.contact_drops.saturating_add(1);
+        return;
+    }
+    slot.contacts.push(CharacterBodyContact {
+        body_jolt_id: body,
+        sub_shape,
+        point,
+        normal,
+        phase,
+        loose,
+    });
+}
 
 /// The `ExtendedUpdateSettings` defaults JoltPhysicsSharp 2.22.0's
 /// constructor gives (its `WalkStairsMinStepForward` and
@@ -366,13 +790,37 @@ pub(crate) struct CharacterEntry {
     pub(crate) push_allowance: f32,
     pub(crate) step_velocity: [f32; 3],
     pub(crate) moved_velocity: [f32; 3],
-    pub(crate) placed: bool,
     pub(crate) jump_speed: f32,
     pub(crate) mass: f32,
     pub(crate) step_height: f32,
-    /// `LooseAtSide`: the contact row sets it from a side contact; nothing
-    /// here does, so the step-up stays on.
+    /// `rec.WantsContactEvents` (3069): the Persist gate
+    /// `PushCharacterBodyContact` (3199) reads. `SetCharacterWantsContactEvents`
+    /// (3810) writes it through `set_character_wants_contact_events`; its only
+    /// reader is that report, and the report is unlanded — Q152 (P3.18c) landed
+    /// its consumer half in `collision.rs` and no file of the native layer — so
+    /// the flag rides the record with no reader here and the field is gated out
+    /// of a production build until then.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) wants_contact_events: bool,
+    /// `rec.Carry` (5560): the velocity an avatar arrived with, written by
+    /// `SetCharacterCarry` (3989) and faded by `RelaxArrivalCarry` (4008).
+    pub(crate) carry: [f32; 3],
+    /// `rec.Resting` (5570): the bodies `FinishCharacterContacts` let fall
+    /// asleep on this avatar (3404), woken by `WakeWhatNoLongerRests` (3302)
+    /// once an update no longer touches them.
+    pub(crate) resting: Vec<u32>,
+    /// The contact half of the record, in its own allocation. The listener's
+    /// user data carries this pointer.
+    pub(crate) slot: *mut CharacterSlot,
+    /// `LooseAtSide` (5568): set by `FinishCharacterContacts` (3368) from a
+    /// loose side contact and cleared at its start (3343); the step-up gate
+    /// (4246) reads it.
     pub(crate) loose_at_side: bool,
+    /// `JoltCharacter.AllowOutsideRegion` (`JoltCharacter.cs` 97): an avatar
+    /// allowed outside the region is not clamped by the drain. False for an
+    /// ordinary avatar, which stays [`EDGE_MARGIN`] inside
+    /// (`crate::character::keep_in_region`).
+    pub(crate) allow_outside: bool,
     /// `Buoyancy`: `SetCharacterBuoyancy` (4428) writes it through
     /// `set_character_buoyancy`, and the gravity scale at 4118 reads it. Zero
     /// until a worn attachment sets one (Q145).
@@ -397,11 +845,13 @@ pub(crate) struct CharacterEntry {
     /// 3917-3932) and this is the field that decides it (3893).
     pub(crate) support_radius: f32,
     /// `JoltCharacterRecord.MaxSlopeAngle` (5545) and `PushStrength` (5547):
-    /// the record's own copies of the descriptor's tuning. A rebuild reads
-    /// them back (3920) with the record's mass and its new radius, so the port
-    /// keeps them per character rather than re-deriving them from a descriptor
-    /// that no longer exists.
+    /// the record's own copies of the descriptor's tuning, written from it at
+    /// 3075. A rebuild reads them back (3920) with the record's mass and its
+    /// new radius, so the port keeps them per character rather than
+    /// re-deriving them from a descriptor that no longer exists.
     pub(crate) max_slope_angle: f32,
+    /// `rec.PushStrength` (3075): the descriptor's relative push scale, which
+    /// `FinishCharacterContacts` (3351) scales an object push by.
     pub(crate) push_strength: f32,
     pub(crate) user_data: u32,
     /// Test read-out only: the `ExtendedUpdateSettings` the last step handed
@@ -520,6 +970,41 @@ impl RegionScene {
             }
             JPH_CharacterBase_SetMaxSlopeAngle(base(character), desc.max_slope_angle);
             JPH_CharacterVirtual_SetUserData(character, u64::from(desc.user_data));
+            // `WireCharacter` (3143): the listener that notes this
+            // character's contacts, and the slot its user data carries. The
+            // body interface is the no-lock one, as `StepHub`'s is: the
+            // locking one would wait on a step that holds it.
+            let slot = Box::into_raw(Box::new(CharacterSlot {
+                bodies: JPH_PhysicsSystem_GetBodyInterfaceNoLock(self.system),
+                listener: std::ptr::null_mut(),
+                placed: true,
+                struck_by: Vec::new(),
+                contacts: Vec::new(),
+                contact_drops: 0,
+            }));
+            let listener = new_character_contact_listener(&mut *slot);
+            if listener.is_null() {
+                // A null listener is an allocation failure, not a bound: the
+                // controller and the two shapes leave with it, in the order
+                // `RemoveCharacter` destroys them, and the slot after them.
+                JPH_CharacterBase_Destroy(base(character));
+                JPH_Shape_Destroy(wrapper);
+                JPH_Shape_Destroy(inner);
+                drop(Box::from_raw(slot));
+                return Err(NativeError::System);
+            }
+            // SAFETY:
+            // Ownership: `character` is the controller created above and
+            // `listener` the one created from this slot; joltc keeps the
+            // listener until it is destroyed or the controller goes, and
+            // `remove_character` and `Drop` destroy it in that order.
+            // Lifetime: `slot` outlives the controller; the write stores the
+            // listener's own address in it.
+            // Threading: the caller is the physics thread and holds
+            // `system_lock`, so no step runs during the registration.
+            // Bounds: one controller and one listener.
+            JPH_CharacterVirtual_SetListener(character, listener);
+            (*slot).listener = listener;
             let mut marker_id = 0u32;
             let mut marker_slot = 0u32;
             let creation = JPH_BodyCreationSettings_Create3(
@@ -580,11 +1065,15 @@ impl RegionScene {
                 push_allowance,
                 step_velocity: [0.0; 3],
                 moved_velocity: [0.0; 3],
-                placed: true,
                 jump_speed: desc.jump_speed,
                 mass: desc.mass,
                 step_height: desc.step_height,
+                wants_contact_events: desc.wants_contact_events,
+                carry: [0.0; 3],
+                resting: Vec::new(),
+                slot,
                 loose_at_side: false,
+                allow_outside: false,
                 buoyancy: 0.0,
                 stand_half: desc.half_height + desc.radius,
                 capsule_half_height: desc.half_height,
@@ -705,9 +1194,19 @@ impl RegionScene {
         unsafe {
             JPH_CharacterVirtual_SetPosition(ch, &vec3(position));
             JPH_CharacterVirtual_SetLinearVelocity(ch, &zero_vec());
+            // SAFETY:
+            // Ownership: `entry.slot` is this character's own allocation,
+            // created by `add_character` and freed by `remove_character` or the
+            // scene's `Drop`; this is one write to its flag.
+            // Lifetime: the entry is alive for the whole call and the slot
+            // outlives it.
+            // Threading: the caller is the physics thread and holds
+            // `system_lock`, so no `ExtendedUpdate` reads the flag during the
+            // write.
+            // Bounds: one bool.
+            (*entry.slot).placed = true;
         }
         entry.moved_velocity = [0.0; 3];
-        entry.placed = true;
         Ok(())
     }
 
@@ -745,17 +1244,23 @@ impl RegionScene {
         // SAFETY:
         // Ownership: `ch` is this entry's controller, alive until
         // `remove_character` or `Drop`; the setters write its pose.
+        // `entry.slot` is this character's own allocation, created by
+        // `add_character` and freed by `remove_character` or the scene's
+        // `Drop`; the last line is one write to its flag.
         // Lifetime: `vec3(position)` and `quat(orientation)` are temporaries
-        // Jolt copies from.
-        // Threading: this call holds `system_lock`, so no `Update2` or
-        // destroy runs during the writes; callers must not hold it themselves
-        // (the mutex is not reentrant).
-        // Bounds: one controller and two finite, usable vectors.
+        // Jolt copies from, and the entry is alive for the whole call while
+        // the slot outlives it.
+        // Threading: this call holds `system_lock`, so no `Update2`, no
+        // `ExtendedUpdate` and no destroy runs during the writes; callers must
+        // not hold it themselves (the mutex is not reentrant). The slot is the
+        // listener's own block, so the callback reads the flag this writes on
+        // the same thread and never across one.
+        // Bounds: one controller, two finite usable vectors and one bool.
         unsafe {
             JPH_CharacterVirtual_SetPosition(ch, &vec3(position));
             JPH_CharacterVirtual_SetRotation(ch, &quat(orientation));
+            (*entry.slot).placed = true;
         }
-        entry.placed = true;
         Ok(())
     }
 
@@ -1081,6 +1586,21 @@ impl RegionScene {
             JPH_CharacterBase_Destroy(base(entry.character));
             JPH_Shape_Destroy(entry.wrapper);
             JPH_Shape_Destroy(entry.inner);
+            // SAFETY:
+            // Ownership: `entry.slot` is this character's own raw allocation,
+            // created by `add_character` with `Box::into_raw`; this is its one
+            // free, and the entry left `characters` above so no other path can
+            // reach it. Its listener was created from the same address and is
+            // destroyed first, so no callback reads a freed slot.
+            // Lifetime: the controller is already destroyed, so no
+            // `ExtendedUpdate` can run and fire the listener.
+            // Threading: the caller is the physics thread and holds
+            // `system_lock`.
+            // Bounds: one allocation and one listener.
+            if !(*entry.slot).listener.is_null() {
+                JPH_CharacterContactListener_Destroy((*entry.slot).listener);
+            }
+            drop(Box::from_raw(entry.slot));
         }
         if entry.marker != 0 {
             self.release_handle(entry.marker);
@@ -1128,6 +1648,22 @@ impl RegionScene {
             .iter()
             .find(|entry| entry.handle == handle)
             .map(|entry| (entry.desired, entry.jump_requested, entry.flying))
+    }
+
+    /// Test read-out: the velocity the record carries from an arrival
+    /// (`rec.Carry`), or `None` when the scene holds no such character.
+    /// `SetCharacterCarry` (3989-3997) writes it and `RelaxArrivalCarry`
+    /// (4008-4021) is the only other writer, so a test that reads it through
+    /// here meets what the port really stored and not a second derivation of
+    /// 3995 inside the test — the same reason [`Self::read_character_desired`]
+    /// exists for Q574's guard recording.
+    #[cfg(test)]
+    pub(crate) fn read_character_carry(&self, handle: u32) -> Option<[f32; 3]> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| entry.carry)
     }
 
     /// Test read-out: the controller's mass (4260-4262's `ch.Mass`), the
@@ -1291,6 +1827,12 @@ impl RegionScene {
     /// The drain's readout (4079) for every character, in step order.
     pub(crate) fn character_states(&self) -> Result<Vec<SceneCharacterState>, NativeError> {
         let _guard = system_lock();
+        self.character_states_locked()
+    }
+
+    /// [`Self::character_states`] with the lock already held, so a caller that
+    /// clamps what it read can hold one lock across both.
+    fn character_states_locked(&self) -> Result<Vec<SceneCharacterState>, NativeError> {
         let mut out = Vec::with_capacity(self.characters.len());
         for entry in &self.characters {
             // SAFETY:
@@ -1333,7 +1875,12 @@ impl RegionScene {
                     marker_handle: entry.marker_handle,
                     marker_body: entry.marker,
                     active,
-                    placed: entry.placed,
+                    // SAFETY: `entry.slot` is this character's own allocation,
+                    // created by `add_character` and freed by
+                    // `remove_character` or `Drop`; the physics thread holds
+                    // `system_lock`, so no callback writes the flag during the
+                    // read. One bool.
+                    placed: (*entry.slot).placed,
                     user_data: entry.user_data,
                 });
             }
@@ -1548,10 +2095,19 @@ impl RegionScene {
         let mut new_vel;
         if entry.flying {
             // Flying: full 3D control, ground gravity disabled (4148-4164).
-            // The climb and descent are the controls' alone. The arrival
-            // carry's read and fade go with their writer (the module note).
-            // `forced` stays false: the force fields have no writer here.
-            new_vel = entry.desired;
+            // The horizontal velocity the avatar arrived with fades to what
+            // its controls ask for as it does on the ground (4153-4159), so a
+            // flight that crossed a border alone with no key held comes to
+            // rest where a flight stops when the key is let go. The climb and
+            // descent are the controls' alone. `forced` stays false: the force
+            // fields have no writer here.
+            if entry.carry != [0.0; 3] {
+                let across =
+                    relax_arrival_carry(entry, [entry.desired[0], entry.desired[1], 0.0], true, dt);
+                new_vel = [across[0], across[1], entry.desired[2]];
+            } else {
+                new_vel = entry.desired;
+            }
         } else {
             let mut ground_velocity = zero_vec();
             let on_walkable;
@@ -1592,15 +2148,23 @@ impl RegionScene {
             }
             // Horizontal = intent, plus the ground's horizontal velocity so
             // we ride a platform being pushed sideways (4212-4218). The
-            // arrival carry's read and fade go with their writer (the module
-            // note).
+            // velocity the avatar arrived with gives way to the intent first
+            // (4213-4214), on the ground the fast way and in the air not at
+            // all.
             let mut horiz = [entry.desired[0], entry.desired[1], 0.0];
+            if entry.carry != [0.0; 3] {
+                horiz = relax_arrival_carry(entry, horiz, on_walkable, dt);
+            }
             if on_walkable {
                 horiz[0] += ground_velocity.x;
                 horiz[1] += ground_velocity.y;
             }
             new_vel = [horiz[0], horiz[1], vz];
         }
+        // The pushes this step folds in are the ones the record already held
+        // before the fold (4229): `pushed` is what `FadePush` later reads, and
+        // it is not the fold's own answer.
+        let pushed = entry.push != [0.0; 3] || entry.pending_push != [0.0; 3];
         new_vel = apply_pushes(entry, new_vel, push_cap, push_recovery, dt);
         // Pushed up off the ground: from now it flies as a jump does, half a
         // step of gravity before the move (4231-4233).
@@ -1620,12 +2184,29 @@ impl RegionScene {
         }
         entry.step_velocity = new_vel;
         entry.jump_requested = false;
+        // `rec.Contacts.Clear()` (4236): the move starts from no contacts, so
+        // the notes the listener collects during `ExtendedUpdate` below are
+        // this update's alone.
+        let slot = self.characters[index].slot;
+        // SAFETY:
+        // Ownership: `slot` is this character's own allocation, created by
+        // `add_character` and freed by `remove_character` or `Drop`; this is
+        // its one clear per step.
+        // Lifetime: the entry outlives the call.
+        // Threading: the physics thread holds `system_lock`, so no callback is
+        // running and no other step reads the list.
+        // Bounds: the list holds at most `AVATAR_CONTACT_CAP` notes and is
+        // emptied here.
+        unsafe {
+            (*slot).contacts.clear();
+        }
         // The Z-up remap of the stair settings (4242-4254), behind the
-        // step-up gate (4246): `LooseAtSide` — no writer here yet, the
-        // contact row writes it — and `LooseObjectInStep`'s sweep, which
-        // Q148 wires: a dynamic box in the feet path turns the step-up off
-        // and the avatar pushes it instead, the push being the contact row's
-        // mechanism (P3.14c). The pin hands the flying
+        // step-up gate (4246): `LooseAtSide`, which `FinishCharacterContacts`
+        // sets from a loose side contact (3368) and clears at its start
+        // (3343), and `LooseObjectInStep`'s sweep, which Q148 wires: a dynamic
+        // box in the feet path turns the step-up off and the avatar pushes it
+        // instead — the push being `FinishCharacterContacts`'s loose-object
+        // half and `MoveOutOfCapsule` (P3.14c, Q149). The pin hands the flying
         // avatar the stick-to-floor sweep too (4249: `rec.Flying || gz < 0f`;
         // `hovering` has no writer here, so the pin's `!hovering` term is
         // always true). Jolt runs the sweep only when the character leaves
@@ -1716,8 +2297,7 @@ impl RegionScene {
                 displacement[2] / dt,
             ];
             let mut cleared = false;
-            if self.characters[index].placed
-                && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK
+            if (*slot).placed && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK
             {
                 moved = [0.0; 3];
                 let set_out = [
@@ -1726,11 +2306,36 @@ impl RegionScene {
                     displacement[2] - new_vel[2] * dt,
                 ];
                 cleared = set_clear(ch, set_out);
+            } else if let Some(carried) = carried_velocity(
+                &(*slot).contacts,
+                &(*slot).struck_by,
+                (*slot).bodies,
+                new_vel,
+            ) {
+                // A body Jolt let push the avatar carries it at the body's
+                // speed (4287-4294), and the avatar reports no more than the
+                // speed such bodies carry it at.
+                let carried_len = length(carried);
+                let moved_len = length(moved);
+                if moved_len > carried_len + CARRIED_SPEED_SLACK {
+                    let share = carried_len / moved_len;
+                    moved = [moved[0] * share, moved[1] * share, moved[2] * share];
+                }
             }
             self.characters[index].moved_velocity = [moved[0], moved[1], moved[2] + late];
-            self.characters[index].placed = false;
-            // Where it stands is found again where it was left, after a
-            // set-out (4312-4318).
+            // SAFETY: as the clear above; this is the step's one write of the
+            // flag, and the callback that reads it is not running.
+            (*slot).placed = false;
+            // After the move: what blocked the avatar takes the push speed it
+            // blocked (4305). `SweepCharacterAgainstSensors` (4309) is the
+            // sensor rows' and the scene holds no character sensor.
+            if pushed {
+                fade_push(&mut self.characters[index], ch, new_vel, start_pos, dt);
+            }
+            // After the contacts (4311).
+            self.finish_character_contacts(index, ch, dt);
+            // Where it stands and what it touches are found again where it was
+            // left, after this update's contacts were reported (4313-4317).
             if cleared {
                 JPH_CharacterVirtual_RefreshContacts(
                     ch,
@@ -1773,6 +2378,1191 @@ impl RegionScene {
         if !self.characters.is_empty() && id != INVALID_BODY {
             self.removed_ids.insert(id);
         }
+    }
+}
+
+/// Q149 (P3.14c): the contact, strike, carry and push paths of the avatar.
+///
+/// These are the methods `StepCharacter`'s tail calls and the step phase calls
+/// before `Update2`. Each names the C# it ports and the line it reads.
+impl RegionScene {
+    /// `SetCharacterCarry` (3989-3997): the velocity an avatar arrived with,
+    /// handed to the backend as momentum. A non-finite velocity is refused and
+    /// counted, as the pin's non-finite guard refuses it; the stored carry
+    /// stays. The vertical part is not carried (3985-3986: a flight's climb and
+    /// descent follow its controls), so only X and Y are stored.
+    pub(crate) fn set_character_carry(
+        &mut self,
+        handle: u32,
+        velocity: [f32; 3],
+    ) -> Result<(), NativeError> {
+        if !velocity.iter().all(|v| v.is_finite()) {
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            return Err(NativeError::Bounds);
+        }
+        let Some(entry) = self
+            .characters
+            .iter_mut()
+            .find(|entry| entry.handle == handle)
+        else {
+            return Ok(());
+        };
+        entry.carry = [velocity[0], velocity[1], 0.0];
+        Ok(())
+    }
+
+    /// `AddCharacterImpulse` (3968-3987): a push — `llPushObject` on this
+    /// avatar, or an attachment's `llApplyImpulse` on its wearer
+    /// (`JoltCharacter.cs` 466-472) — as a velocity change. Direction and size
+    /// are taken separately so a push whose length is beyond a float cannot
+    /// overflow: the whole allowance is then spent. A non-finite change is
+    /// refused and counted; a zero-length one is a no-op; so is no allowance
+    /// left.
+    pub(crate) fn add_character_impulse(
+        &mut self,
+        handle: u32,
+        velocity_change: [f32; 3],
+    ) -> Result<(), NativeError> {
+        if !velocity_change.iter().all(|v| v.is_finite()) {
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            return Err(NativeError::Bounds);
+        }
+        let Some(entry) = self
+            .characters
+            .iter_mut()
+            .find(|entry| entry.handle == handle)
+        else {
+            return Ok(());
+        };
+        let largest = velocity_change
+            .iter()
+            .fold(0.0f32, |acc, v| acc.max(v.abs()));
+        // C# writes `!(largest > 0.0)` at 3977, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(largest > 0.0) {
+            return Ok(());
+        }
+        let scaled = [
+            velocity_change[0] / largest,
+            velocity_change[1] / largest,
+            velocity_change[2] / largest,
+        ];
+        // May be infinite: then the whole allowance is spent.
+        let size = length(scaled) * largest;
+        let allowed = lesser(size, entry.push_allowance);
+        // C# writes `!(allowed > 0.0)` at 3982, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(allowed > 0.0) {
+            return Ok(());
+        }
+        entry.push_allowance -= allowed;
+        // `Vector3.Normalize(scaled)`: the scaled vector's own direction, which
+        // is the request's, at unit length.
+        let scaled_length = length(scaled);
+        if scaled_length > 0.0 {
+            let share = allowed / scaled_length;
+            entry.pending_push = [
+                entry.pending_push[0] + scaled[0] * share,
+                entry.pending_push[1] + scaled[1] * share,
+                entry.pending_push[2] + scaled[2] * share,
+            ];
+        }
+        Ok(())
+    }
+
+    /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's Persist gate.
+    /// The gate reads it in `PushCharacterBodyContact` (3199), which is
+    /// unlanded — Q152 (P3.18c) landed its consumer half in `collision.rs` and
+    /// no file of the native layer; the flag rides the record and this is its
+    /// writer.
+    pub(crate) fn set_character_wants_contact_events(
+        &mut self,
+        handle: u32,
+        wants: bool,
+    ) -> Result<(), NativeError> {
+        let Some(entry) = self
+            .characters
+            .iter_mut()
+            .find(|entry| entry.handle == handle)
+        else {
+            return Ok(());
+        };
+        entry.wants_contact_events = wants;
+        Ok(())
+    }
+
+    /// `JoltCharacter.AllowOutsideRegion`'s writer (`JoltCharacter.cs` 97): an
+    /// avatar allowed outside the region is not clamped by the drain
+    /// (`KeepInRegion` 224-225). An ordinary avatar stays inside.
+    pub(crate) fn set_character_allow_outside(
+        &mut self,
+        handle: u32,
+        allow: bool,
+    ) -> Result<(), NativeError> {
+        let Some(entry) = self
+            .characters
+            .iter_mut()
+            .find(|entry| entry.handle == handle)
+        else {
+            return Ok(());
+        };
+        entry.allow_outside = allow;
+        Ok(())
+    }
+
+    /// The actor's per-frame drain, position half: `JoltCharacter`
+    /// `ApplyCharacterState` (183-212) reads the state, calls `KeepInRegion`
+    /// (187, 221-234) and writes a clamped pose back through
+    /// `SetCharacterTransform` (230-232). Ferroan ports no actor object, so the
+    /// clamp and its write-back are the scene's and this is the pass a host runs
+    /// once per frame, after the step and before it reads the state.
+    ///
+    /// `KeepInRegion`'s own law is `character::keep_in_region` (P3.13a1), which
+    /// [character_oracle.rs] already compares against the pin's; this is its
+    /// caller, which no row had. The region is the scene's one
+    /// [`REGION_METRES`] region, the size `set_scene_terrain` already refuses
+    /// anything else against; the pin reads the same two numbers off
+    /// `JoltScene.RegionSizeX` and `RegionSizeY` (`JoltScene.cs` 147-148), which
+    /// come from the region's own size and are that map's dimensions.
+    ///
+    /// Returns the clamped states, in step order.
+    pub(crate) fn drain_characters(&mut self) -> Result<Vec<SceneCharacterState>, NativeError> {
+        let _guard = system_lock();
+        let mut states = self.character_states_locked()?;
+        for (index, state) in states.iter_mut().enumerate() {
+            let Some(entry) = self.characters.get(index) else {
+                continue;
+            };
+            let clamp = crate::character::keep_in_region(
+                state.position,
+                super::REGION_METRES as f32,
+                super::REGION_METRES as f32,
+                entry.allow_outside,
+                true,
+            );
+            state.position = clamp.position;
+            if clamp.wrote_transform {
+                // `SetCharacterTransform` (3795-3807) sets `Placed` with the
+                // pose, and `StepCharacter` (4288) reads it on the next step:
+                // an avatar just set out of the edge is held back for that one
+                // step's set-out gate, as one just re-grounded is. The state
+                // this function returns carries the bit too, because the pin's
+                // actor reads the record after `ApplyCharacterState` has run
+                // (`JoltCharacter.cs` 187) and the recorded `placed` is the
+                // post-clamp one: `avatar-run-mod-4.txt` holds it on states 47
+                // through 54 and `avatar-push-flood.txt` from state 40 on, the
+                // spans where the avatar is held at the margin.
+                state.placed = true;
+                // SAFETY:
+                // Ownership: `entry.character` is this scene's controller,
+                // alive until `remove_character` or `Drop`; `entry.slot` is
+                // this entry's own allocation, alive for the same span. The
+                // three writes set the controller's pose and the slot's flag.
+                // Lifetime: `vec3` and `quat` are temporaries Jolt copies from,
+                // and `rotation` outlives the call that reads it.
+                // Threading: the caller is the physics thread and holds
+                // `system_lock`, so no step runs during the writes; the slot is
+                // only ever reached from the step thread and from this listener
+                // callback, which Jolt invokes on that same thread inside the
+                // step this lock excludes.
+                // Bounds: one finite pose this function just clamped, and the
+                // rotation the controller itself holds.
+                unsafe {
+                    let mut rotation = identity_quat();
+                    JPH_CharacterVirtual_GetRotation(entry.character, &mut rotation);
+                    JPH_CharacterVirtual_SetPosition(entry.character, &vec3(clamp.position));
+                    JPH_CharacterVirtual_SetRotation(entry.character, &rotation);
+                    (*entry.slot).placed = true;
+                }
+            }
+        }
+        Ok(states)
+    }
+
+    /// `FinishCharacterContacts` (3340-3413): after the character's move, each
+    /// contact it noted is dealt with. The speeds are those before this: the
+    /// avatar's step velocity, and the body's as the last physics step left it.
+    ///
+    /// A loose object coming at the avatar strikes it as two bodies meeting with
+    /// no bounce; an avatar moving into a loose object pushes it along, level,
+    /// with a force of its mass times its speed into the object times
+    /// `[Jolt] AvatarObjectPushPerMomentum`, held to `AvatarObjectPushMaxForce`
+    /// and scaled by its `PushStrength`, and never faster than the avatar moves
+    /// that way.
+    ///
+    /// `PushCharacterBodyContact` (3195) is not ported: the report it pushes
+    /// carries an avatar side and a relative speed the scene's ring does not
+    /// model (`native.rs` 2398-2403, 2419-2434), and that reporting is
+    /// unlanded — Q152 (P3.18c) landed its consumer half in `collision.rs` and
+    /// no file of the native layer.
+    fn finish_character_contacts(&mut self, index: usize, ch: *mut JPH_CharacterVirtual, dt: f32) {
+        let push_per_momentum = self.settings.avatar_object_push_per_momentum;
+        let push_max_force = self.settings.avatar_object_push_max_force;
+        let gravity_z = self.settings.gravity_z;
+        let slot = self.characters[index].slot;
+        // SAFETY:
+        // Ownership: `slot` is this character's own allocation, created by
+        // `add_character` and freed by `remove_character` or `Drop`; this
+        // function is its one reader and writer per step.
+        // Lifetime: the entry outlives the call and the slot outlives it.
+        // Threading: the physics thread holds `system_lock`; the controller's
+        // `ExtendedUpdate` has returned, so no callback is running.
+        // Bounds: the contact list holds at most `AVATAR_CONTACT_CAP` notes;
+        // `struck_by` is cleared here and grows only by strikes, one id per
+        // body the scene holds, which `physics.scene-bodies` bounds.
+        let (contacts, drops) = unsafe {
+            let contacts: Vec<CharacterBodyContact> = (*slot).contacts.clone();
+            (*slot).contacts.clear();
+            let drops = (*slot).contact_drops;
+            (*slot).contact_drops = 0;
+            // `rec.StruckBy.Clear()` (3343): read by this update's contacts;
+            // the strikes from here on are for the next.
+            (*slot).struck_by.clear();
+            (contacts, drops)
+        };
+        // `rec.LooseAtSide = false` (3343), before any contact can set it.
+        self.characters[index].loose_at_side = false;
+        if drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_AVATAR_CONTACTS,
+                ferroan_diag::Kind::Hard,
+                AVATAR_CONTACT_CAP as u64,
+                (AVATAR_CONTACT_CAP as u64).saturating_add(drops),
+                "physics.avatar-contacts",
+            );
+        }
+        if !self.characters[index].resting.is_empty() {
+            self.wake_what_no_longer_rests(index, &contacts);
+        }
+        if contacts.is_empty() {
+            return;
+        }
+        let v_char = self.characters[index].step_velocity;
+        // SAFETY: `ch` is this character's controller; the read copies one enum.
+        let supported =
+            unsafe { JPH_CharacterBase_GetGroundState(base(ch)) == JPH_GroundState_OnGround };
+        let push_scale = at_least(0.0, self.characters[index].push_strength);
+        let mass = self.characters[index].mass;
+        let handle = self.characters[index].handle;
+        let (half_height, radius) = (
+            self.characters[index].capsule_half_height,
+            self.characters[index].capsule_radius,
+        );
+        for contact in contacts.iter() {
+            let jid = contact.body_jolt_id;
+            // The record the pin looks up (`_joltToRecord`), read as the body's
+            // own motion type and mass: a body the scene holds is the record,
+            // and one it does not hold is no body of this system, which the
+            // reads below answer as static and massless.
+            let known = self.find_held(jid).is_some();
+            let other_mass = self.find_held(jid).map_or(0.0, |held| held_mass(&held));
+            // SAFETY:
+            // Ownership: the call reads one body's motion type and takes no
+            // ownership.
+            // Lifetime: `jid` is a body id of this system.
+            // Threading: the physics thread holds `system_lock`.
+            // Bounds: one body id.
+            let dynamic = known
+                && unsafe { JPH_BodyInterface_GetMotionType(self.bodies, jid) }
+                    != JPH_MotionType_Static;
+            let v_body = if known && dynamic {
+                // SAFETY: `jid` is a body of this system and the three reads
+                // inside copy one vector each; they take no ownership, the
+                // vectors are locals, and this thread holds `system_lock`.
+                unsafe { point_velocity(self.bodies, jid, contact.point) }
+            } else {
+                [0.0; 3]
+            };
+            let mut held_down = false;
+            let mut struck = false;
+            let mut let_sleep = false;
+            let mut lead = [0.0; 3];
+            if contact.loose && known && mass > 0.0 && other_mass > 0.0 {
+                let n = contact.normal;
+                if n[2].abs() < CHARACTER_FEET_NORMAL_Z {
+                    self.characters[index].loose_at_side = true;
+                }
+                let a = dot(v_char, n);
+                let b = dot(v_body, n);
+                // An avatar on the ground does not give under an object on it
+                // or coming down on it.
+                held_down = supported && n[2] > CHARACTER_FEET_NORMAL_Z;
+                if strikes(a, b, held_down) {
+                    struck = true;
+                    lead = self.strike(index, jid, other_mass, n, a, b, held_down, supported, dt);
+                    // Come to rest on an avatar standing still, it is let fall
+                    // asleep there: held up each step against the step's gravity
+                    // it would sink and be lifted again, never still
+                    // (3379-3382).
+                    let_sleep = held_down
+                        && length_sq(v_char) < RESTING_SPEED_SQ
+                        && b > -2.0 * gravity_z.abs() * dt;
+                } else {
+                    let mut level = [n[0], n[1], 0.0];
+                    let len = length(level);
+                    if len > LEVEL_MIN_LENGTH {
+                        level = [level[0] / len, level[1] / len, 0.0];
+                        let ah = dot(v_char, level);
+                        let bh = dot(v_body, level);
+                        // Only an avatar moving into the object pushes it. One
+                        // moving away (ah below zero) with an object coming at
+                        // it from the side, a falling box against its rounded
+                        // foot, would get a negative force and so a push into
+                        // the avatar of the force's size.
+                        if ah > 0.0 && ah > bh {
+                            // The force is the avatar's mass x its speed into
+                            // the object x the per-momentum factor, held to the
+                            // maximum: running pushes harder than walking, and a
+                            // heavier avatar harder than a light one.
+                            let push_force =
+                                push_scale * lesser(push_max_force, mass * ah * push_per_momentum);
+                            let target = lesser(ah, bh + push_force * dt / other_mass);
+                            // SAFETY: `jid` is a body of this system, held by
+                            // the scene; the write adds one impulse to it on the
+                            // physics thread under the lock.
+                            unsafe {
+                                let mut add = vec3([
+                                    level[0] * (target - bh),
+                                    level[1] * (target - bh),
+                                    level[2] * (target - bh),
+                                ]);
+                                JPH_BodyInterface_AddLinearVelocity(self.bodies, jid, &mut add);
+                            }
+                        }
+                    }
+                }
+            }
+            if contact.loose && known && (other_mass < mass || held_down || struck) {
+                self.move_out_of_capsule(
+                    ch,
+                    half_height,
+                    radius,
+                    jid,
+                    contact.point,
+                    contact.normal,
+                    lead,
+                    !let_sleep,
+                );
+            }
+            if let_sleep {
+                // SAFETY: `jid` is a body of this system; the call puts it to
+                // sleep on the physics thread under the lock.
+                unsafe { JPH_BodyInterface_DeactivateBody(self.bodies, jid) };
+                if !self.characters[index].resting.contains(&jid) {
+                    self.characters[index].resting.push(jid);
+                }
+            }
+            // `PushCharacterBodyContact` (3195) is unlanded: the report it
+            // pushes carries an avatar side, a struck part and a relative speed
+            // the scene's ring does not model (`native.rs` 2398-2403,
+            // 2419-2434), so the speed this contact would have reported is not
+            // computed here.
+            let _ = handle;
+        }
+    }
+
+    /// `WakeWhatNoLongerRests` (3300-3311): a body let fall asleep on the
+    /// avatar is woken, and falls, once the avatar's update no longer touches
+    /// it — it moved off, or the body was taken away.
+    fn wake_what_no_longer_rests(&mut self, index: usize, contacts: &[CharacterBodyContact]) {
+        let resting = std::mem::take(&mut self.characters[index].resting);
+        let mut kept = Vec::with_capacity(resting.len());
+        for id in resting {
+            if contacts.iter().any(|contact| contact.body_jolt_id == id) {
+                kept.push(id);
+                continue;
+            }
+            // The pin reads the record's own motion type, gated on the record
+            // table: `_joltToRecord.TryGetValue(id, out gone) && gone.MotionType
+            // == BodyMotionType.Dynamic` (3307). A body the scene has removed is
+            // not in that table and is not woken, and the native getter asked
+            // about an id the body manager no longer holds is not that answer —
+            // a recycled slot would read as whatever the new occupant is. So
+            // the gate comes first and the motion type is the record's, as the
+            // pin's is; only a body this scene still holds reaches the
+            // interface below.
+            let dynamic = match self.find_held(id) {
+                Some(held) => held.dynamic(),
+                None => false,
+            };
+            if dynamic {
+                // SAFETY:
+                // Ownership: `ActivateBody` takes no ownership; it marks one
+                // body active.
+                // Lifetime: `id` is a body this scene still holds — the
+                // `find_held` above answered for it and the borrow ended at
+                // that statement, so nothing was removed between the two.
+                // Threading: the physics thread holds `system_lock`, so no
+                // create, destroy or update runs alongside.
+                // Bounds: one body id, and the scene's own body table bounds
+                // how many (`physics.scene-bodies`).
+                unsafe { JPH_BodyInterface_ActivateBody(self.bodies, id) };
+            }
+        }
+        self.characters[index].resting = kept;
+    }
+
+    /// `MoveOutOfCapsule` (3283-3296): hold the body back for this step by what
+    /// it would gain on the avatar meanwhile, and left clear of the capsule.
+    /// The pin gives it seven parameters, the record among them (3283); this
+    /// takes the record's two capsule fields as their own arguments, so eight
+    /// named ones, and the lint counts nine with `self`.
+    #[allow(clippy::too_many_arguments)]
+    fn move_out_of_capsule(
+        &mut self,
+        ch: *mut JPH_CharacterVirtual,
+        half_height: f32,
+        radius: f32,
+        jid: u32,
+        point: [f32; 3],
+        normal: [f32; 3],
+        lead: [f32; 3],
+        wake: bool,
+    ) {
+        // SAFETY:
+        // Ownership: `ch` is this character's controller and `jid` a body of
+        // this system; the reads copy one pose each and the write moves one
+        // body.
+        // Lifetime: the vectors are locals Jolt copies from.
+        // Threading: the physics thread holds `system_lock`, so no step or
+        // destroy runs during the call.
+        // Bounds: one body id and one finite pose; the clamp is between two
+        // finite heights.
+        unsafe {
+            let pos = position_of(ch);
+            let z = point[2].clamp(pos[2] - half_height, pos[2] + half_height);
+            // Out past the character's padding too: a character that starts its
+            // move within its padding of a body is held by it, and an avatar
+            // with a box resting on its head could not walk out from under it.
+            let clear =
+                radius + JPH_CharacterVirtual_GetCharacterPadding(ch) + MOVE_OUT_EXTRA_CLEARANCE;
+            let dx = point[0] - pos[0];
+            let dy = point[1] - pos[1];
+            let dz = point[2] - z;
+            let depth = at_least(0.0, clear - (dx * dx + dy * dy + dz * dz).sqrt());
+            let moved = [
+                normal[0] * depth + lead[0],
+                normal[1] * depth + lead[1],
+                normal[2] * depth + lead[2],
+            ];
+            if length_sq(moved) < MOVE_OUT_MIN_LENGTH_SQ {
+                return;
+            }
+            let mut at = zero_vec();
+            JPH_BodyInterface_GetPosition(self.bodies, jid, &mut at);
+            at.x += moved[0];
+            at.y += moved[1];
+            at.z += moved[2];
+            JPH_BodyInterface_SetPosition(
+                self.bodies,
+                jid,
+                &mut at,
+                if wake {
+                    JPH_Activation_Activate
+                } else {
+                    JPH_Activation_DontActivate
+                },
+            );
+        }
+    }
+
+    /// `Strike` (3424-3446): a loose object striking the avatar, by the rule
+    /// `FinishCharacterContacts` describes. Changes the object's velocity and
+    /// gives the avatar its push. Returns how far the object is to be held back
+    /// for this step, since the avatar takes its share only on its next one.
+    /// The pin gives it nine parameters (3424) and this keeps all nine — the
+    /// record as its own slot's index, the other body as its mass — so the
+    /// lint counts ten with `self`.
+    #[allow(clippy::too_many_arguments)]
+    fn strike(
+        &mut self,
+        index: usize,
+        jid: u32,
+        other_mass: f32,
+        n: [f32; 3],
+        a: f32,
+        b: f32,
+        held: bool,
+        supported: bool,
+        dt: f32,
+    ) -> [f32; 3] {
+        let mass = self.characters[index].mass;
+        let mut common = if held {
+            a
+        } else {
+            (mass * a + other_mass * b) / (mass + other_mass)
+        };
+        if !held {
+            // The avatar's share is held to its push allowance; what it cannot
+            // take, the object loses, so it goes on no faster than the avatar
+            // does and never into it.
+            let give = [
+                n[0] * (common - a),
+                n[1] * (common - a),
+                n[2] * (common - a),
+            ];
+            let mut give = give;
+            if supported && give[2] < 0.0 {
+                give[2] = 0.0;
+            }
+            let wanted = length(give);
+            let taken = lesser(wanted, at_least(0.0, self.characters[index].push_allowance));
+            if taken > 0.0 {
+                let share = taken / wanted;
+                let handle = self.characters[index].handle;
+                let _ = self.add_character_impulse(
+                    handle,
+                    [give[0] * share, give[1] * share, give[2] * share],
+                );
+            }
+            if taken > STRIKE_SPEED {
+                let slot = self.characters[index].slot;
+                // SAFETY:
+                // Ownership: `slot` is this character's own allocation, created
+                // by `add_character` and freed by `remove_character` or the
+                // scene's `Drop`; the push writes the `Vec` inside it and takes
+                // nothing.
+                // Lifetime: the entry outlives the call and the slot outlives
+                // it.
+                // Threading: the physics thread holds `system_lock`, and both
+                // callers run inside a step — this one's contact loop, or
+                // `strike_avatar_in_the_way` between the character phase and
+                // `Update2` — so no contact callback is running.
+                // Bounds: the note cap does not bound this list, and the way
+                // caller's body is not among the avatar's contacts. That pass
+                // runs after `finish_character_contacts` has cloned and cleared
+                // `contacts`, and names a body that would cross an avatar
+                // within this update and has touched nothing yet (3652-3696).
+                // What does bound it: `jid` is one body id of this system, each
+                // id is added once (the `contains`), and the list is cleared
+                // every update, so it holds at most one update's strikes — the
+                // contact loop's, at most [`AVATAR_CONTACT_CAP`] of them, and
+                // the way pass's, one per body in the set its sweep walks: the
+                // system's active rigid bodies, whose count `active_rigid_ids`
+                // clamps to the configured `MaxBodies` table. Two ids account
+                // for that table and both report when it fills:
+                // `physics.max-bodies`, the configuration itself, and
+                // `physics.scene-bodies`, the admissions the scene makes
+                // against it, one slot short for the terrain. The pin's bound
+                // is the same, `rec.StruckBy` being a `HashSet<uint>` with no
+                // cap (5582), swept from `_activeBodies` (3499).
+                unsafe {
+                    if !(*slot).struck_by.contains(&jid) {
+                        (*slot).struck_by.push(jid);
+                    }
+                }
+            }
+            common = a - (if wanted > 0.0 { taken / wanted } else { 0.0 }) * (a - common);
+        }
+        // SAFETY: `jid` is a body of this system, held by the scene; the write
+        // adds one impulse to it on the physics thread under the lock.
+        unsafe {
+            let mut gain = vec3([
+                n[0] * (common - b),
+                n[1] * (common - b),
+                n[2] * (common - b),
+            ]);
+            JPH_BodyInterface_AddLinearVelocity(self.bodies, jid, &mut gain);
+        }
+        // The avatar takes its share on its next step, so for this one the
+        // object is held back by what it would gain on the avatar meanwhile:
+        // else it goes that far into it.
+        [
+            n[0] * ((a - common) * dt),
+            n[1] * ((a - common) * dt),
+            n[2] * ((a - common) * dt),
+        ]
+    }
+
+    /// `StrikeAvatarsInTheWay` (3630-3646): before the update, each awake body
+    /// that would go on more than the thinnest avatar's radius past where it
+    /// first touches an avatar in this update, with nothing nearer in its way,
+    /// strikes the avatar now. Slower bodies are left to the avatar's own
+    /// update.
+    pub(crate) fn strike_avatars_in_the_way(&mut self, delta_time: f32) {
+        if self.characters.is_empty() {
+            return;
+        }
+        let mut thinnest = f32::MAX;
+        for entry in self.characters.iter() {
+            if entry.marker != 0 && !entry.character.is_null() {
+                thinnest = lesser(thinnest, entry.capsule_radius);
+            }
+        }
+        if thinnest == f32::MAX {
+            return;
+        }
+        let count = self.active_rigid_ids();
+        // Copied out first: `strike_avatar_in_the_way` takes `&mut self` and
+        // `active_rigid_ids` is the only writer of the scratch the ids come from.
+        let ids: Vec<u32> = self.active_ids[..count].to_vec();
+        for id in ids {
+            self.strike_avatar_in_the_way(id, delta_time, thinnest);
+        }
+    }
+
+    /// `StrikeAvatarInTheWay` (3652-3696): one body's strike, if it would cross
+    /// an avatar within this update.
+    fn strike_avatar_in_the_way(&mut self, jolt_id: u32, dt: f32, thinnest: f32) {
+        // The record's mass and motion type, read under one borrow that ends
+        // at this statement: `Strike` spends the mass (3426) and
+        // `something_nearer` needs `&mut self`, so the native reads below take
+        // the borrow again rather than hold it across them.
+        let (other_mass, dynamic) = match self.find_held(jolt_id) {
+            Some(held) => (held_mass(&held), held.dynamic()),
+            None => (0.0, false),
+        };
+        if other_mass <= 0.0 || !dynamic {
+            return;
+        }
+        // SAFETY: `jolt_id` is a body of this system and the read copies one
+        // layer out; the physics thread holds `system_lock`.
+        if unsafe { JPH_BodyInterface_GetObjectLayer(self.bodies, jolt_id) } != LAYER_DYNAMIC {
+            return;
+        }
+        // SAFETY:
+        // Ownership: `jolt_id` is a body of this system and the reads copy one
+        // value each.
+        // Lifetime: the vectors are locals.
+        // Threading: the physics thread holds `system_lock`, between the
+        // character phase and `Update2`, exactly where the pin calls this.
+        // Bounds: one body id, one finite `dt`.
+        let (velocity, from, rotation, shape) = unsafe {
+            let mut velocity = zero_vec();
+            JPH_BodyInterface_GetLinearVelocity(self.bodies, jolt_id, &mut velocity);
+            let mut at = zero_vec();
+            JPH_BodyInterface_GetPosition(self.bodies, jolt_id, &mut at);
+            let mut rotation = identity_quat();
+            JPH_BodyInterface_GetRotation(self.bodies, jolt_id, &mut rotation);
+            let shape = JPH_BodyInterface_GetShape(self.bodies, jolt_id);
+            (velocity, at, rotation, shape)
+        };
+        let speed = length([velocity.x, velocity.y, velocity.z]);
+        let travel = speed * dt;
+        // C# writes `!(travel > thinnest) || shape.is_null()` at 3661, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(travel > thinnest) || shape.is_null() {
+            return;
+        }
+        let dir = [velocity.x / speed, velocity.y / speed, velocity.z / speed];
+        // The convention `ShapeCast` passes the transform in: transposed.
+        let mut cast = std::mem::MaybeUninit::<JPH_RMat4>::uninit();
+        let motion = native_vec([velocity.x * dt, velocity.y * dt, velocity.z * dt]);
+        // SAFETY: the transform is built from this body's own finite pose.
+        unsafe {
+            JPH_RMat4_RotationTranslation(cast.as_mut_ptr(), &rotation, &from);
+        }
+        let mut hits: Vec<StrikeCastHit> = Vec::with_capacity(STRIKE_CAST_CAP);
+        let mut bits = QUERY_AVATAR;
+        // SAFETY: `bits` is this function's local mask; `open_query_filter`
+        // installs the process-wide query procs and hands back a filter this
+        // function destroys below. The physics thread holds `system_lock`.
+        let Ok(filter) = (unsafe { open_query_filter(&mut bits) }) else {
+            return;
+        };
+        let mut cast_settings = std::mem::MaybeUninit::<JPH_ShapeCastSettings>::uninit();
+        let strike_drops;
+        // SAFETY:
+        // Ownership: the settings object, the collector and its `hits` vector
+        // are stack locals of this frame; the shape belongs to the body and is
+        // read inside the query; the filter is the one `open_query_filter`
+        // created above.
+        // Lifetime: all of them outlive the synchronous cast below, and the
+        // collector's `dropped` is copied out before it goes out of scope, so
+        // the report below reads a plain `u64` and not a borrow of `hits`.
+        // Threading: the physics thread holds `system_lock`; the cast runs on
+        // this thread and its callback does not re-enter it.
+        // Bounds: the collector stops keeping hits at `STRIKE_CAST_CAP` and
+        // counts the rest, which the report below leaves a readout through
+        // `physics.avatar-strike-cast-hits`; the path and the settings are
+        // finite values this caller computed.
+        unsafe {
+            default_cast_settings(cast_settings.as_mut_ptr());
+            let mut collector = StrikeHits {
+                hits: &mut hits,
+                dropped: 0,
+            };
+            let mut zero = zero_vec();
+            JPH_NarrowPhaseQuery_CastShape2(
+                JPH_PhysicsSystem_GetNarrowPhaseQuery(self.system),
+                shape,
+                cast.as_ptr(),
+                &motion,
+                cast_settings.as_ptr(),
+                &mut zero,
+                JPH_CollisionCollectorType_ClosestHit,
+                Some(on_strike_cast_hit),
+                (&raw mut collector).cast(),
+                std::ptr::null(),
+                filter,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            strike_drops = collector.dropped;
+            JPH_ObjectLayerFilter_Destroy(filter);
+        }
+        // The cast's dropped total, reported here as the sensor sweep reports
+        // its own (`native.rs` 3631-3641): a collector past its cap keeps no
+        // more and counts each drop, and a count that leaves no readout is a
+        // bound this row cannot answer for.
+        if strike_drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_AVATAR_STRIKE_CAST_HITS,
+                ferroan_diag::Kind::Hard,
+                STRIKE_CAST_CAP as u64,
+                (STRIKE_CAST_CAP as u64).saturating_add(strike_drops),
+                "physics.strike",
+            );
+        }
+        if hits.is_empty() {
+            return;
+        }
+        let hit = hits[0];
+        // The character whose marker the cast hit.
+        let Some(index) = self
+            .characters
+            .iter()
+            .position(|entry| entry.marker == hit.body)
+        else {
+            return;
+        };
+        let reach = hit.fraction * travel;
+        let mass = self.characters[index].mass;
+        // C# writes `mass <= 0.0 || !(travel - reach > self.characters[index].capsule_radius)` at 3679, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if mass <= 0.0 || !(travel - reach > self.characters[index].capsule_radius) {
+            return;
+        }
+        // PenetrationAxis points from the cast body into the avatar; the normal
+        // from the avatar into the body is its negation.
+        let axis_length = length(hit.axis);
+        // C# writes `!(axis_length > AXIS_MIN_LENGTH)` at 3683, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(axis_length > AXIS_MIN_LENGTH) {
+            return;
+        }
+        let n = [
+            -hit.axis[0] / axis_length,
+            -hit.axis[1] / axis_length,
+            -hit.axis[2] / axis_length,
+        ];
+        let ch = self.characters[index].character;
+        let v_char = self.characters[index].step_velocity;
+        let a = dot(v_char, n);
+        let b = dot([velocity.x, velocity.y, velocity.z], n);
+        // SAFETY: `ch` is this character's controller; the read copies one enum.
+        let supported =
+            unsafe { JPH_CharacterBase_GetGroundState(base(ch)) == JPH_GroundState_OnGround };
+        let held_down = supported && n[2] > CHARACTER_FEET_NORMAL_Z;
+        if !strikes(a, b, held_down)
+            || self.something_nearer(shape, cast.as_ptr(), motion, jolt_id, dir, travel, reach)
+        {
+            return;
+        }
+        let lead = self.strike(
+            index, jolt_id, other_mass, n, a, b, held_down, supported, dt,
+        );
+        // SAFETY:
+        // Ownership: `jolt_id` is a body of this system; the write moves it to
+        // the touch and wakes it.
+        // Lifetime: `dir`, `motion`, `lead` and `reach` are locals or values
+        // this function computed.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: one body id, a finite pose and one finite vector.
+        unsafe {
+            let mut at = native_vec([
+                from.x + dir[0] * reach + lead[0],
+                from.y + dir[1] * reach + lead[1],
+                from.z + dir[2] * reach + lead[2],
+            ]);
+            JPH_BodyInterface_SetPosition(self.bodies, jolt_id, &mut at, JPH_Activation_Activate);
+        }
+    }
+
+    /// `SomethingNearer` (3700-3715): whether a surface facing the body's motion
+    /// lies in its way nearer than `reach` — then Jolt meets that first. What
+    /// the body only slides along is not in its way. The pin gives it seven
+    /// parameters, its `uint self` becoming `self_id` (3700), so the named
+    /// ones match and the lint counts eight with `self`.
+    #[allow(clippy::too_many_arguments)]
+    fn something_nearer(
+        &mut self,
+        shape: *const JPH_Shape,
+        cast: *const JPH_RMat4,
+        motion: JPH_Vec3,
+        self_id: u32,
+        dir: [f32; 3],
+        travel: f32,
+        reach: f32,
+    ) -> bool {
+        let mut bits = QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC;
+        // SAFETY: `bits` is this function's local mask; the filter is destroyed
+        // before this returns.
+        let Ok(filter) = (unsafe { open_query_filter(&mut bits) }) else {
+            return false;
+        };
+        let mut hits: Vec<WayCastHit> = Vec::new();
+        let mut cast_settings = std::mem::MaybeUninit::<JPH_ShapeCastSettings>::uninit();
+        let way_drops;
+        // SAFETY:
+        // Ownership: the settings object and the collector are stack locals of
+        // this frame; the shape belongs to the body and is read inside the
+        // query.
+        // Lifetime: both outlive the synchronous cast below.
+        // Threading: the physics thread holds `system_lock`; the cast runs on
+        // this thread and its callback does not re-enter it.
+        // Bounds: the collector stops keeping hits at `SWEEP_HIT_CAP` and counts
+        // the rest, which the report below leaves a readout through
+        // `physics.avatar-strike-cast-hits`; the path and the settings are finite
+        // values this caller computed. The collector's `dropped` is copied out
+        // before it goes out of scope, so that report reads a plain `u64`.
+        unsafe {
+            default_cast_settings(cast_settings.as_mut_ptr());
+            let mut collector = WayHits {
+                hits: &mut hits,
+                dropped: 0,
+            };
+            let mut zero = zero_vec();
+            JPH_NarrowPhaseQuery_CastShape2(
+                JPH_PhysicsSystem_GetNarrowPhaseQuery(self.system),
+                shape,
+                cast,
+                &motion,
+                cast_settings.as_ptr(),
+                &mut zero,
+                JPH_CollisionCollectorType_AllHit,
+                Some(on_way_cast_hit),
+                (&raw mut collector).cast(),
+                std::ptr::null(),
+                filter,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            way_drops = collector.dropped;
+            JPH_ObjectLayerFilter_Destroy(filter);
+        }
+        if way_drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_AVATAR_STRIKE_CAST_HITS,
+                ferroan_diag::Kind::Hard,
+                SWEEP_HIT_CAP as u64,
+                (SWEEP_HIT_CAP as u64).saturating_add(way_drops),
+                "physics.strike",
+            );
+        }
+        hits.iter().any(|hit| {
+            if hit.body == self_id || hit.fraction * travel >= reach {
+                return false;
+            }
+            let len = length(hit.axis);
+            len > AXIS_MIN_LENGTH
+                && dot(
+                    [hit.axis[0] / len, hit.axis[1] / len, hit.axis[2] / len],
+                    dir,
+                ) > 0.1
+        })
+    }
+}
+
+/// `held_mass`: `JoltBodyRecord.Mass` (2512) through either of the scene's two
+/// body tables. Zero on a static box and on a part that has none.
+fn held_mass(held: &super::HeldRef<'_>) -> f32 {
+    match held {
+        super::HeldRef::Box(held) => held.mass,
+        super::HeldRef::Prim(held) => held.body_mass,
+    }
+}
+
+/// `PointVelocity` (3314-3318): a body's velocity at a world point — its
+/// centre of mass's, and its turning about it.
+///
+/// # Safety
+/// `bodies` is the scene's body interface and `jid` a body of its system, both
+/// alive for the call. The physics thread holds `system_lock`. The three reads
+/// copy one vector each and take no ownership.
+unsafe fn point_velocity(bodies: *mut JPH_BodyInterface, jid: u32, point: [f32; 3]) -> [f32; 3] {
+    let mut com = zero_vec();
+    let mut linear = zero_vec();
+    let mut angular = zero_vec();
+    // SAFETY: as this function's `# Safety` above. `bodies` is the scene's own
+    // interface, `jid` a body of it, and the three vectors are locals this
+    // function owns. The caller holds `system_lock`, so the body is neither
+    // moved nor destroyed under the reads.
+    unsafe {
+        JPH_BodyInterface_GetCenterOfMassPosition(bodies, jid, &mut com);
+        JPH_BodyInterface_GetLinearVelocity(bodies, jid, &mut linear);
+        JPH_BodyInterface_GetAngularVelocity(bodies, jid, &mut angular);
+    }
+    let r = [point[0] - com.x, point[1] - com.y, point[2] - com.z];
+    let cross = [
+        angular.y * r[2] - angular.z * r[1],
+        angular.z * r[0] - angular.x * r[2],
+        angular.x * r[1] - angular.y * r[0],
+    ];
+    [
+        linear.x + cross[0],
+        linear.y + cross[1],
+        linear.z + cross[2],
+    ]
+}
+
+/// `Strikes` (3418): whether a loose object strikes the avatar. It comes at it
+/// faster than [`STRIKE_SPEED`] and faster than the avatar moves that way, or it
+/// comes down on an avatar that holds it up. `a` and `b` are the avatar's and
+/// the object's speeds along the contact normal, from the avatar into the
+/// object.
+fn strikes(a: f32, b: f32, held: bool) -> bool {
+    (b < -STRIKE_SPEED && a > b) || (held && b < 0.0)
+}
+
+/// `CarriedVelocity` (4352-4369): the velocity the bodies Jolt let push the
+/// avatar in this update carry it at, starting from the velocity it moved with.
+/// Along each such contact's normal it moves away no slower than a body coming
+/// at it. `None` when no body pushed it. A body may push it on the terms
+/// `NoteCharacterBodyContact` gives Jolt: a loose object, not under its feet,
+/// that touched it before or has struck it.
+///
+/// # Safety
+/// `bodies` is the scene's no-lock body interface and every id in `contacts` a
+/// body of its system, alive for the call. The physics thread holds
+/// `system_lock`.
+unsafe fn carried_velocity(
+    contacts: &[CharacterBodyContact],
+    struck_by: &[u32],
+    bodies: *mut JPH_BodyInterface,
+    velocity: [f32; 3],
+) -> Option<[f32; 3]> {
+    let mut carried: Option<[f32; 3]> = None;
+    for contact in contacts {
+        if !contact.loose
+            || contact.normal[2] > CHARACTER_FEET_NORMAL_Z
+            || (contact.phase == ContactPhase::Begin && !struck_by.contains(&contact.body_jolt_id))
+        {
+            continue;
+        }
+        let b = dot(
+            point_velocity(bodies, contact.body_jolt_id, contact.point),
+            contact.normal,
+        );
+        // Not coming at it: the avatar is pushing it, or they part.
+        // C# writes `!(b < 0.0)` at 4362, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(b < 0.0) {
+            continue;
+        }
+        let v = carried.unwrap_or(velocity);
+        let a = dot(v, contact.normal);
+        carried = Some(if a > b {
+            let share = b - a;
+            [
+                v[0] + contact.normal[0] * share,
+                v[1] + contact.normal[1] * share,
+                v[2] + contact.normal[2] * share,
+            ]
+        } else {
+            v
+        });
+    }
+    carried
+}
+
+/// `RelaxArrivalCarry` (4008-4021): the velocity an avatar arrived with taken
+/// to the step's walking intent. It stays as it was in the air, and on walkable
+/// ground, and while flying, the part of it beyond the intent fades. Returns the
+/// horizontal velocity to move with and writes the record's carry.
+fn relax_arrival_carry(
+    entry: &mut CharacterEntry,
+    intent: [f32; 3],
+    on_walkable: bool,
+    dt: f32,
+) -> [f32; 3] {
+    let mut rel = [
+        entry.carry[0] - intent[0],
+        entry.carry[1] - intent[1],
+        entry.carry[2] - intent[2],
+    ];
+    if on_walkable {
+        let fade = (-dt / ARRIVAL_CARRY_FADE_SECONDS).exp();
+        rel = [rel[0] * fade, rel[1] * fade, rel[2] * fade];
+    }
+    if length_sq(rel) < CARRY_SETTLED_LENGTH_SQ {
+        entry.carry = [0.0; 3];
+        return intent;
+    }
+    entry.carry = [intent[0] + rel[0], intent[1] + rel[1], intent[2] + rel[2]];
+    entry.carry
+}
+
+/// `FadePush` (4508-4522): after the move, what blocked the avatar takes the
+/// push speed it blocked (a wall stops it), then the push speed fades on
+/// walkable ground and when flying.
+///
+/// # Safety
+/// `ch` is this entry's controller, alive for the call, and the physics thread
+/// holds `system_lock`. The two reads copy one pose and one enum each.
+unsafe fn fade_push(
+    entry: &mut CharacterEntry,
+    ch: *mut JPH_CharacterVirtual,
+    commanded: [f32; 3],
+    start_pos: [f32; 3],
+    dt: f32,
+) {
+    let end = position_of(ch);
+    let moved = [
+        (end[0] - start_pos[0]) / dt,
+        (end[1] - start_pos[1]) / dt,
+        (end[2] - start_pos[2]) / dt,
+    ];
+    // `new Vector2(commanded.X, commanded.Y).Length()`: the level speed.
+    let wanted = (commanded[0] * commanded[0] + commanded[1] * commanded[1]).sqrt();
+    let made = (moved[0] * moved[0] + moved[1] * moved[1]).sqrt();
+    if wanted > 0.01 && made < wanted {
+        let share = made / wanted;
+        entry.push = [entry.push[0] * share, entry.push[1] * share, entry.push[2]];
+    }
+    let fade = if entry.flying {
+        PUSH_FADE_FLYING_SECONDS
+    } else if JPH_CharacterBase_GetGroundState(base(ch)) == JPH_GroundState_OnGround {
+        PUSH_FADE_ON_GROUND_SECONDS
+    } else {
+        0.0
+    };
+    if fade > 0.0 {
+        let k = (-dt / fade).exp();
+        entry.push = [entry.push[0] * k, entry.push[1] * k, entry.push[2] * k];
+    }
+    // With the push faded to nothing, the avatar is as one never pushed.
+    if length_sq(entry.push) < PUSH_SETTLED_LENGTH_SQ {
+        entry.push = [0.0; 3];
+    }
+}
+
+/// `DefaultCastSettings` (4746-4755): the same tolerances Jolt seeds, the cast's
+/// all-edges mode, both back-face modes and the two false switches. The sensor
+/// sweep writes the same seven fields inline (`native.rs` 3478-3484).
+///
+/// # Safety
+/// `settings` is a stack local this caller owns and Jolt fills; it outlives
+/// every cast that reads it.
+unsafe fn default_cast_settings(settings: *mut JPH_ShapeCastSettings) {
+    // SAFETY: as this function's `# Safety` above. `settings` is the stack
+    // local the calling cast owns and Jolt fills, it outlives every read here,
+    // and the writes below touch the seven fields of one such local and nothing
+    // else. No other thread reaches it: the cast that reads it runs on the
+    // physics thread that built it.
+    unsafe {
+        JPH_ShapeCastSettings_Init(settings);
+        let cast = settings;
+        (*cast).base.activeEdgeMode = JPH_ActiveEdgeMode_CollideWithAll;
+        (*cast).base.collisionTolerance = JOLT_COLLISION_TOLERANCE;
+        (*cast).base.penetrationTolerance = JOLT_PENETRATION_TOLERANCE;
+        (*cast).backFaceModeTriangles = JPH_BackFaceMode_IgnoreBackFaces;
+        (*cast).backFaceModeConvex = JPH_BackFaceMode_IgnoreBackFaces;
+        (*cast).returnDeepestPoint = false;
+        (*cast).useShrunkenShapeAndConvexRadius = false;
+    }
+}
+
+/// One hit of [`RegionScene::strike_avatar_in_the_way`]'s closest cast: the body
+/// the avatar's marker is on, how far along the path it was met, and the
+/// penetration axis the normal is negated from.
+#[derive(Clone, Copy)]
+struct StrikeCastHit {
+    body: u32,
+    fraction: f32,
+    axis: [f32; 3],
+}
+
+/// The avatar cast's collector. [`STRIKE_CAST_CAP`] is one: the pin asks for
+/// `ClosestHit` and reads `_avatarCastHits[0]` (3672-3673), so a second hit is
+/// never read and is counted, not kept.
+struct StrikeHits<'a> {
+    hits: &'a mut Vec<StrikeCastHit>,
+    dropped: u64,
+}
+
+/// # Safety
+/// joltc's arguments for this collector: `context` is the lending frame's
+/// [`StrikeHits`] and `result` the one hit the cast produced, live for this
+/// call.
+unsafe extern "C" fn on_strike_cast_hit(context: *mut c_void, result: *const JPH_ShapeCastResult) {
+    // SAFETY:
+    // Ownership: the collector is a stack local of the lending frame; the hit
+    // is copied out and nothing is taken.
+    // Lifetime: joltc calls this inside the cast, before that frame returns,
+    // and the collector outlives the call.
+    // Threading: the cast runs on the physics thread between the character
+    // phase and `Update2`, outside any callback, and does not take
+    // `system_lock`.
+    // Bounds: the push happens only below the cap and the count past it
+    // saturates; the reads are the one result joltc passed.
+    unsafe {
+        let collector = &mut *context.cast::<StrikeHits>();
+        if collector.hits.len() >= STRIKE_CAST_CAP {
+            collector.dropped = collector.dropped.saturating_add(1);
+            return;
+        }
+        collector.hits.push(StrikeCastHit {
+            body: (*result).bodyID2,
+            fraction: (*result).fraction,
+            axis: [
+                (*result).penetrationAxis.x,
+                (*result).penetrationAxis.y,
+                (*result).penetrationAxis.z,
+            ],
+        });
+    }
+}
+
+/// One hit of [`RegionScene::something_nearer`]'s all-hit cast.
+struct WayCastHit {
+    body: u32,
+    fraction: f32,
+    axis: [f32; 3],
+}
+
+/// The way cast's collector, capped as the sensor sweep's path cast is, at the
+/// same [`SWEEP_HIT_CAP`]: joltc's callback returns unit and cannot stop a
+/// query early, so a hit past the cap is counted, not kept. The count reports
+/// under `physics.avatar-strike-cast-hits` once the cast ends, which is the
+/// sweep's own shape at `native.rs` 3631-3641 and not that sweep's id, whose
+/// row names `native.rs` as its site.
+struct WayHits<'a> {
+    hits: &'a mut Vec<WayCastHit>,
+    dropped: u64,
+}
+
+/// # Safety
+/// As for [`on_strike_cast_hit`], with [`WayHits`] as the collector.
+unsafe extern "C" fn on_way_cast_hit(context: *mut c_void, result: *const JPH_ShapeCastResult) {
+    // SAFETY: as [`on_strike_cast_hit`]'s own, naming this collector.
+    unsafe {
+        let collector = &mut *context.cast::<WayHits>();
+        if collector.hits.len() >= SWEEP_HIT_CAP {
+            collector.dropped = collector.dropped.saturating_add(1);
+            return;
+        }
+        collector.hits.push(WayCastHit {
+            body: (*result).bodyID2,
+            fraction: (*result).fraction,
+            axis: [
+                (*result).penetrationAxis.x,
+                (*result).penetrationAxis.y,
+                (*result).penetrationAxis.z,
+            ],
+        });
     }
 }
 
@@ -2479,11 +4269,18 @@ mod tests {
                     push_allowance: v.allowance,
                     step_velocity: [0.0; 3],
                     moved_velocity: [0.0; 3],
-                    placed: false,
                     jump_speed: 0.0,
                     mass: 0.0,
                     step_height: 0.0,
+                    wants_contact_events: false,
+                    carry: [0.0; 3],
+                    resting: Vec::new(),
+                    // Never touched: `apply_pushes` is the record's four
+                    // fields and arithmetic, and the contact half lives in the
+                    // slot.
+                    slot: std::ptr::null_mut(),
                     loose_at_side: false,
+                    allow_outside: false,
                     buoyancy: 0.0,
                     stand_half: 0.0,
                     capsule_half_height: 0.0,
@@ -2518,6 +4315,334 @@ mod tests {
                     "the allowance, {where_}"
                 );
             }
+        }
+    }
+
+    /// A record with nothing but its carry set, for [`relax_arrival_carry`],
+    /// which reads and writes `Carry` alone (4009-4019). The entry's three
+    /// pointers stay null, as in `apply_pushes_matches_the_recording`'s record,
+    /// and that is the proof they are never touched: a dereference here would
+    /// fault rather than fail.
+    fn carry_entry(carry: [f32; 3]) -> CharacterEntry {
+        let mut entry = CharacterEntry {
+            handle: 0,
+            character: std::ptr::null_mut(),
+            wrapper: std::ptr::null_mut(),
+            inner: std::ptr::null_mut(),
+            marker: 0,
+            marker_handle: 0,
+            desired: [0.0; 3],
+            jump_requested: false,
+            flying: false,
+            push: [0.0; 3],
+            pending_push: [0.0; 3],
+            push_allowance: 0.0,
+            step_velocity: [0.0; 3],
+            moved_velocity: [0.0; 3],
+            jump_speed: 0.0,
+            mass: 0.0,
+            step_height: 0.0,
+            wants_contact_events: false,
+            carry: [0.0; 3],
+            resting: Vec::new(),
+            slot: std::ptr::null_mut(),
+            loose_at_side: false,
+            allow_outside: false,
+            buoyancy: 0.0,
+            stand_half: 0.0,
+            capsule_half_height: 0.0,
+            capsule_radius: 0.0,
+            support_radius: 0.0,
+            max_slope_angle: 0.0,
+            push_strength: 0.0,
+            user_data: 0,
+            last_extended: None,
+        };
+        entry.carry = carry;
+        entry
+    }
+
+    fn assert_carry_vector(case: &str, what: &str, got: [f32; 3], want: [f32; 3], exact: bool) {
+        for axis in 0..3 {
+            if exact {
+                assert_eq!(
+                    got[axis].to_bits(),
+                    want[axis].to_bits(),
+                    "{case}: {what} axis {axis}"
+                );
+            } else {
+                assert!(
+                    (got[axis] - want[axis]).abs() <= 1e-5,
+                    "{case}: {what} axis {axis}: {} vs {}",
+                    got[axis],
+                    want[axis]
+                );
+            }
+        }
+    }
+
+    /// Q149's arrival carry, and until this test the only place its law is
+    /// written down at all. `RelaxArrivalCarry` (4008-4021) runs from two
+    /// places in `StepCharacter`, both guarded by `entry.carry != [0.0; 3]`
+    /// (2083 in flight, 2134 on the ground), and nothing in this crate ever
+    /// writes a non-zero carry except this function itself: the harness's
+    /// scenarios send no momentum, so `SetCharacterCarry` (3989-3997) is never
+    /// called by a recording and the guard is false in every channel. Measured
+    /// before this test existed — two mutations of the function the row ports,
+    /// each applied to a clean tree and each followed by
+    /// `cargo test -p ferroan-physics --lib`: inverting the fade at 4011
+    /// (`-dt` to `dt`) and reading the carry as zero instead of `entry.carry`
+    /// both left it at **566 passed, 0 failed**.
+    ///
+    /// The expectations are the pin's own arithmetic and not this port's
+    /// output: `rel = Carry - intent` (4009); `rel *= MathF.Exp(-dt /
+    /// ArrivalCarryFadeSeconds)` on walkable ground only (4010-4011); below
+    /// `1e-4f` length squared the record is zeroed and the **intent** is
+    /// returned (4012-4016); otherwise `Carry = intent + rel` is written and
+    /// returned (4017-4019). `dt` is the literal `0.1` the pin's own constant
+    /// holds (4004), asserted below against the port's copy so a retune of
+    /// either reddens here rather than moving every expectation with it, which
+    /// makes the ground fade `exp(-1)` and each literal checkable by hand
+    /// against those lines.
+    ///
+    /// The two faded magnitudes carry a `1e-5` tolerance because `MathF.Exp`
+    /// and Rust's `f32::exp` may differ in the last ulp. Nothing else does:
+    /// the air case, both cleared cases and every zero component are compared
+    /// bit for bit, and both branch decisions sit far from the threshold — the
+    /// faded carry below it measures 3.4e-6 against `1e-4`, the one kept above
+    /// it 3.4e-4 — so no ulp can move a branch. The inverted fade moves the
+    /// kept case to 10.154845 against 3.103638 and the dropped carry to
+    /// 1.264241, six orders of magnitude outside the tolerance.
+    /// One case of [`relax_arrival_carry_is_the_pins_law`]: the record's carry,
+    /// the step's intent, whether the ground is walkable, what the pin's lines
+    /// say the call returns and writes back, and whether those are compared bit
+    /// for bit or within the last ulp of `exp`.
+    struct CarryCase {
+        name: &'static str,
+        carry: [f32; 3],
+        intent: [f32; 3],
+        walkable: bool,
+        returned: [f32; 3],
+        written: [f32; 3],
+        exact: bool,
+    }
+
+    #[test]
+    // The two faded expectations are the pin's f32 values written at full
+    // precision, so that the literal in this file is the number 4010-4011
+    // produces and not a truncation of it. Truncating would still sit inside
+    // the 1e-5 the comparison allows, but it would no longer be the derivable
+    // number the doc comment cites.
+    #[allow(clippy::excessive_precision)]
+    fn relax_arrival_carry_is_the_pins_law() {
+        // The pin's two literals, at 4004 and 4013.
+        assert_eq!(ARRIVAL_CARRY_FADE_SECONDS.to_bits(), 0.1_f32.to_bits());
+        assert_eq!(CARRY_SETTLED_LENGTH_SQ.to_bits(), 1e-4_f32.to_bits());
+        let dt = 0.1_f32;
+        let cases = [
+            CarryCase {
+                name: "the air keeps the carry",
+                carry: [5.0, -2.0, 0.0],
+                intent: [1.0, 1.0, 0.0],
+                walkable: false,
+                returned: [5.0, -2.0, 0.0],
+                written: [5.0, -2.0, 0.0],
+                exact: true,
+            },
+            CarryCase {
+                name: "the ground fades what is beyond the intent",
+                carry: [5.0, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [3.1036384105682373, 0.0, 0.0],
+                written: [3.1036384105682373, 0.0, 0.0],
+                exact: false,
+            },
+            CarryCase {
+                name: "a carry already at the intent is cleared",
+                carry: [2.0, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [2.0, 0.0, 0.0],
+                written: [0.0, 0.0, 0.0],
+                exact: true,
+            },
+            CarryCase {
+                name: "a faded carry below the threshold is cleared",
+                carry: [2.005, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [2.0, 0.0, 0.0],
+                written: [0.0, 0.0, 0.0],
+                exact: true,
+            },
+            CarryCase {
+                name: "a faded carry above the threshold is kept",
+                carry: [2.05, 0.0, 0.0],
+                intent: [2.0, 0.0, 0.0],
+                walkable: true,
+                returned: [2.0183939933776855, 0.0, 0.0],
+                written: [2.0183939933776855, 0.0, 0.0],
+                exact: false,
+            },
+        ];
+        for case in cases {
+            let mut entry = carry_entry(case.carry);
+            let returned = relax_arrival_carry(&mut entry, case.intent, case.walkable, dt);
+            assert_carry_vector(
+                case.name,
+                "the returned velocity",
+                returned,
+                case.returned,
+                case.exact,
+            );
+            assert_carry_vector(
+                case.name,
+                "the carry written back",
+                entry.carry,
+                case.written,
+                case.exact,
+            );
+        }
+    }
+
+    /// One case of [`strikes_is_the_pins_rule`]: the avatar's and the object's
+    /// speeds along the contact normal from the avatar into the object, whether
+    /// the avatar holds the object up, and what the pin's line answers.
+    struct StrikeCase {
+        name: &'static str,
+        a: f32,
+        b: f32,
+        held: bool,
+        wants: bool,
+    }
+
+    /// `Strikes` (3418): `(b < -StrikeSpeed && a > b) || (held && b < 0f)`, over
+    /// `StrikeSpeed = 0.1f` (3322). The port is the same expression over the same
+    /// constant, and both of its callers gate on it — `finish_character_contacts`
+    /// (2694) and `strike_avatar_in_the_way` (3167) — while no recording this row
+    /// ships places a loose body an avatar meets, so the gate has no coverage
+    /// through the native path. This closes it the way
+    /// [`relax_arrival_carry_is_the_pins_law`] closes the carry's fade: the
+    /// verdicts are read off the pin's line and not off the port, and the pin's
+    /// own constant is pinned to its literal first, so neither a moved comparison
+    /// nor a changed threshold passes.
+    ///
+    /// Each case is there for one term of 3418. The first arm on its own (1, 5);
+    /// the `a > b` comparison against it and at equality (2, 3); the threshold at
+    /// exactly `-StrikeSpeed`, which the strict comparison does not take (4); an
+    /// object inside the threshold but above zero, reaching the rule only through
+    /// the second arm (6, 7); `b < 0f` at exactly `+0.0` and at `-0.0`, which
+    /// IEEE compares equal, so a held object already moving away does not strike
+    /// (8, 9); a pair neither arm reaches (10, 11); and a non-finite lane on
+    /// either side, which no comparison here accepts (12, 13).
+    #[test]
+    fn strikes_is_the_pins_rule() {
+        // The pin's constant, 3322: `private const float StrikeSpeed = 0.1f;`
+        assert_same_bits("StrikeSpeed", STRIKE_SPEED, 0.1_f32);
+        let cases = [
+            StrikeCase {
+                name: "the object comes at a standing avatar",
+                a: 0.0,
+                b: -1.0,
+                held: false,
+                wants: true,
+            },
+            StrikeCase {
+                name: "the avatar moves along the normal faster than the object comes",
+                a: -2.0,
+                b: -1.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "the avatar and the object move along the normal at the same speed",
+                a: -1.0,
+                b: -1.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "the object is exactly at the threshold",
+                a: 0.0,
+                b: -0.1,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "the object is below the threshold and the avatar stands",
+                a: 0.0,
+                b: -0.15,
+                held: false,
+                wants: true,
+            },
+            StrikeCase {
+                name: "an object inside the threshold, not held, is only touching",
+                a: 0.0,
+                b: -0.05,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "an object inside the threshold, held, comes down on the avatar",
+                a: 0.0,
+                b: -0.05,
+                held: true,
+                wants: true,
+            },
+            StrikeCase {
+                name: "a held object at exactly zero speed does not strike",
+                a: 0.0,
+                b: 0.0,
+                held: true,
+                wants: false,
+            },
+            StrikeCase {
+                name: "a held object at negative zero does not strike",
+                a: 5.0,
+                b: -0.0,
+                held: true,
+                wants: false,
+            },
+            StrikeCase {
+                name: "an object moving away, not held",
+                a: 0.0,
+                b: 2.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "an object moving away, held",
+                a: 0.0,
+                b: 2.0,
+                held: true,
+                wants: false,
+            },
+            StrikeCase {
+                name: "a non-finite avatar speed strikes nothing",
+                a: f32::NAN,
+                b: -1.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "a non-finite object speed strikes nothing, held or not",
+                a: 0.0,
+                b: f32::NAN,
+                held: true,
+                wants: false,
+            },
+        ];
+        for case in cases {
+            assert_eq!(
+                strikes(case.a, case.b, case.held),
+                case.wants,
+                "{}: a {} b {} held {}",
+                case.name,
+                case.a,
+                case.b,
+                case.held
+            );
         }
     }
 
