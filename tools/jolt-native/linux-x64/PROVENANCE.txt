@@ -100,8 +100,8 @@ of this file read the library, and the source-commit check reads two checkouts,
 so those three stay with the runs this record carries.
 
 Toolchain that produced the recorded bytes, as the script prints it on every
-run (measured 22 December 2026, on the ten rebuilds this record's SHA-256 was
-re-produced from):
+run (measured 22 December 2026, on the rebuilds this record's SHA-256 was
+re-produced from; the count of them lives in docs/found/Q153.md, not here):
   compiler: gcc (GCC) 16.2.1 20260810
   linker: GNU ld (GNU Binutils) 2.47
   cmake: cmake version 4.5.1
@@ -150,10 +150,10 @@ Re-produced from clean builds on 22 and 23 December 2026, each in its own
 scratch directory with its own depth-1 checkout of both pinned commits; every
 output is byte-identical, so the scratch directory and the build tree's
 spelling stay out of the bytes. No count of those builds is held here: the
-last one this file named went stale on the twenty-third, when an eleventh run
-followed the recipe's and its forced-include header's MPL-2.0 notices, and
-every rebuild is one more. docs/found/Q153.md owns the count, bullet by
-bullet with the rule each was taken under, and this file points there. The
+last one this file named was stale before it could be read, because a further
+run followed the recipe's and its forced-include header's MPL-2.0 notices and
+every rebuild is one more. docs/found/Q153.md owns the count, bullet by bullet
+with the rule each was taken under, and this file points there. The
 symver header's absolute path is measured by a pair of those builds that
 differ in it, in their scratch directory, and in nothing the compiler can
 see. One of the pair ran the script from this repository's working tree;
