@@ -86,16 +86,20 @@ The baselines are `xtask/src/gate_baselines/inventory.txt` (members `window`,
 The counts are the fixture's own: `fixtures/take/cases.json` carries 20 cases,
 4 of them the delete family, and `fixtures/rez/cases.json` carries 26 cases, 4
 of them `took-*`, over 12 recorded assets of which 10 are readable. Every run
-above passed in full at the tip recorded in the found doc, so each side's
-literal states the case count both servers' runs matched.
+above passed in full at the tip recorded in the found doc.
 
 ## Measured where
 
-Every literal comes from a run, never by hand: the live scenarios from
-`cargo xtask live run` on this worktree, the oracle sides from
-`cargo xtask take verify` and `cargo xtask rez verify` over the pinned
-reference at `FERROAN_REF`, and the Ferroan sides from the `ferroan-scene`
-replays of the same fixtures. The commands, their pass lines and their tips are
-recorded in [docs/found/Q28g.md](../../docs/found/Q28g.md). A green run re-measures
+Only the two live members' literals come straight out of a run: the scenarios
+print them on both sides, so the gate compares two measurements the servers
+made. The four fixture members' literals are counts split out of the fixtures
+above and written into both files, because neither side prints one —
+`cargo xtask take verify` prints `take: 20 cases verify passed` and a replay is
+a `cargo test` line — and the gate faults a literal that differs between the
+two files, so recording each side's own printed string would fault the row
+rather than pass it. What carries the verdict for those four is their `outcome`
+field, read on both sides and accepted as exactly `pass` or `fail`. The
+commands, their actual output and their tips are recorded in
+[docs/found/Q28g.md](../../docs/found/Q28g.md). A green run re-measures
 all of it; these files are the record of this round's measurements and the
 input the green run compares against.
