@@ -285,6 +285,13 @@ async fn two_saves_in_a_row_keep_their_order() {
 /// worker draining the queue the admit still answers, the column is still the
 /// C#-written one, and the caller's answer has not arrived — then the same
 /// queue, handed to the worker, persists it.
+///
+/// The two negatives are taken behind a barrier the frame thread itself
+/// answers, because [`TerrainFrame::save_region_settings`] only posts and
+/// returns: without one they would race the frame thread rather than follow
+/// it, and `stored_use_estate_sun` opens a fresh pool, so a frame that wrote
+/// the row inline could lose that race and leave this test green under the
+/// very mutation it names.
 #[tokio::test]
 async fn the_save_runs_on_the_workers_and_not_on_the_frames() {
     let (_dir, connection) = copied_settings_db("ferroan-q803-thread");
@@ -294,8 +301,28 @@ async fn the_save_runs_on_the_workers_and_not_on_the_frames() {
         .save_region_settings(true, Some(done_tx))
         .expect("the post");
 
-    // The admit is over and the store is untouched: nothing on the frame
-    // thread wrote the row, and nothing waited for a writer to.
+    // The barrier. Both requests go through `TerrainFrame::request`, the one
+    // `mpsc` sender the frame loop `recv_timeout`s in order, so an answer to
+    // the second proves the frame thread has already served the first. It
+    // needs no module: the door answers `None` before the region installs one,
+    // which is what `the_door_reads_a_getter_through_the_frame` asserts of the
+    // same call, and the answer is the frame thread's and not the test's.
+    assert_eq!(
+        frame
+            .environment_region_day_length()
+            .expect("the barrier")
+            .wait()
+            .await
+            .expect("the frame answers"),
+        None,
+        "the barrier is the door's own pre-install answer"
+    );
+
+    // The frame thread has served the save's request and the store is
+    // untouched: nothing on it wrote the row, and nothing waited for a writer
+    // to. An inline write is not merely late here, it is unavailable — `Scene`
+    // holds no store handle, which is the structural reason the row cannot be
+    // written on this thread.
     assert!(
         !stored_use_estate_sun(&connection).await,
         "the frame thread did not store the row"
