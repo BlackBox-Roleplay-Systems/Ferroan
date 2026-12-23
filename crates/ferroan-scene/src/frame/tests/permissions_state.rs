@@ -1292,7 +1292,11 @@ fn a_script_reset_ends_the_grant_an_answer_wrote_and_posts_no_event() {
         1,
         "the region-start script's llRequestPermissions reached the granter's viewer"
     );
-    assert_eq!(perm_grant(&frame), (Uuid::nil(), 0), "nothing is granted yet");
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "nothing is granted yet"
+    );
 
     // The grant is written by the answer, and stands until the reset is raised.
     answer(&frame, granter_uuid(), PERM_TAKE);

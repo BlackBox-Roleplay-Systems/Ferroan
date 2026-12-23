@@ -558,6 +558,11 @@ pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 /// same way.
 pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
+/// Sit queries the frame holds at once, queued for the physics worker or
+/// unanswered (Q199a). `JoltScene.SitAvatar`'s `Util.FireAndForget` dispatch
+/// caps nothing; a query past this bound is refused and answered the way a
+/// missed sit ray is, so no viewer waits on a seat that was never posted.
+pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
@@ -638,6 +643,19 @@ pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
 /// here rather than under [`REGEX_MATCH_TIMEOUT`], which D131 gives the
 /// script regex calls that keep the pin's per-match shape.
 pub const REGION_NOTECARD_WALK_TIMEOUT: &str = "region.notecard-walk-timeout";
+/// The landmark asset fetch jobs one region's queue holds and the region's
+/// landmark worker has not taken yet (Q448). The pin queues every
+/// `llRequestInventoryData` hit on the process-wide thread pool with no bound;
+/// a full queue still answers the query key and still leaves the script's
+/// second, and the event never comes.
+pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
+/// The landmark asset's bytes one fetched text may run to before the frame
+/// parses it (Q448). `asset.remote-body` (16 MiB) bounds the body before the
+/// region's worker reads it; this is the frame thread's own ceiling, because the
+/// pin runs its walk inside the queued body and Ferroan runs the walk and the
+/// lossy copy on the frame thread. A body past it is answered the empty text the
+/// pin's null-asset branch posts, and reports here.
+pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -675,6 +693,17 @@ pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Script-driven settings saves the frame has admitted and the region's write
+/// worker has not taken yet (`region.settings-saves`, Q803). The pin's
+/// `RegionSettings.Save()` (`RegionSettings.cs` 120-123) invokes `OnSave`
+/// inline with no queue at all, so the bound is Ferroan's own: the frame thread
+/// admits a save into its own queue and the region's worker runs the row's
+/// read-modify-write, because a save on the frame thread would stall the frame
+/// loop on a database round trip. A different pressure from the sixteen
+/// `region.info-writes` covers, whose six callers are estate writes behind a
+/// cap POST, a (260) packet and the console and so are human-driven; this one
+/// is a *script* call, and a script in a loop can fill a queue no human would.
+pub const REGION_SETTINGS_SAVES: &str = "region.settings-saves";
 /// Converted blocks one (260) terrain packet may put on the write queue
 /// (`region.terrain-blocks`, Q621). The pin's `foreach` over a packet's
 /// parameter blocks (`LLClientView.cs` 11059, 11077) fires one event per
@@ -881,6 +910,11 @@ pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
 pub const OAR_PARCEL_ACCESS: &str = "oar.parcel-access";
 pub const OAR_PARCEL_BITMAP_BYTES: &str = "oar.parcel-bitmap-bytes";
 pub const OAR_PARCEL_BITMAPS: &str = "oar.parcel-bitmaps";
+/// `objects/` members one OAR load parses (Q219). Pin8 has no bound.
+pub const OAR_OBJECTS: &str = "oar.objects";
+/// Bytes in all the `objects/` members of one OAR load (Q219). Pin8 has no
+/// bound.
+pub const OAR_OBJECT_XML_BYTES: &str = "oar.object-xml-bytes";
 pub const YENGINE_SOURCE_CHARS: &str = "yengine.source-chars";
 pub const YENGINE_NAME_CHARS: &str = "yengine.name-chars";
 pub const YENGINE_STRING_CHARS: &str = "yengine.string-chars";
@@ -983,6 +1017,10 @@ pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 /// Avatars one `jolt avatarstatus` report may hold.
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
+/// Contacts one character's update may note for `FinishCharacterContacts`.
+pub const PHYSICS_AVATAR_CONTACTS: &str = "physics.avatar-contacts";
+/// Hits the avatar strike pass keeps from its two casts.
+pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.
 pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
@@ -1157,6 +1195,40 @@ pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
 pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
 /// The bytes one scene-call key argument may carry (Q432c).
 pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
+/// The camera parameter pairs one granted `llSetCameraParams` may put on the
+/// wire (Q480c): the template's `Variable` block spells its count in one byte
+/// and the generated encoder takes `.len().min(255)`, so a walk that would
+/// carry the packet past that count is refused rather than truncated.
+pub const SCRIPT_SCENE_CAMERA_PARAMS: &str = "script.scene-camera-params";
+/// What one key-value key may measure (Q445): the pin's
+/// `MAX_EXPERIENCE_KEY_LENGTH` (`LSLSystemAPI.cs` 20401 at Pin10 — "was 255"),
+/// which two tests read against the same number and not the same unit. The
+/// wiki form's `BadKvKey` (20562) measures `KvBytes` (20426), the UTF-8 byte
+/// count; the SL forms' key test (`SyncCreateKeyValue` 20445,
+/// `SyncUpdateKeyValue` 20494) measures .NET `String.Length`, the UTF-16 code
+/// units. So 1011 `é` characters are 2022 bytes and 1011 units: the wiki form
+/// refuses that key `0,3` and the SL forms write it, and the readout carries
+/// the unit the refusing route measured. An empty key names nothing and is not
+/// a bound, so it reports nothing; `llReadKeyValueSL` tests no length (20474)
+/// and never reaches this id. The pin answers its own code and logs nothing.
+pub const SCRIPT_KEY_VALUE_KEY_BYTES: &str = "script.key-value-key-bytes";
+/// The UTF-8 bytes one key-value value may carry (Q445): the pin's
+/// `MAX_EXPERIENCE_VALUE_BYTES` (`LSLSystemAPI.cs` 20571 at Pin10), read by
+/// `BadKvValue` (20572) on both the wiki and the SL forms, so one number and
+/// one unit. The pin answers `-6` folded to `0,3` and logs nothing.
+pub const SCRIPT_KEY_VALUE_VALUE_BYTES: &str = "script.key-value-value-bytes";
+/// The bytes one experience's key-value store may hold (Q445): the pin's
+/// `MAX_DATA_QUOTA` (`LSLSystemAPI.cs` 20422 at Pin10 — "was NGC's 16 MiB"),
+/// 128 MiB of UTF-8 pair bytes (`KvBytes` 20426, the grid backend's
+/// `SUM(LENGTH(key)+LENGTH(value))` used size). Three of Ferroan's gates read
+/// it: the wiki create's own pre-check (20580), the SL create's (20459-20460)
+/// and the delta-aware `ExceedsQuota` projection (20431-20438) both updates
+/// run, and the readout's observed value is the size each projected. This is
+/// Ferroan reading the pin's number, not a cap of its own on top: the store's
+/// own quota refusal — the service's `full` status, answered `0,11` — is the
+/// service's bound and reports no id here. The pin answers `-5` folded to
+/// `0,11` and logs nothing.
+pub const SCRIPT_KEY_VALUE_QUOTA_BYTES: &str = "script.key-value-quota-bytes";
 /// The rule × prim applications one prim-params setter walk runs (Q501):
 /// the pin bounds no walk's workload, and the frame thread answers the scene
 /// call, so the walk counts its applications and a rule whose applications

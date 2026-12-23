@@ -223,6 +223,32 @@ pub(super) enum Inbound {
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
     },
+    /// `ParcelRelease` (Q746): the parcel's abandon. The gate and the stored
+    /// fields are `ClientOnParcelAbandonRequest` (`LandManagementModule.cs`
+    /// 1750-1772); the sends are the overlay to every client and
+    /// `SendLandUpdateToAvatars` (LandObject.cs 1028-1052). One post, no
+    /// answer; a refused gate stores and sends nothing.
+    ParcelRelease {
+        agent: Uuid,
+        local_id: i32,
+    },
+    /// `ParcelReclaim` (Q746): the parcel's reclaim, `ClientOnParcelReclaim`
+    /// (1774-1799): the abandon reset plus the claim time and the three
+    /// avatar fields, and the same sends. One post, no answer.
+    ParcelReclaim {
+        agent: Uuid,
+        local_id: i32,
+    },
+    /// `ParcelDeedToGroup` (Q746): the parcel's deed to its own group,
+    /// `ClientOnParcelDeedToGroup` (1884-1901) into `LandObject.DeedToGroup`
+    /// (772-784), with the same sends. The circuit drops the packet before it
+    /// posts while no groups module is registered (LLClientView.cs
+    /// 12126-12128). One post, no answer.
+    ParcelDeedToGroup {
+        agent: Uuid,
+        local_id: i32,
+        group_id: Uuid,
+    },
     /// `ParcelAccessListUpdate` (Q651): the access and ban lists, as
     /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
     /// 683-730) reads them. One post, no answer: the pin's update path sends
@@ -1040,6 +1066,13 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             owner_exists,
             group_exists,
         } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
+        Inbound::ParcelRelease { agent, local_id } => scene.apply_parcel_release(agent, local_id),
+        Inbound::ParcelReclaim { agent, local_id } => scene.apply_parcel_reclaim(agent, local_id),
+        Inbound::ParcelDeedToGroup {
+            agent,
+            local_id,
+            group_id,
+        } => scene.apply_parcel_deed(agent, local_id, group_id),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectDrop { agent, local_id } => {
             scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())

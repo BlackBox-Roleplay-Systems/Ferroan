@@ -41,16 +41,23 @@
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
 //! (`Source/OpenSim.Region.Framework/Interfaces/IEmailModule.cs`,
 //! `Source/OpenSim.Region.CoreModules/Scripting/EMailModules/EmailModule.cs`,
-//! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`); no code is copied. The module
-//! itself is the Q332 port in [`crate::email`].
+//! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`, and for Q445's key-value
+//! reaches `Source/Phlox.ScriptEngine/PhloxExperienceAdapter.cs` and
+//! `Source/OpenSim.Services.ExperienceService/ExperienceService.cs`); no code
+//! is copied. The module itself is the Q332 port in [`crate::email`], and the
+//! connector the key-value reaches run is the Q641/Q642 port in
+//! [`crate::experience`].
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use ferroan_scripting::{EmailSend, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+use ferroan_scripting::{
+    EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+};
 use uuid::Uuid;
 
 use crate::email::{EmailModule, SendRequest};
+use crate::experience::{ExperienceClient, ExperienceClientError};
 
 /// The seconds the email module charges its throttles and its queue expiry
 /// against (`GetNextEmail` 580-634 sweeps three hourly maps and expires the
@@ -93,6 +100,17 @@ pub struct RegionServices {
     now: Option<Now>,
     /// The account lookup, or `None` when the region holds no account service.
     accounts: Option<Arc<dyn AccountEmails>>,
+    /// The region's experience connector, or `None` when the region holds
+    /// none: the pin's `World.RequestModuleInterface<IExperienceService>()`
+    /// null, which Q445's wiki-form key-value calls answer `0,12`
+    /// (`LSLSystemAPI.cs` 20543-20544) and the SL forms fall to the owner's
+    /// namespace for (20448-20451 and its arms).
+    experience: Option<ExperienceClient>,
+    /// The runtime handle the connector's calls block on: a lane worker is a
+    /// std thread and the client's calls are async, the shape
+    /// `LaneSimulatorGrid` takes (`crate::grid`, Q460), installed at the
+    /// region's startup with the client.
+    experience_runtime: Option<tokio::runtime::Handle>,
 }
 
 impl RegionServices {
@@ -112,6 +130,23 @@ impl RegionServices {
     /// The services over one account lookup.
     pub fn with_accounts(mut self, accounts: Arc<dyn AccountEmails>) -> Self {
         self.accounts = Some(accounts);
+        self
+    }
+
+    /// The services over the region's experience connector and the runtime
+    /// its calls block on (Q445). A connector the config left off answers
+    /// [`ExperienceClient::enabled`] false, and the door's
+    /// [`ServiceDoor::kv_has_store`] false with it: the region starts with
+    /// the connector off, as the pin's module system leaves the interface
+    /// unregistered, and the key-value calls answer the pin's missing-store
+    /// returns.
+    pub fn with_experience(
+        mut self,
+        experience: ExperienceClient,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
+        self.experience = Some(experience);
+        self.experience_runtime = Some(runtime);
         self
     }
 
@@ -232,6 +267,97 @@ impl ServiceDoor for ScriptServiceDoor {
                 local: &local,
             })
             .ok()
+    }
+
+    fn kv_has_store(&self) -> bool {
+        self.services
+            .upgrade()
+            .and_then(|services| services.experience.as_ref().map(|client| client.enabled()))
+            .unwrap_or(false)
+    }
+
+    fn kv_size(&self, experience: Uuid) -> Result<i64, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        let size = runtime
+            .block_on(client.get_size(experience))
+            .map_err(|error| self.call_failed("size", error))?;
+        Ok(i64::from(size))
+    }
+
+    fn kv_get(&self, experience: Uuid, key: &[u8]) -> Result<Option<Vec<u8>>, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        // The wire text is the script's own: the pin's store reads .NET
+        // strings, and the bytes that are not UTF-8 decode the way the pin's
+        // boundary decodes them — one U+FFFD for what they cannot carry
+        // (`key_value.rs`'s `sl_key_too_long` doc).
+        let key = String::from_utf8_lossy(key).into_owned();
+        let value = runtime
+            .block_on(client.get_key_value(experience, &key))
+            .map_err(|error| self.call_failed("read", error))?;
+        Ok(value.map(|value| value.into_bytes()))
+    }
+
+    fn kv_create(&self, experience: Uuid, key: &[u8], value: &[u8]) -> Result<String, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        let key = String::from_utf8_lossy(key).into_owned();
+        let value = String::from_utf8_lossy(value).into_owned();
+        runtime
+            .block_on(client.create_key_value(experience, &key, &value))
+            .map_err(|error| self.call_failed("create", error))
+    }
+
+    fn kv_update(
+        &self,
+        experience: Uuid,
+        key: &[u8],
+        value: &[u8],
+        check: bool,
+        original: &[u8],
+    ) -> Result<String, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        let key = String::from_utf8_lossy(key).into_owned();
+        let value = String::from_utf8_lossy(value).into_owned();
+        let original = String::from_utf8_lossy(original).into_owned();
+        runtime
+            .block_on(client.update_key_value(experience, &key, &value, check, &original))
+            .map_err(|error| self.call_failed("update", error))
+    }
+}
+
+impl ScriptServiceDoor {
+    /// The region's store behind this door's call: the weak upgrade and the
+    /// runtime handle together. The region gone — or the connector off or
+    /// gone with it — answers [`KvDoorError::NoStore`], the abandoned-worker
+    /// case the module doc names: the bodies fold it into the pin's
+    /// storage-exception and `-1` answers (Q445), which is what the call does
+    /// there anyway.
+    ///
+    /// The calls these hand out block: they run on the lane worker that made
+    /// them, never on a runtime thread ([`ServiceDoor`]'s threading rule and
+    /// D6), and the worker is a std thread the handle blocks on the same way
+    /// `LaneSimulatorGrid`'s does (Q460).
+    fn store(&self) -> Result<(ExperienceClient, tokio::runtime::Handle), KvDoorError> {
+        let services = self.services.upgrade().ok_or(KvDoorError::NoStore)?;
+        let experience = services
+            .experience
+            .as_ref()
+            .filter(|client| client.enabled())
+            .cloned()
+            .ok_or(KvDoorError::NoStore)?;
+        let runtime = services
+            .experience_runtime
+            .clone()
+            .ok_or(KvDoorError::NoStore)?;
+        Ok((experience, runtime))
+    }
+
+    /// A failed store call, logged as the pin's catch-all logs the throw it
+    /// folds into `0,13` (`LSLSystemAPI.cs` 20552-20556 carries the call's
+    /// name and the exception's text) and carried on to the bodies, which
+    /// answer the code.
+    fn call_failed(&self, call: &str, error: ExperienceClientError) -> KvDoorError {
+        tracing::warn!("ferroan-region: [EXPERIENCE]: the key-value {call} call failed: {error}");
+        KvDoorError::Call(error.to_string())
     }
 }
 
