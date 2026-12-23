@@ -1516,12 +1516,19 @@ fn run_over(
 /// drawn rows — a drawn row's `parentFolderID` renders `generated` like any other,
 /// so a re-parenting inside a created skeleton would not redden it. The
 /// cross-read does not carry that claim either: it replays the recording's own
-/// read forms, and none of the 79 names an agent whose inventory a server
-/// created during the run — not the recording's own `CREATEUSERINVENTORY`
-/// principals and not `AGENT_C`, whose inventory the added case creates. What
-/// the cross-read does return is the seeded agent's skeleton, whose folders the
-/// recording's statements wrote with fixed ids, so its `ParentID` cells are
-/// compared there and not folded.
+/// 79 read forms, and `AGENT_C`, whose inventory the added case creates, is
+/// named in the `PRINCIPAL` of none of them. One of the 79 does reach a
+/// server-drawn id through its answer and not its request — `content of the zero
+/// folder` asks for the zero folder's content and the pin answers with every
+/// root in the store rather than that principal's alone, eleven type-8 roots
+/// under nine owners in the recording — so after the run that enumeration
+/// carries the root each side drew for `AGENT_C` too, folded per side like any
+/// other draw. What the 79 do compare literally is the recording's own agents'
+/// rows, whose folders the recording's statements wrote with fixed ids, so their
+/// `ParentID` cells are compared and not folded: the 107 uuid-shaped values the
+/// 79 bodies name are 14 distinct ones and every one of the 14 is in the
+/// fixture's `known_uuids`. The folds the cross-read makes are not reported
+/// either — it returns the count of forms it compared and drops what it folded.
 #[cfg(target_os = "linux")]
 fn dump_both(
     left: &std::path::Path,
@@ -1800,6 +1807,71 @@ mod tests {
         }
         assert!(skeleton_position(ROOT_FOLDER_NAME).is_err());
         assert!(skeleton_position("No Such Folder").is_err());
+    }
+
+    /// The nineteen type and name pairs are the pin's own and not the port's, and
+    /// the capture is where that is measured rather than hand-checked. The test
+    /// above pins `SKELETON` against `XInventoryService.cs` 166-210; this one pins
+    /// it against the file the record cites: `rows.folders` carries every one of
+    /// the nineteen under the roots the pin created, 78 of its 115 rows, each at
+    /// exactly the type the skeleton gives it and at no other. So a type number
+    /// that drifted from the pin's `FolderType`, in either direction, reddens here
+    /// -- and so does a fixture regenerated with a name the skeleton does not
+    /// carry at that type. Linux-gated with `FIXTURE`, the path the read needs,
+    /// which is the gate the dump test at the end of this module carries for the
+    /// same reason.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_skeleton_pairs_are_the_ones_the_fixture_records() {
+        let path = crate::repo_root().join(FIXTURE);
+        let text = read(
+            std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display())),
+        );
+        let value: serde_json::Value = read(
+            serde_json::from_str(&text)
+                .map_err(|error| format!("could not parse {}: {error}", path.display())),
+        );
+        // SQLite types a value and not a column, so the capture records every cell
+        // as text -- `type` included -- and the number is parsed here.
+        let pairs: Vec<(String, i32)> = read(
+            value["rows"]["folders"]
+                .as_array()
+                .ok_or_else(|| "the fixture records no rows.folders".to_owned())
+                .and_then(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            let name = row["folderName"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .ok_or_else(|| "a folder row carries no folderName".to_owned())?;
+                            let raw = row["type"]
+                                .as_str()
+                                .ok_or_else(|| "a folder row carries no type".to_owned())?;
+                            let number = raw.parse::<i32>().map_err(|error| {
+                                format!("{name} carries the type {raw:?}, which is not a number: {error}")
+                            })?;
+                            Ok((name, number))
+                        })
+                        .collect()
+                }),
+        );
+        assert_eq!(pairs.len(), 115, "the count the record's text names");
+        for (number, name) in SKELETON {
+            let recorded: Vec<i32> = pairs
+                .iter()
+                .filter(|(recorded_name, _)| recorded_name == name)
+                .map(|(_, recorded_type)| *recorded_type)
+                .collect();
+            assert!(
+                !recorded.is_empty(),
+                "the fixture records no folder named {name}"
+            );
+            assert!(
+                recorded.iter().all(|recorded_type| recorded_type == number),
+                "{name} is recorded at {recorded:?} and the skeleton says {number}"
+            );
+        }
     }
 
     /// The extra seed writes the skeleton, the twelve default-appearance items
