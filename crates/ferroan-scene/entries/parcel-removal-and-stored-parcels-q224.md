@@ -63,6 +63,19 @@ pins that rule on a divide: with the channel full, the parent's shrunken row doe
 edit is lost until the next one. That is Q648's coalescing, not this row's, and
 the test says so rather than asserting a stronger guarantee.
 
+What those stores carry is each parcel's own cells rather than the bytes its row
+arrived with. Q648's rule answers an edit, which moves no cell; a divide and a
+join move cells, and the pin re-encodes there — `SetLandBitmap` on the cut
+(LandManagementModule.cs 1284) and on the parent (1295), and on a join's master
+(1400-1401), each ending in `ForceUpdateLandInfo` and so
+`ConvertLandBitmapToBytes` into `LandData.Bitmap` before 1313, 1316 and 917
+store. `properties::land_bitmap` over the moved grid is that step. Without it the
+cut would have gone out as the writer's 512-byte `0xFF` whole-region constant
+over the parent's pre-split claim — two rows that overlap, and the next load's
+overlap guard drops one — while a join's master would have kept only its own
+cells and lost the joined-over ones on restart. An edit still stores the bytes
+its row arrived with, and calls nothing.
+
 The three backends' land statements are now measured against the pin rather than
 only read in it. `cargo xtask regionstore parcels-sqlite`, `parcels-mysql` and
 `parcels-postgres` write a second parcel with an access list — one agent allowed,

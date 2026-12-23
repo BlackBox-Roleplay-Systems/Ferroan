@@ -1066,7 +1066,13 @@ fn sample(heightmap: Option<&Heightmap>, x: i32, y: i32) -> f32 {
 /// (`ParcelMap::empty`). `parcel_properties` passes `cell_size`, which is
 /// `(0, 0)` when that width is 0, and this function then returns an empty
 /// bitmap. The byte length is `cells.len() / 8`.
-fn land_bitmap(cells: &[u32], width: usize, local_id: u32) -> Vec<u8> {
+///
+/// Q224: the divide and the join also call this, because the pin re-encodes a
+/// parcel's `LandData.Bitmap` inside `SetLandBitmap` when a mutation moves its
+/// cells (LandObject.cs 1284 and 1295 for the divide, LandManagementModule.cs
+/// 1400 for the join), and `ConvertBytesToLandBitmap`'s output is what
+/// `StoreLandObject` writes. An edit does not move cells and does not call it.
+pub(super) fn land_bitmap(cells: &[u32], width: usize, local_id: u32) -> Vec<u8> {
     if width == 0 {
         return Vec::new();
     }

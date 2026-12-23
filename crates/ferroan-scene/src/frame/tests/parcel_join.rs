@@ -333,10 +333,24 @@ async fn the_first_gate_reads_the_region_setting_for_a_join() {
 /// with two messages on the persistence channel, removals first, which is the
 /// pin's own order; a store and a removal in one message would run the other way
 /// round, because the writer stores before it removes.
+///
+/// The store's payload is the union. `JoinLand` sets the master's bitmap to the
+/// merged one at 1400-1401, inside the land list's lock and before
+/// `performFinalLandJoin` runs, and `SetLandBitmap` ends in
+/// `ForceUpdateLandInfo`, which writes `ConvertLandBitmapToBytes` into
+/// `LandData.Bitmap` — so 917's `UpdateLandObject` stores the union, not the
+/// cells the master arrived claiming.
 #[tokio::test]
 async fn a_parcel_join_queues_the_slaves_removals_then_the_masters_store() {
     let owner = default_parcel_owner();
-    let parcels = join_cover(owner);
+    // Q224: the master arrives claiming the west half alone. Seeding those bytes
+    // is what makes the assertion below mean anything — the load's bytes and
+    // the writer's whole-region fallback for a payload carrying none would
+    // otherwise both be indistinguishable from the union the join stores.
+    let cover = join_cover(owner);
+    let mut arrived = cover.by_local_id(1).expect("the west half").clone();
+    arrived.stored_bitmap = Some(Arc::from(west_half()));
+    let parcels = Arc::new(cover.replaced(1, arrived).expect("the seeded west half"));
     let mut scene = scene_with(&parcels);
     let held: Vec<Uuid> = parcels.parcels().iter().map(|parcel| parcel.id).collect();
     assert!(held.len() > 1, "the cover holds more than one parcel");
@@ -394,6 +408,14 @@ async fn a_parcel_join_queues_the_slaves_removals_then_the_masters_store() {
     assert_eq!(
         *master_area, land.parcel.area,
         "and the stored row is the union the map now holds"
+    );
+    assert_eq!(
+        land.bitmap.as_deref(),
+        Some(whole_region().as_slice()),
+        "Q224: 1400-1401 merge the slaves' bitmaps into the master's and \
+         ForceUpdateLandInfo re-encodes it into LandData.Bitmap before 917 \
+         stores the row, so the master carries the union and not the west half \
+         it arrived claiming"
     );
     assert!(
         !first.removals.contains(&land.parcel.id),

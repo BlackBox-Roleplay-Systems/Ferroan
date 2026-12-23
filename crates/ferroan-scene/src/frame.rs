@@ -60191,6 +60191,31 @@ mod tests {
         }
     }
 
+    /// The west half of a 256 m region as the store holds it: 64 cells a side,
+    /// eight bytes a row, Y outer and X inner with the low bit of each byte
+    /// first — the layout `ConvertLandBitmapToBytes` (LandObject.cs 1621)
+    /// writes — so bytes 0-3 of every row are the west half's and bytes 4-7 the
+    /// east half's.
+    fn west_half() -> Vec<u8> {
+        (0..512)
+            .map(|i| if i % 8 < 4 { 0xff } else { 0x00 })
+            .collect()
+    }
+
+    /// The east half, the west half's complement.
+    fn east_half() -> Vec<u8> {
+        (0..512)
+            .map(|i| if i % 8 < 4 { 0x00 } else { 0xff })
+            .collect()
+    }
+
+    /// Every cell claimed. This is also what `store_land_object` writes when a
+    /// payload carries no bytes, which is why a test that means to tell the two
+    /// apart seeds the parcel it starts from.
+    fn whole_region() -> Vec<u8> {
+        vec![0xff; 512]
+    }
+
     /// One parcel covering the 256 m region, owned by `owner`, whose estate is
     /// that same agent. Q649's frame tests start from it.
     fn divide_cover(owner: Uuid) -> Arc<crate::parcels::ParcelMap> {
@@ -60358,13 +60383,27 @@ mod tests {
     /// as two messages, parent first, which is what the pin's own order is; a
     /// single message could not carry them, because the writer stores before it
     /// removes and the two parcels are disjoint.
+    ///
+    /// Each payload carries that parcel's own cells. `SetLandBitmap` at 1284
+    /// builds the cut's array over the selection and at 1295 takes the selection
+    /// out of the parent's, and each ends in `ForceUpdateLandInfo`, which writes
+    /// `ConvertLandBitmapToBytes` into `LandData.Bitmap` — so 1313 and 1316
+    /// store the two halves, not the bytes the parent arrived with and not the
+    /// writer's whole-region fallback for a parcel that has no row.
     #[tokio::test]
     async fn a_parcel_divide_stores_the_parent_then_the_cut() {
         // Serialises the cell walk against `parcels::divide`'s readout test, as
         // the refusal test below does.
         let _limits = crate::parcels::limits_lock();
         let owner = default_parcel_owner();
-        let parcels = divide_cover(owner);
+        // Q224: the cover arrives claiming the whole region. Seeding the bytes
+        // it arrived with is what makes the two assertions below mean anything:
+        // a payload that carried the load's bytes, or none at all and so the
+        // writer's whole-region fallback, would read as `0xff` throughout.
+        let cover = divide_cover(owner);
+        let mut arrived = cover.by_local_id(1).expect("the cover").clone();
+        arrived.stored_bitmap = Some(Arc::from(whole_region()));
+        let parcels = Arc::new(cover.replaced(1, arrived).expect("the seeded cover"));
         let mut scene = scene_with(&parcels);
         let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
         arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
@@ -60400,6 +60439,13 @@ mod tests {
             land.parcel.area, parent.1,
             "and the area the map now holds, not the whole region"
         );
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some(east_half().as_slice()),
+            "Q224: 1295 takes the selection out of the parent's bitmap and \
+             ForceUpdateLandInfo re-encodes it into LandData.Bitmap before \
+             1313 stores the row"
+        );
 
         // 1316 second: the cut.
         let second = take_queued(&mut scene).expect("the divide stores the cut");
@@ -60407,6 +60453,12 @@ mod tests {
         let land = second.land.expect("the cut is an add event and is stored");
         assert_eq!(land.parcel.id, created.0, "the second store names the cut");
         assert_eq!(land.parcel.area, created.1);
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some(west_half().as_slice()),
+            "Q224: 1284 builds the cut's bitmap over the selection alone, so \
+             the row carries the cut's cells and not the whole region"
+        );
         assert!(
             take_queued(&mut scene).is_none(),
             "two parcels stored by Subdivide, two messages, and nothing else"
@@ -60478,14 +60530,17 @@ mod tests {
         // Nothing reached the channel: the divide queued two stores and both
         // were refused by a full one. The receiver is reached through the scene
         // at each use rather than held in a binding, so the flush below can take
-        // `&mut scene`.
+        // `&mut scene`. Draining the four here is what makes the next assertion
+        // read: each is a filler and not a store, and the fifth receive finds an
+        // empty channel, so neither of the divide's got in.
         for _ in 0..4 {
-            scene
+            let held = scene
                 ._backup_hold
                 .as_mut()
                 .expect("the test scene holds the receiver")
                 .try_recv()
                 .expect("the fillers are still there");
+            assert!(held.land.is_none(), "no store sneaked past a full channel");
         }
         assert!(
             scene
@@ -60494,7 +60549,7 @@ mod tests {
                 .expect("the test scene holds the receiver")
                 .try_recv()
                 .is_err(),
-            "no store sneaked past a full channel"
+            "the channel held its four fillers and nothing else"
         );
         assert!(
             scene.land_queue.removals.is_empty(),
@@ -60512,16 +60567,14 @@ mod tests {
             "the cut replaced the parent's store in the one slot"
         );
         assert_ne!(pending.parcel.id, parent, "and not the parent's");
+        assert_eq!(
+            pending.bitmap.as_deref(),
+            Some(west_half().as_slice()),
+            "Q224: and the cut's own cells, re-encoded at 1284 rather than the \
+             whole-region fallback a `None` payload would have taken"
+        );
 
-        // Draining the fillers and flushing delivers that one store.
-        for _ in 0..4 {
-            scene
-                ._backup_hold
-                .as_mut()
-                .expect("the test scene holds the receiver")
-                .try_recv()
-                .expect("the four fillers leave");
-        }
+        // The channel is empty now, so the flush delivers that one store.
         scene.flush_pending_land();
         let queued = take_queued(&mut scene).expect("the flush delivers the pending write");
         assert_eq!(queued.land.expect("the cut").parcel.id, created);
@@ -62610,6 +62663,59 @@ mod tests {
             queued.removals.is_empty(),
             "an edit removes no parcel: one store, no removal"
         );
+    }
+
+    /// The same gate on the other door. Q648 gated both edit paths on D39 and
+    /// Q224 opened both, but only the properties path had a non-default case
+    /// above: `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390)
+    /// reaches `StoreLandObject` through the same `UpdateLandObject` event, so
+    /// the clean time of the generated remainder queues a write of its own.
+    ///
+    /// The queued payload carries no bitmap bytes, and that is the parcel's own
+    /// state rather than a loss: `fill_unclaimed` generated it, so it has no
+    /// `land` row for `stored_land_write` to return bytes from, and the writer
+    /// falls back to the whole-region bitmap — which is what the generated
+    /// remainder claims anyway.
+    #[tokio::test]
+    async fn a_clean_time_edit_of_a_non_default_parcel_is_stored_too() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let generated = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        assert_ne!(generated, 1, "the fixture's default is West");
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: owner,
+                local_id: generated,
+                seconds: 7331,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(generated)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.other_clean_time, 7331,
+            "the in-memory edit stores as Q647 does"
+        );
+        let queued = take_queued(&mut scene).expect("the non-default clean time queues its write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, stored.id, "the parcel the edit landed on");
+        assert_eq!(land.parcel.local_id, generated);
+        assert_eq!(land.parcel.other_clean_time, 7331);
+        assert_eq!(land.parcel.name, stored.name, "the rest of the row");
+        assert_eq!(land.bitmap, None, "no row arrived for this parcel");
+        assert!(
+            queued.removals.is_empty(),
+            "a clean time removes no parcel: one store, no removal"
+        );
+        assert!(take_queued(&mut scene).is_none());
     }
 
     /// A refused edit stores nothing, so it queues nothing either: the pin's
