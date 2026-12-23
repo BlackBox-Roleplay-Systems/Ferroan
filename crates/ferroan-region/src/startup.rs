@@ -42,7 +42,12 @@ use tokio::sync::watch;
 
 pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let (log_guard, terrain, region_settings) = stage_config(&mut config).await?;
-    let (scripts_disabled, mut start_chat, mut object_backup, environment_module) =
+    // Q445: the fifth element is the services holder — the strong `Arc` the
+    // installed doors' weak references upgrade. Holding it to the end of the
+    // run is the use: the frame closes, the thread's source and the doors go
+    // with it, and an abandoned lane worker's upgrade then answers the pin's
+    // missing-store returns (D240).
+    let (scripts_disabled, mut start_chat, mut object_backup, environment_module, _services) =
         stage_environment(&mut config, &terrain, &region_settings).await?;
     let (
         mut shutdown,
@@ -294,6 +299,10 @@ async fn stage_environment(
         Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
         Option<LiveBackup>,
         ferroan_scene::EnvironmentModule,
+        // Q445: the strong holder of the region's services, which the
+        // installed source reaches weakly (D240). The caller holds it for
+        // the region's run; nothing reads it.
+        Arc<ferroan_region::service_door::RegionServices>,
     ),
     RunError,
 > {
@@ -308,6 +317,19 @@ async fn stage_environment(
     // defaults ("Ferroan <workspace version>", Q435's answer 5). An install
     // failure warns, as the region info model's does: the functions then
     // answer the fresh-region state and the default neighbour reply.
+    // Q445: the region's services behind one door per session — D240's seat,
+    // which this fills. The connector the walk's sessions' key-value bodies
+    // reach is the config's, resolved at stage_config; a region whose config
+    // left it off installs the off client, and the bodies answer the pin's
+    // missing-store returns for it (D240). The strong holder is the caller's
+    // binding for the region's run: the source and the doors reach the
+    // services weakly, so an abandoned lane worker keeps nothing past the
+    // shutdown (D240's rule), and this is what keeps the store reachable
+    // until the frame closes.
+    let services = Arc::new(
+        ferroan_region::service_door::RegionServices::new()
+            .with_experience(config.experience.clone(), tokio::runtime::Handle::current()),
+    );
     if let Some(frame) = &terrain {
         let geo = simulator_geo(&config);
         match frame.set_simulator_geo(geo) {
@@ -343,6 +365,24 @@ async fn stage_environment(
         // before the frame thread drains it.
         if let Err(error) = frame.xfer_initialise() {
             tracing::warn!("ferroan-region: the xfer module was not initialised: {error}");
+        }
+        // The service source, installed beside the grid and before the walk
+        // for the same reason: every started item's admission boxes its
+        // session's door from it and registers the six key-value bodies over
+        // it (Q445). An install failure warns as the others do, and the
+        // region starts without the supply: every session boxes the
+        // no-services door and the calls answer the pin's missing-module
+        // returns.
+        let source = ferroan_region::service_door::ScriptServiceDoorSource::new(&services);
+        match frame.set_service_source(source) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the service source was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the service source was not installed: {error}");
+            }
         }
     }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
@@ -408,6 +448,7 @@ async fn stage_environment(
         start_chat,
         object_backup,
         environment_module,
+        services,
     ))
 }
 

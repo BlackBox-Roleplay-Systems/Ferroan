@@ -583,8 +583,30 @@ pub(super) struct Scene {
     /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
     /// once is delivered at once, and the worker queues no more than that.
     pub(super) camera_waiting: Vec<CameraWait>,
+    /// Sit queries the viewer's route queued for the worker and the loop has not
+    /// posted yet (Q199a). `JoltScene.SitAvatar`'s `FireAndForget` delegate has
+    /// no queue of its own; this is the frame's, drained by
+    /// [`super::physics_sit::submit_sit_rays`] on the loop's next turn.
+    pub(super) sit_out: Vec<super::physics_sit::SitRequest>,
+    /// Posted sit queries the worker has not answered yet. With [`Self::sit_out`]
+    /// bounded at [`super::physics_sit::SIT_INFLIGHT`] (`region.sit-inflight`):
+    /// the pin caps nothing, Ferroan does because the frame thread owns the
+    /// record and the answers arrive on a later turn.
+    pub(super) sit_waiting: Vec<super::physics_sit::SitWait>,
+    /// `[Jolt] PhysicsSit`, read from the worker's loaded config at start
+    /// (`JoltScene.cs` 2483–2484 at Pin10 gates the dispatch on it). False is
+    /// the base `PhysicsScene.SitAvatar`'s 0, and core then seats the avatar at
+    /// the clicked point itself.
+    pub(super) physics_sit_gate: bool,
     /// The prims placed in the worker's region scene, by root, as they were
-    /// placed.
+    /// placed and corrected to the worker's own answer after every sync that
+    /// placed fewer than it asked for, or that it did not answer because the
+    /// worker is gone (`run.rs`'s `reconcile_placed` and `worker_is_gone`,
+    /// Q199a): the sit route reads the record as the pin reads
+    /// `PhysActor != null` (`ScenePresence.cs` 3681–3692), so a claim the
+    /// worker refused must not survive in it, and an error a live worker
+    /// gave keeps the batch's claims — the worker may still hold those
+    /// bodies — until the next correction.
     pub(super) physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.

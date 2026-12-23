@@ -231,15 +231,48 @@ impl ServiceHost {
     }
 }
 
+/// What a key-value store reach answered when the store could not serve it:
+/// the throw the pin's store work raises and `KeyValueRequest`'s catch-all
+/// folds into `0,13` (`LSLSystemAPI.cs` 20550-20557 at Pin10), or the pin's
+/// synchronous bodies fold into their `-1` (20468-20471, 20511-20515). The
+/// text names the failure for the log the door writes at its end; the bodies
+/// answer the code, not the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KvDoorError {
+    /// The region holds no experience key-value store — the pin's null
+    /// adapter or `HasKeyValueStore`-false adapter
+    /// (`PhloxExperienceAdapter.cs` 48, 95). The bodies gate on
+    /// [`ServiceDoor::kv_has_store`] before they reach here, so this arm is
+    /// the abandoned-worker case: the region behind the door is gone.
+    NoStore,
+    /// A call to the store failed: transport, reply parse or the service's
+    /// own error. The region's door logs the detail.
+    Call(String),
+}
+
+impl std::fmt::Display for KvDoorError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoStore => write!(formatter, "the region holds no experience store"),
+            Self::Call(what) => write!(formatter, "the experience store call failed: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for KvDoorError {}
+
 /// The region's services behind one session's door (Q273a).
 ///
 /// Every method answers the pin's own return for the case it cannot serve:
-/// `None` is the missing module, the missing mail or the missing account. A
-/// body never sees a panic from here. A bound is not the door's to answer: the
-/// mail's own size is bounded at the post (`admit_email_post`), and the lane
-/// carries a body's fault as the session's fault.
+/// `None` is the missing module, the missing mail or the missing account; the
+/// key-value reaches answer [`KvDoorError::NoStore`], which the bodies fold
+/// into the pin's storage-exception and `-1` answers. A body never sees a
+/// panic from here. A bound is not the door's to answer: the mail's own size
+/// is bounded at the post (`admit_email_post`), and the lane carries a body's
+/// fault as the session's fault.
 ///
-/// These are the reaches the email family's calls make. The send half of the
+/// These are the reaches the email family's calls make, plus the five
+/// key-value reaches Q445's six bodies read through. The send half of the
 /// email module — `IEmailModule.SendEmail`, the call `llEmail` and
 /// `llTargetedEmail` make (`LSLSystemAPI.cs` 15440, 21602) — was the one D240
 /// kept off the trait, because it needs five facts the door does not have: the
@@ -305,6 +338,68 @@ pub trait ServiceDoor: Send + Sync {
     /// the frame for them and passes them on. A door that invented them would
     /// send a mail the pin would not.
     fn email_send(&self, request: &EmailSend) -> Option<&'static str>;
+
+    /// Whether the region holds an experience key-value store: the pin's
+    /// `store == null || !store.HasKeyValueStore` gate
+    /// (`LSLSystemAPI.cs` 20543-20544), and the synchronous bodies'
+    /// `expService != null` tests (20459, 20465, 20482, 20505, 20510). False
+    /// is the pin's null adapter or module-only adapter: Ferroan's client has
+    /// no module-only shape, so one flag answers both
+    /// (`PhloxExperienceAdapter.cs` 48, 95).
+    fn kv_has_store(&self) -> bool {
+        false
+    }
+
+    /// `PhloxExperienceAdapter.DataSizeKeyValue(experienceId)`
+    /// (`PhloxExperienceAdapter.cs` 118-119), the used size the quota
+    /// projections read — UTF-8 bytes of the pairs the store holds
+    /// (`LSLSystemAPI.cs` 20426's basis; the pin's store answers
+    /// `SUM(LENGTH(key)+LENGTH(value))` in .NET units,
+    /// `ExperienceService.cs` `GetSize`).
+    fn kv_size(&self, _experience: Uuid) -> Result<i64, KvDoorError> {
+        Err(KvDoorError::NoStore)
+    }
+
+    /// `PhloxExperienceAdapter.ReadKeyValue(experienceId, key)`
+    /// (`PhloxExperienceAdapter.cs` 73-74): `None` is the missing key — the
+    /// pin's null — and a stored empty value is `Some(empty)`, the distinction
+    /// the wiki read's `0,14` and the SL read's `0,14`-for-empty turn on
+    /// (20596, 20728-20730).
+    fn kv_get(&self, _experience: Uuid, _key: &[u8]) -> Result<Option<Vec<u8>>, KvDoorError> {
+        Err(KvDoorError::NoStore)
+    }
+
+    /// `PhloxExperienceAdapter.CreateKeyValueStatus(experienceId, key, value)`
+    /// (`PhloxExperienceAdapter.cs` 98-99): the store's own status text —
+    /// `"success"`, `"exists"`, `"full"` or `"error"`
+    /// (`ExperienceService.cs` 622-637) — exactly as the service answers it;
+    /// the bodies map the statuses.
+    fn kv_create(
+        &self,
+        _experience: Uuid,
+        _key: &[u8],
+        _value: &[u8],
+    ) -> Result<String, KvDoorError> {
+        Err(KvDoorError::NoStore)
+    }
+
+    /// `PhloxExperienceAdapter.UpdateKeyValueStatus(experienceId, key, value,
+    /// check, original)` (`PhloxExperienceAdapter.cs` 102-103): the store's
+    /// status text — `"success"`, `"mismatch"`, `"missing"`, `"full"` or
+    /// `"error"` (`ExperienceService.cs` 639-657), never a create. The
+    /// synchronous bodies read the same call's bool form, `"success"` and
+    /// nothing else (`PhloxExperienceAdapter.cs` 79-86), which the SL bodies
+    /// map over this reach's status.
+    fn kv_update(
+        &self,
+        _experience: Uuid,
+        _key: &[u8],
+        _value: &[u8],
+        _check: bool,
+        _original: &[u8],
+    ) -> Result<String, KvDoorError> {
+        Err(KvDoorError::NoStore)
+    }
 }
 
 /// One `IEmailModule.SendEmail` the door makes (Q370).
