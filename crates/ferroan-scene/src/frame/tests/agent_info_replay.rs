@@ -61,7 +61,7 @@
 //! lines, and `agentinfo.sha256` covers the recording.
 
 use super::*;
-use ferroan_scripting::RegionNote;
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const AGENT_INFO_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -416,7 +416,13 @@ fn seat_the_recording(frame: &TerrainFrame, busy_animation: &Uuid) {
 
     // The NPC: the seat Q627's `AddNpc` makes, with the presence type that
     // sets `IsNPC` (ScenePresence.cs 130-139). The tool reaches the same type
-    // through the property's private setter.
+    // through the property's private setter. The pin's NPC is a finished
+    // create on both sides — `CreateNPC` calls `CompleteMovement`
+    // (NPCModule.cs 234), and the harness's `AddScenePresence` completes too
+    // (SceneHelpers.cs 558) — so the replay completes the arrival as well.
+    // The held actor is what the old `child_agent()` test read as a root;
+    // the list's `is_child()` reads an arrived presence, as the pin's
+    // `IsChildAgent` reads the completed create.
     let npc = Uuid::from_u128(NPC);
     assert!(
         frame
@@ -427,10 +433,16 @@ fn seat_the_recording(frame: &TerrainFrame, busy_animation: &Uuid) {
             .is_some(),
         "the frame seated no NPC presence"
     );
+    frame
+        .arrive(npc, pose_at(NPC_AT), EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
 
     // The typing avatar: the viewer state byte's typing bit on an agent
-    // update, as the pin's `State` carries it (ScenePresence.cs 8228-area's
-    // `State = agentData.State`) and the tool's seam sets it.
+    // update, as the pin's `State` carries it (`State = agentData.State`,
+    // ScenePresence.cs 2826 — the file ends at 7679) and the tool's seam
+    // sets it.
     let typing = Uuid::from_u128(TYPING);
     seat(frame, typing, TYPING_AT);
     let mut typing_update = walking_update(3_000, 3, 0);
@@ -439,7 +451,7 @@ fn seat_the_recording(frame: &TerrainFrame, busy_animation: &Uuid) {
 
     // The busy avatar: the animation add, with the pin's table's own id — the
     // tie the test asserts before this runs — as `HandleStartAnim` delivers
-    // it (ScenePresence.cs 3966-3970).
+    // it (ScenePresence.cs 3968-3972; 3963-3966 is `HandleSetAlwaysRun`).
     let busy = Uuid::from_u128(BUSY);
     seat(frame, busy, BUSY_AT);
     frame
@@ -754,4 +766,244 @@ fn the_text_index_cast_matches_the_pins_answers() {
             String::from_utf8_lossy(text)
         );
     }
+}
+
+// ── The interval between a login and the arrival that completes it ─────────
+//
+// The review at `98fae62afb`'s one FIX: the pin marks every presence a child
+// agent from its constructor (`ScenePresence.cs` 1185 at Pin10) until
+// `MakeRootAgent` clears the flag (1484), which `CompleteMovement` runs, and
+// the three readers answer a child 0 (`LSLSystemAPI.cs` 4192),
+// `Vector3.Zero` (4265) and the skip (11697). Ferroan's login pose and hop
+// completion hold the actor instead — `Request::Pose`'s `set_actor(false)`
+// and `hold_for_arrival` — and the handlers tested the neighbour flag alone,
+// so the interval answered as a root. The frame's interval test is
+// `is_child()`: the child flag, or no actor. A seated root keeps its actor,
+// so the test does not drop a sitter, and the arrival's `arrive_at_rest` is
+// what makes the presence root, as `CompleteMovement` does.
+//
+// The recording cannot cover the interval: its child is
+// `AddChildScenePresence` (`SceneHelpers.cs` 586, no `CompleteMovement`),
+// and its NPC is one the harness seated through `AddScenePresence`, which
+// completes (558) — so the replay seats the NPC arrived (above), and the two
+// tests below drive the interval on Ferroan's own paths, taking the expected
+// values from the pin's child gates above. The typing update each test sends
+// inside the interval is what tells the two answers apart: the pin's
+// `HandleAgentUpdate` returns while the flag is set (2763–2767) and drops it,
+// while a handler that read the interval presence as a root raises the bit
+// the update stores here — the inbound drop gate reads the packet's own child
+// and transit bits, not the presence's state.
+
+/// The interval tests' presences: ids no recorded case names — the tool's
+/// list stops at `0107` and its absent key is `000c` — inside the west band
+/// over the west parcel, where the seated root answers the same list the
+/// interval presence is measured against.
+const INTERVAL_ROOT: u128 = 0x0483_000d;
+const INTERVAL_HELD: u128 = 0x0483_000e;
+const INTERVAL_HOPPER: u128 = 0x0483_000f;
+const ROOT_AT: [f32; 3] = [40.0, 60.0, 30.0];
+const HELD_AT: [f32; 3] = [36.0, 60.0, 30.0];
+const HOPPER_AT: [f32; 3] = [44.0, 60.0, 30.0];
+
+/// One scene call over the frame's request channel — the bridge's own shape
+/// (`Request::ScriptScene`, the entry the script thread's scene calls run) —
+/// and the answer the frame's loop gave.
+fn interval_call(frame: &TerrainFrame, func: i32, args: SceneArgs) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func,
+                owner: SceneOwner::Part(Uuid::from_u128(SCRIPT_PART)),
+                session: SessionId::Item(Uuid::from_u128(SCRIPT_ITEM)),
+                item: Some(Uuid::from_u128(SCRIPT_ITEM)),
+                args,
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(AGENT_INFO_WAIT)
+        .expect("the frame did not answer the interval's scene call")
+}
+
+/// The three readers' answers for one presence: `llGetAgentInfo`'s word,
+/// `llGetAgentSize`'s vector, and whether `llGetAgentList`'s REGION scope
+/// (4, `SlConst.cs` 28-30) carries the presence's key.
+fn interval_answers(frame: &TerrainFrame, agent: Uuid) -> (SceneAnswer, SceneAnswer, bool) {
+    let key = agent.to_string().into_bytes();
+    let info = interval_call(
+        frame,
+        SCENE_GET_AGENT_INFO,
+        SceneArgs {
+            texts: vec![key.clone()],
+            ..SceneArgs::default()
+        },
+    );
+    let size = interval_call(
+        frame,
+        SCENE_GET_AGENT_SIZE,
+        SceneArgs {
+            texts: vec![key],
+            ..SceneArgs::default()
+        },
+    );
+    let listed = interval_call(
+        frame,
+        SCENE_GET_AGENT_LIST,
+        SceneArgs {
+            ints: vec![4],
+            ..SceneArgs::default()
+        },
+    );
+    let listed = match listed {
+        SceneAnswer::Value(SceneValue::List(entries)) => entries
+            .iter()
+            .any(|entry| *entry == ListValue::Text(agent.to_string().into_bytes())),
+        other => panic!("the list answered {other:?}"),
+    };
+    (info, size, listed)
+}
+
+/// The typing update sent inside an interval: the state byte's typing bit on
+/// an agent update with no control flags, the shape the recording's typing
+/// case rides. The pin drops it (`ScenePresence.cs` 2763–2767); Ferroan's
+/// inbound path stores it, which is what makes the interval's
+/// `llGetAgentInfo` answer tell a child gate from a root read.
+fn interval_typing_update(now_ms: u64, sequence: u32) -> MotionUpdate {
+    let mut update = walking_update(now_ms, sequence, 0);
+    update.state = AGENT_STATE_TYPING;
+    update
+}
+
+/// The login interval: a presence the region holds from the chat pose
+/// (`Request::Pose`, the actor held) until the arrival samples it
+/// (`Request::Arrive` — the frame's `CompleteMovement`) answers the pin's
+/// child answers inside the interval, and the root answers after it.
+#[test]
+fn the_login_interval_answers_the_pins_child_answers() {
+    let frame = agent_info_frame();
+    // The root beside it: seated and arrived, so the list's skip is told
+    // apart from an empty list.
+    let root = Uuid::from_u128(INTERVAL_ROOT);
+    seat(&frame, root, ROOT_AT);
+    let held = Uuid::from_u128(INTERVAL_HELD);
+    let pose = login(&frame, held, pose_at(HELD_AT));
+    frame
+        .agent_update(held, interval_typing_update(7_000, 7))
+        .unwrap();
+    wait_frames(&frame, 2);
+
+    let (info, size, listed) = interval_answers(&frame, held);
+    assert_eq!(
+        info,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the pin answers 0 for a presence whose movement has not completed \
+         (LSLSystemAPI.cs 4192 under IsChildAgent, set at ScenePresence.cs \
+         1185 and cleared by MakeRootAgent at 1484)"
+    );
+    assert_eq!(
+        size,
+        SceneAnswer::Value(SceneValue::Vector([0.0; 3])),
+        "the pin answers Vector3.Zero for a child (LSLSystemAPI.cs 4265)"
+    );
+    assert!(
+        !listed,
+        "the pin skips a child presence from every list scope (LSLSystemAPI.cs 11697)"
+    );
+
+    // The arrival — `arrive_at_rest`, the frame's `CompleteMovement` — makes
+    // the presence root: the size answers the fixed footprint with the
+    // fallback height (4267, `Appearance?.AvatarHeight ?? 1.8f`; no look is
+    // attached here), and the list carries both presences. `llGetAgentInfo`
+    // is not read after the arrival: the typing update the interval stored
+    // still rides the body, and the pin dropped it instead — the inbound
+    // path's residue, which docs/found/Q483.md records.
+    frame
+        .arrive(held, pose, EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let (_info, size, listed) = interval_answers(&frame, held);
+    assert_eq!(
+        size,
+        SceneAnswer::Value(SceneValue::Vector([0.45, 0.6, 1.8])),
+        "the arrived root answers the pin's fixed footprint (LSLSystemAPI.cs 4267)"
+    );
+    assert!(
+        listed,
+        "the arrived root is listed where the pin lists its completed presence"
+    );
+    let both = interval_call(
+        &frame,
+        SCENE_GET_AGENT_LIST,
+        SceneArgs {
+            ints: vec![4],
+            ..SceneArgs::default()
+        },
+    );
+    assert_eq!(
+        both,
+        SceneAnswer::Value(SceneValue::List(vec![
+            ListValue::Text(root.to_string().into_bytes()),
+            ListValue::Text(held.to_string().into_bytes()),
+        ])),
+        "the list carries both presences in the handler's id order"
+    );
+}
+
+/// The hop interval: `Request::Complete`'s `hold_for_arrival` — the child
+/// flag cleared, the actor held — is the frame's returning presence between
+/// the two halves of a hop, where the pin's returning presence is a child
+/// from its constructor (`ScenePresence.cs` 1185) until `CompleteMovement`
+/// (`MakeRootAgent`, 1484). The same three answers inside, and the same
+/// arrival completes it.
+#[test]
+fn the_hop_interval_answers_the_pins_child_answers() {
+    let frame = agent_info_frame();
+    let hopper = Uuid::from_u128(INTERVAL_HOPPER);
+    seat(&frame, hopper, HOPPER_AT);
+    // The hop completion: the returning update as `CopyFrom` stores it, the
+    // presence held for the arrival packet's sample.
+    let landed = frame
+        .complete_hop(hopper, standing_return(HOPPER_AT))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .agent_update(hopper, interval_typing_update(8_000, 8))
+        .unwrap();
+    wait_frames(&frame, 2);
+
+    let (info, size, listed) = interval_answers(&frame, hopper);
+    assert_eq!(
+        info,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the pin answers 0 for a returning presence before its \
+         CompleteMovement (LSLSystemAPI.cs 4192)"
+    );
+    assert_eq!(
+        size,
+        SceneAnswer::Value(SceneValue::Vector([0.0; 3])),
+        "the pin answers Vector3.Zero for the hop's child (LSLSystemAPI.cs 4265)"
+    );
+    assert!(
+        !listed,
+        "the pin skips the hop's child from the list (LSLSystemAPI.cs 11697)"
+    );
+
+    frame
+        .arrive(hopper, landed, EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let (_info, size, listed) = interval_answers(&frame, hopper);
+    assert_eq!(
+        size,
+        SceneAnswer::Value(SceneValue::Vector([0.45, 0.6, 1.8])),
+        "the returned root answers the pin's fixed footprint (LSLSystemAPI.cs 4267)"
+    );
+    assert!(
+        listed,
+        "the returned root is listed where the pin lists its completed presence"
+    );
 }

@@ -43,7 +43,12 @@ answers 0 when the region holds no `IFriendsModule`, Ferroan registers none,
 and the stage-2 plan's module rule makes that the row's answer until a Phase 5
 row supplies one. `llGetVisualParams` (5048-5066) answers the look's bytes at
 the converted indices and -1 out of range, reading no child state where the
-other two presence reads refuse a child. The recording
+other two presence reads refuse a child. The presence reads refuse on the
+frame's `is_child()` — the child flag, or no actor yet — so a login or a hop
+that has not had its arrival's `CompleteMovement` sample answers what the
+pin's `IsChildAgent` answers over that interval: 0, `Vector3.Zero`, skipped
+(`docs/found/Q483.md` records the interval and the two tests that drive it).
+The recording
 (`fixtures/script-oracle/agentinfo.txt`, two sections — the pin's
 `FriendsModule` registered and not — 32 identical lines) is replayed by
 `frame/tests/agent_info_replay.rs` through the region-start entry: the replay

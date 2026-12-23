@@ -16436,8 +16436,13 @@ impl Scene {
 
     /// `llGetAgentInfo` (Q483): the pin's body `LSLSystemAPI.cs`
     /// 4188-4251 at Pin10. A key that does not parse, a presence the region
-    /// does not hold or holds as a child answers 0, and otherwise the flags
-    /// assemble in the pin's order: always-run, attachments, the two stale
+    /// does not hold, or one whose movement has not completed answers 0: the
+    /// pin's `IsChildAgent` runs from the presence's constructor
+    /// (`ScenePresence.cs` 1185) to `MakeRootAgent` (1484), which
+    /// `CompleteMovement` runs, so the test is the frame's `is_child()` —
+    /// the child flag, or no actor yet (a login pose and a hop completion
+    /// both hold it until the arrival samples). Otherwise the flags assemble
+    /// in the pin's order: always-run, attachments, the two stale
     /// control bits, typing from the viewer's state byte, the animator's BUSY
     /// and movement animations, the ground-sit implicit default and the
     /// object seat for sitting, and flying or in-air only when not sitting.
@@ -16458,7 +16463,12 @@ impl Scene {
         let Some(avatar) = self.presences.get(&id) else {
             return absent;
         };
-        if avatar.body.child_agent() {
+        // The pin's `IsChildAgent` gate (4192): the whole interval from the
+        // constructor (1185) to `CompleteMovement`'s `MakeRootAgent` (1484),
+        // which the frame models as `is_child()` — the child flag, or no
+        // actor yet — not the neighbour flag alone (the review at
+        // `98fae62afb`'s FIX).
+        if avatar.body.is_child() {
             return absent;
         }
         let motion = avatar.body.view();
@@ -16543,9 +16553,11 @@ impl Scene {
     }
 
     /// `llGetAgentSize` (Q483): the pin's body `LSLSystemAPI.cs` 4261-4268 —
-    /// a key that does not parse, a presence the region does not hold or
-    /// holds as a child answers `Vector3.Zero`, and otherwise the fixed
-    /// footprint with the look's height, defaulting to
+    /// a key that does not parse, a presence the region does not hold, or one
+    /// whose movement has not completed answers `Vector3.Zero` (the pin's
+    /// `IsChildAgent` gate, 4265, the frame's `is_child()` as in
+    /// [`Self::scene_get_agent_info`]), and otherwise the fixed footprint
+    /// with the look's height, defaulting to
     /// [`Self::AVATAR_HEIGHT_FALLBACK`] as the pin's
     /// `Appearance?.AvatarHeight ?? 1.8f` does.
     fn scene_get_agent_size(&self, call: &SceneCall) -> SceneAnswer {
@@ -16560,7 +16572,9 @@ impl Scene {
         let Some(avatar) = self.presences.get(&id) else {
             return zero;
         };
-        if avatar.body.child_agent() {
+        // The pin's `IsChildAgent` gate (4265): the interval the frame models
+        // as `is_child()`, as in [`Self::scene_get_agent_info`].
+        if avatar.body.is_child() {
             return zero;
         }
         let height = self
@@ -16592,7 +16606,10 @@ impl Scene {
     /// answers the one-element list holding the text `INVALID_SCOPE`;
     /// otherwise each presence the scope keeps answers its UUID text — a god
     /// presence answering the zero UUID in its own place (11668) — child and
-    /// deleted presences filtered (11697), NPCs filtered under the flag, the
+    /// deleted presences filtered (11697; the pin's `IsChildAgent` covers the
+    /// whole interval from the constructor, 1185, to `MakeRootAgent`, 1484,
+    /// which the frame models as `is_child()` as in
+    /// [`Self::scene_get_agent_info`]), NPCs filtered under the flag, the
     /// parcel scopes comparing the land under the calling part's root
     /// (11690-11694) against the land under each presence, and the list
     /// capped at 100 entries after the add (11668).
@@ -16650,8 +16667,11 @@ impl Scene {
                 continue;
             };
             // The pin's deleted-presence filter has no counterpart: the
-            // frame's map drops a presence when it dies.
-            if avatar.body.child_agent() {
+            // frame's map drops a presence when it dies. The child filter
+            // (11697) is the pin's `IsChildAgent` over the whole interval
+            // from the constructor (1185) to `MakeRootAgent` (1484) — the
+            // frame's `is_child()`, as in [`Self::scene_get_agent_info`].
+            if avatar.body.is_child() {
                 continue;
             }
             if no_npc && avatar.presence == crate::npc::PresenceType::Npc {
