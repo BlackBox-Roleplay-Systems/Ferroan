@@ -224,9 +224,14 @@ impl Scene {
     /// host answers `UUID.Zero` (5885). One walk of the part's task inventory
     /// takes the first item whose **asset type** is `AssetType.Landmark` (3)
     /// and whose name equals the argument (5887-5898) — the type filter the
-    /// row's other three bodies do not have — and a miss shouts
+    /// row's other three bodies do not have, and one condition rather than two
+    /// passes, so a non-landmark sharing the landmark's name is passed over and
+    /// the landmark behind it is found — and a miss shouts
     /// `"No landmark named '<name>'"`, sleeps the second and answers the empty
-    /// string (5900-5905).
+    /// string (5900-5905). The miss is answered on every drive: the pin's miss
+    /// branch reads no `m_itemID`, so the refusal for a drive that carries none
+    /// sits **after** this branch and covers the hit alone
+    /// (`docs/decisions/D-Q448-rezzed-drive-no-item-id.md`).
     ///
     /// A hit draws the query key (`NewDataserverQuery`, 846-851, a random key
     /// the pin records as owed a reply), hands the landmark's asset to the
@@ -256,23 +261,35 @@ impl Scene {
         let Some(part) = self.inventory_part(call) else {
             return Self::nil_key_answer();
         };
-        let Some(asker) = call.item else {
-            return SceneAnswer::Failed(
-                "llRequestInventoryData arrived without the script's item".into(),
-            );
-        };
         let decoded = String::from_utf8_lossy(name);
         let name: &str = &decoded;
         let Some(landmark) = part.items.iter().find(|item| {
             item.asset_type == crate::inventory_edits::ASSET_TYPE_LANDMARK && item.name == name
         }) else {
             // The miss: the shout, the second, and the empty string. The shout
-            // is cut before it is kept, as every shout here is.
+            // is cut before it is kept, as every shout here is. The miss is
+            // answered on **every** drive and not only on one that carries an
+            // item id, because the pin's own miss branch (5900-5905) reads no
+            // `m_itemID`: it shouts, sleeps and returns the empty string. A
+            // rezzed script's drive carries no item id
+            // (`crates/ferroan-scripting/src/scene.rs` 324-331), so the refusal
+            // belongs after this branch and not before it.
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Key(Vec::new()),
                 sleep_ms: Self::LL_REQUEST_INVENTORY_DATA_SLEEP_MS,
                 shout: Some(script_error_shout(&format!("No landmark named '{name}'"))),
             };
+        };
+        // The hit is where the asker is needed, and the only place this handler
+        // refuses where the pin answers a value: the fan-out marks every other
+        // copy of the prim against the asking item, so a drive that carries none
+        // is refused rather than answered with `UUID.Zero`, which would let
+        // every script of the prim hear it
+        // (`docs/decisions/D-Q448-rezzed-drive-no-item-id.md`).
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llRequestInventoryData arrived without the script's item".into(),
+            );
         };
         let query = Uuid::new_v4();
         let job = crate::inventory_edits::LandmarkJob {

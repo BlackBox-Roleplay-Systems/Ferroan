@@ -55,6 +55,9 @@ const EDITS_LANDMARK_ASSET: u128 = 0x4480_00a5;
 const EDITS_MASK_ITEM: u128 = 0x4480_00b6;
 const EDITS_CHILD_MASK_ITEM: u128 = 0x4480_00b7;
 const EDITS_CHILD_CARD_ITEM: u128 = 0x4480_00b8;
+/// The non-landmark that shares the landmark's name, so the walk's one
+/// condition is observed and not its two halves taken in turn.
+const EDITS_SAME_NAME_CARD: u128 = 0x4480_00b9;
 /// A part the region does not resolve, the null host's shape.
 const EDITS_GONE: u128 = 0x4480_0fff;
 
@@ -1251,6 +1254,60 @@ fn a_non_landmark_item_takes_the_miss() {
     assert!(matches!(value, SceneValue::Key(bytes) if bytes.is_empty()));
 }
 
+/// The walk's type filter and its name filter are **one** condition at the pin
+/// (5892, `kvp.Value.Type == (int)AssetType.Landmark && kvp.Value.Name == name`),
+/// so a non-landmark carrying the landmark's name is passed over and the
+/// landmark behind it is found. A name-first-then-type reading — find the first
+/// item with the name, then check its type — answers the miss here, and
+/// `a_non_landmark_item_takes_the_miss` cannot see the difference because the
+/// name it requests is one no landmark carries. So this case puts a notecard and
+/// the landmark under one name in one part, the notecard first, and requires the
+/// hit: the mutation that splits the condition reddens here and nowhere else.
+#[test]
+fn the_walk_finds_the_landmark_behind_a_same_named_non_landmark() {
+    let mut part = edits_part();
+    part.items.insert(
+        1,
+        item(
+            EDITS_SAME_NAME_CARD,
+            EDITS_SCRIPT_ASSET,
+            "Q448Landmark",
+            ASSET_NOTECARD,
+            INV_NOTECARD,
+        ),
+    );
+    let frame = edits_group_frame(vec![part], false, false);
+    let answer = edits_call(
+        &frame,
+        SCENE_REQUEST_INVENTORY_DATA,
+        text_args("Q448Landmark"),
+    );
+    let SceneAnswer::ValueDelayed {
+        value,
+        sleep_ms,
+        shout,
+    } = answer
+    else {
+        panic!("the landmark behind the same-named notecard must be found, not missed: {answer:?}");
+    };
+    assert!(shout.is_none(), "a hit shouts nothing");
+    assert_eq!(sleep_ms, 1000, "the hit leaves the second too (5951)");
+    let SceneValue::Key(bytes) = value else {
+        panic!("the hit answers the query key: {value:?}");
+    };
+    let text = String::from_utf8(bytes).expect("the key is text");
+    let query = Uuid::parse_str(&text).expect("the answer is a canonical key");
+    assert_ne!(query, Uuid::nil(), "the query is a drawn key, not a zero");
+    let job = edits_job(&frame);
+    assert_eq!(
+        job.asset,
+        Uuid::from_u128(EDITS_LANDMARK_ASSET),
+        "the job carries the landmark's asset and not the same-named notecard's"
+    );
+    assert_eq!(job.name, "Q448Landmark");
+    assert_eq!(job.asker, Uuid::from_u128(EDITS_SCRIPT_ITEM));
+}
+
 /// The null host answers `UUID.Zero` (5885) — a key, not the empty string the
 /// miss answers, and with no pause and no shout.
 #[test]
@@ -1439,8 +1496,9 @@ fn a_drive_with_no_item_id_is_refused_and_the_same_call_with_one_answers_the_hit
         "a drive with no item id must be refused by name and not answered"
     );
 
-    // Nothing queued: the refusal comes before the walk, so the landmark under
-    // the given name drew no query and the worker has no work.
+    // Nothing queued: the refusal is on the hit, so the landmark under the
+    // given name drew no query and the worker has no work. The miss on this same
+    // drive is the pin's answer and not a refusal — the case below.
     let mut inbox = frame
         .landmark_inbox()
         .expect("the frame holds the landmark inbox");
@@ -1462,6 +1520,46 @@ fn a_drive_with_no_item_id_is_refused_and_the_same_call_with_one_answers_the_hit
     assert!(
         matches!(answer, SceneAnswer::ValueDelayed { sleep_ms: 1000, .. }),
         "the same call on a drive that carries the item must answer the hit: {answer:?}"
+    );
+}
+
+/// The other half of that drive, and the one the refusal must not reach: the
+/// pin's miss branch (5900-5905) reads no `m_itemID` at all — it shouts
+/// `"No landmark named '<name>'"`, sleeps the second and returns the empty
+/// string — so a rezzed script asking for a landmark its prim does not hold
+/// hears exactly what a region-start script hears, and the refusal belongs to
+/// the hit alone, where the fan-out needs an asker to mark against. Driving the
+/// miss from a drive with no item id is what holds the guard after the walk:
+/// move the guard back above it and this case answers `Failed` by name.
+#[test]
+fn a_rezzed_drive_s_miss_is_the_pins_miss_and_not_a_refusal() {
+    let frame = edits_frame(false, false);
+    let answer = edits_call_without_item(
+        &frame,
+        SCENE_REQUEST_INVENTORY_DATA,
+        part_uuid(),
+        text_args("Q448NoLandmark"),
+    );
+    let SceneAnswer::ValueDelayed {
+        shout,
+        value,
+        sleep_ms,
+    } = answer
+    else {
+        panic!("a miss on a drive with no item id must be the pin's miss: {answer:?}");
+    };
+    assert_eq!(
+        shout.as_deref(),
+        Some("Script error: No landmark named 'Q448NoLandmark'"),
+        "the miss shouts the name it was given, as 5902 does"
+    );
+    assert_eq!(sleep_ms, 1000, "the miss leaves the second too (5903)");
+    let SceneValue::Key(bytes) = value else {
+        panic!("the miss answers a key, as 5904's empty string is: {value:?}");
+    };
+    assert!(
+        bytes.is_empty(),
+        "the miss answers the empty string and not a drawn key: {bytes:?}"
     );
 }
 
