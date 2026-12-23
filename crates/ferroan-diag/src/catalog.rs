@@ -440,6 +440,12 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
+/// How many of one principal's logged-in sessions a single lost-logout
+/// recovery probes and clears (`grid.recovery-candidates`, Q812). The
+/// invocation's ledger holds one entry per login the bot made, so the bound is
+/// on the POSTs one failed settle may make rather than on the sessions it saw;
+/// the oldest entries past it are not probed and the drop is reported.
+pub const GRID_RECOVERY_CANDIDATES: &str = "grid.recovery-candidates";
 pub const REGION_PARCELS: &str = "region.parcels";
 /// The per-parcel `SendLandUpdateToAvatarsOverMe` walks (`LandObject.cs`
 /// 1002-1026) one estate environment clear runs

@@ -14,10 +14,18 @@
 //! row from one an earlier run or another user left. The bot records every
 //! session `enter_prepared` logs in; the settle in `xtask` reads it back and
 //! prints what it cleared.
+//!
+//! Q812 added the instant of each issue. The service answered a run's failure
+//! with a row it then refused to clear (`PresenceService.cs` 185-202 reads
+//! its process-wide caches, 102-121 deletes from the store and returns the
+//! store's verdict), and an 8-hex session prefix cannot say whose row that
+//! was. The ledger now keeps each login's time so the settle's failure can
+//! name every session this run logged the user in with and when.
 
 use std::{
     collections::{HashMap, HashSet},
     sync::{Mutex, MutexGuard},
+    time::SystemTime,
 };
 
 use uuid::Uuid;
@@ -32,6 +40,17 @@ pub struct ClearedPresence {
     pub session_id: Uuid,
 }
 
+/// One session this run's login issued, and the instant the login reply
+/// carried it (Q812). The time is what tells two sessions of one user apart
+/// in the settle's failure evidence: the service answers `GetAgents` without a
+/// session id (`IPresenceService.cs` 49-57 at Pin10), so the only way to say
+/// which login a row came from is to name every login this run made and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionIssue {
+    pub session_id: Uuid,
+    pub issued_at: SystemTime,
+}
+
 /// Every session this run's logins issued, per principal, plus the recovery
 /// state: at most one recovered row per principal per run, and the cleared
 /// rows the report prints.
@@ -43,7 +62,7 @@ pub struct SessionLedger {
 #[derive(Default)]
 struct Inner {
     /// The sessions per principal, in login order.
-    sessions: HashMap<Uuid, Vec<Uuid>>,
+    sessions: HashMap<Uuid, Vec<SessionIssue>>,
     /// The principals whose lost logout the harness already recovered.
     recovered: HashSet<Uuid>,
     /// The cleared rows the report has not taken yet.
@@ -55,17 +74,40 @@ impl SessionLedger {
         Self::default()
     }
 
-    /// Record one session this run's login issued for `principal`.
+    /// Record one session this run's login issued for `principal`, stamped
+    /// with the instant it was recorded.
+    ///
+    /// The call site is fixed by `xtask/src/login_gate.rs`, which requires
+    /// `enter_prepared` to record the login reply's session for the principal
+    /// it logged in, so the stamp is taken here rather than passed in.
     pub fn record(&self, principal: Uuid, session_id: Uuid) {
+        self.record_at(principal, session_id, SystemTime::now());
+    }
+
+    /// [`SessionLedger::record`] with an explicit instant, for a test that
+    /// needs two sessions' times to differ by a known amount.
+    pub fn record_at(&self, principal: Uuid, session_id: Uuid, issued_at: SystemTime) {
         self.lock()
             .sessions
             .entry(principal)
             .or_default()
-            .push(session_id);
+            .push(SessionIssue {
+                session_id,
+                issued_at,
+            });
     }
 
     /// The sessions this run logged `principal` in, in login order.
     pub fn sessions_for(&self, principal: Uuid) -> Vec<Uuid> {
+        self.sessions_with_times_for(principal)
+            .into_iter()
+            .map(|issue| issue.session_id)
+            .collect()
+    }
+
+    /// The sessions this run logged `principal` in with the instant of each,
+    /// in login order (Q812).
+    pub fn sessions_with_times_for(&self, principal: Uuid) -> Vec<SessionIssue> {
         self.lock()
             .sessions
             .get(&principal)
@@ -142,5 +184,30 @@ mod tests {
             }]
         );
         assert!(ledger.drain_cleared().is_empty());
+    }
+
+    /// Q812: the settle's failure evidence names every session this run logged
+    /// the user in with and the instant of each, in login order.
+    #[test]
+    fn the_ledger_keeps_the_instant_of_every_session_it_recorded() {
+        let ledger = SessionLedger::new();
+        let principal = Uuid::from_u128(1);
+        let first = Uuid::from_u128(11);
+        let second = Uuid::from_u128(12);
+        let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs(7);
+        // `record` stamps the instant itself; `record_at` pins one so a test
+        // tells the two sessions' times apart without sleeping.
+        ledger.record(principal, first);
+        ledger.record_at(principal, second, later);
+        let issues = ledger.sessions_with_times_for(principal);
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].session_id, first);
+        assert_eq!(issues[1].session_id, second);
+        assert_eq!(issues[1].issued_at, later);
+        assert!(issues[0].issued_at >= std::time::UNIX_EPOCH);
+        assert_ne!(issues[0].issued_at, issues[1].issued_at);
+        // The id view the recovery used before Q812 keeps the same order.
+        assert_eq!(ledger.sessions_for(principal), vec![first, second]);
+        assert!(ledger.sessions_with_times_for(Uuid::from_u128(9)).is_empty());
     }
 }
