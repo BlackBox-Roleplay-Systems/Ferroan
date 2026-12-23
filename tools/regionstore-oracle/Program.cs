@@ -73,7 +73,7 @@ const int SwapClaim = 1700000000;
 
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin> | parcel-store <db> <region-uuid> | parcel-remove <db> <parcel-uuid> | parcel-dump <db> <region-uuid> <pin> | parcel-load <db> <region-uuid> <pin> | mysql-parcel-store <ado> <region-uuid> | mysql-parcel-remove <ado> <parcel-uuid> | mysql-parcel-dump <ado> <region-uuid> <pin> | mysql-parcel-load <ado> <region-uuid> <pin> | postgres-parcel-store <ado> <region-uuid> | postgres-parcel-remove <ado> <parcel-uuid> | postgres-parcel-dump <ado> <region-uuid> <pin> | postgres-parcel-load <ado> <region-uuid> <pin>");
     return 2;
 }
 
@@ -128,6 +128,46 @@ try
             return 0;
         case "parcels" when args.Length == 5:
             LoadParcels(args[1], args[2], args[3], args[4]);
+            return 0;
+        // The Q224 parcel legs (P2.0e4.w1). Their code is in ParcelLegs.cs so
+        // that this file only registers them; the Q75/Q75b swap's own commands
+        // and fixture files are untouched, and Q668's linkset legs have their
+        // own file for the same reason.
+        case "parcel-store" when args.Length == 3:
+            ParcelLegs.StoreSqlite(args[1], args[2]);
+            return 0;
+        case "parcel-remove" when args.Length == 3:
+            ParcelLegs.RemoveSqlite(args[1], args[2]);
+            return 0;
+        case "parcel-dump" when args.Length == 4:
+            ParcelLegs.DumpSqlite(args[1], args[2], args[3]);
+            return 0;
+        case "parcel-load" when args.Length == 4:
+            ParcelLegs.LoadSqlite(args[1], args[2], args[3]);
+            return 0;
+        case "mysql-parcel-store" when args.Length == 3:
+            ParcelLegs.StoreMysql(args[1], args[2]);
+            return 0;
+        case "mysql-parcel-remove" when args.Length == 3:
+            ParcelLegs.RemoveMysql(args[1], args[2]);
+            return 0;
+        case "mysql-parcel-dump" when args.Length == 4:
+            ParcelLegs.DumpMysql(args[1], args[2], args[3]);
+            return 0;
+        case "mysql-parcel-load" when args.Length == 4:
+            ParcelLegs.LoadMysql(args[1], args[2], args[3]);
+            return 0;
+        case "postgres-parcel-store" when args.Length == 3:
+            ParcelLegs.StorePostgres(args[1], args[2]);
+            return 0;
+        case "postgres-parcel-remove" when args.Length == 3:
+            ParcelLegs.RemovePostgres(args[1], args[2]);
+            return 0;
+        case "postgres-parcel-dump" when args.Length == 4:
+            ParcelLegs.DumpPostgres(args[1], args[2], args[3]);
+            return 0;
+        case "postgres-parcel-load" when args.Length == 4:
+            ParcelLegs.LoadPostgres(args[1], args[2], args[3]);
             return 0;
         case "settings-seed" when args.Length == 2:
             SeedSettings(args[1]);
@@ -243,7 +283,7 @@ try
             RotationCrossCheck.Run(args[1]);
             return 0;
         default:
-            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin> | parcel-store <db> <region-uuid> | parcel-remove <db> <parcel-uuid> | parcel-dump <db> <region-uuid> <pin> | parcel-load <db> <region-uuid> <pin> | mysql-parcel-store <ado> <region-uuid> | mysql-parcel-remove <ado> <parcel-uuid> | mysql-parcel-dump <ado> <region-uuid> <pin> | mysql-parcel-load <ado> <region-uuid> <pin> | postgres-parcel-store <ado> <region-uuid> | postgres-parcel-remove <ado> <parcel-uuid> | postgres-parcel-dump <ado> <region-uuid> <pin> | postgres-parcel-load <ado> <region-uuid> <pin>");
             return 2;
     }
 }

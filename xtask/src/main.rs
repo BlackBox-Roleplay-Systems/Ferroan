@@ -644,6 +644,11 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore environment-cell-verify
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
+       cargo xtask regionstore parcels-sqlite
+       cargo xtask regionstore parcels-sqlite-verify
+       cargo xtask regionstore parcels-mysql
+       cargo xtask regionstore parcels-postgres
+       cargo xtask regionstore parcels-verify
        cargo xtask regionstore serialize
        cargo xtask regionstore read
        cargo xtask regionstore verify
@@ -1368,6 +1373,11 @@ fn main() -> ExitCode {
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
+        ["regionstore", "parcels-sqlite"] => regionstore::parcels_sqlite(),
+        ["regionstore", "parcels-sqlite-verify"] => regionstore::parcels_sqlite_verify(),
+        ["regionstore", "parcels-mysql"] => regionstore::parcels_mysql(),
+        ["regionstore", "parcels-postgres"] => regionstore::parcels_postgres(),
+        ["regionstore", "parcels-verify"] => regionstore::parcels_verify(),
         ["regionstore", "settings"] => regionstore::settings(),
         ["regionstore", "environment"] => regionstore::environment_apply(),
         ["regionstore", "environment-cell"] => regionstore::environment_cell(true),

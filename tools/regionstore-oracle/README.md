@@ -23,7 +23,20 @@ cargo xtask regionstore postgres-writes
 cargo xtask regionstore environment
 cargo xtask regionstore environment-cell
 cargo xtask regionstore environment-cell-verify
+cargo xtask regionstore parcels-sqlite
+cargo xtask regionstore parcels-sqlite-verify
+cargo xtask regionstore parcels-mysql
+cargo xtask regionstore parcels-postgres
+cargo xtask regionstore parcels-verify
 ```
+
+`cargo xtask regionstore parcels-sqlite`, `parcels-mysql` and `parcels-postgres` write the Q224 (P2.0e4.w1) parcel fixtures, one pair per backend: [parcels-sqlite.txt](../../fixtures/regionstore/parcels-sqlite.txt) with [parcels-sqlite.json](../../fixtures/regionstore/parcels-sqlite.json), and the same for MySQL and PostgreSQL. `parcels-sqlite-verify` checks the SQLite pair against a fresh pinned run and replaces nothing; `parcels-verify` checks all three, starting both containers; and `cross` re-runs the two server legs as part of its own run. The Q75/Q75b swap's `mysql-object-store`, `postgres-object-store` and their four fixture files are untouched — this row's legs are `parcel-store`, `parcel-remove`, `parcel-dump` and `parcel-load` and their `mysql-`/`postgres-` forms, in `ParcelLegs.cs`, and `Program.cs` only registers them.
+
+Each leg writes two parcels through the pin's own `StoreLandObject` into a region the swap does not use: a **non-default** parcel — a 32-cell bitmap, an area of 512 m2, and an access list of one allowed agent, one banned agent and one allowed agent whose entry carries an expiry — and a second parcel that is stored and then removed through the pin's own `RemoveLandObject`. Ferroan then loads the pin's two rows through `open_stored_parcels` and writes the same two into a second region, removing the second there, so what is compared is Ferroan's reader against the pin's writer and not a literal against a literal. The dump is the raw cells of `land` and `landaccesslist` in the format `mysql-raw-dump` uses, scoped to the region and to the two parcels, and the load is the pin's `LoadLandObjects` reading of that store.
+
+The three backends do not do the same thing with a removal, and the fixtures record each rather than one expected shape. SQLite (`SQLiteSimulationData.cs` 1029-1067) deletes the `land` row and every `landaccesslist` row of that parcel in one `Commit()`. PostgreSQL (`PGSQLSimulationData.cs` 869-887) deletes the same two on two connections with no transaction. **MySQL (`MySQLSimulationData.cs` 759-777) deletes the `land` row and nothing else**, so the removed parcel's access rows stand as orphans on that backend alone, and the MySQL dump shows them while the other two do not. Every backend's `LoadLandObjects` selects the region's `land` rows first and reads access rows only for a parcel that is there, so the three loads agree and the three dumps do not. The load file also records what the `AccessList` enum's two members are called and what they hold, which the pinned tree does not declare: `AccessList` comes from the OpenMetaverse package, and `PGSQLSimulationData.CreateLandAccessParameters` passes one to `CreateParameter`, whose `DbtypeFromType` has no enum arm. SQLite's `landaccesslist` has no `Expires` column, so its entries read back with `expires` 0 on every backend's load.
+
+The commands need the .NET SDK, Docker for the two server legs, and the pin checkout. They do not start a server or the live harness.
 
 `cargo xtask regionstore scales` runs `scales <pin>` and writes [fixtures/prim-scale/pin8-scales.txt](../../fixtures/prim-scale/pin8-scales.txt): `Shape.Scale.ToBytes` after `AddRestoredSceneObject` on a fresh `Scene`. `cargo xtask regionstore scales-verify` runs the same command and checks the committed file. A root stored as physics shape `none` gets `PhysicsShapeType` before the part joins its group, as `SQLiteSimulationData.buildPrim` does. The header records the first ten characters of the pin. The command does not start a server or the live harness.
 
