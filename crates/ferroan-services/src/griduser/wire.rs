@@ -364,7 +364,7 @@ pub fn parse_general_date(text: &str) -> Option<i32> {
     if !valid_day(year, month, day) {
         return None;
     }
-    let seconds = i64::from(days_from_civil(year, month, day)) * 86_400
+    let seconds = days_from_civil(year, month, day) * 86_400
         + i64::from(hour) * 3600
         + i64::from(minute) * 60
         + i64::from(second);
