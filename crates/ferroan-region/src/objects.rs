@@ -166,7 +166,7 @@ async fn run_backup_writer(
 /// both** (Q224's review FIX). A join queues its slaves' removals and then its
 /// master's store through two flushes, and `flush_pending_land` drains one store
 /// per message while gluing the whole removal list to the first (`frame.rs`
-/// 32017-32022); behind a full channel the master's store and the slaves'
+/// 32345-32350); behind a full channel the master's store and the slaves'
 /// removals therefore arrive on **one** message, and the order inside it is the
 /// one `performFinalLandJoin` gives — `removeLandObject` at 916 for every slave,
 /// then `UpdateLandObject` at 917 for the master, whose trigger

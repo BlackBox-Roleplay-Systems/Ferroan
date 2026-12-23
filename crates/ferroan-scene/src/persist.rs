@@ -138,10 +138,10 @@ pub struct BackupBatch {
 /// list (Q224): the frame drains that list a store at a time, so a mutation that
 /// stores two parcels still leaves the pin's two events as two messages.
 /// `removals` are the `RemoveLandObject` calls (Q224) for parcels that left the
-/// region's map in the same pass; the writer runs the store first and then the
-/// removals, the order `LandManagementModule.Clear` gives (874-897:
-/// `CreateDefaultParcel` stores at 888, then `TriggerLandObjectRemoved` fires
-/// for every old parcel at 891-895). A removal list cannot coalesce the way a
+/// region's map in the same pass, and the writer runs **them before the store**:
+/// that is `performFinalLandJoin`'s order (916 then 917), and a master's union
+/// bitmap committed over slave rows still standing is the state the next load
+/// reads back as the older slave. A removal list cannot coalesce the way a
 /// store upsert does, so it is a list and not one slot, and
 /// [`crate::parcels::ParcelMap`] — bounded by `region.parcels` — is what bounds
 /// its length.
