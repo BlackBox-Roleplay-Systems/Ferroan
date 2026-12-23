@@ -995,6 +995,20 @@ pub(crate) fn asset_set_path() -> PathBuf {
     source_dir().join("Source/OpenSim.Services.InventoryService/AppData/assets/AssetSets.xml")
 }
 
+/// The pin's `inventory/Libraries.xml`, the library tree a login reply's
+/// library sections are read from.
+///
+/// One file serves three readers, which is why the path lives here rather
+/// than beside each: C# Robust's `[LibraryService] DefaultLibrary`
+/// (`grid.rs::start_robust`), the published region's own copy under
+/// `inventory/`, and — since Q36g2 — `ferroan-robust`'s `[LibraryService]`
+/// for a `--rust login` run, so both sides of a login compare read one tree
+/// and the reply's library sections carry the same folders.
+#[cfg(target_os = "linux")]
+pub(crate) fn library_path() -> PathBuf {
+    source_dir().join("Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml")
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn scratch_run() -> PathBuf {
     run_dir()

@@ -530,16 +530,22 @@ jobs:
     # on the green maximum run would have reached 48m00s. The same 1.5
     # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.45, rounded up).
     # Its table is in docs/found/Q591c.md.
-    # Q28g adds a 27th step, `Check login with the Rust inventory service`,
-    # the avatar step's shape one flag over: this worktree measured it at
-    # 1m45s and 2m35s warm on a loaded box, and CI measured the sibling
-    # avatar step at 0m39s to 0m56s over the 36 runs above. The cancelled
-    # run's 46.30 min estimate plus the larger local measurement, 48.88 min,
-    # times the same 1.5 headroom makes 75 (48.88 x 1.5 = 73.32, rounded
-    # up); the CI anchor makes 70.85, also 75. The re-sizing is Q28g's and
-    # its record is docs/found/Q28g.md; the table above stays the 26-step
-    # sample's.
-    timeout-minutes: 75
+    #
+    # Q36g2 adds two steps after `Check login with the Rust avatar service`,
+    # the step that records the `AvatarAppearance` body both of them read: the
+    # Rust login over the C# regions, and the same over the Ferroan region.
+    # Measured on a 64-CPU box with warm caches, 54 s and 2m49s — 3.7 min.
+    # Q28g adds one more, `Check login with the Rust inventory service`, the
+    # avatar step's shape one flag over: measured at 1m45s and 2m35s warm on a
+    # loaded box, against the sibling avatar step's 0m39s to 0m56s over the 36
+    # runs above. The cancelled run's 46.30 min estimate plus the larger local
+    # measurements of all three, 52.58 min, times the same 1.5 headroom makes
+    # 80 (52.58 x 1.5 = 78.87, rounded up to the next five); the CI anchor
+    # makes 78.9, also 80. Both figures are local measurements and not CI
+    # history, the runner is slower than this box, and `docs/found/Q36g2.md`
+    # and `docs/found/Q28g.md` carry the runs' own lines beside them. The
+    # re-sizing is this merge's; the table above stays the 26-step sample's.
+    timeout-minutes: 80
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -573,6 +579,28 @@ jobs:
         run: cargo xtask live run login grid
       - name: Check login with the Rust avatar service
         run: cargo xtask live run login grid --rust avatar
+      - name: Check login with the Rust login service
+        run: cargo xtask live run login grid --rust login
+      # What this step witnesses and what it does not. The Ferroan region's
+      # Presence report and logoutregion and its GridUser setposition go to
+      # the Rust listener, and a capturing proxy is bound in front of the
+      # presence half of it for the home region's whole lifetime (Q36g2), so
+      # both are read from that capture: the Presence report against
+      # fixtures/root-arrival/exchanges.json and the two logoutregion calls
+      # against fixtures/pin3/login-robustness.json. The GridUser setposition
+      # is the one exchange no capturing proxy of this run sits in front of, and
+      # the report line names its one witness: the settle probe, which read
+      # the stored LastPosition from that listener, compared its XY axes with
+      # the C# baseline and the row with the observed arrival the same
+      # observation recorded over UDP. The line names live compare griduser,
+      # which posts the same form to the pin's connector and compares it with
+      # C#, as the command that does that elsewhere; this step does not run
+      # it, and a later step of this job does. The grid
+      # http line carries the presence capture's count beside the four. The step
+      # still proves the login, the admission, the settle against the C# baseline
+      # and the logout on the Ferroan region.
+      - name: Check login with the Rust login service on the Ferroan region
+        run: cargo xtask live run login grid --region ferroan --rust login
       - name: Check login with the Rust inventory service
         run: cargo xtask live run login grid --rust inventory
       - name: Compare C# and Ferroan authentication services
