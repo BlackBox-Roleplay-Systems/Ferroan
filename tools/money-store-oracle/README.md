@@ -74,9 +74,9 @@ Leg 3's rows live in a third id family and are deleted when the leg finishes.
 That deletion is on the success path only and a probe that throws skips it:
 what leaves nothing behind on a failure is `xtask/src/money.rs`, which removes
 the container whether the chain passed or failed and whether a leg stopped it
-early or not. Cleanup everywhere is a prefixed `DELETE` per
-table: no `DROP`, no `TRUNCATE`, and no statement without a `WHERE` on one of the
-three owned user prefixes or two owned transaction prefixes.
+early or not. Cleanup everywhere is a prefixed `DELETE` per table: no `DROP`,
+no `TRUNCATE`, and no statement without a `WHERE` on one of the three owned
+user prefixes or two owned transaction prefixes.
 
 ## The three id families
 
@@ -103,9 +103,8 @@ two omissions:
   Git and out of public logs, so no `SELECT` in this program reaches it, no
   printed cell can carry it, and the store's read leg reads the column through
   `MoneyStore::fetch_user_info` and leaves it unread here: the field comes back
-  populated, and the read leg compares and prints nothing of it. The pin does not
-  manage
-  the same discipline: `Initialise` 78 puts the whole connection string,
+  populated, and the read leg compares and prints nothing of it. The pin does
+  not manage the same discipline: `Initialise` 78 puts the whole connection string,
   password included, into the exception it throws, and the outer `catch` at
   83–86 re-wraps it with `e.ToString()`. Every exception message this program
   prints goes through `Scrub` first, which is why the connection string never

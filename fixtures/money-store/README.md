@@ -8,15 +8,7 @@ Both files are plain text, `|`-separated, rows sorted by the whole line so a reg
 
 The column order of each table, as both files record it: `balances` is `user`, `balance`, `status`, `type`; `transactions` is `UUID`, `sender`, `receiver`, `amount`, `senderBalance`, `receiverBalance`, `objectUUID`, `objectName`, `regionHandle`, `regionUUID`, `type`, `time`, `secure`, `status`, `commonName`, `description`; `totalsales` is `user`, `objectUUID`, `type`, `TotalCount`, `TotalAmount`, `time`; `userinfo` is `user`, `simip`, `avatar`, `type`, `class`, `serverurl`. No row is read with `SELECT *`; each table's column list is one array serving both the `SELECT` and the cell rendering, so the two cannot drift, and the `totalsales` rows are read raw rather than through a pin method because no `IMoneyManager` method reads them back.
 
-One column carries a trap for whoever adds a row to `ferroan-rows.txt`. A
-`status` outside {0, 1} would fail the oracle's leg 1 with a message that reads
-as a recording difference and is not one: leg 1 compares the status the pin's
-`FetchTransaction` answered against the raw recorded cell, and the pin decodes a
-`tinyint(1)` through MySqlConnector's own default, so a stored 2 or 9 arrives as
-1 — [TB424](../../docs/tranquillity-bugs/tb424-a-stored-failed-status-reads-back-as-pending.md).
-The committed family holds 0, 0 and 1 and cannot fire today; the oracle's own
-family holds a 9 and is safe only because leg 5 reads it through the store, which
-decodes the column as the integer it is.
+One column carries a trap for whoever adds a row to `ferroan-rows.txt`. A `status` outside {0, 1} would fail the oracle's leg 1 with a message that reads as a recording difference and is not one: leg 1 compares the status the pin's `FetchTransaction` answered against the raw recorded cell, and the pin decodes a `tinyint(1)` through MySqlConnector's own default, so a stored 2 or 9 arrives as 1 — [TB424](../../docs/tranquillity-bugs/tb424-a-stored-failed-status-reads-back-as-pending.md). The committed family holds 0, 0 and 1 and cannot fire today; the oracle's own family holds a 9 and is safe only because leg 5 reads it through the store, which decodes the column as the integer it is.
 
 The two files are not symmetric and the asymmetry is expected. `balances_rev` and `userinfo_rev` are private fields of the manager holding the revision `Initialise` *found*, assigned at 110 and 145 only in the table-already-exists branch, so the store — which creates the tables in an empty database — has 0 and 0, while the pin's constructor run against the same database a moment later finds Rev.4 and Rev.3 and assigns 4 and 3, and `addUserInfo` writes a different set of columns under each. Neither side is wrong; it is the two revision rules meeting, and [docs/testing/oracles/money-store-oracle.md](../../docs/testing/oracles/money-store-oracle.md) records it.
 
