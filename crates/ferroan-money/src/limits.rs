@@ -48,10 +48,12 @@ pub const TRANS_PAGE_ROWS: u32 = 4096;
 ///
 /// `UpdateBalancesTable1` 427, `UpdateUserInfoTable1` 537,
 /// `UpdateTransactionsTable6` 709, `UpdateTransactionsTable10` 821 and
-/// `initTotalSalesTable` 1196 each size a `string[,]` from a `SELECT COUNT(*)`
+/// `initTotalSalesTable` 1196 each size an array from a `SELECT COUNT(*)`
 /// and then read every cell of every row, so the database decides how much one
-/// open materialises. Ferroan streams the same rows and refuses the row that
-/// would pass this count.
+/// open materialises. Four of the five are a two-dimensional `string[,]` over a
+/// field count (427, 537, 709 and 1196, the last over a `lineCount`); 821 sizes
+/// a one-dimensional `string[]`, one cell per row. Ferroan streams the same
+/// rows and refuses the row that would pass this count.
 pub const MIGRATE_ROWS: usize = 100_000;
 
 /// Refuse `value` when it holds more than `max` characters, reporting `id`.

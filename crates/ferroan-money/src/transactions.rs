@@ -3,7 +3,7 @@
 
 //! Transactions: `addTransaction`, `updateTransactionStatus`, `SetTransExpired`,
 //! `ValidateTransfer`, the two `FetchTransaction` overloads and
-//! `getTransactionNum` (`MySQLMoneyManager.cs` 1345–1613).
+//! `getTransactionNum` (`MySQLMoneyManager.cs` 1347–1613).
 //!
 //! # States
 //!
@@ -58,7 +58,7 @@ use crate::limits::{COMMON_NAME_CHARS, TEXT_CHARS, TRANS_PAGE_ROWS, UUID_CHARS, 
 use crate::schema::TRANSACTIONS;
 use crate::types::TransactionData;
 
-/// `addTransaction` 1345–1383: insert one transaction row.
+/// `addTransaction` 1347–1383: insert one transaction row.
 ///
 /// The pin coalesces three null fields before binding — `ObjectUUID` to the
 /// zero UUID's text, `ObjectName` and `Description` to empty (1352–1354). A
@@ -253,7 +253,7 @@ pub async fn validate_transfer(
 ///   object, and which `MoneyDBService.DoTransfer` 481 rejects by testing for
 ///   `PENDING_STATUS`;
 /// - a cell could not be decoded, `Ok(None)` — the pin's `catch` at
-///   1499–1505 closes the reader and returns `null`.
+///   1498–1504 closes the reader and returns `null`.
 ///
 /// A statement the pool cannot run is [`StoreError::Db`], escaping the pin's
 /// `try` as an exception there.
@@ -342,7 +342,7 @@ pub async fn fetch_transactions(
 ///
 /// The pin starts at `-1` and only replaces it when the `COUNT(*)` row reads
 /// and its cell converts; a cell that will not convert leaves it at `-1`
-/// (1604–1608). A statement the pool cannot run throws out of the pin, since
+/// (1603–1606). A statement the pool cannot run throws out of the pin, since
 /// its `ExecuteReader` is outside the `try`.
 pub async fn get_transaction_num(
     pool: &MySqlPool,

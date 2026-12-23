@@ -14,16 +14,19 @@
 //!
 //! The port is of two files, `MySQLMoneyManager.cs` (1724 lines) and
 //! `TransactionData.cs`, at the revision in `docs/REFERENCES.md`. Every method
-//! of `IMoneyManager` is here, plus the six the interface does not carry —
-//! `updateBalance`, `Reconnect`, the five totalsales methods and
-//! `deleteTotalSalesTable` — because `Initialise` and `CreateTotalSalesTable`
-//! call them. `Reconnect` 949–966 is not ported: it swallows its own exception
-//! at 961–964 and does nothing but log, and sqlx's pool reconnects by itself.
+//! of `IMoneyManager` — fourteen, `IMoneyManager.cs` 34–64 — is here, plus the
+//! seven the class declares that the interface does not and that this crate
+//! ports: `updateBalance`, `initTotalSalesTable`, `addTotalSale`,
+//! `updateTotalSale`, `setTotalSale`, `deleteTotalSalesTable` and `CheckTables`
+//! 910–943, because `Initialise` and `CreateTotalSalesTable` call them.
+//! `Reconnect` 949–966 is the eighth and is not ported: it swallows its own
+//! exception at 961–964 and does nothing but log, and sqlx's pool reconnects
+//! by itself.
 //!
 //! # The shape
 //!
 //! [`MoneyStore`] is the pin's manager: one pool, the two revision fields
-//! `Initialise` leaves behind, and the fifteen methods of `IMoneyManager` plus
+//! `Initialise` leaves behind, and the fourteen methods of `IMoneyManager` plus
 //! the ones `Initialise` needs. Each method is a thin call into the module that
 //! holds the pin's statement, so a reader can go from a method to the C# line
 //! it came from without going through a trait.
@@ -43,7 +46,7 @@
 //! Two of the pin's holes move money, and this crate closes the one that is in
 //! its own statements:
 //!
-//! - `withdrawMoney` 1096–1101 says nothing about the balance, so two
+//! - `withdrawMoney` 1098–1102 says nothing about the balance, so two
 //!   concurrent transfers from one balance both pass `DoTransfer` 486's check
 //!   and both debit. [`balances::withdraw_money`] carries
 //!   `AND balance >= ?`, which the join's locking read re-evaluates, so
@@ -72,9 +75,12 @@
 //! `userinfo.pass` holds a password hash. Nothing in this crate logs a value,
 //! and a refusal names a column and its width rather than what was in it. The
 //! pin does not manage to do that: `Initialise` 78 puts the whole connection
-//! string — password included — into the exception it throws when the connection
-//! fails, and that exception is logged. It is recorded under
-//! `docs/tranquillity-bugs/` and not reproduced.
+//! string — password included — into the exception it throws when the
+//! connection fails, and the outer `catch` at 83–86 re-wraps it with
+//! `e.ToString()`, so the string travels out of the constructor inside a
+//! second exception. The manager logs nothing on that path; the only
+//! `LogError` in `Initialise` is 287, on the separate table-check `try` at
+//! 88–289. It is recorded under `docs/tranquillity-bugs/` and not reproduced.
 
 pub mod balances;
 pub mod error;
@@ -218,7 +224,7 @@ impl MoneyStore {
         balances::give_money(self.mysql()?, trans_uuid, receiver_id, amount).await
     }
 
-    /// `addTransaction` 1345–1383.
+    /// `addTransaction` 1347–1383.
     pub async fn add_transaction(&self, transaction: &TransactionData) -> Result<bool, StoreError> {
         transactions::add_transaction(self.mysql()?, transaction).await
     }
@@ -285,7 +291,7 @@ impl MoneyStore {
         userinfo::add_user_info(self.mysql()?, user_info, self.revisions.user_info).await
     }
 
-    /// `fetchUserInfo` 1659–1701.
+    /// `fetchUserInfo` 1660–1700.
     pub async fn fetch_user_info(&self, user_id: &str) -> Result<Option<UserInfo>, StoreError> {
         userinfo::fetch_user_info(self.mysql()?, user_id).await
     }
@@ -306,7 +312,7 @@ impl MoneyStore {
         totalsales::delete_total_sales_table(self.mysql()?).await
     }
 
-    /// `addTotalSale` 1236–1264.
+    /// `addTotalSale` 1238–1264.
     pub async fn add_total_sale(
         &self,
         user_uuid: &str,
@@ -328,7 +334,7 @@ impl MoneyStore {
         .await
     }
 
-    /// `updateTotalSale` 1266–1287.
+    /// `updateTotalSale` 1267–1287.
     pub async fn update_total_sale(
         &self,
         sale_uuid: uuid::Uuid,
@@ -339,7 +345,7 @@ impl MoneyStore {
         totalsales::update_total_sale(self.mysql()?, sale_uuid, count, amount, tmstamp).await
     }
 
-    /// `setTotalSale` 1289–1339.
+    /// `setTotalSale` 1290–1339.
     pub async fn set_total_sale(
         &self,
         user_uuid: &str,

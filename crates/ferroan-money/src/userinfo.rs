@@ -19,7 +19,7 @@
 //! # `avatar` and `type` are written once
 //!
 //! [`update_user_info`] sets `simip`, `pass`, `class` and `serverurl` and
-//! nothing else (1706). An avatar's name and its type are never changed after
+//! nothing else (1710). An avatar's name and its type are never changed after
 //! the row is made, however the caller's [`UserInfo`] differs. That is the
 //! pin's statement, kept.
 //!
@@ -27,8 +27,8 @@
 //!
 //! [`fetch_user_info`] answers `None` for a table that does not have the
 //! Rev.3 columns, because the pin's `Convert.ToInt32(r["type"])` at 1681 throws
-//! on a missing column and its `catch` at 1687–1693 returns `null`. A statement
-//! the pool cannot run is an error, because the pin's `ExecuteReader` at 1671
+//! on a missing column and its `catch` at 1686–1692 returns `null`. A statement
+//! the pool cannot run is an error, because the pin's `ExecuteReader` at 1672
 //! sits outside that `try`. A row whose `user` cell does not equal the id asked
 //! for is `None` too, which is the pin's own check at 1698 and which no row can
 //! fail, since the `WHERE` is on that column.
@@ -112,7 +112,7 @@ pub async fn add_user_info(
     Ok(result.rows_affected() > 0)
 }
 
-/// `fetchUserInfo` 1659–1701: one user row, or `None`.
+/// `fetchUserInfo` 1660–1700: one user row, or `None`.
 ///
 /// The `pass` cell is a password hash. Nothing in this crate logs it, and
 /// nothing in this crate writes it to a readout: the bounds in

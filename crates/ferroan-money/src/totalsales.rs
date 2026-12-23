@@ -20,7 +20,7 @@
 //! to it as it does to the version steps.
 //!
 //! [`set_total_sale`] takes the **older** of the stored `time` and the incoming
-//! one (1330): `if (dbtm < tmstamp) tmstamp = dbtm;`. A rebuild therefore moves
+//! one (1329): `if (dbtm < tmstamp) tmstamp = dbtm;`. A rebuild therefore moves
 //! a row's timestamp back, never forward, and the `time` column ends up holding
 //! the first sale of the group rather than the last. That is the pin's
 //! comparison, kept.
@@ -154,7 +154,7 @@ pub async fn delete_total_sales_table(pool: &MySqlPool) -> Result<(), StoreError
     Ok(())
 }
 
-/// `addTotalSale` 1236–1264: insert one sales row.
+/// `addTotalSale` 1238–1264: insert one sales row.
 ///
 /// The row's `UUID` is a fresh random one, from the pin's `UUID.Random()`. The
 /// pin's commented-out guard at 1241–1242 — "only transactions with an object" —
@@ -201,7 +201,7 @@ pub async fn add_total_sale(
     Ok(result.rows_affected() > 0)
 }
 
-/// `updateTotalSale` 1266–1287: add to a sales row.
+/// `updateTotalSale` 1267–1287: add to a sales row.
 ///
 /// `TotalCount` and `TotalAmount` are incremented in the statement, so two
 /// rebuilds of the same group do not overwrite each other's totals; `time` is
@@ -227,14 +227,14 @@ pub async fn update_total_sale(
     Ok(result.rows_affected() > 0)
 }
 
-/// `setTotalSale` 1289–1339: add to, or make, the sales row for one receiver,
+/// `setTotalSale` 1290–1339: add to, or make, the sales row for one receiver,
 /// object and type.
 ///
 /// A row already there is found by `(user, objectUUID, type)`, which is not
 /// unique — `totalsales` has no index on those three — so the read takes the
 /// first and the rest of the group keeps its own row. The pin has that too.
 ///
-/// The stored `time` wins when it is older than the incoming one (1330). A
+/// The stored `time` wins when it is older than the incoming one (1329). A
 /// stored `UUID` that is not a UUID reads as the nil UUID, from the pin's
 /// `UUID.TryParse` with `saleUUID = UUID.Zero` (1327–1328), and the update then
 /// matches nothing and answers `false`.

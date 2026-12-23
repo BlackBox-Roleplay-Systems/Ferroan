@@ -16,7 +16,7 @@
 //!
 //! # The sufficiency clause
 //!
-//! `withdrawMoney` 1096–1101 and `giveMoney` 1143–1148 are each one statement
+//! `withdrawMoney` 1098–1102 and `giveMoney` 1145–1149 are each one statement
 //! joining `transactions` to `balances`. The pin's join predicate is
 //! `WHERE UUID = ?tranid AND user = sender AND user = ?userid`, which says
 //! nothing about the balance, so two transfers from one balance both read a

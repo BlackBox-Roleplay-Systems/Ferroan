@@ -18,7 +18,7 @@
 //! - [`StoreError::Db`] — MySQL refused a statement, or the pool could not
 //!   answer one. Which calls can produce it is part of the port: the pin's
 //!   `ExecuteReader` sits outside its `try` in `getBalance` 991, `ValidateTransfer`
-//!   1439, `getTransactionNum` 1594 and `fetchUserInfo` 1671, so those throw,
+//!   1439, `getTransactionNum` 1595 and `fetchUserInfo` 1672, so those throw,
 //!   while the read and the conversion inside the `try` become `-2` or `null`.
 //!   See [`crate::balances::get_balance`], [`crate::transactions::validate_transfer`]
 //!   and [`crate::userinfo::fetch_user_info`].
