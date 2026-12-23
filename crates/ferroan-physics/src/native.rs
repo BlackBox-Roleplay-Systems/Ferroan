@@ -34106,12 +34106,13 @@ mod tests {
     /// `run_avatar_channel` closes every state line and every sample against the
     /// recording bit for bit on the pinned host (`near_floats` 32923-32941)
     /// before this line runs, so a wrong implementation reddens there and never
-    /// reaches any of the three assertions below. Measured at four mutations of
+    /// reaches any of the three assertions below. Measured at three mutations of
     /// the push path — the allowance ignored, the allowance ignored with the cap
-    /// removed, the recovery zeroed, and the baseline — the panic comes from
-    /// `near_floats` in all three that redden, the allowance mutation on a
-    /// **one-bit** difference in the asked velocity at the first state, and the
-    /// peak is never read. `docs/found/Q149.md` carries the table. What the
+    /// removed, and the recovery zeroed — the panic comes from `near_floats` in
+    /// every one, the allowance mutation on a **one-bit** difference in the
+    /// asked velocity at the first state, and the peak is never read; two more
+    /// leave this channel green and redden `apply_pushes_matches_the_recording`
+    /// instead. `docs/found/Q149.md` carries the table. What the
     /// first assertion therefore is: the invariant stated in the port's own
     /// terms rather than in the capture's, and a backstop for a host where the
     /// compare is D150's 0.01 per axis instead of bits.
@@ -34126,8 +34127,9 @@ mod tests {
     /// `travel > 1.0` is the third, and it says the run moved at all: an
     /// implementation that spent nothing would leave an avatar that never leaves
     /// the ground. Like the other two it is a statement of what the run is, not
-    /// a detector — the compare above it is the detector, and it is finer by
-    /// nine orders of magnitude than any speed bound here.
+    /// a detector — the compare above it is the detector, and one bit of the
+    /// 70.71067810058594 m/s it reddens on is 7.6e-6 against a ceiling that only
+    /// fires past 100, a factor of 1.3e7.
     #[test]
     fn avatar_push_flood_matches_the_recording() {
         let replay = run_avatar_channel(push_flood_spec());
