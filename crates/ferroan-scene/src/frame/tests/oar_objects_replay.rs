@@ -1220,16 +1220,16 @@ fn a_load_past_the_placement_bound_places_across_frames_and_reports_once() {
 }
 
 /// The placement bound's other side: a load that fits one frame's budget leaves
-/// `oar.objects-per-frame` alone (`oar_objects.rs` 331-343). The fit is
+/// `oar.objects-per-frame` alone (`oar_objects.rs` 372-384). The fit is
 /// `OAR_OBJECTS_PER_TICK - 2` copies and not `OAR_OBJECTS_PER_TICK - 1`, because
 /// the budget is spent on messages and a non-merge load's walk sends three kinds
 /// of them. `oar/objects.rs` 444-445 pushes `ObjectEvent::Clear` ahead of the
 /// first placement while `merge` is false, and the reader ends with
 /// `OarObjectMessage::Tail` (`oar/drive.rs` 194-200), so `n` copies reach the
 /// drain as `1 + n + 1` messages — and the tail is the message that ends the tick
-/// at `oar_objects.rs` 349-357 without spending a unit of budget. At
+/// at `oar_objects.rs` 390-398 without spending a unit of budget. At
 /// `OAR_OBJECTS_PER_TICK - 1` copies the budget reaches 0 with the tail still
-/// queued, the drain returns through 331-343, and the report it makes is true:
+/// queued, the drain returns through 372-384, and the report it makes is true:
 /// that load did need a second frame, which is what the test above measures.
 ///
 /// The expectation is the bound's own contract and not the pin's, for the reason
