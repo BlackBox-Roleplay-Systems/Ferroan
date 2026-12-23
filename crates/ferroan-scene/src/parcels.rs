@@ -190,6 +190,24 @@ pub struct Parcel {
     pub environment: Option<String>,
     pub environment_version: i32,
     pub access: Vec<LandAccess>,
+    /// The `Bitmap` column bytes this parcel's land row arrived with
+    /// (Q648). The bytes ride the parcel itself, so no second vector in
+    /// [`ParcelMap`] can fall out of index alignment with the parcels: an
+    /// edit clones the parcel and keeps them, a reconstruction clones them
+    /// with it, and the one site that must not carry them — the divide's
+    /// created parcel, which has no land row of its own — clears them where
+    /// it builds it. The pin's `StoreLandObject` (1073-1127) writes
+    /// `land.Bitmap` back whatever an edit changed through `fillLandRow`'s
+    /// `row["Bitmap"] = land.Bitmap` (`SQLiteSimulationData.cs` 2446), and
+    /// an edit never moves a parcel, so a store write returns the bytes the
+    /// load read rather than rebuilding them from the cell grid — the grid's
+    /// legacy 512-byte stride and the load's clip are not invertible past a
+    /// 256 m region. A generated parcel (`fill_unclaimed`) has no row and
+    /// answers `None`; the writer falls back to the 256 m whole-region
+    /// bitmap for it. The load's clip bounds these bytes at the region
+    /// grid's byte count.
+    #[cfg_attr(test, serde(default))]
+    pub stored_bitmap: Option<Arc<[u8]>>,
 }
 
 impl Parcel {
@@ -239,6 +257,7 @@ impl Parcel {
             other_clean_time: 0,
             environment: None,
             access: Vec::new(),
+            stored_bitmap: None,
         }
     }
 }
@@ -467,6 +486,37 @@ impl ParcelMap {
             ban: Arc::new(Mutex::new(EstateBan::fresh(Uuid::nil()))),
             text_limit: properties::empty_text_limit(width, cells_y),
         })
+    }
+
+    /// The region's default parcel: local id 1 when the map holds it, and the
+    /// first parcel otherwise. This is the rule `default_parcel_identity` reads
+    /// at startup and D39's ordinary-path write covers — the default
+    /// whole-region parcel — so the frame's store-write gate (Q648) and the
+    /// region's initial write name the same parcel.
+    pub fn default_parcel(&self) -> Option<&Parcel> {
+        self.parcels
+            .iter()
+            .find(|parcel| parcel.local_id == 1)
+            .or_else(|| self.parcels.first())
+    }
+
+    /// [`Self::default_parcel`]'s local id.
+    pub fn default_local_id(&self) -> Option<i32> {
+        self.default_parcel().map(|parcel| parcel.local_id)
+    }
+
+    /// The `Bitmap` column bytes this parcel's land row arrived with (Q648),
+    /// or `None` for a generated parcel. A store write returns these bytes the
+    /// way the pin's `fillLandRow` returns `land.Bitmap`; the writer falls back
+    /// to the 256 m whole-region bitmap when there are none. The bytes ride
+    /// the parcel itself, so this answers what the found parcel carries
+    /// whatever a reconstruction did to the vector around it.
+    pub fn stored_bitmap(&self, local_id: i32) -> Option<&[u8]> {
+        self.parcels
+            .iter()
+            .find(|parcel| parcel.local_id == local_id)?
+            .stored_bitmap
+            .as_deref()
     }
 
     #[cfg(test)]
@@ -771,6 +821,11 @@ impl ParcelMap {
             cells[i] = data.local_id as u32;
             data.area += 16;
         }
+        // The row's bitmap bytes ride the parcel itself, so a later store
+        // write returns them the way `fillLandRow` returns `land.Bitmap`
+        // (Q648), and no second vector can fall out of index alignment with
+        // the parcels.
+        data.stored_bitmap = Some(Arc::from(bitmap));
         self.parcels.push(data);
     }
 
@@ -786,6 +841,8 @@ impl ParcelMap {
                 parcel.local_id = self.parcels.len() as i32 + 1;
                 parcel.area = (16 * unclaimed) as i32;
                 let id = parcel.local_id as u32;
+                // A generated parcel has no land row and no stored bitmap;
+                // the writer's fallback is the bytes Q74's initial write uses.
                 self.parcels.push(parcel);
                 id
             };
@@ -1801,6 +1858,8 @@ fn build_land_data(row: &SqliteRow) -> Result<Parcel, ParcelError> {
         environment_version: version.unwrap_or(-1),
         simwide_area: 0,
         access: Vec::new(),
+        // The row's bytes ride the parcel in `insert`, the load's one writer.
+        stored_bitmap: None,
     })
 }
 
@@ -1996,6 +2055,9 @@ fn remote_parcel(
             environment_version: version.unwrap_or(-1),
             simwide_area: 0,
             access: access.remove(&id).unwrap_or_default(),
+            // The row's bytes ride the parcel in `insert`, the load's one
+            // writer; `bitmap` carries them until then.
+            stored_bitmap: None,
         },
         bitmap: remote_bytes(row, "Bitmap")?,
     })
@@ -2409,6 +2471,18 @@ mod tests {
             (rest.name.as_str(), rest.area),
             ("Your Parcel", 4096 * 4096 - 513 * 16)
         );
+        // The region-sized column comes back whole (Q648 review round): the
+        // load clip is the region grid's byte count, so a column the pin's
+        // own writers produce is never truncated — at 4096 m as at 256 m.
+        let first = map.at_cell(0, 0).unwrap();
+        let expected_len: usize = bitmap_bytes.try_into().unwrap();
+        let mut expected = vec![0u8; expected_len];
+        expected[0] = 0x01;
+        assert_eq!(
+            map.stored_bitmap(first.local_id),
+            Some(expected.as_slice()),
+            "the region-sized column rides back whole"
+        );
     }
 
     #[tokio::test]
@@ -2432,6 +2506,70 @@ mod tests {
             .unwrap();
         assert_eq!(bitmaps, [vec![0x82, 1, 2, 3], vec![]]);
         pool.close().await;
+    }
+
+    /// Q648's invariant on the production path: the load carries each row's
+    /// own `Bitmap` bytes on the parcel, and an edit through `replaced` —
+    /// the door every stored edit goes through — keeps them, so a store
+    /// write returns the bytes the row arrived with. The seeded column is
+    /// not the writer's whole-region fallback (512 bytes of `0xFF`), so an
+    /// attach the load dropped or bytes a reconstruction lost both redden
+    /// this; the generated parcel's `None` is the fallback's own case.
+    #[tokio::test]
+    async fn an_edit_of_a_loaded_parcel_keeps_its_stored_bitmap() {
+        let copy = CopiedStore::new("regionstore/objects.db");
+        let connection = copy.connection();
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        sqlx::raw_sql(SEED).execute(sqlite).await.unwrap();
+        sqlx::query(
+            "UPDATE land SET Bitmap = CASE Name WHEN 'West' THEN x'820102030405' ELSE x'' END",
+        )
+        .execute(sqlite)
+        .await
+        .unwrap();
+        pool.close().await;
+        let region = "11111111-1111-1111-1111-111111111111".parse().unwrap();
+        let map = open_parcels(Some(&connection), region, [32, 16], Uuid::nil())
+            .await
+            .unwrap();
+        // West is local id 1, the default parcel; the load clips the column
+        // to the 32-cell grid's four bytes.
+        let default = map.default_parcel().cloned().expect("the seed holds one");
+        assert_eq!(default.local_id, 1);
+        let local_id = default.local_id;
+        let loaded = [0x82u8, 1, 2, 3];
+        assert_eq!(
+            map.stored_bitmap(local_id),
+            Some(loaded.as_slice()),
+            "the load carries the row's own bytes on the parcel"
+        );
+        // Every stored edit is a clone with fields written and a
+        // replacement; the bytes ride the clone.
+        let mut edited = default;
+        edited.name = "Renamed by the edit".to_string();
+        let next = map
+            .replaced(local_id, edited)
+            .expect("the replacement finds what the default read");
+        assert_eq!(
+            next.by_local_id(1).expect("stored").name,
+            "Renamed by the edit"
+        );
+        assert_eq!(
+            next.stored_bitmap(1),
+            Some(loaded.as_slice()),
+            "the edit keeps the loaded bytes"
+        );
+        // The generated parcel has no row and answers None: the writer's
+        // fallback case, the bytes Q74's initial write uses.
+        let generated = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.name == "Your Parcel")
+            .expect("fill_unclaimed generated the region's remainder");
+        assert_eq!(map.stored_bitmap(generated.local_id), None);
     }
 
     #[test]

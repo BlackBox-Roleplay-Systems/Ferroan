@@ -707,6 +707,7 @@ mod fixture {
                     expires: entry.expires,
                 })
                 .collect(),
+            stored_bitmap: None,
         }
     }
 

@@ -223,6 +223,20 @@ pub(super) fn run(
                     "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
                 );
             }
+            // Q474's two `RunAsync` damage calls (P4.G8.11): the frame's
+            // factory builds `llDamage`'s and `llSetHealth`'s bodies per
+            // session over the same request channel, because each carries the
+            // host the script runs on and the frame thread owns the scene state
+            // (D39). Installed before the first request, as the two above are.
+            // A thread that never gets one registers neither, and a script
+            // calling one faults with the lane's own message.
+            if let Err(error) = thread.set_damage_lane_factory(
+                super::scene_damage_health::damage_lane_factory(facts_tx.clone()),
+            ) {
+                log::error!(
+                    "ferroan-scene: the damage lane bodies did not reach the script thread: {error}"
+                );
+            }
             // The `llRequestSimulatorData` service body (Q460): the first
             // production lane body, installed before the first request as
             // the gate and the bridge are. The body runs on a lane worker
@@ -555,6 +569,9 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }
+    // Q648: a land write the channel refused while full rides the next
+    // heartbeat; the `None` check is the whole cost when it was sent.
+    scene.flush_pending_land();
     frames
 }
 
