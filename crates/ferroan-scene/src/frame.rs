@@ -139,9 +139,32 @@ use ferroan_scripting::{
     unix_seconds,
     wallclock_seconds,
 };
+// The four the test-only delivery names. `PostedCounter` and its request are
+// gated together, so an ungated import of any of them would be unused in every
+// non-test build and the workspace's `-D warnings` would refuse it there. The
+// manager's two types ride the same gate: `scene_open.rs` builds the region's
+// in its own and `scene_state.rs` names the field's, and this file's two test
+// scene constructors are the only other place that names them.
+#[cfg(test)]
+use ferroan_scripting::{CHAT_REGION, Chat, ListenEvent, ListenLimits, ListenManager, ListenSink};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+/// What one test-only delivery posted: the item of every event it matched, in
+/// post order. The length is the whole of what the flag a control sets decides,
+/// and the item beside it is the script `SetActive`'s own `m_itemID` argument
+/// scopes by, so a post to another script cannot pass for this one's.
+#[cfg(test)]
+#[derive(Default)]
+struct PostedCounter(Vec<Uuid>);
+
+#[cfg(test)]
+impl ListenSink for PostedCounter {
+    fn post(&mut self, event: ListenEvent) {
+        self.0.push(event.item);
+    }
+}
 
 use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
@@ -316,6 +339,16 @@ mod scene_parcel_join;
 // file, so its six `osNpc*` handlers live in their own `impl Scene` from the
 // start and this file carries only the declaration and the dispatch arms.
 mod scene_npc_movement;
+// Q366's (P4.F3.3) own module, beside Q528's and for the same reason: the
+// row's four listen handlers — `llListen`, `llListenControl`, `llListenRemove`
+// and `osListenRegex`, over the region's `ListenManager` — were never a banner
+// group of this file's `impl Scene`, and the busy-file rule for the row puts
+// them in their own `impl Scene` from the start. What this file adds for the
+// row is this line, the four `scene_ids` names Q806's glob import above
+// brings in, the four dispatch arms in `Scene::scene_call`, the `listens`
+// field `scene_state.rs` declares and `scene_open.rs` builds, and the
+// test-only delivery request below.
+mod scene_listen;
 // Q456's return-object bindings. Not a Q795c move: no banner group left this
 // file for it, and the row added no method here — the two `impl Scene`
 // handlers and the region's return charge are all in the child, and this file
@@ -2666,6 +2699,35 @@ pub(crate) enum Request {
     LegacySitOffsets {
         legacy_sit_offsets: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// One region chat delivered through the region's listens, and the script
+    /// each post it made named. Tests only: the frame's manager is the one the
+    /// four listen calls register in and nothing else on the frame's thread
+    /// reads it, so the request channel cannot show what `llListenControl` did
+    /// to a registration without this. The delivery is the region-chat kind,
+    /// whose unlimited range skips the distance test and the speaker's position
+    /// lookup, as the manager's own cases deliver it.
+    #[cfg(test)]
+    ListenDeliver {
+        channel: i32,
+        message: String,
+        reply: Sender<Vec<Uuid>>,
+    },
+    /// One script item's listen registrations released at an end the pin
+    /// releases on (Q366's review FIX): the script thread's drive asks for it at
+    /// the point the session's own listen count goes back, and the frame applies
+    /// it on the thread that owns the registrations (D39). It is a request of
+    /// its own and not a `ScriptScene` because no LSL function reaches it — the
+    /// generated dispatch has one arm per binding marker, and a release is not a
+    /// binding. The reply exists so the drive's wait ends once the release has
+    /// landed, as a scene call's does, rather than on an argument about the
+    /// channel's ordering; `Request::SimulatorFacts` is the same shape for a
+    /// request that is not a scene call. `forget` is the pin's unload end and
+    /// also frees the item's listen-rate record.
+    ListenRelease {
+        item: Option<Uuid>,
+        forget: bool,
+        reply: Sender<()>,
     },
     /// `llDamage`'s body (Q474, P4.G8.11): the pin's shim defers it through
     /// `RunAsync` (`SyscallShim.cs` 7168-7175 at Pin10), so the lane worker
@@ -9425,6 +9487,45 @@ fn answer(
             // logins and `seat_avatar` reads the scene's value at the seat,
             // which is the pin's per-presence copy taken at login (1205).
             scene.legacy_sit_offsets = legacy_sit_offsets;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ListenDeliver {
+            channel,
+            message,
+            reply,
+        } => {
+            let mut posted = PostedCounter::default();
+            scene.listens.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel,
+                    speaker_name: "Speaker",
+                    // A speaker that is no part in the scene, so the chain's
+                    // own-prim rule does not skip the registration and the
+                    // position lookup has nothing to answer for either.
+                    speaker_key: Uuid::nil(),
+                    message: &message,
+                    speaker_position: [0.0; 3],
+                    destination: Uuid::nil(),
+                },
+                &|_| None,
+                &|_| None,
+                &mut posted,
+            );
+            let _ = reply.send(posted.0);
+        }
+        Request::ListenRelease {
+            item,
+            forget,
+            reply,
+        } => {
+            // The listen release a script end asks for (Q366's review FIX):
+            // the pin's `Remove(UUID)` or `Forget`, applied here where the
+            // registrations live, and answered once they have gone so the
+            // drive's wait ends and its next slice arms the fresh state's own
+            // against an empty item.
+            scene.scene_listen_release(item, forget);
             let _ = reply.send(());
         }
         // Q474's two lane calls (P4.G8.11): the lane worker's body asks the
@@ -19437,6 +19538,10 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_LISTEN => self.scene_listen(call),
+            SCENE_LISTEN_CONTROL => self.scene_listen_control(call),
+            SCENE_LISTEN_REMOVE => self.scene_listen_remove(call),
+            SCENE_OS_LISTEN_REGEX => self.scene_os_listen_regex(call),
             SCENE_HTTP_REQUEST => self.scene_http_request(call),
             SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
@@ -33605,6 +33710,7 @@ mod tests {
     mod link_replay;
     mod link_unlink_replay;
     mod linkset_data_replay;
+    mod listen_handles_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod map_replay;
@@ -33798,6 +33904,11 @@ mod tests {
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290); a test scene with no config takes the
+            // code defaults, as the manager's own cases do.
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -57597,6 +57708,11 @@ mod tests {
             instant_message: None,
             dialog_door: None,
             chat_sink: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290); a test scene with no config takes the
+            // code defaults, as the manager's own cases do.
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
