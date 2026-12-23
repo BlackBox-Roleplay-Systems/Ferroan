@@ -8,8 +8,8 @@
 //!
 //! Three sites install them — `populate_say` for the default script's run,
 //! `populate_start` for the region's start and `populate_print` for the two
-//! entries `begin_script` and `run_quanta` — at `executor.cpp` 10510, 12431
-//! and 17799 at the tip this row hands back, and each is a
+//! entries `begin_script` and `run_quanta` — at `executor.cpp` 10521, 12398
+//! and 17831 at the tip this row hands back, and each is a
 //! `register_scene(L, "ll")` over the same generated table, so a name missing
 //! from one is missing from the generated marker and not from a hand-written
 //! list. The region-start site is the one the `name-requests` recording replays

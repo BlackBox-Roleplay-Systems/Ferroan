@@ -10849,7 +10849,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// `llRequestSimulatorData`, the pin's own `Defer` call Q460 seats. Q484b
     /// (P4.G9.10b) then took the last of the two, `llRequestUsername`: the row
     /// owns the function, so `populate_start` no longer registers it as a lane
-    /// placeholder (`executor.cpp` 12463's comment names the omission and the
+    /// placeholder (`executor.cpp` 12465's comment names the omission and the
     /// table ordering that makes it necessary) and the name resolves to the
     /// scene call (`src/bindings/request_username.cpp`, id 48403) whose frame
     /// thread answers it. A thread with no scene bridge is the pin's host-less

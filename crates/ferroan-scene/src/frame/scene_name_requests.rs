@@ -692,7 +692,7 @@ mod tests {
     /// `name_name2key` refuses the call, which stops the script here instead.
     ///
     /// The empty and whitespace-only names are not in the list and the reason is
-    /// 5172's `string.IsNullOrWhiteSpace` guard at 344-346, which answers the
+    /// 5172's `string.IsNullOrWhiteSpace` guard at 368-370, which answers the
     /// zero key before the split is reached: `name_split` would answer `None`
     /// for them too, and a reader of the refusal arm needs to know which of the
     /// two routes an empty name takes. The pin's recording cannot carry the
