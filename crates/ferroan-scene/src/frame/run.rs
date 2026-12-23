@@ -569,6 +569,9 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }
+    // Q648: a land write the channel refused while full rides the next
+    // heartbeat; the `None` check is the whole cost when it was sent.
+    scene.flush_pending_land();
     frames
 }
 

@@ -103,6 +103,18 @@ pub const HOME_NO_HOME_SET: &str = "Home set not";
 /// `TeleportHome`'s unknown-home-region refusal (1749).
 pub const HOME_NO_REGION: &str = "Home region not found";
 
+/// `Scene.RequestTeleportLocation`'s unresolvable-name refusal (Q511):
+/// `$"The region '{regionName}' could not be found."` (`Scene.cs` 5414 at
+/// Pin10 `7dbaf74dd6`), sent when the handle the name resolved to is zero —
+/// the grid answered no region, or the name is this region's own and the
+/// caller's own case-insensitive test already sent it here. The sentence is
+/// the pin's interpolation and nothing else; the name inside it is the
+/// script's own text, bounded by `script.chunk-bytes` before it reached the
+/// frame (docs/LIMITS.md), and the pin caps no name either.
+pub fn fail_region_not_found(name: &str) -> String {
+    format!("The region '{name}' could not be found.")
+}
+
 /// Region rectangle and the avatar facts `TeleportAgentWithinRegion` reads.
 pub struct TeleportRegion {
     pub world_x: u32,
