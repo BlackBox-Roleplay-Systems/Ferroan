@@ -23,6 +23,8 @@
 
 use super::*;
 
+use ferroan_scripting::ListenManager;
+
 /// The presences, the attached viewers and the board their blocks read.
 pub(super) struct Scene {
     pub(super) presences: HashMap<Uuid, Avatar>,
@@ -148,6 +150,22 @@ pub(super) struct Scene {
     /// the key commented out at `RegionServerDefaults.ini` 503, so it resolves
     /// to its `"WorldMap"` default and the module registers.
     pub(super) world_map: crate::map_refresh::WorldMapModule,
+    /// The region's environment module, installed before logins (Q803): the
+    /// same [`Arc`](crate::environment_door::SharedEnvironment) the region's
+    /// `SimulationState::environment` holds, so the frame reads the module the
+    /// cap handlers, the stores and the light-share push write and there is one
+    /// `m_DefaultEnv` per region and not one per half of it. `None` before the
+    /// region installs it, and a getter read answers `None` — the pin's
+    /// pre-`RegionLoaded` state, which its `GetRegionEnvironment`
+    /// (`EnvironmentModule.cs` 1007-1010) reaches as a throw on `m_scene`.
+    ///
+    /// The guard is tokio's because the region awaits its row write under it;
+    /// the frame thread reads with `blocking_lock`, which a plain thread may do
+    /// (D6, and `TerrainFrame::thread` is a `std::thread::JoinHandle`). No
+    /// region-side completion holds the guard across an await that waits on
+    /// this thread: `light_share_push`'s three all scope it to their store and
+    /// drop it before they post the refresh.
+    pub(super) environment: Option<crate::environment_door::SharedEnvironment>,
     /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
     /// two-minute map regeneration cooldown every client's
     /// `refreshmapvisibility` shares (Q740). The region is one process with
@@ -465,6 +483,25 @@ pub(super) struct Scene {
     /// 15555-15557 at Pin10). Nothing installs one until the transport row
     /// mounts the module and its listener (`docs/found/Q568.md`).
     pub(super) remote_data: Option<Arc<dyn RemoteDataDoor>>,
+    /// The region's listens (P4.F3.3, Q366): `PhloxEngine`'s
+    /// `ListenManager`, which the pin's script API reaches as
+    /// `m_ScriptEngine.ListenManager` (`LSLSystemAPI.cs` 5326, 5355, 5357 and
+    /// 14059 at Pin10) and the scene's chat hook reaches as the delivering
+    /// side. The frame owns it because the four listen calls are scene calls
+    /// (D39) and the registration is scene state; the caps and the chat ranges
+    /// come from the region's config the way `PhloxEngine.Initialise` reads
+    /// them (`PhloxEngine.cs` 279-290). This is the only registration store a
+    /// prim's listens reach today: the channel-0 object say path delivers
+    /// through a `ListenRouter` (`ferroan-client`'s `deliver_script_say`),
+    /// which carries a manager of its own and which the region start builds
+    /// fresh on every start (`ferroan-region`'s `region_scripts`), so no
+    /// production path reads these registrations yet. The one read is
+    /// `Request::ListenDeliver`, gated with tests, which delivers a chat
+    /// through this manager so that a case can see what `llListenControl` did
+    /// to a registration. Unifying the two is a cross-thread hand-off recorded
+    /// in `docs/found/Q366.md`; until then the manager holds registrations and
+    /// answers controls and removals. The handlers are in `scene_listen.rs`.
+    pub(super) listens: ListenManager,
     /// The HTTP-request door the `llHTTPRequest` handler and the frame's
     /// response pump reach the region's HTTP request module through (Q372).
     /// `None` is the pin's null-module case —
@@ -539,8 +576,30 @@ pub(super) struct Scene {
     /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
     /// once is delivered at once, and the worker queues no more than that.
     pub(super) camera_waiting: Vec<CameraWait>,
+    /// Sit queries the viewer's route queued for the worker and the loop has not
+    /// posted yet (Q199a). `JoltScene.SitAvatar`'s `FireAndForget` delegate has
+    /// no queue of its own; this is the frame's, drained by
+    /// [`super::physics_sit::submit_sit_rays`] on the loop's next turn.
+    pub(super) sit_out: Vec<super::physics_sit::SitRequest>,
+    /// Posted sit queries the worker has not answered yet. With [`Self::sit_out`]
+    /// bounded at [`super::physics_sit::SIT_INFLIGHT`] (`region.sit-inflight`):
+    /// the pin caps nothing, Ferroan does because the frame thread owns the
+    /// record and the answers arrive on a later turn.
+    pub(super) sit_waiting: Vec<super::physics_sit::SitWait>,
+    /// `[Jolt] PhysicsSit`, read from the worker's loaded config at start
+    /// (`JoltScene.cs` 2483–2484 at Pin10 gates the dispatch on it). False is
+    /// the base `PhysicsScene.SitAvatar`'s 0, and core then seats the avatar at
+    /// the clicked point itself.
+    pub(super) physics_sit_gate: bool,
     /// The prims placed in the worker's region scene, by root, as they were
-    /// placed.
+    /// placed and corrected to the worker's own answer after every sync that
+    /// placed fewer than it asked for, or that it did not answer because the
+    /// worker is gone (`run.rs`'s `reconcile_placed` and `worker_is_gone`,
+    /// Q199a): the sit route reads the record as the pin reads
+    /// `PhysActor != null` (`ScenePresence.cs` 3681–3692), so a claim the
+    /// worker refused must not survive in it, and an error a live worker
+    /// gave keeps the batch's claims — the worker may still hold those
+    /// bodies — until the next correction.
     pub(super) physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.
@@ -563,6 +622,16 @@ pub(super) struct Scene {
     /// thread admits a script rez job into the region's script-rez queue from
     /// here, because the checks that decide whether to admit it run here (Q450d).
     pub(super) script_rez_tx: tokio::sync::mpsc::Sender<ScriptRezSlot>,
+    /// A clone of the handle the frame's script-driven settings save sends on
+    /// (Q803): the frame thread admits one into the queue the region's write
+    /// worker drains from here, because the admit runs here and the worker must
+    /// not be the frame thread. The sender lives on the scene and the handle
+    /// keeps only the receiver, to hand the worker once, as Q450d's script rez
+    /// does for the same reason. Bounded by
+    /// [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS) and
+    /// reporting `region.settings-saves` when it is full.
+    pub(super) settings_save_tx:
+        tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     pub(super) backup: crate::persist::BackupPolicy,
     pub(super) backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -696,6 +765,14 @@ pub(super) struct Scene {
     /// the receiver. The value is held for its drop, so nothing reads it.
     pub(super) _notecard_asset_hold:
         Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
+    /// Landmark assets `llRequestInventoryData` admitted, bound for the
+    /// region's landmark worker (Q448), bounded by
+    /// [`crate::inventory_edits::LANDMARK_JOBS`].
+    pub(super) landmark_tx: tokio::sync::mpsc::Sender<crate::inventory_edits::LandmarkJob>,
+    /// Keeps the landmark channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _landmark_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -1049,6 +1126,10 @@ impl SceneBridge for FrameBridge {
         self.in_flight.store(false, Ordering::Release);
         answer
     }
+
+    fn release_listens(&self, item: Option<Uuid>, forget: bool) {
+        self.deliver_release(item, forget);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1082,5 +1163,37 @@ impl FrameBridge {
                 SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
             }
         }
+    }
+
+    /// One listen release on the frame's request channel, blocked until it has
+    /// landed (Q366's review FIX). The wait is what makes the drive's ordering a
+    /// fact rather than an argument about the channel: the frame applies the
+    /// release here, on the thread that owns the registrations, and answers, so
+    /// the drive's next slice arms the fresh state's listens against an empty
+    /// item.
+    ///
+    /// A closed channel or a dropped reply is not an answer the script can act
+    /// on and not a failure the script caused: both mean the frame has stopped,
+    /// the region is closing and the session goes with it, so there is no
+    /// manager left to release from. The pin's release cannot fail and its
+    /// script carries on either way (`PhloxListenManager.Remove` 415–423 and
+    /// `Forget` 429–439 return void), so this returns nothing and reports
+    /// nothing. It takes no part in the one-in-flight rule [`SceneBridge::call`]
+    /// keeps: the release is the same thread's, made between two of its own
+    /// calls and never beside one.
+    pub(super) fn deliver_release(&self, item: Option<Uuid>, forget: bool) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ListenRelease {
+                item,
+                forget,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
     }
 }

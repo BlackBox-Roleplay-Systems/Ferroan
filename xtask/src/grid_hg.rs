@@ -580,8 +580,8 @@ pub(super) fn start_hg_grid(
         &mut robust,
         None,
         None,
-        // The second grid serves no Rust inventory service, so the skeleton
-        // stays on its Robust's private port.
+        // The second grid serves no Rust inventory service (Q37a1a), so the
+        // skeleton stays on its Robust's private port.
         None,
         private_port,
         super::AccountSeed {

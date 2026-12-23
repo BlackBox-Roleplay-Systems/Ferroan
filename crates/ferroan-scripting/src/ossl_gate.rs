@@ -278,6 +278,17 @@ pub struct ItemFacts {
     pub group_id: Uuid,
     /// `item.CurrentPermissions`.
     pub current_permissions: u32,
+    /// `item.ExperienceID` — the experience the script item is compiled
+    /// into. The pin's key-value bodies read it per call through
+    /// `GetScriptExperience` (`PhloxExperienceAdapter.cs` 230-237:
+    /// `m_host?.Inventory?.GetInventoryItem(scriptItemId)?.ExperienceID ??
+    /// UUID.Zero`); Q445's bodies read it off the admission fact instead,
+    /// and nothing mutates the stored item's experience mid-session, so the
+    /// one read at the region start carries the pin's per-call read. Nil is
+    /// the pin's `UUID.Zero`: not compiled into an experience, which the
+    /// wiki-form key-value calls answer `0,5` for and the SL forms fall back
+    /// to the owner's namespace (Q445, `key_value.rs`).
+    pub experience_id: Uuid,
 }
 
 /// One gated call's host and item (`OsslGate.cs` 121, 216).
@@ -1073,6 +1084,7 @@ mod tests {
             creator_id: other,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: host,
@@ -1190,6 +1202,7 @@ mod tests {
             creator_id: creator,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: other,
@@ -1208,6 +1221,7 @@ mod tests {
             creator_id: creator,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: other,
@@ -1224,6 +1238,7 @@ mod tests {
             creator_id: creator,
             group_id: Uuid::nil(),
             current_permissions: PERMISSION_MODIFY,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: other,
@@ -1246,6 +1261,7 @@ mod tests {
             creator_id: host,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: other,
@@ -1593,6 +1609,7 @@ mod tests {
             creator_id: host,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         for token in [
             "ESTATE_OWNER",
@@ -1674,6 +1691,7 @@ mod tests {
             creator_id: other,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: other,
@@ -1691,6 +1709,7 @@ mod tests {
             creator_id: host,
             group_id: group,
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: host,
@@ -1740,6 +1759,7 @@ mod tests {
             creator_id: host,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: host,
@@ -1766,6 +1786,7 @@ mod tests {
             creator_id: host,
             group_id: group,
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: host,
@@ -1821,6 +1842,7 @@ mod tests {
             creator_id: other,
             group_id: Uuid::nil(),
             current_permissions: 0,
+            experience_id: Uuid::nil(),
         };
         let context = CallContext {
             host_owner: host,
