@@ -1630,3 +1630,69 @@ fn the_four_calls_on_a_physical_part_read_the_stored_pose() {
         "the physics-flagged root's walk did not answer from the stored pose"
     );
 }
+
+/// The tick's own call to the walk, and the one wiring change no run above would
+/// catch. Every run above raises the walk through [`TerrainFrame::target_walk`],
+/// which holds the automatic walk off for the rest of that frame's life, so
+/// deleting `scene.check_targets()` from `frame/run.rs`'s `tick` (711) leaves all
+/// of them green: none of them drives the loop that contains the call. This one
+/// clears the hold and lets the frame thread's own heartbeats raise the walk, so
+/// the post arrives through the production path and not through the replay seam.
+/// The shape is the one `the_heartbeat_flushes_a_pending_land_write` uses for the
+/// same reason — a timed loop the poll keeps watching, with a sleep between polls
+/// so a loaded box cannot starve either thread.
+///
+/// The assertion is that the queue holds `AT_TARGET` and not that it holds
+/// exactly one. Once the hold is clear the pin's own behaviour — `CheckAtTargets`
+/// at `Scene.cs` 1832, every frame, with no deduplication on the four events —
+/// makes the walk queue the reach again on the next heartbeat, and the session is
+/// parked in `llSleep` so a post marks it and does not wake it (`Host::enqueue`,
+/// `crates/ferroan-scripting/src/thread.rs` 1385-1437). A run that asserted one
+/// event would be racing the loop for the second heartbeat. Deleting the tick's
+/// call empties the queue and reddens this; so does a hold that was never
+/// cleared, which is what the assertion before the request checks.
+#[test]
+fn the_frames_own_tick_raises_the_walk() {
+    let source = rule_script_with(RULE_AT_TARGET, GATE_ENTRY);
+    let (frame, _root, says, _rx, thread) = start_rule_to_end(&source, false);
+    assert_eq!(
+        rule_handles(&says),
+        vec![720001, 720002],
+        "the seeded counter did not answer 720001 and 720002"
+    );
+    assert!(
+        rule_queue(&thread).is_empty(),
+        "the held walk queued something before the hold was cleared"
+    );
+    // The flag says what the *next* tick does (`frame.rs` 10810-10816), so this
+    // request is what puts the production call back on the path; `run` false
+    // raises nothing by hand, and the walk the assertion waits for is the loop's.
+    frame
+        .target_walk(false, false)
+        .expect("the frame takes the request")
+        .blocking_wait()
+        .expect("the hold is cleared");
+    let before = frame
+        .frames()
+        .expect("the loop answers")
+        .blocking_wait()
+        .expect("the count reads");
+    let mut seen = Vec::new();
+    for _ in 0..600 {
+        seen = rule_queue(&thread);
+        if !seen.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let after = frame
+        .frames()
+        .expect("the loop answers")
+        .blocking_wait()
+        .expect("the count reads");
+    assert!(
+        seen.contains(&"AT_TARGET"),
+        "the frame thread's own tick raised no walk in {} frames: the queue held {seen:?}",
+        after.saturating_sub(before)
+    );
+}
