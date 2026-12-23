@@ -169,8 +169,9 @@ const TREE_ITEM_KINDS: &[&str] = &[
     "Wearable",
 ];
 
-/// The four descriptions, by position. Three of the four are empty, which is
-/// what a real inventory mostly carries.
+/// The four descriptions, by position. Two of the four are empty, standing for
+/// the rows a real inventory carries with no description at all; the pool cycles
+/// by position, so 5,000 items of the 10,000 carry one and 5,000 carry none.
 #[cfg(any(target_os = "linux", test))]
 const TREE_DESCRIPTIONS: &[&str] = &["", "Seeded by Q28g3", "A tree item", ""];
 
