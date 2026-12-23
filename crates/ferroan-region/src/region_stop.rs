@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Stopping one region at runtime: the path the remote-admin listener calls
-//! (Q805).
+//! Stopping one region at runtime: the path Q690 wires the remote-admin
+//! listener to (Q805). Nothing constructs a `RegionStop` in production yet.
 //!
 //! The process stops a region today in two stages of `serve` — `stage_circuits`
 //! (`crates/ferroan-region/src/startup.rs` 1823–1890) flips the circuit watch and
@@ -168,8 +168,8 @@
 //!   reuse. A runtime close here leaves the region registered.
 //! - **The three servers** (metrics, remote-admin and HTTP, `startup.rs`
 //!   2005–2036). They outlive one region: the remote-admin listener is what
-//!   answers the call that stops it, so stopping it from inside would drop the
-//!   reply. The pin's `CloseRegion` does not touch its HTTP server either
+//!   will answer the call that stops it, so stopping it from inside would drop
+//!   the reply. The pin's `CloseRegion` does not touch its HTTP server either
 //!   (`OpenSimBase.cs` 757–769).
 //! - **The region's drive tasks** (the copy, buy, appearance, terrain, notecard,
 //!   crossing, rez, script-rez, region-write, remote-load and notecard-fetch
@@ -495,7 +495,7 @@ async fn within<T>(
 /// One region's runtime stop: the pieces the order runs over, and the guard that
 /// answers a second caller.
 ///
-/// The handle is what the remote-admin listener holds. Q805 delivers the path and
+/// The handle is what the remote-admin listener will hold. Q805 delivers the path and
 /// its tests; the attachment — a slot on [`crate::remote_admin::AdminRegion`]
 /// (149–162), built in `stage_listeners` before the workers and the save exist —
 /// belongs to Q690, which ports the three method bodies that call it
