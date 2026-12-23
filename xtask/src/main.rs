@@ -722,6 +722,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask give generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
+       cargo xtask oar-objects generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
@@ -899,6 +900,8 @@ fn main() -> ExitCode {
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
         ["oar-owners", "verify"] => access_oracle::run("oar-owners", "OarOwnersOracle", false),
+        ["oar-objects", "generate"] => access_oracle::run("oar-objects", "OarObjectsOracle", true),
+        ["oar-objects", "verify"] => access_oracle::run("oar-objects", "OarObjectsOracle", false),
         ["creator-name", "generate"] => {
             access_oracle::run("creator-name", "CreatorNameOracle", true)
         }
