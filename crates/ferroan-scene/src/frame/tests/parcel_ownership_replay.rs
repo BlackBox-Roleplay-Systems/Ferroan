@@ -213,6 +213,97 @@ async fn an_abandon_returns_the_parcel_to_the_estate_owner_and_sends_the_pin_s_w
     }
 }
 
+/// The two walks are two audiences (Q746's first-pass review): the pin's
+/// overlay fan-out is `m_scene.ForEachClient(SendParcelOverlay)`
+/// (`LandManagementModule.cs` 1769), and `Scene.ForEachClient` walks the
+/// client manager (`Scene.cs` 5957-5960) — every connected client — while
+/// `SendLandUpdateToAvatars` (`LandObject.cs` 1028-1052) walks the scene
+/// graph's presences through `ForEachScenePresence` (`Scene.cs` 5800).
+/// Every other test in this file seats each viewer it opens before the
+/// operation, so only this case separates the two walks: the owner's
+/// viewer attaches and never arrives — in `viewer_order()`, out of
+/// `presences` — and its admitted abandon must reach it with the four
+/// overlay chunks and no parcel element, while the seated root over the
+/// parcel hears the same four chunks and the stored sequence with the
+/// pin's snap flag. A walk over presences in place of the clients, or a
+/// presence walk dropped or merged into the client walk, reddens one of
+/// the assertions below.
+#[tokio::test]
+async fn an_unseated_viewer_hears_the_overlay_and_no_parcel_element() {
+    let parcels = loaded_region_parcels().await;
+    let mut scene = scene_with(&parcels);
+    let sent = record_parcels_by_agent(&mut scene);
+    let owner = west_owner();
+    let witness = Uuid::from_u128(67);
+    // The acting owner attaches as a client and never arrives: the client
+    // walk reaches it, the presence walk cannot.
+    let (owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+    let (witness_feed, _) = open_viewer_flags(&mut scene, witness, true, 1 << 7);
+    arrive_in(&mut scene, witness, [6.0, 2.0, 30.0]);
+    let local_id = parcels.at_metres(6.0, 2.0).unwrap().local_id;
+    // Drain what the attaches and the arrival sent, so the assertions read
+    // only the abandon's sends.
+    let _ = owner_feed.take_avatar_packets(usize::MAX);
+    let _ = witness_feed.take_avatar_packets(usize::MAX);
+    sent.lock().unwrap().clear();
+
+    apply(
+        Inbound::ParcelRelease {
+            agent: owner,
+            local_id,
+        },
+        &mut scene,
+    );
+
+    // The abandon was admitted and stored — the estate owner takes West —
+    // so what the feeds and the recorder hold is the walks' doing, not a
+    // refused gate's silence.
+    let stored = scene
+        .parcels
+        .as_ref()
+        .unwrap()
+        .by_local_id(local_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        stored.owner,
+        default_parcel_owner(),
+        "the abandon is admitted"
+    );
+
+    let queued = sent.lock().unwrap();
+    let owner_elements = queued.iter().filter(|(to, _)| *to == owner).count();
+    assert_eq!(
+        owner_elements, 0,
+        "the unseated viewer hears no parcel element"
+    );
+    let witness_elements: Vec<(i32, bool)> = queued
+        .iter()
+        .filter(|(to, _)| *to == witness)
+        .map(|(_, element)| element_seq_snap(element))
+        .collect();
+    assert_eq!(
+        witness_elements,
+        [(0, true)],
+        "the seated root over the parcel hears the stored sequence with the snap flag"
+    );
+    drop(queued);
+
+    // Both walks are alive in the same run: the client walk reaches the
+    // viewer whose presence is not seated, and the presence walk reaches
+    // the seated root.
+    assert_eq!(
+        chunk_sequences(&overlays(&owner_feed)),
+        (0..4).collect::<Vec<_>>(),
+        "the overlay reaches the viewer whose presence is not seated"
+    );
+    assert_eq!(
+        chunk_sequences(&overlays(&witness_feed)),
+        (0..4).collect::<Vec<_>>(),
+        "the overlay reaches the seated root too"
+    );
+}
+
 /// A refused gate is the pin's silent return (1759): a stranger's abandon
 /// of West stores nothing and sends nothing — no element and no overlay —
 /// even standing over the parcel.
