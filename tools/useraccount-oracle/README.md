@@ -127,9 +127,15 @@ wrong value from a right one — a zero, an empty cell or a millisecond scale
 fails one or both — because the seconds themselves differ between runs and
 between two items written across a second boundary.
 
-Rows are then put in canonical id order, folders by their canonical `folderID`
-and items by their canonical `inventoryID`, because the dump's own
-`order by folderID` sorts the raw ids and a generated folder's raw id is random.
+Every dump statement carries an explicit `order by` — `folderID` and
+`inventoryID` for the two inventory tables, `PrincipalID` for the account and
+`PrincipalID, Name, Value` for the appearance rows. A query with none answers in
+whatever order SQLite's scan returns, and this fixture is byte-compared, so an
+order nothing promises would be an order the file cannot carry. Folders and
+items are then put in canonical id order by their canonical `folderID` and
+`inventoryID`: a generated folder's raw id is random, so the dump's raw sort and
+the file's canonical sort are different orders, and the second is the one a
+reader sees.
 
 ## Bounds
 

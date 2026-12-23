@@ -403,7 +403,10 @@ static partial class UserAccountCases
             recorded.Add(RunCase(stores, spec, started));
 
         int godAfter = Count(stores.Accounts, AccountSelect + " where PrincipalID = '" + god + "'");
-        var godRow = Dump(stores.Accounts, AccountSelect + " where PrincipalID = '" + god + "'");
+        var godRow = Dump(
+            stores.Accounts,
+            AccountSelect + " where PrincipalID = '" + god + "'",
+            "PrincipalID");
         foreach (JsonNode node in godRow)
             CanonClock((JsonObject)node, "Created", started);
 
@@ -519,7 +522,7 @@ static partial class UserAccountCases
             });
         }
 
-        var accounts = Dump(stores.Accounts, AccountSelect + AccountWhere(spec));
+        var accounts = Dump(stores.Accounts, AccountSelect + AccountWhere(spec), "PrincipalID");
         foreach (JsonNode node in accounts)
             CanonClock((JsonObject)node, "Created", started);
 
@@ -540,9 +543,12 @@ static partial class UserAccountCases
             },
             ["attempts"] = attempts,
             ["accounts"] = accounts,
-            ["folders"] = Dump(stores.Inventory, FolderSelect + WhereIn("agentID", spec.Dump)),
-            ["items"] = Dump(stores.Inventory, ItemSelect + WhereIn("avatarID", spec.Dump)),
-            ["avatars"] = Dump(stores.Avatars, AvatarSelect + WhereIn("PrincipalID", spec.Dump)),
+            ["folders"] = Dump(stores.Inventory, FolderSelect + WhereIn("agentID", spec.Dump), "folderID"),
+            ["items"] = Dump(stores.Inventory, ItemSelect + WhereIn("avatarID", spec.Dump), "inventoryID"),
+            ["avatars"] = Dump(
+                stores.Avatars,
+                AvatarSelect + WhereIn("PrincipalID", spec.Dump),
+                "PrincipalID, Name, Value"),
         };
     }
 
@@ -788,15 +794,21 @@ static partial class UserAccountCases
         return " where " + column + " in (" + quoted + ")";
     }
 
-    /// One dump statement, bounded and ordered. The order is the row's own key
-    /// so a run and a re-run list the rows the same way before the
-    /// canonicalisation re-sorts them by their placeholder.
-    static JsonArray Dump(string ado, string sql)
+    /// One dump statement, bounded and ordered by the key the caller names.
+    /// The key is a column or columns that separate the rows the statement
+    /// returns, so a run and a re-run list them the same way; SQLite answers a
+    /// query with no `order by` in whatever order its scan happens to return,
+    /// and the fixture is byte-compared, so an order nothing promises would be
+    /// an order the file cannot carry. The canonicalisation re-sorts the
+    /// folders and items afterwards by their placeholder, which is a different
+    /// order again.
+    static JsonArray Dump(string ado, string sql, string orderBy)
     {
         var rows = new JsonArray();
         using var connection = new SQLiteConnection(ado);
         connection.Open();
-        using var command = new SQLiteCommand(sql + " limit " + (MaxDumpRows + 1), connection);
+        using var command = new SQLiteCommand(
+            sql + " order by " + orderBy + " limit " + (MaxDumpRows + 1), connection);
         using SQLiteDataReader reader = command.ExecuteReader();
         int count = 0;
         while (reader.Read())
