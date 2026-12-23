@@ -187,6 +187,15 @@ pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
 pub const CONSOLE_SESSIONS: &str = "console.sessions";
+/// One answer kept for an open question (`RemoteConsole.cs` `m_InputData`, line
+/// 116, holds whatever `/SessionCommand` posts with no bound).
+pub const CONSOLE_ANSWER_BYTES: &str = "console.answer-bytes";
+/// One question open at a time, the admission the pin's single console thread
+/// gives for free (`RegionConsoleRunnerService.cs` 74–88).
+pub const CONSOLE_PROMPT_OPEN: &str = "console.prompt-open";
+/// How long one question waits for an answer. `RemoteConsole.cs` 281 waits on
+/// `m_DataEvent` with no deadline.
+pub const CONSOLE_PROMPT_WAIT: &str = "console.prompt-wait";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
@@ -1461,6 +1470,19 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// a ceiling over the caller's figure; the bytes an upload assembles are
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
+/// pair (`script.memory-status-bytes`, Q545). The pin's
+/// `Util.GetPhysicalMemUse` (`Util.cs` 3669-3673 at Pin10) asks the process
+/// for its own `WorkingSet64`; Ferroan's Linux reader asks the kernel for the
+/// same figure through the `VmRSS` line of the process's own status file —
+/// the file `xtask/src/memory.rs`'s sampler reads — and the bound keeps a
+/// kernel file that stopped being one from filling memory the working set
+/// itself is measuring. The read stops one byte past the bound, so a longer
+/// file is refused whole under this id and the call answers no reading, as
+/// a host with no reader does. Linux writes about 1.5 KiB; the bound is
+/// Ferroan's guard, not the pin's.
+pub const SCRIPT_MEMORY_STATUS_BYTES: &str = "script.memory-status-bytes";
 
 /// The largest codestream `cargo xtask sculpt-j2k` reads
 /// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000

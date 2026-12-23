@@ -73,12 +73,412 @@ async fn sqlite_inventory_http_matches_the_pin() {
     // snapshot and its re-read. See BOUNDS_SERIAL.
     let _bounds = BOUNDS_SERIAL.lock().await;
     let (http, pool, dir) = open().await;
-    replay(&http, &pool, &fixture()).await;
+    let fixture = fixture();
+    let rules = expected(Backend::Sqlite, &fixture);
+    let mut observed = Vec::new();
+    let counts = replay(&http, &pool, &fixture, &rules, &mut observed).await;
+    assert!(
+        observed.is_empty(),
+        "{} of the recording's observations differ:\n{}",
+        observed.len(),
+        observed.join("\n")
+    );
+    assert!(
+        counts.skipped.is_empty(),
+        "a SQLite seed step was skipped: {:?}",
+        counts.skipped
+    );
     // The service opened the pool from configuration; close it before the
     // guard removes the folder, and fail on a leftover (docs/TESTING.md).
     pool.close().await;
     http.closer().close().await;
     dir.assert_removed();
+}
+
+/// The backend `FERROAN_INVENTORY_SQL_REPLAY` names, or `None` when it is unset
+/// and the replay was not run.
+fn replay_backend() -> Option<Backend> {
+    match std::env::var("FERROAN_INVENTORY_SQL_REPLAY")
+        .ok()
+        .as_deref()
+    {
+        None => None,
+        Some("mysql") => Some(Backend::Mysql),
+        Some("postgres") => Some(Backend::Postgres),
+        Some(other) => panic!(
+            "FERROAN_INVENTORY_SQL_REPLAY is {other:?}, which names neither of the two backends \
+             this replay runs on"
+        ),
+    }
+}
+
+/// The ini the two SQL backends are opened from: the same section and module the
+/// SQLite one is, with the provider `ferroan-services`' open reads and the
+/// connection string `FERROAN_INVENTORY_SQL_CONNECTION` carries.
+fn sql_config(backend: Backend, connection: &str) -> Config {
+    let mut config = Config::default();
+    config.set(
+        "InventoryService",
+        "LocalServiceModule",
+        "OpenSim.Services.InventoryService.dll:XInventoryService",
+    );
+    config.set(
+        "InventoryService",
+        "StorageProvider",
+        match backend {
+            Backend::Sqlite => "OpenSim.Data.SQLite.dll",
+            Backend::Mysql => "OpenSim.Data.MySQL.dll",
+            Backend::Postgres => "OpenSim.Data.PGSQL.dll",
+        },
+    );
+    config.set("InventoryService", "ConnectionString", connection);
+    config
+}
+
+/// What one backend's schema and recorded answers allow the replay to differ in.
+///
+/// The recording is the pin's answer over SQLite, and `docs/found/Q28g1.md`
+/// states why it cannot be the expectation on the other two backends. Each rule
+/// here is narrow on purpose, because a rule that is wide is a waiver: an absent
+/// row is one named id on one named table with its reason, a version shortfall is
+/// one named folder's capped by the version rises the recording's own steps made,
+/// and a different reply is one named step's answer taken from another recorded
+/// step rather than written out as a literal. Every
+/// difference the run observes must be covered by one of them and every one of
+/// them must fire, so a difference no rule covers fails and a rule that stops
+/// firing fails.
+struct Expected {
+    /// Steps this backend cannot run, each with the reason the run records. The
+    /// run decides them from the schema and the recorded statements, not from
+    /// this list; the list pins what it must decide.
+    skipped: &'static [&'static str],
+    /// Rows this backend's schema cannot hold, each with the reason: no snapshot
+    /// carries them, the run's tables are that many shorter on that side, and a
+    /// step that reads one is skipped with it.
+    absent: &'static [(&'static str, &'static str, &'static str)],
+    /// Folders whose version a write this backend refuses or does not perform
+    /// left below the recording's: the folder, the reason, and the recorded steps
+    /// whose writes leave it there. A version above the recording's, or one short
+    /// by more than [`Expected::caps`] allows, fails.
+    ///
+    /// The steps are named so that the cap is a figure of the pin's recording and
+    /// not of the run under test: [`version_cap`] reads the `version` cells the
+    /// pin wrote at those steps and sums their rises, so a store regression that
+    /// widens a shortfall past what the pin's SQLite recording advanced the
+    /// folder by is outside the cap and fails.
+    versions: &'static [(&'static str, &'static str, &'static [&'static str])],
+    /// Replies this backend answers with another recorded step's answer: the
+    /// step, the step whose recording is the expected answer, and why.
+    replies: &'static [(&'static str, &'static str, &'static str)],
+    /// Each named folder's version cap, filled in by [`expected`] from the
+    /// recording rather than written as a literal. A folder with no rule has no
+    /// entry, and a rule whose steps raised nothing caps at 0, which no shortfall
+    /// reaches: both fail rather than waive.
+    caps: HashMap<String, u32>,
+}
+
+/// The rules the records state for this backend, with each version rule's cap
+/// taken from the recording rather than written here.
+fn expected(backend: Backend, fixture: &Value) -> Expected {
+    let mut rules = match backend {
+        Backend::Sqlite => Expected {
+            skipped: &[],
+            absent: &[],
+            versions: &[],
+            replies: &[],
+            caps: HashMap::new(),
+        },
+        Backend::Mysql => Expected {
+            skipped: &[
+                "seed the NULL creatorID item: MySQL declares inventoryitems.creatorID NOT NULL, \
+                 so the NULL cell this step seeds cannot be seeded here and the step that reads \
+                 it is not the recorded one",
+                "item with a NULL creator: the row 11111111-2222-4222-8222-222222222230 it reads \
+                 is one this backend's schema cannot hold, so this is not the case the recording \
+                 made",
+            ],
+            absent: &[
+                (
+                    "items",
+                    "11111111-2222-4222-8222-222222222230",
+                    "MySQL declares inventoryitems.creatorID NOT NULL, so the NULL cell the \
+                     recording's seed wrote cannot be written here and the row is not in any \
+                     snapshot this backend leaves",
+                ),
+                (
+                    "items",
+                    "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c947",
+                    "MySQL declares inventoryitems.flags int unsigned, so the item whose flags the \
+                     unchecked uint-to-int cast turned into -1 was refused at the schema and the \
+                     row is in no snapshot after the step that tried to store it; the same refusal \
+                     the reply rule below covers",
+                ),
+            ],
+            versions: &[(
+                "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+                "the add item whose flags this schema refuses never stored, so the parent folder \
+                 it would have advanced is one version below the recording's from that step on",
+                &["add item with a flags value that wraps"],
+            )],
+            replies: &[(
+                "add item with a flags value that wraps",
+                "unknown method",
+                "the item's flags is the pin's unchecked uint-to-int cast of 4294967295, which is \
+                 -1, and MySQL declares inventoryitems.flags int unsigned, so the write is refused \
+                 at the schema where SQLite's untyped column stored it; the handler answers the \
+                 pin's Failure document for a store that failed, which is the same document the \
+                 pin's own MySQL plugin answers when its ExecuteNonQuery swallows the refusal \
+                 (docs/found/Q28b.md, D172)",
+            )],
+            caps: HashMap::new(),
+        },
+        Backend::Postgres => Expected {
+            skipped: &[],
+            absent: &[],
+            versions: &[
+                (
+                    "b8b8b8b8-b8b8-4b8b-8b8b-b8b8b8b8b803",
+                    "the purge deletes the folder's items and no delete adds a version on this \
+                     backend",
+                    &["purge the folder under trash"],
+                ),
+                (
+                    "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+                    "the item deletes leave the parent's version where the recording's deletes \
+                     advanced it",
+                    &["delete items", "delete items with an unparseable id"],
+                ),
+                (
+                    "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c906",
+                    "the item delete leaves the parent's version where the recording's advanced it",
+                    &["delete items with a principal that does not parse"],
+                ),
+            ],
+            replies: &[],
+            caps: HashMap::new(),
+        },
+    };
+    let rises = recording_version_rises(fixture);
+    for &(folder, _, steps) in rules.versions {
+        rules
+            .caps
+            .insert(folder.to_string(), version_cap(folder, steps, &rises));
+    }
+    rules
+}
+
+/// The version rise each recorded step made to each folder it carries, as
+/// `(folder id, step label, rise)`, read off the recording's own `version` cells.
+///
+/// This is where a version rule's cap comes from, and the cap is the sum of the
+/// rises the rule's steps name, so the figure is the pin's recording's and not the
+/// run under test's: `fixtures/inventory/service.json` is the pin's
+/// `XInventoryService` over SQLite (`backend` `sqlite`, pin `7dbaf74dd6`), and the
+/// walk reads the `version` column the pin wrote.
+///
+/// The steps a cap can be built from are the ones whose writes reach an item
+/// delete, and the pin reaches one four ways. `XInventoryService.DeleteItems`
+/// 724-753 calls `m_Database.DeleteItems("inventoryID", id)` once per item
+/// (748-749); `PurgeFolder` 624-644 calls
+/// `m_Database.DeleteItems("parentFolderID", folder.ID)` (641); `DeleteFolders`
+/// 598-617 purges each folder before deleting it (612-613); and a store the
+/// backend's schema refuses is the fourth, SQLite's `Store` incrementing at
+/// `SQLiteXInventoryData.cs` 138-146 where PostgreSQL's does at
+/// `PGSQLXInventoryData.cs` 227-235. Every delete reaches
+/// `SqliteItemHandler.Delete(string[], string[])` 163-180, which calls
+/// `IncrementFolderVersion` once per distinct parent (172-177); the single-item
+/// overload at 148-161 gets there through the virtual `Delete(string, string)` at
+/// `SQLiteGenericTableHandler.cs` 287-290, which is what the comment at 157 of the
+/// SQLite handler says and why its own increment is commented out. `PGSQLItemHandler`
+/// 123-236 overrides `Store` and `MoveItem` but not `Delete`, so on PostgreSQL
+/// `PGSQLGenericTableHandler.Delete` 474-477 runs and increments nothing.
+///
+/// A rise is measured against the snapshot of the step immediately before it,
+/// which is what makes the figure the step's own: nothing between two adjacent
+/// snapshots wrote the folder, and a step whose predecessor carries no snapshot
+/// contributes nothing rather than a rise attributed to the wrong step. A folder a
+/// step removes is in no later snapshot and contributes nothing, so it needs no
+/// rule; a folder that does not exist contributes nothing either, the pin's
+/// `update inventoryfolders set version=version+1` matching no row on either
+/// backend. Only a rise counts: a `version` that fell is no increment this backend
+/// could have failed to perform.
+fn recording_version_rises(fixture: &Value) -> Vec<(String, String, u32)> {
+    let mut rises = Vec::new();
+    let mut previous: Option<HashMap<String, u32>> = None;
+    for step in fixture["steps"].as_array().expect("steps") {
+        let label = step["label"].as_str().expect("label").to_string();
+        let table = step.get("table");
+        if let (Some(table), Some(before)) = (table, previous.as_ref()) {
+            for (folder, version) in folder_versions(table) {
+                if let Some(prior) = before.get(folder.as_str())
+                    && let Some(rise) = version.checked_sub(*prior)
+                    && rise > 0
+                {
+                    rises.push((folder, label.clone(), rise));
+                }
+            }
+        }
+        previous = table.map(folder_versions);
+    }
+    rises
+}
+
+/// One snapshot's folders as `(folder id, version)`, the `version` cell read as
+/// the number the recording carries it in.
+fn folder_versions(table: &Value) -> HashMap<String, u32> {
+    table["folders"]
+        .as_array()
+        .expect("a recorded table")
+        .iter()
+        .filter_map(|row| {
+            let folder = row["folderID"].as_str()?.to_string();
+            let version = row["version"].as_str()?.parse().ok()?;
+            Some((folder, version))
+        })
+        .collect()
+}
+
+/// The cap one version rule allows: the sum of the version rises the recording
+/// shows at the steps the rule names, for that folder.
+///
+/// A step the rule names that the recording does not carry, or one that raised no
+/// version of this folder, adds nothing, so the cap comes out short and the rule
+/// cannot fire rather than widening. The test asserts every named step is in the
+/// recording and every cap is at least one, so a cap that came out short fails
+/// with its cause named instead of reading as a waiver.
+fn version_cap(folder: &str, steps: &[&str], rises: &[(String, String, u32)]) -> u32 {
+    rises
+        .iter()
+        .filter(|(own, label, _)| own == folder && steps.contains(&label.as_str()))
+        .map(|(_, _, rise)| *rise)
+        .sum()
+}
+
+/// The MySQL and PostgreSQL legs of the same replay the SQLite test above runs.
+///
+/// Gated on `FERROAN_INVENTORY_SQL_REPLAY`, which names the backend, and
+/// `FERROAN_INVENTORY_SQL_CONNECTION`, the Tranquillity connection string the
+/// open reads; unset, the test prints its reason and passes, as the crate's
+/// other database-gated tests do. `cargo xtask inventory service-replay mysql`
+/// and `cargo xtask inventory service-replay postgres` each start a throwaway
+/// container of that engine, load the committed schema fixture into it and run
+/// this test once.
+///
+/// The recording is not the expectation here, for two reasons the row states.
+/// Neither SQL engine promises the row order the pin's statements read in, so a
+/// reply is compared with the order of its indexed lists taken out — the same
+/// comparison the two cross-reads make — and the run counts the replies whose
+/// bytes were identical anyway. And the two answer differently by design where
+/// Q28b and Q28c record it, so every difference the run observes must be covered
+/// by [`Expected`] and every rule there must fire.
+#[tokio::test]
+async fn the_recorded_observations_hold_on_mysql_and_postgres() {
+    let Some(backend) = replay_backend() else {
+        eprintln!(
+            "FERROAN_INVENTORY_SQL_REPLAY is unset; the MySQL and PostgreSQL replay was not run"
+        );
+        return;
+    };
+    let connection = std::env::var("FERROAN_INVENTORY_SQL_CONNECTION").unwrap_or_else(|_| {
+        panic!("FERROAN_INVENTORY_SQL_REPLAY names a backend and FERROAN_INVENTORY_SQL_CONNECTION is unset")
+    });
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let http = InventoryHttp::open(&sql_config(backend, &connection))
+        .await
+        .unwrap_or_else(|error| panic!("the open on {backend:?}: {error}"));
+    let pool = Pool::connect(backend, &connection)
+        .await
+        .unwrap_or_else(|error| panic!("the pool on {backend:?}: {error}"));
+    let fixture = fixture();
+    let rules = expected(backend, &fixture);
+    let mut observed = Vec::new();
+    let counts = replay(&http, &pool, &fixture, &rules, &mut observed).await;
+
+    let name = backend_name(backend);
+    assert!(
+        observed.is_empty(),
+        "{name}: {} of the recording's observations are not covered by the declared rules:\n{}",
+        observed.len(),
+        observed.join("\n")
+    );
+    let skipped: Vec<&str> = counts.skipped.iter().map(String::as_str).collect();
+    assert_eq!(
+        skipped, rules.skipped,
+        "{name}: the steps this backend could not run are not the declared ones"
+    );
+    let labels: Vec<&str> = fixture["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .filter_map(|step| step["label"].as_str())
+        .collect();
+    for &(folder, why, steps) in rules.versions {
+        assert!(
+            steps.iter().all(|step| labels.contains(step)),
+            "{name}: the version rule for {folder} names {steps:?} and the recording carries no \
+             such step, so its cap is not the pin's figure: {why}"
+        );
+        let cap = rules.caps.get(folder).copied().unwrap_or(0);
+        assert!(
+            cap >= 1,
+            "{name}: the version rule for {folder} caps at {cap}, so no shortfall reaches it and \
+             the rule can never fire: {why} (steps {steps:?})"
+        );
+        let worst = counts
+            .version_shortfalls
+            .iter()
+            .filter(|(id, _)| id == folder)
+            .map(|(_, shortfall)| *shortfall)
+            .max()
+            .unwrap_or(0);
+        assert_eq!(
+            worst, cap,
+            "{name}: the rule for {folder} caps at {cap}, the rises the recording's own version \
+             cells show at {steps:?}, and this run measured its worst shortfall at {worst}. A cap \
+             wider than the pin's figure waives a shortfall the recording does not have, a \
+             narrower one leaves a cell no rule covers, and a rule that never fired is a waiver \
+             either way: {why}"
+        );
+    }
+    for (side, id, why) in rules.absent {
+        assert!(
+            counts
+                .absent_rows
+                .iter()
+                .any(|(own_side, own_id)| own_side == side && own_id == id),
+            "{name}: the row {side} {id} was declared absent and the run found it, so the rule \
+             waives a difference the recording does not have: {why}"
+        );
+    }
+    for (label, from, why) in rules.replies {
+        assert!(
+            counts.declared_replies.iter().any(|own| own == label),
+            "{name}: the step {label} was never answered with the {from} step's recorded answer: \
+             {why}"
+        );
+    }
+    println!(
+        "{name}: {} seeds run, {} replies byte-identical to the recording, {} more the same \
+         beyond the row order, {} steps skipped, {} versions short",
+        counts.seeded,
+        counts.byte_identical,
+        counts.reordered,
+        counts.skipped.len(),
+        counts.version_shortfalls.len()
+    );
+    for skip in &counts.skipped {
+        println!("{name}: skipped {skip}");
+    }
+    pool.close().await;
+    http.closer().close().await;
+}
+
+fn backend_name(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Sqlite => "sqlite",
+        Backend::Mysql => "mysql",
+        Backend::Postgres => "postgres",
+    }
 }
 
 /// The fixture's lowercase hex, back to bytes.
@@ -123,17 +523,49 @@ fn pin_success_document() -> Vec<u8> {
 /// Every recorded step, in order: the clears and seeds, then each POST with its
 /// reply, then the snapshot a step recorded. The last comparison is the rows the
 /// whole run leaves behind, which is also the proof that no read wrote.
-async fn replay(http: &InventoryHttp, pool: &Pool, fixture: &Value) {
+async fn replay(
+    http: &InventoryHttp,
+    pool: &Pool,
+    fixture: &Value,
+    rules: &Expected,
+    observed: &mut Vec<String>,
+) -> ReplayCounts {
     let known = known_uuids(fixture);
+    let backend = pool.backend();
     let router = http.clone().into_router();
+    let mut counts = ReplayCounts::default();
+    // The ids of the rows a seed step could not write, so a step that reads one
+    // is skipped with it rather than answering for a row that is not there.
+    let mut unseedable: Vec<String> = Vec::new();
     for step in fixture["steps"].as_array().expect("steps") {
         let label = step["label"].as_str().expect("label");
-        match step["kind"].as_str().expect("kind") {
+        let kind = step["kind"].as_str().expect("kind");
+        let body = step["body"].as_str().unwrap_or_default();
+        if let Some(reason) = unseedable
+            .iter()
+            .find(|id| body.contains(*id))
+            .map(|id| format!("{label}: the row {id} it reads is one this backend's schema cannot hold, so this is not the case the recording made"))
+        {
+            counts.skipped.push(reason);
+            continue;
+        }
+        match kind {
             "sql" => {
-                sqlx::query(step["sql"].as_str().expect("sql"))
-                    .execute(pool.sqlite().expect("a SQLite pool"))
-                    .await
-                    .expect("the recorded statement");
+                let sql = step["sql"].as_str().expect("sql");
+                if let Some(reason) = unseedable_seed(backend, sql) {
+                    // The seed's own id, collected for the step that reads it.
+                    if let Some(parsed) = insert(sql) {
+                        for (column, value) in parsed.columns.iter().zip(&parsed.values) {
+                            if matches!(column.as_str(), "inventoryID" | "folderID") {
+                                unseedable.push(value.trim_matches('\'').to_string());
+                            }
+                        }
+                    }
+                    counts.skipped.push(format!("{label}: {reason}"));
+                    continue;
+                }
+                execute_seed(pool, &seed_sql(backend, sql)).await;
+                counts.seeded += 1;
             }
             "post" => {
                 let mut request = Request::post("/xinventory")
@@ -143,30 +575,46 @@ async fn replay(http: &InventoryHttp, pool: &Pool, fixture: &Value) {
                 }
                 let response = router
                     .clone()
-                    .oneshot(
-                        request
-                            .body(Body::from(step["body"].as_str().expect("body").to_owned()))
-                            .unwrap(),
-                    )
+                    .oneshot(request.body(Body::from(body.to_owned())).unwrap())
                     .await
                     .unwrap();
-                assert_eq!(
-                    response.status().as_u16() as u64,
-                    step["status"].as_u64().expect("status"),
-                    "{label}"
-                );
-                assert_eq!(
-                    response.headers()[header::CONTENT_TYPE],
-                    step["contentType"].as_str().expect("contentType"),
-                    "{label}"
-                );
+                let status = response.status().as_u16() as u64;
+                let content_type = response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
                 let body = to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
                     .await
                     .unwrap();
-                // SQLite reads in a fixed order the seed steps fix, so the reply
-                // is compared byte for byte with nothing normalised away.
-                let expected = unhex(step["reply"].as_str().expect("reply"));
-                assert_eq!(body, expected, "{label}");
+                let recorded = unhex(step["reply"].as_str().expect("reply"));
+                if status != step["status"].as_u64().expect("status") {
+                    observed.push(format!(
+                        "{label}: status {} where the recording says {}",
+                        status,
+                        step["status"].as_u64().expect("status")
+                    ));
+                }
+                if content_type != step["contentType"].as_str().expect("contentType") {
+                    observed.push(format!(
+                        "{label}: content type {content_type:?} where the recording says {:?}",
+                        step["contentType"].as_str().expect("contentType")
+                    ));
+                }
+                if body == recorded {
+                    counts.byte_identical += 1;
+                }
+                compare_reply(
+                    backend,
+                    fixture,
+                    label,
+                    &recorded,
+                    &body,
+                    rules,
+                    &mut counts,
+                    observed,
+                );
             }
             other => panic!("{label}: unknown step kind {other}"),
         }
@@ -176,23 +624,453 @@ async fn replay(http: &InventoryHttp, pool: &Pool, fixture: &Value) {
             // uuids are normalised to placeholders before the comparison, so a
             // CreateUserInventory's random ids do not make the file differ run
             // to run.
-            let observed = match step.get("tableAgent").and_then(|agent| agent.as_str()) {
+            let observed_table = match step.get("tableAgent").and_then(|agent| agent.as_str()) {
                 Some(agent) => snapshot_for(pool, agent).await,
                 None => snapshot(pool).await,
             };
-            assert_eq!(normalize(&observed, &known), *table, "{label}");
+            compare_table(
+                backend,
+                label,
+                table,
+                &normalize(&observed_table, &known),
+                rules,
+                &mut counts,
+                observed,
+            );
         }
     }
-    assert_eq!(
-        normalize(&snapshot(pool).await, &known),
-        fixture["rows"],
-        "the rows the run leaves behind"
+    compare_table(
+        backend,
+        "rows",
+        &fixture["rows"],
+        &normalize(&snapshot(pool).await, &known),
+        rules,
+        &mut counts,
+        observed,
     );
+    counts
 }
 
-const FOLDER_SELECT: &str = "select cast(folderName as text) as folderName, cast(type as text) as type, cast(version as text) as version, cast(folderID as text) as folderID, cast(agentID as text) as agentID, cast(parentFolderID as text) as parentFolderID from inventoryfolders";
+/// What one replay run counted and skipped.
+#[derive(Debug, Default)]
+struct ReplayCounts {
+    /// Seed steps this backend ran.
+    seeded: usize,
+    /// Replies whose bytes were identical to the recording's, which on the two
+    /// SQL backends is the steps whose rows came back in the recording's order.
+    byte_identical: usize,
+    /// Replies whose canonical form matched and whose bytes did not: the steps
+    /// whose rows came back in an order neither engine promises.
+    reordered: usize,
+    /// Steps this backend could not run, each with the reason.
+    skipped: Vec<String>,
+    /// Folder versions a declared rule covered, `(folder id, shortfall)`.
+    version_shortfalls: Vec<(String, u32)>,
+    /// Rows a declared rule covered, `(table, row id)`.
+    absent_rows: Vec<(String, String)>,
+    /// The declared replies this backend answered differently.
+    declared_replies: Vec<String>,
+}
 
-const ITEM_SELECT: &str = "select cast(assetID as text) as assetID, cast(assetType as text) as assetType, cast(inventoryName as text) as inventoryName, cast(inventoryDescription as text) as inventoryDescription, cast(inventoryNextPermissions as text) as inventoryNextPermissions, cast(inventoryCurrentPermissions as text) as inventoryCurrentPermissions, cast(invType as text) as invType, cast(creatorID as text) as creatorID, cast(inventoryBasePermissions as text) as inventoryBasePermissions, cast(inventoryEveryOnePermissions as text) as inventoryEveryOnePermissions, cast(salePrice as text) as salePrice, cast(saleType as text) as saleType, cast(creationDate as text) as creationDate, cast(groupID as text) as groupID, cast(groupOwned as text) as groupOwned, cast(flags as text) as flags, cast(inventoryID as text) as inventoryID, cast(parentFolderID as text) as parentFolderID, cast(avatarID as text) as avatarID, cast(inventoryGroupPermissions as text) as inventoryGroupPermissions, cast(experienceID as text) as experienceID from inventoryitems";
+/// The reason a recorded seed cannot run on this backend, read off the statement
+/// and not off a list of labels.
+fn unseedable_seed(backend: Backend, sql: &str) -> Option<&'static str> {
+    if backend != Backend::Mysql {
+        return None;
+    }
+    let parsed = insert(sql)?;
+    if parsed.table != "inventoryitems" {
+        return None;
+    }
+    let index = parsed.columns.iter().position(|name| name == "creatorID")?;
+    (parsed.values[index] == "NULL").then_some(
+        "MySQL declares inventoryitems.creatorID NOT NULL, so the NULL cell this step seeds \
+         cannot be seeded here and the step that reads it is not the recorded one",
+    )
+}
+
+/// The recorded statement as this backend can run it.
+///
+/// SQLite runs it as written. The other two need the identifiers quoted or a
+/// value retyped, because `fixtures/db/mysql/schema.sql` and
+/// `fixtures/db/postgres/schema.sql` declare the columns differently from the
+/// SQLite dump:
+///
+/// - PostgreSQL folds an unquoted identifier to lower case, and the recording's
+///   column names are the table's own mixed-case spellings, so every one of them
+///   is quoted as the schema declares it.
+/// - PostgreSQL declares `inventoryitems.groupOwned` `boolean` where the other
+///   two declare an integer, and an integer literal is not cast to a boolean in
+///   an `INSERT`, so that cell is rewritten to the boolean the same bit is: `0`
+///   to `false`, anything else to `true`.
+///
+/// A seed MySQL cannot hold at all is not rewritten; [`unseedable_seed`] is what
+/// decides that, from the statement, and the run skips it.
+fn seed_sql(backend: Backend, sql: &str) -> String {
+    let lowered = sql.trim_start().to_ascii_lowercase();
+    if lowered.starts_with("delete from") {
+        let Some((table, column, value)) = delete(sql) else {
+            panic!("a recorded delete this harness cannot read: {sql}");
+        };
+        return format!(
+            "delete from {table} where {} = {value}",
+            column_ref(backend, &column)
+        );
+    }
+    assert!(
+        lowered.starts_with("insert into"),
+        "a recorded seed step this harness cannot read: {sql}"
+    );
+    let Some(parsed) = insert(sql) else {
+        panic!("a recorded insert this harness cannot read: {sql}");
+    };
+    assert_eq!(
+        parsed.columns.len(),
+        parsed.values.len(),
+        "a recorded insert whose columns and values disagree: {sql}"
+    );
+    if backend == Backend::Sqlite {
+        return sql.to_string();
+    }
+    let columns: Vec<String> = parsed
+        .columns
+        .iter()
+        .map(|name| column_ref(backend, name))
+        .collect();
+    let mut values = parsed.values.clone();
+    if backend == Backend::Postgres
+        && parsed.table == "inventoryitems"
+        && let Some(index) = parsed.columns.iter().position(|name| name == "groupOwned")
+    {
+        values[index] = if values[index] == "0" {
+            "false".to_string()
+        } else {
+            "true".to_string()
+        };
+    }
+    format!(
+        "insert into {} ({}) values ({})",
+        parsed.table,
+        columns.join(", "),
+        values.join(", ")
+    )
+}
+
+/// `delete from <table> where <column> = '<value>'`, the shape every recorded
+/// clear takes: one term, the value a quoted literal or the bare word `NULL`.
+fn delete(sql: &str) -> Option<(String, String, String)> {
+    let lowered = sql.to_ascii_lowercase();
+    let rest = sql[lowered.find("delete from")? + "delete from".len()..].trim_start();
+    let (table, rest) = rest.split_once(char::is_whitespace)?;
+    let (keyword, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+    assert_eq!(
+        keyword.to_ascii_lowercase(),
+        "where",
+        "a recorded delete with no where clause"
+    );
+    let (column, value) = rest.split_once('=')?;
+    Some((
+        table.to_string(),
+        column.trim().to_string(),
+        value.trim().to_string(),
+    ))
+}
+
+/// A column name as this backend reads it: quoted on PostgreSQL, which folds an
+/// unquoted identifier to lower case, and as written on SQLite and MySQL, which
+/// both match a column name without case.
+fn column_ref(backend: Backend, column: &str) -> String {
+    if backend == Backend::Postgres {
+        format!("\"{column}\"")
+    } else {
+        column.to_string()
+    }
+}
+
+/// One recorded insert, read into its parts.
+struct Insert {
+    table: String,
+    columns: Vec<String>,
+    values: Vec<String>,
+}
+
+/// Read one `insert into <table> (<columns>) values (<values>)`. Every seed the
+/// fixture carries is of that shape; one that is not fails in the caller rather
+/// than running unchanged on a backend that would refuse it.
+fn insert(sql: &str) -> Option<Insert> {
+    let lowered = sql.to_ascii_lowercase();
+    let into = lowered.find("insert into")? + "insert into".len();
+    let rest = sql[into..].trim_start();
+    let open = rest.find('(')?;
+    let table = rest[..open].trim().to_string();
+    let rest = &rest[open + 1..];
+    let close = rest.find(')')?;
+    let columns = split_top(&rest[..close]);
+    let rest = &rest[close + 1..];
+    let values = rest.to_ascii_lowercase().find("values")? + "values".len();
+    let rest = rest[values..].trim_start();
+    let open = rest.find('(')?;
+    let rest = rest[open + 1..].trim_end();
+    let close = rest.strip_suffix(')')?;
+    Some(Insert {
+        table,
+        columns,
+        values: split_top(close),
+    })
+}
+
+/// Split a comma-separated list. A comma inside a single-quoted string does not
+/// split it; SQL doubles a quote to spell one, and toggling on every quote
+/// leaves the state right across a doubled one.
+fn split_top(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in text.chars() {
+        match character {
+            '\'' => {
+                quoted = !quoted;
+                current.push(character);
+            }
+            ',' if !quoted => {
+                out.push(current.trim().to_string());
+                current.clear();
+            }
+            other => current.push(other),
+        }
+    }
+    assert!(!quoted, "a recorded seed with an unclosed quote");
+    out.push(current.trim().to_string());
+    out
+}
+
+/// Run one recorded seed statement on whichever pool this is.
+async fn execute_seed(pool: &Pool, sql: &str) {
+    match pool.backend() {
+        Backend::Sqlite => {
+            sqlx::query(sql)
+                .execute(pool.sqlite().expect("a SQLite pool"))
+                .await
+                .expect("the recorded statement");
+        }
+        Backend::Mysql => {
+            sqlx::query(sql)
+                .execute(pool.mysql().expect("a MySQL pool"))
+                .await
+                .expect("the recorded statement");
+        }
+        Backend::Postgres => {
+            sqlx::query(sql)
+                .execute(pool.postgres().expect("a PostgreSQL pool"))
+                .await
+                .expect("the recorded statement");
+        }
+    }
+}
+
+/// Compare one recorded reply with the one this backend answered.
+///
+/// Eight arguments, one more than the lint's seven: the rules, the counters and
+/// the observation list are the three the comparison reports into and none of
+/// them can be left behind, so they stay parameters and the allow is the
+/// crate's own convention for the rest (`ferroan-region`'s `give_drive.rs` 372
+/// among them).
+#[allow(clippy::too_many_arguments)]
+fn compare_reply(
+    backend: Backend,
+    fixture: &Value,
+    label: &str,
+    recorded: &[u8],
+    body: &[u8],
+    rules: &Expected,
+    counts: &mut ReplayCounts,
+    observed: &mut Vec<String>,
+) {
+    if recorded == body {
+        return;
+    }
+    if backend == Backend::Sqlite {
+        // SQLite reads in a fixed order the seed steps fix, so the reply is
+        // compared byte for byte with nothing normalised away.
+        observed.push(format!(
+            "{label}: reply {} where the recording says {}",
+            first_difference(
+                &String::from_utf8_lossy(recorded),
+                &String::from_utf8_lossy(body)
+            ),
+            String::from_utf8_lossy(recorded)
+        ));
+        return;
+    }
+    let recorded_canonical = canonical_document(recorded);
+    let answered_canonical = canonical_document(body);
+    if recorded_canonical == answered_canonical {
+        counts.reordered += 1;
+        return;
+    }
+    // A declared divergence. The answer this backend gives must be another
+    // recorded step's answer, read out of the fixture and not written out here,
+    // so the expectation stays the pin's and cannot drift with the handler.
+    let Some((_, from, _)) = rules.replies.iter().find(|(step, _, _)| *step == label) else {
+        observed.push(format!(
+            "{label}: reply {} beyond the row order",
+            first_difference(&recorded_canonical, &answered_canonical)
+        ));
+        return;
+    };
+    let declared = step_reply(fixture, from);
+    if declared == body {
+        counts.declared_replies.push(label.to_string());
+        return;
+    }
+    observed.push(format!(
+        "{label}: reply is neither the recording's nor the {from} step's, {}",
+        first_difference(&canonical_document(&declared), &answered_canonical)
+    ));
+}
+
+/// Compare one recorded table with the snapshot this backend left, one
+/// observation per cell that differs, each naming its row, and every difference
+/// a declared rule covers left out of the observations and counted instead.
+fn compare_table(
+    backend: Backend,
+    label: &str,
+    recorded: &Value,
+    observed_table: &Value,
+    rules: &Expected,
+    counts: &mut ReplayCounts,
+    observed: &mut Vec<String>,
+) {
+    for (side, key) in [("folders", "folderID"), ("items", "inventoryID")] {
+        let recorded_rows = recorded[side].as_array().expect("a recorded table");
+        let observed_rows = observed_table[side].as_array().expect("the snapshot");
+        let identity = |row: &Value| row[key].as_str().expect("a row key").to_string();
+        let recorded_by: Vec<(String, &Value)> = recorded_rows
+            .iter()
+            .map(|row| (identity(row), row))
+            .collect();
+        let observed_by: Vec<(String, &Value)> = observed_rows
+            .iter()
+            .map(|row| (identity(row), row))
+            .collect();
+        // SQLite's snapshot comes out of an `order by`, so the recording's row
+        // order is an order this backend has to answer in, and matching rows by
+        // id below would not see it move. The whole-document comparison this leg
+        // had before the two SQL backends joined it checked that; the keyed one
+        // does not, so the order is compared here and only here. Neither SQL
+        // engine promises an order and the pin's statements carry no `ORDER BY`,
+        // so on those two a moved row is not a difference.
+        if backend == Backend::Sqlite {
+            let recorded_order: Vec<String> = recorded_rows.iter().map(identity).collect();
+            let observed_order: Vec<String> = observed_rows.iter().map(identity).collect();
+            if recorded_order != observed_order {
+                observed.push(format!(
+                    "{label}: {side} rows are in another order, recording {recorded_order:?}, \
+                     this backend {observed_order:?}"
+                ));
+            }
+        }
+        let mut unholdable = 0usize;
+        for (id, row) in &recorded_by {
+            match observed_by.iter().find(|(other, _)| other == id) {
+                None => {
+                    if rules
+                        .absent
+                        .iter()
+                        .any(|(own_side, own_id, _)| *own_side == side && *own_id == id.as_str())
+                    {
+                        unholdable += 1;
+                        counts.absent_rows.push((side.to_string(), id.clone()));
+                    } else {
+                        observed.push(format!("{label}: {side} row {id} is not there"));
+                    }
+                }
+                Some((_, answered)) => {
+                    for (column, value) in row.as_object().expect("a recorded row") {
+                        let cell = answered[column].as_str().unwrap_or_default();
+                        let text = value.as_str().unwrap_or_default();
+                        if cell == text {
+                            continue;
+                        }
+                        if column == "version"
+                            && side == "folders"
+                            && let Some(shortfall) = version_shortfall(rules, id, text, cell)
+                        {
+                            counts.version_shortfalls.push((id.clone(), shortfall));
+                            continue;
+                        }
+                        observed.push(format!(
+                            "{label}: {side} {id} {column} is {cell:?} where the recording \
+                             says {text:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        for (id, _) in &observed_by {
+            if !recorded_by.iter().any(|(other, _)| other == id) {
+                observed.push(format!("{label}: {side} row {id} is not in the recording"));
+            }
+        }
+        if recorded_rows.len() != observed_rows.len() {
+            // The snapshot is short by exactly the rows this backend's schema
+            // cannot hold and no other; a short by more, or a long one, is a
+            // difference no rule covers.
+            let short = recorded_rows.len() > observed_rows.len();
+            if !short || recorded_rows.len() - observed_rows.len() != unholdable {
+                observed.push(format!(
+                    "{label}: {side} carries {} rows where the recording says {}",
+                    observed_rows.len(),
+                    recorded_rows.len()
+                ));
+            }
+        }
+    }
+}
+
+/// The shortfall a declared version rule covers, or `None` when this cell's
+/// difference is not one: the folder is named by a rule, the recording's version
+/// is the higher of the two, and the gap is inside the cap the recording's own
+/// version rises at that rule's steps add up to. A folder with no rule has no cap
+/// and so is never covered.
+fn version_shortfall(rules: &Expected, id: &str, recorded: &str, answered: &str) -> Option<u32> {
+    if !rules.versions.iter().any(|(own, _, _)| *own == id) {
+        return None;
+    }
+    let cap = rules.caps.get(id).copied().unwrap_or(0);
+    let recorded: u32 = recorded.parse().ok()?;
+    let answered: u32 = answered.parse().ok()?;
+    let shortfall = recorded.checked_sub(answered)?;
+    (shortfall >= 1 && shortfall <= cap).then_some(shortfall)
+}
+
+/// The snapshot's projection: every column of the table cast to the text the
+/// recording carries, in [`FOLDER_COLUMNS`] and [`ITEM_COLUMNS`] order, each
+/// aliased to the column's own spelling so the cell reads back by name.
+///
+/// The cast is `text` on SQLite and PostgreSQL and `char` on MySQL, which has
+/// no `text` type to cast to. PostgreSQL is quoted because it folds an unquoted
+/// identifier to lower case and the recording's keys are the table's mixed-case
+/// spellings; SQLite and MySQL match a column name without case, as both of
+/// their stores do.
+fn select(backend: Backend, table: &str, columns: &[&str]) -> String {
+    let cast = match backend {
+        Backend::Mysql => "char",
+        Backend::Sqlite | Backend::Postgres => "text",
+    };
+    let terms = columns.iter().map(|name| {
+        let quoted = if backend == Backend::Postgres {
+            format!("\"{name}\"")
+        } else {
+            (*name).to_string()
+        };
+        format!("cast({quoted} as {cast}) as {quoted}")
+    });
+    format!(
+        "select {} from {table}",
+        terms.collect::<Vec<_>>().join(", ")
+    )
+}
 
 const FOLDER_COLUMNS: &[&str] = &[
     "folderName",
@@ -244,37 +1122,287 @@ async fn snapshot_for(pool: &Pool, agent: &str) -> Value {
 }
 
 async fn snapshot_where(pool: &Pool, agent: Option<&str>) -> Value {
+    let backend = pool.backend();
     let (folder_where, item_where) = match agent {
         None => (String::new(), String::new()),
         Some(agent) => (
-            format!(" where agentID = '{agent}'"),
-            format!(" where avatarID = '{agent}'"),
+            format!(" where {} = '{agent}'", column_ref(backend, "agentID")),
+            format!(" where {} = '{agent}'", column_ref(backend, "avatarID")),
         ),
     };
+    let folders = format!(
+        "{}{folder_where} order by {}",
+        select(backend, "inventoryfolders", FOLDER_COLUMNS),
+        order_key(backend, "folderID")
+    );
+    let items = format!(
+        "{}{item_where} order by {}",
+        select(backend, "inventoryitems", ITEM_COLUMNS),
+        order_key(backend, "inventoryID")
+    );
     json!({
-        "folders": rows(pool, &format!("{FOLDER_SELECT}{folder_where} order by folderID"), FOLDER_COLUMNS).await,
-        "items": rows(pool, &format!("{ITEM_SELECT}{item_where} order by inventoryID"), ITEM_COLUMNS).await,
+        "folders": rows(pool, &folders, FOLDER_COLUMNS).await,
+        "items": rows(pool, &items, ITEM_COLUMNS).await,
     })
 }
 
-async fn rows(pool: &Pool, sql: &str, columns: &[&str]) -> Value {
-    let found = sqlx::query(sql)
-        .fetch_all(pool.sqlite().expect("a SQLite pool"))
-        .await
-        .expect("the snapshot");
-    Value::Array(
-        found
+/// The `order by` key, quoted on PostgreSQL, which folds an unquoted
+/// identifier to lower case and would otherwise sort by a column the table
+/// does not have.
+fn order_key(backend: Backend, column: &str) -> String {
+    if backend == Backend::Postgres {
+        format!("\"{column}\"")
+    } else {
+        column.to_string()
+    }
+}
+
+/// Run the snapshot statement on whichever pool this is and read every column
+/// as the text the recording carries. The three branches differ only in the
+/// pool accessor and the row type, and `try_get` needs the database type, so
+/// they are written out through this macro rather than generic over
+/// `sqlx::Row`.
+macro_rules! snapshot_cells {
+    ($pool:expr, $sql:expr, $columns:expr, $accessor:ident, $what:literal) => {{
+        let pool = $pool.$accessor().expect($what);
+        sqlx::query($sql)
+            .fetch_all(pool)
+            .await
+            .expect("the snapshot")
             .iter()
             .map(|row| {
-                let mut object = serde_json::Map::new();
-                for name in columns {
-                    let text: Option<String> = row.try_get(name).expect("a text column");
-                    object.insert((*name).to_string(), Value::String(text.unwrap_or_default()));
-                }
-                Value::Object(object)
+                $columns
+                    .iter()
+                    .map(|name| {
+                        row.try_get::<Option<String>, _>(name)
+                            .expect("a text column")
+                    })
+                    .collect::<Vec<Option<String>>>()
             })
+            .collect::<Vec<Vec<Option<String>>>>()
+    }};
+}
+
+async fn rows(pool: &Pool, sql: &str, columns: &[&str]) -> Value {
+    let backend = pool.backend();
+    let cells = match backend {
+        Backend::Sqlite => snapshot_cells!(pool, sql, columns, sqlite, "a SQLite pool"),
+        Backend::Mysql => snapshot_cells!(pool, sql, columns, mysql, "a MySQL pool"),
+        Backend::Postgres => snapshot_cells!(pool, sql, columns, postgres, "a PostgreSQL pool"),
+    };
+    Value::Array(
+        cells
+            .iter()
+            .map(|row| object(row, columns, backend))
             .collect(),
     )
+}
+
+/// One row as the recording carries it: every cell the empty string when it is
+/// NULL, as the oracle reads it.
+///
+/// The one rewriting here is PostgreSQL's spelling of the boolean column.
+/// `groupOwned` is `boolean` in `fixtures/db/postgres/schema.sql` and an
+/// integer in the other two, and `cast(... as text)` renders it `true`/`false`
+/// where the other backends render the same bit `1`/`0`. What the store wrote
+/// is what is compared: a row this run stored with `GroupOwned=1` reads `1` on
+/// SQLite and MySQL and `0` on PostgreSQL, which is TB275 and is asserted as
+/// the recorded answer, not rewritten away.
+fn object(cells: &[Option<String>], columns: &[&str], backend: Backend) -> Value {
+    let mut object = serde_json::Map::new();
+    for (name, text) in columns.iter().zip(cells) {
+        let text = match (backend, *name, text.as_deref()) {
+            (Backend::Postgres, "groupOwned", Some("true")) => Some("1"),
+            (Backend::Postgres, "groupOwned", Some("false")) => Some("0"),
+            (_, _, value) => value,
+        };
+        object.insert(
+            (*name).to_string(),
+            Value::String(text.unwrap_or_default().to_string()),
+        );
+    }
+    Value::Object(object)
+}
+
+/// One node of a reply document: the element's name, its attributes, its text
+/// and its children. Enough to compare two replies with the order of one list
+/// taken out of each, and nothing more.
+struct Node {
+    name: String,
+    attributes: Vec<(String, String)>,
+    text: String,
+    children: Vec<Node>,
+}
+
+/// Parse a reply into a tree. Both sides are one root with no namespace, no
+/// comment and no DTD, and a document that is not that fails here rather than
+/// comparing as something it is not.
+fn tree(document: &[u8]) -> Node {
+    use ::xml::reader::{ParserConfig, XmlEvent};
+    let reader = ParserConfig::new()
+        .allow_multiple_root_elements(false)
+        .ignore_comments(true)
+        .coalesce_characters(false)
+        .create_reader(document);
+    let mut stack: Vec<Node> = Vec::new();
+    let mut root = None;
+    for event in reader {
+        match event.expect("a well-formed reply") {
+            XmlEvent::StartElement {
+                name, attributes, ..
+            } => {
+                assert!(
+                    name.namespace.is_none(),
+                    "a namespaced element in the reply: {}",
+                    name.local_name
+                );
+                stack.push(Node {
+                    name: name.local_name,
+                    attributes: attributes
+                        .iter()
+                        .map(|attribute| {
+                            (attribute.name.local_name.clone(), attribute.value.clone())
+                        })
+                        .collect(),
+                    text: String::new(),
+                    children: Vec::new(),
+                });
+            }
+            XmlEvent::Characters(value) | XmlEvent::CData(value) | XmlEvent::Whitespace(value) => {
+                if let Some(node) = stack.last_mut() {
+                    node.text.push_str(&value);
+                }
+            }
+            XmlEvent::EndElement { name } => {
+                let node = stack.pop().expect("a closed element");
+                assert_eq!(node.name, name.local_name, "an element closed by another");
+                match stack.last_mut() {
+                    Some(parent) => parent.children.push(node),
+                    None => root = Some(node),
+                }
+            }
+            XmlEvent::StartDocument { .. }
+            | XmlEvent::EndDocument
+            | XmlEvent::Comment(_)
+            | XmlEvent::ProcessingInstruction { .. }
+            | XmlEvent::Doctype { .. } => {}
+        }
+    }
+    root.expect("the document's root")
+}
+
+/// A reply's canonical form: the same tree with the order of every indexed list
+/// taken out, because neither SQL engine promises one and the pin's own
+/// statements carry no `ORDER BY` (`MySQLGenericTableHandler.cs` 159-185,
+/// `PGSQLGenericTableHandler.cs` 227-258).
+///
+/// An element whose children are all named `<prefix>_<digits>` is that list:
+/// its entries are sorted by their own canonical form and renumbered from
+/// zero, so the same entries in the engine's order and in the recording's give
+/// the same string. Every other element keeps its children's order, which is
+/// where a difference in a dictionary's keys or in the pin's field order still
+/// shows — `<FOLDERS>`, `<FID>`, `<VERSION>` and the `F_<id>` keys of a
+/// `GETMULTIPLEFOLDERSCONTENT` reply are all left alone.
+fn canonical_document(document: &[u8]) -> String {
+    let root = tree(document);
+    format!("<{}>{}...</{}>", root.name, canonical(&root), root.name)
+}
+
+fn canonical(node: &Node) -> String {
+    let mut out = String::new();
+    let mut attributes = node.attributes.clone();
+    attributes.sort();
+    for (name, value) in attributes {
+        out.push_str(&format!(" @{name}={value}"));
+    }
+    out.push_str(&node.text);
+    if let Some(prefix) = indexed_list(&node.children) {
+        let mut entries: Vec<(String, String)> = node
+            .children
+            .iter()
+            .map(|child| (strip_index(&child.name), canonical(child)))
+            .collect();
+        entries.sort();
+        for (index, (_, entry)) in entries.iter().enumerate() {
+            out.push_str(&format!("<{prefix}_{index}>{entry}</{prefix}_{index}>"));
+        }
+    } else {
+        for child in &node.children {
+            out.push_str(&format!(
+                "<{}>{}...</{}>",
+                child.name,
+                canonical(child),
+                child.name
+            ));
+        }
+    }
+    out
+}
+
+/// The common name prefix of an indexed list's elements, or `None` when these
+/// are not one: no children, or any child not named `<prefix>_<digits>` with
+/// that same prefix. `F_<uuid>` keys are not an indexed list, because the part
+/// after the last underscore is not a run of digits.
+fn indexed_list(children: &[Node]) -> Option<String> {
+    let prefix = split_index(&children.first()?.name)?.0;
+    if children
+        .iter()
+        .all(|child| split_index(&child.name).is_some_and(|(own, _)| own == prefix))
+    {
+        Some(prefix.to_string())
+    } else {
+        None
+    }
+}
+
+/// Split `folder_0` into `("folder", 0)`, or `None` when the name is not of
+/// that shape.
+fn split_index(name: &str) -> Option<(&str, usize)> {
+    let (prefix, digits) = name.rsplit_once('_')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((prefix, digits.parse().ok()?))
+}
+
+fn strip_index(name: &str) -> String {
+    split_index(name).map_or_else(|| name.to_string(), |(prefix, _)| prefix.to_string())
+}
+
+/// The first place two strings differ, with context on each side — enough to
+/// tell which cell or which element moved without printing a whole document.
+fn first_difference(recorded: &str, answered: &str) -> String {
+    let common = recorded
+        .bytes()
+        .zip(answered.bytes())
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| recorded.len().min(answered.len()));
+    format!(
+        "at byte {common}: recording {:?}, this backend {:?}",
+        &recorded[boundary_back(recorded, common.saturating_sub(60))
+            ..boundary_forward(recorded, common + 120)],
+        &answered[boundary_back(answered, common.saturating_sub(60))
+            ..boundary_forward(answered, common + 120)]
+    )
+}
+
+/// The nearest character boundary at or before `index`, so a slice around a
+/// difference never starts inside a character.
+fn boundary_back(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// The nearest character boundary at or after `index`.
+fn boundary_forward(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
 }
 
 /// The uuids the fixture owns, from the recorded `known_uuids`.
@@ -1745,15 +2873,23 @@ async fn open_refuses_a_configuration_that_is_not_the_inventory_service() {
     };
     assert!(error.to_string().contains("AuthType"), "{error}");
 
+    // A provider that names none of the pin's three inventory plugins. MySQL
+    // and PostgreSQL are served since Q28g1, so the refusal is for a store this
+    // build has no plugin for, and the message names the three it does have.
     cfg.set(
         "InventoryService",
         "StorageProvider",
-        "OpenSim.Data.MySQL.dll",
+        "OpenSim.Data.Null.dll",
     );
     let Err(error) = InventoryHttp::open(&cfg).await else {
-        panic!("a MySQL provider was accepted");
+        panic!("a provider with no inventory plugin was accepted");
     };
-    assert!(error.to_string().contains("SQLite"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("SQLite, MySQL and PostgreSQL stores"),
+        "{error}"
+    );
     cfg.set(
         "InventoryService",
         "StorageProvider",
