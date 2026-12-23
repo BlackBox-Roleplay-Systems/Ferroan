@@ -288,6 +288,136 @@ pub fn format_f32(value: f32) -> String {
     super::float_text::format_f32(value)
 }
 
+/// A `Login` or `Logout` cell read back to unix seconds, the inverse of
+/// [`unix_general`] and D37's other half.
+///
+/// This crate's own service writes the invariant spelling. The pinned service
+/// writes the en-US one instead, because `GridUserInfo.ToKeyValuePairs` puts
+/// `Login.ToString()` on the wire and that follows the process culture
+/// (IGridUserService.cs 95): `1/1/1970 12:00:00 AM` on an en-US machine, with
+/// this runtime's narrow no-break space before `AM`/`PM` where the invariant
+/// form has a plain one. D37 records that a region parses either spelling, and
+/// the two differ only in padding and in the meridiem, so one rule reads both:
+/// `M/d/yyyy H:mm:ss`, with an optional `AM` or `PM` that makes the hour
+/// twelve-hour. The year is four digits and the minute and second are two, as
+/// both spellings write them; a cell that is not one of the two answers `None`.
+///
+/// Both spellings name a UTC instant, and the caller reads them as one. The
+/// pinned `GridUserService.ToInfo` builds the `DateTime` from
+/// `Util.ToDateTime` over `Util.UnixEpoch`, a UTC `DateTime`
+/// (GridUserService.cs 200-203, Util.cs 185-186), and
+/// `XmlRpcUserExistsMethod` reads it back with `Util.ToUnixTime`
+/// (RemoteAdminPlugin.cs 1293, Util.cs 1157-1161) — the seconds it was built
+/// from, with no zone shift on either side of the wire.
+///
+/// A cell that is neither spelling answers `None`, and the caller reads that as
+/// the epoch. The pinned runtime does something else there: a failed
+/// `DateTime.TryParse` leaves `Login` at `DateTime.MinValue`
+/// (IGridUserService.cs 72-73), and `Util.ToUnixTime` of that is about -62
+/// billion seconds, which the `(int)` cast at Util.cs 1157 wraps into a
+/// negative number no cell asked for. No viewer or server reads a
+/// misconfigured culture's grid-user date, so Ferroan answers zero and
+/// docs/found/Q694a.md records the choice.
+pub fn parse_general_date(text: &str) -> Option<i32> {
+    // The runtime separates the meridiem with U+202F on this platform; the
+    // invariant form and a plain-space en-US form both separate with U+0020.
+    let text = text.replace('\u{202f}', " ");
+    let mut parts = text.split(' ');
+    let date = parts.next()?;
+    let time = parts.next()?;
+    let meridiem = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut date_parts = date.split('/');
+    let month_field = date_parts.next()?;
+    let day_field = date_parts.next()?;
+    let year_field = date_parts.next()?;
+    // Four digits is the year both spellings write; a two-digit year belongs
+    // to another pattern's pivot rule and is not one D37 names.
+    if date_parts.next().is_some() || year_field.len() != 4 {
+        return None;
+    }
+    let (month, day, year) = (
+        digits(month_field)?,
+        digits(day_field)?,
+        digits(year_field)?,
+    );
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let mut time_parts = time.split(':');
+    let hour_field = time_parts.next()?;
+    let minute = padded(time_parts.next()?)?;
+    let second = padded(time_parts.next()?)?;
+    if time_parts.next().is_some() || minute > 59 || second > 59 {
+        return None;
+    }
+    let hour = match (digits(hour_field)?, meridiem) {
+        (hour, None) if hour <= 23 => hour,
+        // The general format's meridiem reads case-insensitively, and `12` is
+        // the hour both readings share: midnight and noon.
+        (hour @ 1..=12, Some(text)) if text.eq_ignore_ascii_case("AM") => hour % 12,
+        (hour @ 1..=12, Some(text)) if text.eq_ignore_ascii_case("PM") => hour % 12 + 12,
+        _ => return None,
+    };
+    if !valid_day(year, month, day) {
+        return None;
+    }
+    let seconds = i64::from(days_from_civil(year, month, day)) * 86_400
+        + i64::from(hour) * 3600
+        + i64::from(minute) * 60
+        + i64::from(second);
+    i32::try_from(seconds).ok()
+}
+
+/// One component of a general date: ASCII digits only, no sign, and no padding
+/// rule of its own.
+fn digits(text: &str) -> Option<i32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// The minute and second of a general date, which both spellings pad to two
+/// digits.
+fn padded(text: &str) -> Option<i32> {
+    (text.len() == 2).then(|| digits(text)).flatten()
+}
+
+fn valid_day(year: i32, month: i32, day: i32) -> bool {
+    if day < 1 {
+        return false;
+    }
+    let length = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    day <= length
+}
+
+/// Days from the civil epoch, the inverse of [`civil_from_days`] (Hinnant's
+/// `days_from_civil`, which that function inverts).
+fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
+    let year = i64::from(year) - i64::from(month <= 2);
+    let shifted = if year >= 0 { year } else { year - 399 };
+    let era = shifted / 400;
+    let year_of_era = year - era * 400;
+    let month_of_era = i64::from(if month > 2 { month - 3 } else { month + 9 });
+    let day_of_year = (153 * month_of_era + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -300,4 +430,91 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { year + 1 } else { year };
     (year as i32, month as u32, day as u32)
+}
+
+#[cfg(test)]
+mod general_date_tests {
+    use super::{en_us_general, parse_general_date, unix_general};
+
+    /// Both spellings D37 names read back to the seconds they were written
+    /// from, over the two values the crate's own tests already pin and the two
+    /// ends of the range the `i32` answer allows.
+    #[test]
+    fn both_spellings_read_back_to_the_instant() {
+        for seconds in [0, 1_700_000_000, i32::MAX] {
+            assert_eq!(
+                parse_general_date(&unix_general(seconds)),
+                Some(seconds),
+                "the invariant general spelling of {seconds}"
+            );
+            assert_eq!(
+                parse_general_date(&en_us_general(seconds)),
+                Some(seconds),
+                "the en-US general spelling of {seconds}"
+            );
+        }
+    }
+
+    /// The runtime puts U+202F before the meridiem, and the pinned connector's
+    /// `DateTime.TryParse` reads it; so does this rule.
+    #[test]
+    fn the_narrow_space_meridiem_reads_as_the_plain_one() {
+        let plain = en_us_general(1_700_000_000);
+        let at = plain.rfind(' ').expect("a meridiem separator");
+        let narrow = format!("{}\u{202f}{}", &plain[..at], &plain[at + 1..]);
+        assert_ne!(narrow, plain, "the two spellings differ");
+        assert_eq!(parse_general_date(&narrow), Some(1_700_000_000));
+    }
+
+    /// A leap day, and the two hours the meridiem shares.
+    #[test]
+    fn the_calendar_and_the_shared_hours_read() {
+        let leap = unix_general(1_709_164_800);
+        assert_eq!(
+            leap, "02/29/2024 00:00:00",
+            "2024-02-29 in the invariant form"
+        );
+        assert_eq!(parse_general_date(&leap), Some(1_709_164_800));
+        assert_eq!(parse_general_date("1/1/1970 12:00:00 AM"), Some(0));
+        assert_eq!(parse_general_date("1/1/1970 12:00:00 PM"), Some(43_200));
+        assert_eq!(parse_general_date("1/1/1970 01:00:00 PM"), Some(46_800));
+        assert_eq!(parse_general_date("12/31/1969 23:59:59"), Some(-1));
+    }
+
+    /// A cell that is not one of the two spellings answers `None`: a two-digit
+    /// year, a month or a day the calendar refuses, an hour or a minute out of
+    /// range, a meridiem the rule does not know, a zero hour with one, a date
+    /// with no time, and a second second past the `i32` range.
+    #[test]
+    fn a_cell_the_rule_does_not_name_reads_as_nothing() {
+        for text in [
+            "",
+            "1/1/1970",
+            "1/1/70 00:00:00",
+            "13/01/1970 00:00:00",
+            "00/01/1970 00:00:00",
+            "02/30/1970 00:00:00",
+            "02/29/1970 00:00:00",
+            "1/1/1970 24:00:00",
+            "1/1/1970 00:60:00",
+            "1/1/1970 00:00:60",
+            "1/1/1970 0:0:0",
+            "1/1/1970 0:00:00 AM",
+            "1/1/1970 13:00:00 PM",
+            "1/1/1970 12:00:00 XM",
+            "1/1/1970T00:00:00",
+            "1-1-1970 00:00:00",
+            " 1/1/1970 00:00:00",
+            "1/1/1970  00:00:00",
+        ] {
+            assert_eq!(
+                parse_general_date(text),
+                None,
+                "{text:?} is not a named spelling"
+            );
+        }
+        // One second past the range an `i32` of unix seconds holds.
+        assert_eq!(parse_general_date(&unix_general(i32::MAX)), Some(i32::MAX));
+        assert_eq!(parse_general_date("01/20/2038 03:14:48"), None);
+    }
 }
