@@ -1524,7 +1524,7 @@ fn an_infinite_waypoint_is_refused_at_the_post_and_reported() {
     // cargo runs one binary's tests in parallel, so the equality below is only
     // this test's while the lock is held. The id has one raiser,
     // `report_nonfinite_post` (`frame/scene_targets.rs` 154) at the walk's
-    // refused post (392), and this is the one test that reaches it: the
+    // refused post (402), and this is the one test that reaches it: the
     // infinity below is the only non-finite value any frame test puts in a
     // store, and `targets.rs`'s NaN cases exercise the registries directly
     // and never reach `post_target`; without the lock a second raiser would
