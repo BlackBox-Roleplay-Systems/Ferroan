@@ -1235,28 +1235,18 @@ fn dump_regions(database: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
-/// The `VmRSS` of one process, in KiB, off procfs.
-fn rss_kib(pid: u32) -> Result<u64, String> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .map_err(|error| format!("could not read /proc/{pid}/status: {error}"))?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            let kib = rest.trim().trim_end_matches(" kB").trim();
-            return kib
-                .parse()
-                .map_err(|_| format!("/proc/{pid}/status carries no numeric VmRSS: {kib:?}"));
-        }
-    }
-    Err(format!("/proc/{pid}/status has no VmRSS line"))
-}
-
 /// The four processes' resident memory, sampled with every grid up: what
-/// the pair costs, for the run's report and the dispatch answer.
+/// the pair costs, for the run's report and the dispatch answer. The read
+/// goes through [`crate::memory::sample`], the harness's reader for
+/// `/proc/<pid>/status`, so this path carries the same bound as every other
+/// read of that file: `live.memory-status-bytes`, 16 KiB, hard, refused
+/// through `ferroan_diag` and named in the refusal. No second reader of the
+/// file exists in this module, and none is added here.
 fn sample_rss(samples: &[(&str, u32)]) -> Result<(u64, Vec<(String, u64)>), String> {
     let mut rows = Vec::with_capacity(samples.len());
     let mut total = 0u64;
     for (label, pid) in samples {
-        let kib = rss_kib(*pid)?;
+        let kib = crate::memory::sample(*pid)?.rss_kib;
         total += kib;
         rows.push(((*label).to_owned(), kib));
     }
