@@ -1,0 +1,5 @@
+# `money.migrate-rows`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `money.migrate-rows` | 100,000 rows | `crates/ferroan-money/src/migrate.rs` (`refuse_past_migrate_rows`), `crates/ferroan-money/src/totalsales.rs` (`init_total_sales_table`) | hard | no | No matching cap. Five places size a `string[,]` from a `SELECT COUNT(*)` and then read every cell of every row into it: `UpdateBalancesTable1` 427, `UpdateUserInfoTable1` 537, `UpdateTransactionsTable6` 709, `UpdateTransactionsTable10` 821 and `initTotalSalesTable` 1196. The database decides how much one `Initialise` materialises, and each of the five runs inside it, so a grid with a long transaction history pays for all five in one open. Ferroan streams the same rows and refuses the row that would pass this count, under this id; the readout's observed value is one more than the bound. The same 100,000-row figure is `inventory.rows` for the inventory store, which reads the same shape of table. |
