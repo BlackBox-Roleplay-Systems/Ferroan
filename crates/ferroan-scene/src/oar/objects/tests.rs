@@ -1793,19 +1793,50 @@ async fn every_placement_count_and_folded_row_matches_the_pins_load_objects() {
         }
 
         assert_eq!(load.loaded, expected.loaded, "case {name}: loaded");
-        // `ignoredObjects` is the pin's own subtraction and it logs nothing when the
-        // subtraction is not positive, which is the merge-replace case; Ferroan
-        // counts the members it actually skipped, and the two agree there too.
-        assert_eq!(
-            load.mergeskip,
-            expected.mergeskip.unwrap_or(0),
-            "case {name}: mergeskip"
-        );
-        assert_eq!(
-            load.ignored,
-            expected.ignored.unwrap_or(0),
-            "case {name}: ignored"
-        );
+        // The pin writes neither of these figures as a number unless the count is
+        // positive: `mergeskip` only inside the collision block at 795-800, and
+        // `ignoredObjects` — its own `int` subtraction of the loaded count and
+        // `mergeskip` from the member count, 792 — only under `if (ignoredObjects > 0)`
+        // at 801. So eleven of the thirteen cases record null for each, and a null is
+        // the absence of a number, not a zero the pin produced. A substituted zero
+        // would read as though the recording carried one, so where it carries none the
+        // two claims the recording does support are asserted: Ferroan skipped nothing,
+        // and the run's own lines hold no such line, which is also the relation the
+        // oracle used to write the null (`Program.cs` 524-525) and so guards the
+        // fixture against a log and a count that disagree.
+        match expected.mergeskip {
+            Some(number) => assert_eq!(load.mergeskip, number, "case {name}: mergeskip"),
+            None => {
+                assert_eq!(
+                    load.mergeskip, 0,
+                    "case {name}: the pin logged no collision line, so it merged no skip"
+                );
+                assert!(
+                    !expected
+                        .logs
+                        .iter()
+                        .any(|line| line.contains("Replaced ") || line.contains("Skipped ")),
+                    "case {name}: the fixture's logs carry a collision line its count read as \
+                     none: {:?}",
+                    expected.logs
+                );
+            }
+        }
+        match expected.ignored {
+            Some(number) => assert_eq!(load.ignored, number, "case {name}: ignored"),
+            None => {
+                assert_eq!(
+                    load.ignored, 0,
+                    "case {name}: the pin logged no Ignored line, so it ignored nothing"
+                );
+                assert!(
+                    !expected.logs.iter().any(|line| line.contains("Ignored ")),
+                    "case {name}: the fixture's logs carry an Ignored line its count read as \
+                     none: {:?}",
+                    expected.logs
+                );
+            }
+        }
         // The owner rewrite's own lookups, in order. The pin's list also carries the
         // store's `RemoveObject` for a merge replace, which this side does not call
         // here: `ObjectEvent::Delete` reports it and the caller's commit takes it, so
