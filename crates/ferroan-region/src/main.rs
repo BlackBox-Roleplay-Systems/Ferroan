@@ -2389,7 +2389,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
                 // override are the circuit's, as they are for `RegionInfo`
-                // and `PreloadSound` above.
+                // and `PreloadSound` above. The second of the two, 160, is the
+                // packet Q480c's `llClearCameraParams` sends as well, so its
+                // arm is here and not down beside the setter's.
                 ferroan_scene::AvatarPacket::RemoveInventoryItem(packet) => {
                     out.push(ferroan_client::AvatarPacket::RemoveInventoryItem(packet));
                 }
@@ -2414,6 +2416,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
+                }
+                // The follow-cam setter (Q480c) reaches the granting viewer
+                // alone: the frame built it whole from a granted
+                // `llSetCameraParams`, and it carries no `AgentData`, so as
+                // with the parcel media packets above there is no session for
+                // the circuit to stamp.
+                ferroan_scene::AvatarPacket::SetFollowCamProperties(packet) => {
+                    out.push(ferroan_client::AvatarPacket::SetFollowCamProperties(packet));
                 }
             }
         }
@@ -7604,6 +7614,89 @@ mod tests {
         );
     }
 
+    /// `serve` installs the environment module's door on the frame and hands
+    /// the frame's settings-save queue to the write worker (Q803), and no unit
+    /// test can see either: every region test in the crate builds a frame with
+    /// `TerrainFrame::start_without_map` and calls the stage's own work, and
+    /// none starts a region, because the harness the wiring needs is the whole
+    /// of this driver's start path. This row's own frame tests drive the two
+    /// entry points — `TerrainFrame::set_environment_module` and
+    /// `spawn_write_worker_with_settings` — so both startup hunks could be
+    /// deleted and they would stay green. That is the blind spot Q669's review
+    /// round recorded for the experience handles and answered the same way: a
+    /// source-structure witness over the two stages' own text, in the shape of
+    /// the two `serve_installs_*` tests above, so a startup that drops the
+    /// install or the handoff reddens the test instead of shipping the region.
+    #[test]
+    fn serve_installs_the_environment_door() {
+        let source = include_str!("startup.rs");
+        let rest = source.split_once("async fn serve(").expect("serve").1;
+        // `serve` is the driver and the stages below it are its moved body, one
+        // function per stage, exactly as `serve_binds_the_experience_handles`
+        // reads them.
+        let (_, below) = rest.split_once("\n}\n").expect("the driver's close");
+        let stage = |name: &str| -> String {
+            let open = below
+                .find(&format!("async fn {name}("))
+                .unwrap_or_else(|| panic!("{name}: the stages do not hold it"));
+            let after = &below[open..];
+            let close = after.find("\n}\n").expect("the stage's close");
+            after[..close + 3].to_owned()
+        };
+
+        let workers = stage("stage_workers");
+        let at_guard = workers
+            .find("if let Some(frame) = terrain")
+            .expect("stage_workers holds the loaded frame");
+        let at_install = workers
+            .find("frame.set_environment_module(simulation.environment())")
+            .expect("stage_workers installs the environment module on the frame");
+        let at_circuit = workers
+            .find("simulation.bind_circuit(")
+            .expect("stage_workers binds the circuit");
+        let at_clone = workers
+            .find("simulation.clone()")
+            .expect("stage_workers clones the state onto another task");
+        assert!(
+            at_guard < at_install && at_install < at_circuit && at_circuit < at_clone,
+            "the door installs over the loaded frame, before the state is bound \
+             to the circuit and cloned onto another task, so the frame holds the \
+             module before anything downstream reads it: \
+             {at_guard} < {at_install} < {at_circuit} < {at_clone}"
+        );
+        assert_eq!(
+            workers.matches("set_environment_module(").count(),
+            1,
+            "one install, and it hands the frame the state's own `Arc` rather \
+             than building a module: a second instance would be a second \
+             `m_DefaultEnv` for one region, the process static the pin's \
+             `EnvironmentModule` carries (60)"
+        );
+
+        let estate = stage("stage_estate");
+        let at_inbox = estate
+            .find("frame.settings_save_inbox()")
+            .expect("stage_estate takes the frame's settings-save queue");
+        let at_worker = estate
+            .find("spawn_write_worker_with_settings(")
+            .expect("stage_estate starts the worker that drains the queue");
+        let at_plain = estate
+            .find("spawn_write_worker(")
+            .expect("stage_estate keeps the worker the queue-less arm starts");
+        assert!(
+            at_inbox < at_worker && at_worker < at_plain,
+            "the queue is taken once and the worker that drains it starts with \
+             it, and the plain worker after it is the `None` arm's fallback: \
+             {at_inbox} < {at_worker} < {at_plain}"
+        );
+        assert!(
+            estate[at_worker..].contains("config.object_store.clone()"),
+            "the worker the saves join is the one over the region's own object \
+             store, so a stored settings row is the same write the five \
+             viewer-driven paths make and not a second connection"
+        );
+    }
+
     /// The dwell oracle's own recording of the fixture region's handle — the
     /// top-level `handle` field of `fixtures/dwell/observations.json`, what
     /// the pin's `RegionInfo` carried for `Location=256,256`
@@ -8431,6 +8524,48 @@ mod tests {
             config.handle(),
             "the install passes the config's handle to the frame"
         );
+    }
+
+    /// Q746: the region's startup arms the circuit's groups-module flag from
+    /// the parsed config — `dispatch_circuits` reads `GroupsClient::registered()`
+    /// and writes it before serving, so the circuit's 207 drop follows the
+    /// config rather than a default. This runs the real startup over a parsed
+    /// config with the groups connector on and off and reads the flag back
+    /// from the server being served: the remote pair registers from the config
+    /// alone — no store, no server — so the value is the config's. A startup
+    /// that dropped the arming call or inverted the value fails one side.
+    #[tokio::test]
+    async fn the_startup_arms_the_circuit_groups_flag_from_the_config() {
+        let mut on = Harness::with_groups(None).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !on.circuit.groups_module() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the startup arms the flag from the config's groups connector");
+        on.finish().await.unwrap();
+
+        let mut off = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            None,
+            GodAccount::plain(),
+        )
+        .await;
+        // The off side has no positive signal to poll for: give the startup
+        // the window the on side's poll takes, then assert the flag stayed at
+        // its unarmed default, as the shipped config's unregistered module
+        // leaves it.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            !off.circuit.groups_module(),
+            "no groups connector in the config leaves the flag off"
+        );
+        off.finish().await.unwrap();
     }
 
     /// The estate word the report sends is computed from the rows the install
@@ -9479,6 +9614,252 @@ mod tests {
         .await
         .unwrap();
         assert!(stored.is_some());
+    }
+
+    /// Q746: the three ownership `SceneCall` arms are the only join between
+    /// the decoded packet and the frame's `apply_parcel_*` handlers — the
+    /// circuit's tests post into a recording scene and the frame's tests
+    /// drive `apply` directly, so a dropped arm, a release swapped with the
+    /// reclaim, or a foreign local id or group would leave both green while
+    /// production stored nothing. This drives all three through `scene_call`,
+    /// the function the dispatch closure calls, into a real frame over the
+    /// region store's parcel fixture, in bypass mode so the gates admit
+    /// without a seated identity. The witness is the parcel element the
+    /// arrived agent then receives through the sender: the initial-land
+    /// request is answered after every request the frame has seen, so the
+    /// change an arm queued is already stored when the element is built, and
+    /// the load-time map handle — which an edit never moves — cannot vouch
+    /// for it. Each arm leaves the element a different way: the deed moves
+    /// the owner to the parcel's group, marks it group-owned and keeps the
+    /// sale fields and the claim date; the release hands the parcel to the
+    /// estate owner, clears the group and the sale fields and leaves the
+    /// claim and the avatar fields alone; the reclaim turns the three avatar
+    /// fields back on and stamps the claim.
+    #[tokio::test]
+    async fn the_ownership_scene_calls_arm_reach_the_frame() {
+        use ferroan_scene::client_flags::PermissionMode;
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-ownership-arms");
+        let path = dir.path().join("RegionStore.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let seed = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../../../fixtures/regionstore/parcels.sql"))
+            .execute(&seed)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&seed).await;
+        let estate = Uuid::from_u128(77);
+        let connection = format!("Data Source={};Version=3", path.display());
+        let parcels = ferroan_scene::parcels::open_parcels(
+            Some(&connection),
+            "11111111-1111-1111-1111-111111111111".parse().unwrap(),
+            [256, 256],
+            estate,
+        )
+        .await
+        .unwrap();
+        let west = parcels
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.name == "West")
+            .expect("the fixture stores West in this region");
+        // The witnesses must be non-vacuous: a grouped parcel on sale with an
+        // authorised buyer, owned by someone other than the estate armed here.
+        assert!(
+            !west.group.is_nil()
+                && west.sale_price > 0
+                && !west.auth_buyer.is_nil()
+                && west.owner != estate,
+            "the arms' fixture parcel must be grouped, on sale, with a buyer, and not the estate's"
+        );
+        let local_id = west.local_id;
+        let group = west.group;
+        let sale_price = west.sale_price;
+        let auth_buyer = west.auth_buyer;
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        frame
+            .set_edit_permissions(PermissionMode::Bypass)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let record = Arc::clone(&seen);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, element| {
+                record.lock().unwrap().push(element.to_vec());
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let agent = Uuid::from_u128(99);
+        frame
+            .arrive(
+                agent,
+                ferroan_scene::Presence {
+                    position: [6.0, 2.0, 30.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 64.0,
+                },
+                [1.0, 0.0, 0.0],
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // The deed first: it is the only arm that moves the owner to a group,
+        // and the only one that keeps the sale fields and the claim date.
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::ParcelDeedToGroup {
+                local_id,
+                group_id: group,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied), "the deed arm queues");
+        let text = String::from_utf8_lossy(&send_and_take(&frame, &seen, agent).await).into_owned();
+        assert!(
+            text.contains(&format!("<key>OwnerID</key><uuid>{group}</uuid>")),
+            "the deed moves the owner to the parcel's group: {text}"
+        );
+        assert!(
+            text.contains(&format!("<key>GroupID</key><uuid>{group}</uuid>")),
+            "the deed sets the group as the parcel's own: {text}"
+        );
+        assert!(
+            text.contains("<key>IsGroupOwned</key><boolean>1</boolean>"),
+            "the deed marks the parcel group-owned: {text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "<key>SalePrice</key><integer>{sale_price}</integer>"
+            )),
+            "the deed keeps the sale price: {text}"
+        );
+        assert!(
+            text.contains(&format!("<key>AuthBuyerID</key><uuid>{auth_buyer}</uuid>")),
+            "the deed keeps the authorised buyer: {text}"
+        );
+        let claimed = claim_date_of(&text);
+
+        // The release: the estate owner takes it, the group and the sale
+        // fields go, and the claim date stays — the reclaim is the arm that
+        // stamps it.
+        let reply = scene_call(&frame, agent, SceneCall::ParcelRelease { local_id })
+            .reply()
+            .await
+            .unwrap();
+        assert!(
+            matches!(reply, SceneReply::Applied),
+            "the release arm queues"
+        );
+        let text = String::from_utf8_lossy(&send_and_take(&frame, &seen, agent).await).into_owned();
+        assert!(
+            text.contains(&format!("<key>OwnerID</key><uuid>{estate}</uuid>")),
+            "the release hands the parcel to the estate owner: {text}"
+        );
+        assert!(
+            text.contains("<key>GroupID</key><uuid />"),
+            "the release clears the group: {text}"
+        );
+        assert!(
+            text.contains("<key>IsGroupOwned</key><boolean>0</boolean>"),
+            "the release clears the group-owned bit: {text}"
+        );
+        assert!(
+            text.contains("<key>SalePrice</key><integer />"),
+            "the release clears the sale price: {text}"
+        );
+        assert!(
+            text.contains("<key>AuthBuyerID</key><uuid />"),
+            "the release clears the authorised buyer: {text}"
+        );
+        assert!(
+            text.contains("<key>SeeAVs</key><boolean>0</boolean>"),
+            "abandon leaves the avatar fields as the fixture stores them: {text}"
+        );
+        assert_eq!(
+            claim_date_of(&text),
+            claimed,
+            "abandon does not stamp the claim: {text}"
+        );
+
+        // The reclaim: the three avatar fields come back and the claim
+        // stamps — the two things the release above leaves alone.
+        let reply = scene_call(&frame, agent, SceneCall::ParcelReclaim { local_id })
+            .reply()
+            .await
+            .unwrap();
+        assert!(
+            matches!(reply, SceneReply::Applied),
+            "the reclaim arm queues"
+        );
+        let text = String::from_utf8_lossy(&send_and_take(&frame, &seen, agent).await).into_owned();
+        assert!(
+            text.contains("<key>SeeAVs</key><boolean>1</boolean>"),
+            "the reclaim turns SeeAVs back on: {text}"
+        );
+        assert!(
+            text.contains("<key>AnyAVSounds</key><boolean>1</boolean>"),
+            "the reclaim turns AnyAVSounds back on: {text}"
+        );
+        assert!(
+            text.contains("<key>GroupAVSounds</key><boolean>1</boolean>"),
+            "the reclaim turns GroupAVSounds back on: {text}"
+        );
+        assert!(
+            text.contains(&format!("<key>OwnerID</key><uuid>{estate}</uuid>")),
+            "the reclaim keeps the estate owner: {text}"
+        );
+        assert_ne!(
+            claim_date_of(&text),
+            claimed,
+            "the reclaim stamps the claim: {text}"
+        );
+    }
+
+    /// Force the frame to build the arrived agent's parcel element and take
+    /// it: the sender door is empty between arms, so the one element that
+    /// arrives is the one this arm's store produced.
+    async fn send_and_take(
+        frame: &TerrainFrame,
+        seen: &Mutex<Vec<Vec<u8>>>,
+        agent: Uuid,
+    ) -> Vec<u8> {
+        seen.lock().unwrap().clear();
+        frame.initial_land(agent).unwrap().wait().await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "the arrived agent hears exactly one element");
+        seen[0].clone()
+    }
+
+    /// The claim date's serialized run, whatever format it carries.
+    fn claim_date_of(text: &str) -> String {
+        let key = "<key>ClaimDate</key>";
+        let start = text
+            .find(key)
+            .map(|i| i + key.len())
+            .expect("the element carries the claim date");
+        let rest = &text[start..];
+        let end = rest.find("</date>").unwrap_or(rest.len());
+        rest[..end].to_string()
     }
 
     use ferroan_client::CircuitExpect;
@@ -10784,6 +11165,9 @@ mod tests {
         state: SimulationState,
         base: String,
         udp: SocketAddr,
+        // The served circuit, for the startup test that reads the armed
+        // groups-module flag back (Q746).
+        circuit: CircuitServer,
         requests: Arc<Mutex<Vec<FieldMap>>>,
         presence_missing: Arc<std::sync::atomic::AtomicBool>,
         fail_presence_logout: Arc<std::sync::atomic::AtomicBool>,
@@ -10981,6 +11365,27 @@ mod tests {
             .await
         }
 
+        /// The groups-connector harness (Q746): the parsed config names the
+        /// remote groups pair, so `GroupsClient::registered()` answers true and
+        /// the startup arms the circuit's groups-module flag before serving.
+        /// The connector registers from the config alone — it touches no store
+        /// and no server — so the flag's value is the config's, which is what
+        /// the arming test reads back.
+        async fn with_groups(scene: Option<Arc<TerrainFrame>>) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\nGroupsServerURI=http://127.0.0.1:9\n"
+                    .to_string(),
+            )
+            .await
+        }
+
         /// [`Harness::with_scene`] with ini sections appended after the god
         /// settings, for a test whose wiring reads keys the fixed ini does not
         /// carry.
@@ -11110,6 +11515,7 @@ mod tests {
             // open and never drained. The routing test reads it.
             let (region_writes, region_inbox) =
                 mpsc::channel(ferroan_region::region_info_write::WRITE_QUEUE);
+            let circuit_for_harness = circuit.clone();
             // Q664: the estate handler the (260) `instantmessage` raise
             // delivers through. The harness serves no `/estate` route, but
             // the `[Estates]` section is present with no other handler named,
@@ -11144,6 +11550,9 @@ mod tests {
                 state,
                 base,
                 udp,
+                // The served circuit itself, so the startup test can read the
+                // groups-module flag `dispatch_circuits` armed back (Q746).
+                circuit: circuit_for_harness,
                 requests,
                 presence_missing,
                 fail_presence_logout,
