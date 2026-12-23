@@ -505,9 +505,10 @@ impl ParcelMap {
     }
 
     /// The `Bitmap` column bytes this parcel's land row arrived with (Q648),
-    /// or `None` for a generated parcel. A store write returns these bytes the
-    /// way the pin's `fillLandRow` returns `land.Bitmap`; the writer falls back
-    /// to the 256 m whole-region bitmap when there are none. The bytes ride
+    /// or `None` for a parcel [`Self::fill_unclaimed`] generated, which has no
+    /// row. A store write returns these bytes the way the pin's `fillLandRow`
+    /// returns `land.Bitmap`, and answers [`Self::cells_bitmap`] for a
+    /// generated parcel rather than leaving the payload `None`. The bytes ride
     /// the parcel itself, so this answers what the found parcel carries
     /// whatever a reconstruction did to the vector around it.
     pub fn stored_bitmap(&self, local_id: i32) -> Option<&[u8]> {
@@ -516,6 +517,29 @@ impl ParcelMap {
             .find(|parcel| parcel.local_id == local_id)?
             .stored_bitmap
             .as_deref()
+    }
+
+    /// The `Bitmap` bytes this parcel's own cells encode, whether or not a row
+    /// arrived for it (Q224).
+    ///
+    /// The same encoding the divide and the join carry — `properties::land_bitmap`
+    /// over the grid, which is the pin's `ConvertLandBitmapToBytes` (`LandObject.cs`
+    /// 1621) reached from `SetLandBitmap` at 1284 and 1295 and from the join's
+    /// master at `LandManagementModule.cs` 1400 — and the bytes are `cells.len() / 8`
+    /// long, the region's whole grid.
+    ///
+    /// A generated parcel needs it because [`Self::fill_unclaimed`] gives it no
+    /// row: Q224 opened the store to every parcel, so an edit landing on the
+    /// generated remainder queues a write, and a write whose payload is `None`
+    /// goes out as the writer's 512-byte whole-region `0xFF` claim — the bytes
+    /// Q74's initial write uses for the default parcel, which owns the whole
+    /// region and so is right there. A remainder owns only the cells no row
+    /// claimed, so the fallback would write a row over its neighbours' cells and
+    /// the next load's [`Self::insert`] would keep the first and drop the second
+    /// with `ignoring overlapping parcel`. For a parcel that does own the whole
+    /// region these bytes are the fallback's, bit for bit.
+    pub fn cells_bitmap(&self, local_id: i32) -> Vec<u8> {
+        properties::land_bitmap(&self.cells, self.width, local_id.max(0) as u32)
     }
 
     #[cfg(test)]
@@ -830,8 +854,10 @@ impl ParcelMap {
                 parcel.local_id = self.parcels.len() as i32 + 1;
                 parcel.area = (16 * unclaimed) as i32;
                 let id = parcel.local_id as u32;
-                // A generated parcel has no land row and no stored bitmap;
-                // the writer's fallback is the bytes Q74's initial write uses.
+                // A generated parcel has no land row and so no stored bitmap;
+                // its store write answers [`Self::cells_bitmap`] instead of the
+                // writer's whole-region fallback, which would claim the cells
+                // the rows beside it own (Q224).
                 self.parcels.push(parcel);
                 id
             };

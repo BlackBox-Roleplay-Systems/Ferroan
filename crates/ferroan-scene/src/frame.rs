@@ -31806,8 +31806,9 @@ impl Scene {
 
     /// One parcel's store write for a stored edit (Q648, opened to every parcel
     /// by Q224). The payload is the stored parcel as the map now holds it plus
-    /// the `Bitmap` bytes its land row arrived with; `None` when the map holds no
-    /// parcel at that local id.
+    /// its `Bitmap` bytes: the ones its land row arrived with, or for a parcel
+    /// `fill_unclaimed` generated the encoding of the cells it owns. `None` when
+    /// the map holds no parcel at that local id.
     ///
     /// Q648 gated this on D39's ordinary path, which writes the default
     /// whole-region parcel only. The pin has no such gate: `Scene.cs` 953 wires
@@ -31820,9 +31821,17 @@ impl Scene {
         local_id: i32,
     ) -> Option<crate::persist::StoredLand> {
         let parcel = map.by_local_id(local_id)?.clone();
+        // The row's bytes when a row arrived, and the encoding of the parcel's
+        // own cells when none did — the generated remainder has no row, and a
+        // `None` payload would go out as the writer's 512-byte whole-region
+        // `0xFF` claim over cells its neighbours own, which the next load's
+        // `ParcelMap::insert` answers by dropping one of the two rows.
+        let bitmap = map
+            .stored_bitmap(local_id)
+            .map_or_else(|| map.cells_bitmap(local_id), <[u8]>::to_vec);
         Some(crate::persist::StoredLand {
             parcel,
-            bitmap: map.stored_bitmap(local_id).map(<[u8]>::to_vec),
+            bitmap: Some(bitmap),
         })
     }
 
@@ -62635,6 +62644,32 @@ mod tests {
             .ok()
     }
 
+    /// How many bits a `Bitmap` column's bytes set. Popcount does not depend on
+    /// the byte order, so a test that counts against it witnesses *how many*
+    /// cells a payload claims without restating the encoder that laid them out.
+    fn set_bits(bitmap: &[u8]) -> usize {
+        bitmap.iter().map(|byte| byte.count_ones() as usize).sum()
+    }
+
+    /// A store write for a parcel `fill_unclaimed` generated claims exactly the
+    /// cells the map gives it and not the writer's whole-region fallback: the
+    /// payload's set bits equal `area / 16`, and `fill_unclaimed` derives that
+    /// area from the same count of unclaimed cells it then hands this local id.
+    /// Under the fallback the payload would be `None`, and under an encoding of
+    /// another parcel's cells the two counts would differ.
+    fn a_generated_parcel_stores_only_its_own_cells(land: &crate::persist::StoredLand) {
+        let bitmap = land
+            .bitmap
+            .as_deref()
+            .expect("the generated parcel's own cells encode, not the writer's fallback");
+        assert_eq!(
+            set_bits(bitmap),
+            (land.parcel.area / 16) as usize,
+            "parcel {} claims its own cells and no neighbour's",
+            land.parcel.id
+        );
+    }
+
     /// Q648: a stored edit of the default parcel queues the store write the
     /// pin's `UpdateLandObject` reaches through `TriggerLandObjectUpdated`
     /// (LandObject.cs 719, LandManagementModule.cs 274, EventManager.cs
@@ -62739,6 +62774,8 @@ mod tests {
     /// `GlobalID` names whatever the parcel is, so an edit that landed on another
     /// parcel — here the generated remainder at local id 3 — stores in memory
     /// *and* queues the write. Q648 asserted the opposite and named this row.
+    /// The payload is the encoding of the remainder's own cells rather than
+    /// `None`, which the clean-time test below holds against the parcel's area.
     #[tokio::test]
     async fn an_edit_of_a_non_default_parcel_is_stored_too() {
         let parcels = loaded_region_parcels().await;
@@ -62784,6 +62821,7 @@ mod tests {
         assert_eq!(land.parcel.id, stored.id, "the parcel the edit landed on");
         assert_eq!(land.parcel.local_id, generated);
         assert_eq!(land.parcel.name, "Generated edit");
+        a_generated_parcel_stores_only_its_own_cells(&land);
         assert!(
             queued.removals.is_empty(),
             "an edit removes no parcel: one store, no removal"
@@ -62796,11 +62834,17 @@ mod tests {
     /// reaches `StoreLandObject` through the same `UpdateLandObject` event, so
     /// the clean time of the generated remainder queues a write of its own.
     ///
-    /// The queued payload carries no bitmap bytes, and that is the parcel's own
-    /// state rather than a loss: `fill_unclaimed` generated it, so it has no
-    /// `land` row for `stored_land_write` to return bytes from, and the writer
-    /// falls back to the whole-region bitmap — which is what the generated
-    /// remainder claims anyway.
+    /// The queued payload carries the encoding of the cells the generated
+    /// remainder owns and not `None`. `fill_unclaimed` gave it no `land` row, and
+    /// a `None` payload goes out as the writer's 512-byte whole-region `0xFF`
+    /// claim — the bytes Q74's initial write uses for the default parcel, which
+    /// owns the whole region — over the cells West and East own here, and the
+    /// next load's `ParcelMap::insert` answers two overlapping rows by keeping
+    /// the first and dropping the second. The assertion counts the payload's set
+    /// bits against the parcel's own area: `fill_unclaimed` sets
+    /// `area = 16 * unclaimed` and then gives every unclaimed cell that id, so
+    /// the two agree only when the bytes claim exactly its cells, and popcount
+    /// is order-independent, so the check does not restate the encoder.
     #[tokio::test]
     async fn a_clean_time_edit_of_a_non_default_parcel_is_stored_too() {
         let parcels = loaded_region_parcels().await;
@@ -62835,7 +62879,7 @@ mod tests {
         assert_eq!(land.parcel.local_id, generated);
         assert_eq!(land.parcel.other_clean_time, 7331);
         assert_eq!(land.parcel.name, stored.name, "the rest of the row");
-        assert_eq!(land.bitmap, None, "no row arrived for this parcel");
+        a_generated_parcel_stores_only_its_own_cells(&land);
         assert!(
             queued.removals.is_empty(),
             "a clean time removes no parcel: one store, no removal"
@@ -63122,11 +63166,16 @@ mod tests {
     }
 
     /// The generated default parcel of a fresh region — the map Q74's initial
-    /// write covers before any row exists — queues a write with no bitmap
-    /// bytes, and the writer supplies the 256 m whole-region bitmap that
-    /// initial write uses (persist.rs `StoredLand`).
+    /// write covers before any row exists — queues a write carrying the encoding
+    /// of the cells it owns, and for a parcel that owns the whole region those
+    /// bytes are byte for byte what the writer's fallback supplies
+    /// (persist.rs `StoredLand`, `DEFAULT_BITMAP_LEN`). Q224's second self-review
+    /// drawing found the door answering `None` here and at the two remainder
+    /// doors, where the fallback claims cells the rows beside it own. This is the
+    /// case where the two agree, and holding it is what shows the fix changes no
+    /// row Q74's initial write writes.
     #[tokio::test]
-    async fn the_generated_default_parcel_queues_a_write_without_bitmap_bytes() {
+    async fn the_generated_default_parcel_queues_a_write_of_the_whole_region_bitmap() {
         let owner = Uuid::from_u128(77);
         let map = crate::parcels::test_parcel_cover(owner, 0);
         let mut scene = scene_with(&Arc::new(map));
@@ -63155,9 +63204,19 @@ mod tests {
         let queued = take_queued(&mut scene).expect("the edit queued a land write");
         let land = queued.land.expect("a land write");
         assert_eq!(land.parcel.name, "Fresh region");
+        a_generated_parcel_stores_only_its_own_cells(&land);
+        let bitmap = land
+            .bitmap
+            .as_deref()
+            .expect("the parcel's own cells encode, not the writer's fallback");
         assert_eq!(
-            land.bitmap, None,
-            "a generated parcel has no stored row bytes"
+            bitmap.len(),
+            crate::persist::DEFAULT_BITMAP_LEN,
+            "the region's whole grid, which is the length that fallback is"
+        );
+        assert!(
+            bitmap.iter().all(|byte| *byte == 0xff),
+            "and a parcel that owns the whole region encodes to exactly the bytes it supplies, so Q74's initial write is unchanged"
         );
     }
 

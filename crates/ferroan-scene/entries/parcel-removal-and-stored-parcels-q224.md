@@ -88,7 +88,14 @@ cut would have gone out as the writer's 512-byte `0xFF` whole-region constant
 over the parent's pre-split claim — two rows that overlap, and the next load's
 overlap guard drops one — while a join's master would have kept only its own
 cells and lost the joined-over ones on restart. An edit still stores the bytes
-its row arrived with, and calls nothing.
+its row arrived with, and calls nothing. A parcel `fill_unclaimed` generated has
+no row and therefore no bytes to return, which is the third door's case: an edit
+landing on the generated remainder stores the encoding of the cells it owns
+rather than leaving the payload `None` for the writer's whole-region constant,
+which would claim the cells the rows beside it own and the next load's overlap
+guard would drop one of the two — `ParcelMap::cells_bitmap`, held by
+`a_generated_parcel_stores_only_its_own_cells` against the parcel's own area,
+since a popcount does not depend on the byte order the encoder lays out.
 
 The three backends' land statements are now measured against the pin rather than
 only read in it. `cargo xtask regionstore parcels-sqlite`, `parcels-mysql` and
