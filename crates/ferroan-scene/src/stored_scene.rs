@@ -6367,14 +6367,15 @@ impl StoredScene {
     /// moves a word the aggregates are folded from and the pin schedules the
     /// root's full update, while slots 0 and 4 write words the fold reads
     /// nothing of and the pin leaves unscheduled. Ferroan caches no effective
-    /// permissions to compare against —
-    /// `client_flags::LinksetPermissions::from_parts` folds the linkset's on
-    /// read, off the very item rows this writes, so the next read already
-    /// answers the new fold — and so cannot see that the aggregate moved; it
-    /// offers neither the schedule the pin makes nor the withholding it makes
-    /// when the aggregate does not move. `docs/found/Q448.md` records the
-    /// difference and the two ways to close it. `Some(false)` is the name the
-    /// part holds nothing under (5531), `Some(true)` the write.
+    /// permissions to compare against — `client_flags::LinksetPermissions::from_parts`
+    /// folds the linkset's on read, off the very item rows this writes, so the
+    /// next read already answers the new fold — and so cannot see that the
+    /// aggregate moved; it offers neither the schedule the pin makes nor the
+    /// withholding it makes when the aggregate does not move.
+    /// `docs/decisions/D-Q448-inventory-perm-mask-schedule.md` is that record and
+    /// carries the two ways to close it, and `docs/found/Q448.md` carries the
+    /// measurement beside it. `Some(false)` is the name the part holds nothing
+    /// under (5531), `Some(true)` the write.
     pub(crate) fn set_item_perm_mask(
         &self,
         local_id: u32,
@@ -7374,7 +7375,7 @@ impl StoredScene {
     }
 
     /// The commit the pin's exclusive removal leaves standing when the add
-    /// that follows it aborts: `RemoveInventoryItem` (1472-1500 at Pin10) has
+    /// that follows it aborts: `RemoveInventoryItem` (1472-1514 at Pin10) has
     /// already run when `AddInventoryItem` answers the empty name (1075-1076),
     /// Ferroan's cap or a taken item id (1098-1099), so the removal's own
     /// effects answer with it — the item gone, the inventory serial stepped
@@ -7430,7 +7431,7 @@ impl StoredScene {
     /// addressed part's task inventory as `AddInventoryItemExclusive`
     /// (`SceneObjectPartInventory.cs` 1041-1059) lands it. The pin's
     /// exclusive removal of the first same-name item (1046-1056) runs first —
-    /// its `RemoveInventoryItem` (1472-1500) commits before the add — then
+    /// its `RemoveInventoryItem` (1472-1514) commits before the add — then
     /// `AddInventoryItem` (1072-1108): the name
     /// `FindAvailableInventoryName` (1011-1024) chooses, `ParentID`,
     /// `ParentPartID` and `GroupID` from the part (1078-1081), the random id

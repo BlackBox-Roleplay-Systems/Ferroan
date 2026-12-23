@@ -35,7 +35,7 @@ impl Scene {
     // 5560-5571 and `FixedCopyTransfer` 5573-5574) and 5880-5953
     // (`llRequestInventoryData`) at Pin10 7dbaf74dd6, with the removal's scene
     // half at `SceneObjectPartInventory.cs` 1472-1514, the drop flag's
-    // aggregation at `SceneObjectPart.cs` 5451-5500, the mask indices at
+    // aggregation at `SceneObjectPart.cs` 5451-5501, the mask indices at
     // `SlConst.cs` 150-154 and the LSL permission bits at 204-208. The two
     // converters and the landmark text live in `crate::inventory_edits`; the
     // three writes land through `StoredScene`'s own change path and the fourth
@@ -47,9 +47,9 @@ impl Scene {
     // the administrator rule over the *part's* owner. A gone part answers the
     // null host as every scene call does.
 
-    /// `Changed.INVENTORY` (`SceneObjectPart.cs` 47-67's enum, 1): the flag
+    /// `Changed.INVENTORY` (`SceneObjectPart.cs` 48-65's enum, the member at 50): the flag
     /// `RemoveInventoryItem` fires through `TriggerScriptChangedEvent` when
-    /// scripts remain (`SceneObjectPartInventory.cs` 1508), the one flag of
+    /// scripts remain (`SceneObjectPartInventory.cs` 1499), the one flag of
     /// the row's three writes the scripts of the prim can hear.
     const CHANGED_INVENTORY: i32 = 1;
 
@@ -82,11 +82,11 @@ impl Scene {
     /// counterpart and `docs/found/Q452.md` records them: the part's script
     /// map losing the id, the `Scripted` bit coming back off when that was the
     /// last script (1487), `HasInventoryChanged` (1094) and the
-    /// `TriggerRemoveScript` scene event (1505). The one the row can reach —
-    /// `TriggerScriptChangedEvent(Changed.INVENTORY)` (1508) — rides
+    /// `TriggerRemoveScript` scene event (1497). The one the row can reach —
+    /// `TriggerScriptChangedEvent(Changed.INVENTORY)` (1499) — rides
     /// [`Self::post_part_changed`], which walks the part's items *after* the
     /// removal, so the script that removed its own item does not hear it, as
-    /// the pin's `m_scripts.Remove` (1483) leaves it.
+    /// the pin's `m_scripts.Remove` (1482) leaves it.
     pub(super) fn scene_remove_inventory(&self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -184,7 +184,9 @@ impl Scene {
     /// caches no effective permissions to compare against, so it cannot see that
     /// the aggregate moved, and offering unconditionally would send the update
     /// the pin withholds on the two slots that do not move it.
-    /// `docs/found/Q448.md` records the difference and the two ways to close it.
+    /// `docs/decisions/D-Q448-inventory-perm-mask-schedule.md` is that record and
+    /// carries the two ways to close it, and `docs/found/Q448.md` carries the
+    /// measurement beside it.
     pub(super) fn scene_set_inventory_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
