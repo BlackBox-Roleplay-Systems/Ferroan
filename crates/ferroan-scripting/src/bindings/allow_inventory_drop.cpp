@@ -8,7 +8,7 @@
 // `m_host.ParentGroup.RootPart.AllowedDrop = (add != 0)` (5695), so any
 // nonzero integer including a negative one allows the drop and zero refuses
 // it. The second half is `RootPart.aggregateScriptEvents()` (5698),
-// `SceneObjectPart.cs` 5451-5500: the aggregated script events are OR'd back
+// `SceneObjectPart.cs` 5451-5502: the aggregated script events are OR'd back
 // together, the `AllowInventoryDrop` prim flag (65536, `PrimFlags` in the
 // pin's OpenMetaverse dependency) is put into the part's local flags when the
 // field is set, and the root's aggregation recurses into the group's own

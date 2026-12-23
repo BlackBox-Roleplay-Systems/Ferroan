@@ -35,7 +35,7 @@ impl Scene {
     // 5560-5571 and `FixedCopyTransfer` 5573-5574) and 5880-5953
     // (`llRequestInventoryData`) at Pin10 7dbaf74dd6, with the removal's scene
     // half at `SceneObjectPartInventory.cs` 1472-1514, the drop flag's
-    // aggregation at `SceneObjectPart.cs` 5451-5501, the mask indices at
+    // aggregation at `SceneObjectPart.cs` 5451-5502, the mask indices at
     // `SlConst.cs` 150-154 and the LSL permission bits at 204-208. The two
     // converters and the landmark text live in `crate::inventory_edits`; the
     // three writes land through `StoredScene`'s own change path and the fourth

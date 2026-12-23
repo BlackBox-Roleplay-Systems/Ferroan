@@ -14,7 +14,7 @@
 //! 5692-5699 (`llAllowInventoryDrop`), 5525-5556 (`llSetInventoryPermMask`) and
 //! 5880-5953 (`llRequestInventoryData`) at Pin10 `7dbaf74dd6`, with the removal's
 //! scene half at `SceneObjectPartInventory.cs` 1472-1514, the drop flag's
-//! aggregation at `SceneObjectPart.cs` 5451-5500 and the dataserver fan-out at
+//! aggregation at `SceneObjectPart.cs` 5451-5502 and the dataserver fan-out at
 //! `LSLSystemAPI.cs` 19538-19546.
 //!
 //! What the script-oracle recording carries and this file cannot is the pin's

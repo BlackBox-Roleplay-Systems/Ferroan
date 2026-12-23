@@ -6439,7 +6439,7 @@ impl StoredScene {
     /// `m_host.ParentGroup.RootPart.AllowedDrop = (add != 0)`
     /// (`LSLSystemAPI.cs` 5695 at Pin10) on the linkset's **root**, not the
     /// calling part, followed by `RootPart.aggregateScriptEvents()` (5698).
-    /// The aggregation (`SceneObjectPart.cs` 5451-5500) folds the part's
+    /// The aggregation (`SceneObjectPart.cs` 5451-5502) folds the part's
     /// `AllowedDrop` field into `m_localFlags` as `PrimFlags.AllowInventoryDrop`
     /// (5478-5483, the bit 65536 in the pin's OpenMetaverse dependency) and,
     /// called on the root, takes the `ParentGroup.RootPart == this` branch
