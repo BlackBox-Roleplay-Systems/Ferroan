@@ -102,8 +102,12 @@ pub const FLAG_ALL: i32 = 7;
 /// values the pin answers rather than two, and it is always empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HealthReadout {
-    /// The pin's return value: [`HEALTH_STARTING`], [`HEALTH_UP`] up to
-    /// [`HEALTH_UP`] plus the three bits plus the login bonus, so 0 through 6.
+    /// The pin's return value: [`HEALTH_STARTING`], or [`HEALTH_UP`]
+    /// (`Scene.cs` 6057) plus one per fresh bit (6072–6088, three of them) plus
+    /// one for a login inside [`LOGIN_WINDOW_MS`] (6109–6110), so 0 through 5.
+    /// The pin's own doc block at 6040–6056 stops at 5 and says so, which is
+    /// what `every_stamp_fresh_reads_the_highest_health` asserts and what
+    /// [docs/found/Q805.md](../../../docs/found/Q805.md) records.
     pub health: i32,
     /// The pin's `out int flags`: [`FLAG_FRAME`], [`FLAG_INCOMING`] and
     /// [`FLAG_OUTGOING`], 0 through 7.
