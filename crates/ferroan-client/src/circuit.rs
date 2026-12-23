@@ -108,18 +108,17 @@ use ferroan_protocol::msgs::{
     EstateOwnerMessage, ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData,
     LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
     MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDelink,
-    ObjectDescription,
-    ObjectDeselect, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
-    ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
-    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
-    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer, RezObject,
-    SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
-    start_ping_check,
+    ObjectDescription, ObjectDeselect, ObjectDrop, ObjectDuplicate, ObjectExtraParams,
+    ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDivide, ParcelDwellRequest,
+    ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestXfer, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -3682,16 +3681,16 @@ impl State {
             // refusing, as the drop arm records. NeedValidateIDs already checked
             // the packet's agent and session: 112 is `NotTrusted` and carries
             // both (`message_template.msg` 2395–2401).
-            if let Ok(request) = packet.decode::<ObjectAttach>() {
-                if let Some(block) = request.object_data.first() {
-                    self.post_scene(
-                        expect.agent_id,
-                        SceneCall::ObjectAttach {
-                            local_id: block.object_local_id,
-                            point: request.agent_data.attachment_point,
-                        },
-                    );
-                }
+            if let Ok(request) = packet.decode::<ObjectAttach>()
+                && let Some(block) = request.object_data.first()
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectAttach {
+                        local_id: block.object_local_id,
+                        point: request.agent_data.attachment_point,
+                    },
+                );
             }
         } else if packet.id == ObjectDrop::ID {
             // `HandleObjectDrop` (LLClientView.cs 9437–9448) invokes

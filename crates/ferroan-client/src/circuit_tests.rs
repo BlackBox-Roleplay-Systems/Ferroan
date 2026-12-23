@@ -16383,10 +16383,12 @@ async fn the_object_attach_packet_posts_one_call_for_the_first_block_only() {
     attach.agent_data.session_id = expect.session_id;
     attach.agent_data.attachment_point = 4 | 0x80;
     for local_id in [7u32, 8] {
-        attach.object_data.push(ferroan_protocol::msgs::object_attach::ObjectData {
-            object_local_id: local_id,
-            rotation: glam::Quat::from_array([0.0, 0.0, 0.0, 1.0]),
-        });
+        attach
+            .object_data
+            .push(ferroan_protocol::msgs::object_attach::ObjectData {
+                object_local_id: local_id,
+                rotation: glam::Quat::from_array([0.0, 0.0, 0.0, 1.0]),
+            });
     }
     let bytes = wire(&attach, 1, &[]);
     let packet = parse_packet(&bytes).unwrap();
@@ -16397,7 +16399,11 @@ async fn the_object_attach_packet_posts_one_call_for_the_first_block_only() {
         .unwrap();
 
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(calls.len(), 1, "one post per packet, as the pin's handler reads");
+    assert_eq!(
+        calls.len(),
+        1,
+        "one post per packet, as the pin's handler reads"
+    );
     let posted = calls
         .iter()
         .map(|call| match call {

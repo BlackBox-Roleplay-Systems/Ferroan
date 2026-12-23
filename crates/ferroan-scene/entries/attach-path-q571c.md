@@ -110,7 +110,8 @@ appearance row. `ShowAttachInUserInventory`'s `GetItem` lookup (1409–1411) has
 counterpart either, since the scene holds no inventory rows and the frame thread
 does not block on the service, so the record's asset id is nil and
 `AvatarAppearance.SetAttachment`'s already-attached refusal (`AvatarAppearance.cs`
-660) never fires on a Ferroan-written record. All three are recorded in
+661–664, whose first condition is `!existingAttachment.AssetID.IsZero()`) never
+fires on a Ferroan-written record. All three are recorded in
 `docs/found/Q571c.md`.
 
 The script events are not fired. 743's `TriggerOnAttach` is the `attach` event

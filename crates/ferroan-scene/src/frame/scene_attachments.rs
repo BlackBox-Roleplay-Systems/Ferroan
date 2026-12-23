@@ -445,12 +445,7 @@ impl TerrainFrame {
     /// module and returns nothing. The pin's `HandleObjectAttach`
     /// (`LLClientView.cs` 9414–9422) reads `ObjectData[0]` and no later block,
     /// so the circuit posts one call per packet and not per block. (Q571c)
-    pub fn object_attach(
-        &self,
-        agent: Uuid,
-        local_id: u32,
-        point: u8,
-    ) -> Result<(), TerrainError> {
+    pub fn object_attach(&self, agent: Uuid, local_id: u32, point: u8) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectAttach {
             agent,
             local_id,
@@ -496,9 +491,7 @@ impl Scene {
         }
         // 1465–1470: `remoteClient.SceneAgent is not ScenePresence sp`.
         if !self.presences.contains_key(&agent) {
-            tracing::error!(
-                "[ATTACHMENTS MODULE]: Could not find presence {agent}"
-            );
+            tracing::error!("[ATTACHMENTS MODULE]: Could not find presence {agent}");
             return;
         }
         // 1473–1475: `m_scene.GetSceneObjectPart(objectLocalID)`, and the null
@@ -590,6 +583,13 @@ impl Scene {
     /// call this writer arrives off the region frame loop. Where the pin's
     /// pre-lock snapshot would admit a second attach in that window, Ferroan
     /// refuses it and reports `region.attachments`. (Q571c)
+    ///
+    /// Eight arguments, which is the pin's own count and not a Ferroan one:
+    /// `resumeScripts` is false at every caller this row has — 600 is the only
+    /// one — but 1359 is the pin's second caller, inside the rez-from-inventory
+    /// path Q571e lands, and it is the one that passes it true, so the parameter
+    /// stays here under its name rather than being dropped and re-added.
+    #[allow(clippy::too_many_arguments)]
     fn attach_object_internal(
         &mut self,
         agent: Uuid,
@@ -769,10 +769,7 @@ impl Scene {
         // with no link has none to give and the root keeps the zero it arrived
         // with. 1146's point byte and 1149's group-side flag went with the
         // seat above.
-        let parent = self
-            .viewers
-            .get(&agent)
-            .map_or(0, |viewer| viewer.local_id);
+        let parent = self.viewers.get(&agent).map_or(0, |viewer| viewer.local_id);
         self.objects.attach_to_agent(root, pos, parent);
 
         if !silent {
@@ -842,15 +839,11 @@ impl Scene {
     /// carries a nil asset — which is the shape Q571d's `AttachmentRecord`
     /// already documents for a row the service produced, and it means
     /// `AvatarAppearance.SetAttachment`'s already-attached refusal
-    /// (`AvatarAppearance.cs` 660) never fires on a Ferroan-written record.
+    /// (`AvatarAppearance.cs` 661–664, whose first condition is
+    /// `!existingAttachment.AssetID.IsZero()`) never fires on a Ferroan-written
+    /// record.
     /// Both gaps are recorded in `docs/found/Q571c.md`.
-    fn show_attach_in_user_inventory(
-        &mut self,
-        agent: Uuid,
-        point: u8,
-        item: Uuid,
-        append: bool,
-    ) {
+    fn show_attach_in_user_inventory(&mut self, agent: Uuid, point: u8, item: Uuid, append: bool) {
         // 1397–1401
         if item.is_nil() {
             tracing::error!(
@@ -876,16 +869,11 @@ impl Scene {
         } else {
             0
         };
-        let changed = self
-            .presences
-            .get_mut(&agent)
-            .is_some_and(|avatar| {
-                avatar.appearance_attachments.set_attachment(
-                    i32::from(point) | flag,
-                    item,
-                    Uuid::nil(),
-                )
-            });
+        let changed = self.presences.get_mut(&agent).is_some_and(|avatar| {
+            avatar
+                .appearance_attachments
+                .set_attachment(i32::from(point) | flag, item, Uuid::nil())
+        });
         // 1415–1422: the save queue behind the `changed` answer. The pin's
         // `AvatarFactory is not null` test is Ferroan's `queue_appearance_save`,
         // which skips a child presence before queueing.

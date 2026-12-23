@@ -27,7 +27,10 @@ use super::*;
 use crate::terse::ViewerFeed;
 
 /// The module's resolved section, the two reads `Initialise` (64–76) makes.
-fn attach_config(enabled: bool, wear_replaces_all: bool) -> crate::attachments::AttachmentsModuleConfig {
+fn attach_config(
+    enabled: bool,
+    wear_replaces_all: bool,
+) -> crate::attachments::AttachmentsModuleConfig {
     crate::attachments::AttachmentsModuleConfig {
         enabled,
         wear_replaces_all,
@@ -36,7 +39,10 @@ fn attach_config(enabled: bool, wear_replaces_all: bool) -> crate::attachments::
 
 /// Install a resolved section through the frame's own door and answer its
 /// active state, as Q571b's report scene and Q571d's drop scene do.
-fn install_attach_module(scene: &mut Scene, config: crate::attachments::AttachmentsModuleConfig) -> bool {
+fn install_attach_module(
+    scene: &mut Scene,
+    config: crate::attachments::AttachmentsModuleConfig,
+) -> bool {
     let (reply, done) = pending();
     assert!(answer(
         Request::AttachmentsConfig {
@@ -115,9 +121,10 @@ fn attach_interest() -> crate::culling::CullSettings {
 /// One seated viewer with an open circuit and default rights, the shape
 /// `can_take` reads.
 fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
-    scene
-        .presences
-        .insert(agent, Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false));
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+    );
     let feed = Arc::new(ViewerFeed::with_objects(
         scene.board.clone(),
         Arc::clone(&scene.objects),
@@ -190,7 +197,14 @@ fn one_group_scene() -> (
 /// The packet-112 post, the way the circuit's arm reaches it: the local id, the
 /// packet's point with its append bit still on, and the circuit's agent.
 fn attach_post(scene: &mut Scene, agent: Uuid, local_id: u32, point: u8) {
-    apply(Inbound::ObjectAttach { agent, local_id, point }, scene);
+    apply(
+        Inbound::ObjectAttach {
+            agent,
+            local_id,
+            point,
+        },
+        scene,
+    );
 }
 
 /// A group's root local id, resolved through the scene rather than assumed:
@@ -269,13 +283,19 @@ fn the_point_chain_resolves_the_way_the_pins_does() {
     // the point and not at the position it wore before.
     assert_eq!(
         crate::attachments::resolve_point(2, 1, 0, attached, absolute),
-        Ok(crate::attachments::ResolvedPoint { point: 2, pos: zero }),
+        Ok(crate::attachments::ResolvedPoint {
+            point: 2,
+            pos: zero
+        }),
     );
     // 644–647: the asked point equal to the saved last point restores the
     // stored position instead of zeroing it.
     assert_eq!(
         crate::attachments::resolve_point(1, 4, 1, attached, absolute),
-        Ok(crate::attachments::ResolvedPoint { point: 1, pos: attached }),
+        Ok(crate::attachments::ResolvedPoint {
+            point: 1,
+            pos: attached
+        }),
     );
     // 650–654 then 657–661: asking 0 falls back to the stored point, and when
     // that is also zero to the saved last point with its position.
@@ -284,11 +304,17 @@ fn the_point_chain_resolves_the_way_the_pins_does() {
     // Default, so the offset the chain carries out is 628's own.
     assert_eq!(
         crate::attachments::resolve_point(0, 3, 0, attached, absolute),
-        Ok(crate::attachments::ResolvedPoint { point: 3, pos: absolute }),
+        Ok(crate::attachments::ResolvedPoint {
+            point: 3,
+            pos: absolute
+        }),
     );
     assert_eq!(
         crate::attachments::resolve_point(0, 0, 5, attached, absolute),
-        Ok(crate::attachments::ResolvedPoint { point: 5, pos: attached }),
+        Ok(crate::attachments::ResolvedPoint {
+            point: 5,
+            pos: attached
+        }),
     );
     // 664–669: with nothing stored and nothing saved the left hand takes it,
     // at a zero offset.
@@ -303,14 +329,26 @@ fn the_point_chain_resolves_the_way_the_pins_does() {
     // append bit never reaches a step.
     assert_eq!(
         crate::attachments::resolve_point(0x80 | 2, 0, 0, attached, absolute),
-        Ok(crate::attachments::ResolvedPoint { point: 2, pos: zero }),
+        Ok(crate::attachments::ResolvedPoint {
+            point: 2,
+            pos: zero
+        }),
     );
     // 671–675: the bound refuses what the four steps left above `LastValid`,
     // which is what makes the refusal reachable at all — the mask leaves 0 to
     // 127 and the stored byte reaches 255.
-    assert_eq!(crate::attachments::resolve_point(0, 56, 0, attached, absolute), Err(56));
-    assert_eq!(crate::attachments::resolve_point(0, 0, 200, attached, absolute), Err(200));
-    assert_eq!(crate::attachments::resolve_point(127, 0, 0, attached, absolute), Err(127));
+    assert_eq!(
+        crate::attachments::resolve_point(0, 56, 0, attached, absolute),
+        Err(56)
+    );
+    assert_eq!(
+        crate::attachments::resolve_point(0, 0, 200, attached, absolute),
+        Err(200)
+    );
+    assert_eq!(
+        crate::attachments::resolve_point(127, 0, 0, attached, absolute),
+        Err(127)
+    );
     assert!(crate::attachments::resolve_point(55, 0, 0, attached, absolute).is_ok());
 }
 
@@ -346,7 +384,11 @@ fn a_packet_at_chest_wears_the_groups_own_root() {
 
     assert!(scene.presences[&wearer()].attachments.holds(local));
     assert!(scene.objects.is_attachment(local), "the group-side mark");
-    assert_eq!(scene.objects.attachment_point(local), 1, "the root wears Chest");
+    assert_eq!(
+        scene.objects.attachment_point(local),
+        1,
+        "the root wears Chest"
+    );
     let part = root_part(&scene, local);
     assert_eq!(
         part.parent_id,
@@ -369,11 +411,17 @@ fn the_refusals_send_nothing_but_the_take_alert() {
     // The module's gate (1456–1457).
     let (mut scene, feed, _save) = one_group_scene();
     install_attach_module(&mut scene, attach_config(false, true));
-    let local = root_of_uuid(&scene, Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551));
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
     drain(&feed);
     attach_post(&mut scene, wearer(), local, 1);
     assert!(!scene.presences[&wearer()].attachments.holds(local));
-    assert!(alerts_of(&feed).is_empty(), "the disabled gate sends nothing");
+    assert!(
+        alerts_of(&feed).is_empty(),
+        "the disabled gate sends nothing"
+    );
 
     // An id the scene holds no part for (1473–1475), which logs nothing.
     let (mut scene, feed, _save) = one_group_scene();
@@ -385,7 +433,10 @@ fn the_refusals_send_nothing_but_the_take_alert() {
     // A group already worn is not takeable (1973–1975), so the refusal lands
     // before 684's duplicate test and sends the one alert 1481 names.
     let (mut scene, feed, _save) = one_group_scene();
-    let local = root_of_uuid(&scene, Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551));
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
     drain(&feed);
     attach_post(&mut scene, wearer(), local, 1);
     assert!(alerts_of(&feed).is_empty(), "the first wear sends no alert");
@@ -403,7 +454,10 @@ fn the_refusals_send_nothing_but_the_take_alert() {
 #[test]
 fn a_sat_group_is_refused() {
     let (mut scene, feed, _save) = one_group_scene();
-    let local = root_of_uuid(&scene, Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551));
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
     let sitter = other_agent(9);
     seat_viewer(&mut scene, sitter);
     // The sitter takes a seat on the group's own root, which is what
@@ -560,8 +614,16 @@ fn the_bound_admits_the_38th_and_refuses_the_39th() {
     let (mut scene, _feed, asked) = scene_with_worn(37);
     let before = attachment_hits();
     attach_post(&mut scene, wearer(), asked, 1);
-    assert_eq!(scene.attachments_count(wearer()), 38, "37 plus the admitted");
-    assert_eq!(attachment_hits(), before, "the admitted one reports nothing");
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        38,
+        "37 plus the admitted"
+    );
+    assert_eq!(
+        attachment_hits(),
+        before,
+        "the admitted one reports nothing"
+    );
 
     let (mut scene, _feed, asked) = scene_with_worn(38);
     let before = attachment_hits();
@@ -581,7 +643,7 @@ fn two_attaches_racing_for_the_last_place_leave_the_bound_holding() {
     for index in 0..37 {
         list.add(PresenceAttachment {
             root_local_id: index + 1,
-            uuid: Uuid::from_u128(u128::from(index as u32) + 1),
+            uuid: Uuid::from_u128(u128::from(index) + 1),
             point: 1,
         });
     }
@@ -595,7 +657,10 @@ fn two_attaches_racing_for_the_last_place_leave_the_bound_holding() {
     let (admitted_a, admitted_b) = std::thread::scope(|scope| {
         let a = scope.spawn(move || first.add_within(seat(1000), MAX).is_ok());
         let b = scope.spawn(move || second.add_within(seat(1001), MAX).is_ok());
-        (a.join().expect("the first racer"), b.join().expect("the second racer"))
+        (
+            a.join().expect("the first racer"),
+            b.join().expect("the second racer"),
+        )
     });
     assert_ne!(admitted_a, admitted_b, "exactly one racer is admitted");
     assert_eq!(list.count(), 38, "the bound holds at 38");
@@ -623,7 +688,10 @@ fn seat(root: u32) -> PresenceAttachment {
 #[test]
 fn a_private_hud_is_killed_for_every_client_but_the_wearer() {
     let (mut scene, feed, _save) = one_group_scene();
-    let local = root_of_uuid(&scene, Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551));
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
     let watcher = other_agent(5);
     let watcher_feed = seat_viewer(&mut scene, watcher);
     drain(&feed);
@@ -631,16 +699,26 @@ fn a_private_hud_is_killed_for_every_client_but_the_wearer() {
 
     attach_post(&mut scene, wearer(), local, 31);
 
-    assert_eq!(kills_of(&watcher_feed), vec![local], "the other client is told");
+    assert_eq!(
+        kills_of(&watcher_feed),
+        vec![local],
+        "the other client is told"
+    );
     assert!(kills_of(&feed).is_empty(), "the wearer is not");
 
     let (mut scene, feed, _save) = one_group_scene();
-    let local = root_of_uuid(&scene, Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551));
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
     let watcher_feed = seat_viewer(&mut scene, other_agent(6));
     drain(&feed);
     drain(&watcher_feed);
     attach_post(&mut scene, wearer(), local, 1);
-    assert!(kills_of(&watcher_feed).is_empty(), "Chest is not a HUD point");
+    assert!(
+        kills_of(&watcher_feed).is_empty(),
+        "Chest is not a HUD point"
+    );
 }
 
 /// 1414 and 1415–1421: the appearance record carries the point the chain
@@ -650,7 +728,10 @@ fn a_private_hud_is_killed_for_every_client_but_the_wearer() {
 #[test]
 fn the_wear_writes_the_appearance_record_and_arms_the_save() {
     let (mut scene, _feed, save_rx) = one_group_scene();
-    let local = root_of_uuid(&scene, Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551));
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
     attach_post(&mut scene, wearer(), local, 1);
     let record = scene.presences[&wearer()]
         .appearance_attachments
@@ -794,12 +875,10 @@ const ATTACH_INPUTS: [&str; 12] = [
 /// The cases this replay does not drive, each with the reason. A case named here
 /// is still checked against the fixture's case list and its keys against the
 /// coverage assertion; it is the driving and the comparing that are skipped.
-const ATTACH_UNDRIVEN: [(&str, &str); 1] = [
-    (
-        "attach-actor-other-wears-the-group",
-        "the fixture's stranger wears the wearer's group, because the harness installs no permissions module and 1479 always succeeds; a Ferroan stranger is refused by `can_take` and told, which is the behaviour the source gives and the fixture cannot record, so driving it would compare a refusal against an admission and prove nothing about either",
-    ),
-];
+const ATTACH_UNDRIVEN: [(&str, &str); 1] = [(
+    "attach-actor-other-wears-the-group",
+    "the fixture's stranger wears the wearer's group, because the harness installs no permissions module and 1479 always succeeds; a Ferroan stranger is refused by `can_take` and told, which is the behaviour the source gives and the fixture cannot record, so driving it would compare a refusal against an admission and prove nothing about either",
+)];
 
 /// Whether the fixture carries `key` and this replay has no answer for it.
 fn attach_skipped(key: &str) -> bool {
@@ -812,10 +891,18 @@ fn attach_skipped(key: &str) -> bool {
 /// wrote it.
 fn attach_pre_worn(value: &str) -> (usize, u8, bool) {
     let mut fields = value.split_whitespace();
-    let count: usize = fields.next().expect("a pre-worn count").parse().expect("a count");
+    let count: usize = fields
+        .next()
+        .expect("a pre-worn count")
+        .parse()
+        .expect("a count");
     let at = fields.next().expect("the point's label");
     assert_eq!(at, "at", "the pre-worn line's shape moved");
-    let point: u8 = fields.next().expect("a pre-worn point").parse().expect("a point");
+    let point: u8 = fields
+        .next()
+        .expect("a pre-worn point")
+        .parse()
+        .expect("a point");
     let from_inventory = fields.next();
     assert!(
         matches!(from_inventory, Some("temp") | Some("from-inventory")),
@@ -952,14 +1039,20 @@ fn the_attach_outcomes_match_the_attach_oracle() {
         let test_uuid = Uuid::from_u128(ATTACH_TEST_TAIL);
         let mut groups = vec![attach_group(
             ATTACH_TEST_TAIL,
-            if wear == "worn" { worn_item() } else { Uuid::nil() },
+            if wear == "worn" {
+                worn_item()
+            } else {
+                Uuid::nil()
+            },
         )];
         for index in 0..pre_worn {
             let tail = ATTACH_PRE_TAIL + u128::from(index as u32) * 4;
             // A distinct item id per group, because 720's guard reads each one
             // and the appearance record is keyed by the item.
             let item = if pre_from_inventory {
-                Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_b000 + u128::from(index as u32))
+                Uuid::from_u128(
+                    0x571c_0000_0000_4000_8000_0000_0000_b000 + u128::from(index as u32),
+                )
             } else {
                 Uuid::nil()
             };
@@ -967,7 +1060,10 @@ fn the_attach_outcomes_match_the_attach_oracle() {
         }
         let (mut scene, feed, _save) = attach_scene(groups);
         let active = install_attach_module(&mut scene, attach_config(enabled, wear_replaces_all));
-        assert_eq!(active, enabled, "the module's active state follows the section");
+        assert_eq!(
+            active, enabled,
+            "the module's active state follows the section"
+        );
 
         // The pre-worn groups, each seated through Q571a's door and not through
         // this path, so the case's own call is the only thing under test. The
