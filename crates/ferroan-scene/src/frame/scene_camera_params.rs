@@ -38,9 +38,14 @@
 //! sends nothing but `SendClearFollowCamProperties(m_host.ParentUUID)`
 //! (3678, `LLClientView.cs` 13123-13128), one `ClearFollowCamProperties`
 //! (160). Both packets are declared in
-//! `crates/ferroan-protocol/message_template.msg` 3630-3652 and both were
-//! already captured in `fixtures/oracle/packet/`; this row adds the two
-//! `AvatarPacket` variants, the circuit's encode arms and the send.
+//! `crates/ferroan-protocol/message_template.msg` 3630-3652, and both already
+//! have protocol fixtures in `fixtures/oracle/packet/`: bytes
+//! `cargo xtask oracle generate` wrote from libopenmetaverse at the revision
+//! `fixtures/oracle/manifest.json` names, which `docs/REFERENCES.md` 13 calls
+//! the byte-level oracle for packets, and not captures from a running region.
+//! This row adds the setter's `AvatarPacket` variant, the circuit's encode arm
+//! and the send; 160's variant, mirror, encode arm and mapping arm came from
+//! Q571d's ground detach on main, and the clearer sends through all four.
 //!
 //! The setter sends **even when the walk produced no parameters** — there is
 //! no count guard at 3666, unlike the OpenSim Shared engine's own copy of the

@@ -697,13 +697,28 @@ fn the_granted_section_matches_the_recording_pair_by_pair() {
     run_cam_param_section(&cam_param_recording(), "granted");
 }
 
-// ── The wire bytes against the captured packets ─────────────────────────────
+// ── The wire bytes against the two protocol fixtures ────────────────────────
 //
-// `fixtures/oracle/packet/` already holds both packets as the C# server wrote
-// them, and the protocol's manifest-driven round trip re-encodes each. What
-// neither proves is that the packet **this row builds** encodes to them, so
-// these two feed the captured file's own inputs through the frame's builders
-// and compare every byte from the message number on.
+// `fixtures/oracle/packet/` already holds both packets, and the protocol's
+// manifest-driven round trip re-encodes each. What neither proves is that the
+// packet **this row builds** encodes to them, so these two feed the fixture
+// file's own inputs through the frame's builders and compare every byte from
+// the message number on.
+//
+// Their provenance is a C# library's and not a server's, and the directory says
+// so: `fixtures/oracle/README.md` opens "Bytes produced by `cargo xtask oracle
+// generate` from the libopenmetaverse revision named in `manifest.json`", which
+// is `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` — `docs/REFERENCES.md` 13's
+// "The OpenMetaverse build Tranquillity ships (NuGet `UtopiaSkye.OpenMetaverse`
+// 1.2.9) … byte-level oracle for packets and LLSD". Both files were added by
+// `0ab726cf48`, the protocol codegen's own commit (#9), and are two of the
+// manifest's 686 cases, so they are pre-existing and not this row's. This file
+// keeps the shorter word "capture" for the two fixture datagrams, and what the
+// two tests witness is that Ferroan's builder agrees with the C# encoder
+// Tranquillity ships for messages 159 and 160 — not that a running OpenSim
+// region wrote these bytes. No such capture is in the tree and taking one needs
+// a live grid (AGENTS.md §4), so the row's wire-byte evidence stops here and
+// its behavioural evidence is the pin's own recording.
 //
 // The layout is read off the two files and off `packet.rs`, and named here so
 // a reader can check it against them by eye. Both datagrams carry the
@@ -721,15 +736,15 @@ fn the_granted_section_matches_the_recording_pair_by_pair() {
 // The sequence is the viewer's, so the compare starts at the message number
 // and the header's flags are asserted separately.
 
-/// The captured `SetFollowCamProperties` datagram, 35 bytes.
+/// The fixture `SetFollowCamProperties` datagram, 35 bytes.
 const CAM_PARAM_SET_CAPTURE: &[u8] =
     include_bytes!("../../../../../fixtures/oracle/packet/SetFollowCamProperties.bin");
 
-/// The captured `ClearFollowCamProperties` datagram, 26 bytes.
+/// The fixture `ClearFollowCamProperties` datagram, 26 bytes.
 const CAM_PARAM_CLEAR_CAPTURE: &[u8] =
     include_bytes!("../../../../../fixtures/oracle/packet/ClearFollowCamProperties.bin");
 
-/// The captured packets' object id: `m_host.ParentUUID`, the object's root,
+/// The fixture packets' object id: `m_host.ParentUUID`, the object's root,
 /// the sixteen bytes at 10..26 — after the six-byte header and the four-byte
 /// message number.
 fn cam_param_captured_object(capture: &[u8]) -> Uuid {
@@ -763,14 +778,15 @@ fn the_set_packet_encodes_to_the_captured_datagram() {
     );
     let object = cam_param_captured_object(CAM_PARAM_SET_CAPTURE);
     let mut parameters = std::collections::BTreeMap::new();
-    // The capture's own pair, read off its bytes at 27..35: the type as the
+    // The fixture's own pair, read off its bytes at 27..35: the type as the
     // four little-endian bytes `04 03 02 01` and the value as `00 00 c0 3f`,
     // which little-endian is `1.5f32`. The type is the file's and not a camera
-    // code this row chose — the fixture is synthetic, its object id read off
-    // the same file at 10..26 included — so the test reads it off the capture
-    // instead of naming a code, and the claim stays the one the brief asks
-    // for: these bytes out of Ferroan's builder are the bytes the C# server's
-    // capture holds.
+    // code this row chose, and the object id is read off the same file at
+    // 10..26, so the test names neither: `fixtures/oracle/README.md` puts the
+    // field values in `docs/PROTOCOL.md` and the packet files as "one datagram
+    // per message in libopenmetaverse's template". The claim stays the one the
+    // brief asks for — these bytes out of Ferroan's builder are the bytes the
+    // C# encoder Tranquillity ships writes for this message.
     parameters.insert(
         i32::from_le_bytes([0x04, 0x03, 0x02, 0x01]),
         f32::from_le_bytes([0x00, 0x00, 0xc0, 0x3f]),
@@ -779,7 +795,7 @@ fn the_set_packet_encodes_to_the_captured_datagram() {
     assert_eq!(
         cam_param_encode(&packet),
         &CAM_PARAM_SET_CAPTURE[6..],
-        "Ferroan's SetFollowCamProperties is not the captured C# packet's bytes"
+        "Ferroan's SetFollowCamProperties is not the fixture datagram's bytes"
     );
 }
 
@@ -799,7 +815,7 @@ fn the_clear_packet_encodes_to_the_captured_datagram() {
     assert_eq!(
         cam_param_encode(&packet),
         &CAM_PARAM_CLEAR_CAPTURE[6..],
-        "Ferroan's ClearFollowCamProperties is not the captured C# packet's bytes"
+        "Ferroan's ClearFollowCamProperties is not the fixture datagram's bytes"
     );
 }
 
@@ -868,16 +884,20 @@ fn cam_param_flat_list(codes: impl Iterator<Item = i32>) -> Vec<ListValue> {
         .collect()
 }
 
-/// The follow-cam packets one viewer's feed holds, in emission order, and the
-/// clearer's count.
+/// The follow-cam packets one viewer's feed holds, in emission order: the
+/// setter's and the clearer's. Both are drained off the feed rather than
+/// counted, so a test that drives one call after another reads only its own.
 fn cam_param_follow_cam_packets(
     feed: &ViewerFeed,
-) -> (Vec<ferroan_protocol::msgs::SetFollowCamProperties>, usize) {
-    let (mut sets, mut clears) = (Vec::new(), 0);
+) -> (
+    Vec<ferroan_protocol::msgs::SetFollowCamProperties>,
+    Vec<ferroan_protocol::msgs::ClearFollowCamProperties>,
+) {
+    let (mut sets, mut clears) = (Vec::new(), Vec::new());
     for packet in feed.take_avatar_packets(usize::MAX) {
         match packet {
             AvatarPacket::SetFollowCamProperties(packet) => sets.push(*packet),
-            AvatarPacket::ClearFollowCamProperties(_) => clears += 1,
+            AvatarPacket::ClearFollowCamProperties(packet) => clears.push(*packet),
             _ => {}
         }
     }
@@ -918,11 +938,11 @@ fn the_parameter_cap_sends_at_255_and_refuses_at_256() {
     );
     let (sets, clears) = cam_param_follow_cam_packets(&feed);
     assert_eq!(
-        (sets.len(), clears),
+        (sets.len(), clears.len()),
         (1, 0),
         "the 255-pair call sent {} sets and {} clears",
         sets.len(),
-        clears
+        clears.len()
     );
     assert_eq!(
         sets[0].camera_property.len(),
@@ -948,11 +968,11 @@ fn the_parameter_cap_sends_at_255_and_refuses_at_256() {
     );
     let (sets, clears) = cam_param_follow_cam_packets(&feed);
     assert_eq!(
-        (sets.len(), clears),
+        (sets.len(), clears.len()),
         (0, 0),
         "the capped call sent {} sets and {} clears",
         sets.len(),
-        clears
+        clears.len()
     );
     assert_eq!(
         refuse_count(
@@ -961,5 +981,166 @@ fn the_parameter_cap_sends_at_255_and_refuses_at_256() {
         ) - before,
         1,
         "the capped call did not report the refusal on its id"
+    );
+}
+
+// ── The object id is the group's root, not the calling part ─────────────────
+//
+// Every section above rez's a solo prim, so `describe`'s `root_local_id` is the
+// calling part's own local id and the packet names that part's UUID whether the
+// handler resolves the root or not. The tree-shape self-review at `35b21328a4`
+// named the hole: a port naming the calling part would pass every test the
+// recording and the cap give this row, and the behaviour it would break is the
+// pin's `m_host.ParentUUID` (`LSLSystemAPI.cs` 3666 and 3678) on a script
+// running on a child prim of a linkset. No recording can carry it —
+// `SchedulerHarness.cs` 118 rez's one prim — so this drives the frame's own
+// request path on a two-part group, the shape `prim_media_replay.rs` 400-416
+// sets up for the same reason, and reads the object id off the packets the
+// granter's viewer receives.
+//
+// The expectation is the pin's and not decoded from the drive: the group's root
+// is `ObjectGroup`'s `parts.first()`, which is what `describe`'s `root_local_id`
+// carries (`stored_scene.rs` 2000 and 2018), and the packet names that part's
+// UUID.
+
+/// The linkset's root: a part carrying no script, first in `ObjectGroup`'s
+/// `parts` and therefore the root the frame's own resolution takes.
+const CAM_PARAM_LINK_ROOT: u128 = 0x480c_0031;
+
+/// The linkset's child and the part the drive names: `CAM_PARAM_PART`'s own
+/// UUID, so the grant and the script row the recording's `granted` section
+/// writes are on the part that runs, and the only difference between the two
+/// parts is which one is the root.
+const CAM_PARAM_LINK_CHILD: u128 = 0x480c_0001;
+
+/// A frame whose group holds a root carrying no script and the section's part
+/// as its child, with the granter logged in, arrived and attached exactly as
+/// `cam_param_driving_frame` leaves them.
+fn cam_param_linkset_frame(section: &CamParamSection) -> (TerrainFrame, Arc<ViewerFeed>) {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(CAM_PARAM_LINK_ROOT);
+    root.owner_id = Uuid::from_u128(CAM_PARAM_OWNER);
+    root.link_num = 1;
+    let mut child = cam_param_part(section);
+    child.uuid = Uuid::from_u128(CAM_PARAM_LINK_CHILD);
+    child.link_num = 2;
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        }]),
+        None,
+    )
+    .expect("the frame starts");
+    let granter = section.granter;
+    login(&frame, granter, pose_at(CAM_PARAM_GRANTER_AT));
+    reuse(&frame, granter);
+    let (_local_id, feed, _seeds) = attach(&frame, granter);
+    (frame, feed)
+}
+
+/// One follow-cam call through the frame's request path, named on `owner` and
+/// answered the way the script thread's would be. `list` is `None` for the
+/// clearer, which takes no argument and reads none.
+fn cam_param_call_from(
+    frame: &TerrainFrame,
+    section: &CamParamSection,
+    owner: Uuid,
+    func: i32,
+    list: Option<Vec<ListValue>>,
+) -> SceneAnswer {
+    let (tx, rx) = std::sync::mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(owner),
+                item: Some(section.item),
+                args: SceneArgs {
+                    lists: list.map(|one| vec![one]).unwrap_or_default(),
+                    ..SceneArgs::default()
+                },
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(CAM_PARAM_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// Both sends name the group's root and not the part the script runs on: the
+/// setter's `m_host.ParentUUID` (3666) and the clearer's (3678), the same
+/// relation the recording's `object root` line records for the pin's own solo
+/// prim and which a solo prim cannot tell apart from the calling part.
+#[test]
+fn the_packet_names_the_group_root_and_not_the_calling_child() {
+    let recording = cam_param_recording();
+    let section = recording.section("granted");
+    let (frame, feed) = cam_param_linkset_frame(section);
+    let root = Uuid::from_u128(CAM_PARAM_LINK_ROOT);
+    let child = Uuid::from_u128(CAM_PARAM_LINK_CHILD);
+    assert_ne!(
+        root, child,
+        "the fixture's two parts share a UUID, so nothing tells the root from the child"
+    );
+
+    // The setter: one packet, and codes 0 through 3 are four of the pin's float
+    // rules, so the walk keeps all four and the packet is not an empty one.
+    let answer = cam_param_call_from(
+        &frame,
+        section,
+        child,
+        SCENE_SET_CAMERA_PARAMS,
+        Some(cam_param_flat_list(0..4)),
+    );
+    wait_frames(&frame, 2);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "a granted call from a child part is not the pin's silent answer"
+    );
+    let (sets, clears) = cam_param_follow_cam_packets(&feed);
+    assert_eq!(
+        (sets.len(), clears.len()),
+        (1, 0),
+        "the setter sent {} sets and {} clears",
+        sets.len(),
+        clears.len()
+    );
+    assert_eq!(
+        sets[0].camera_property.len(),
+        4,
+        "the setter's packet carries {} pairs, so the walk refused one of 0 through 3",
+        sets[0].camera_property.len()
+    );
+    assert_eq!(
+        sets[0].object_data.object_id, root,
+        "the setter's packet names {} and not the group's root {}",
+        sets[0].object_data.object_id, root
+    );
+
+    // The clearer: the same relation, and a call carrying no argument.
+    let answer = cam_param_call_from(&frame, section, child, SCENE_CLEAR_CAMERA_PARAMS, None);
+    wait_frames(&frame, 2);
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "a granted clear from a child part is not the pin's silent answer"
+    );
+    let (sets, clears) = cam_param_follow_cam_packets(&feed);
+    assert_eq!(
+        (sets.len(), clears.len()),
+        (0, 1),
+        "the clear sent {} sets and {} clears",
+        sets.len(),
+        clears.len()
+    );
+    assert_eq!(
+        clears[0].object_data.object_id, root,
+        "the clearer's packet names {} and not the group's root {}",
+        clears[0].object_data.object_id, root
     );
 }

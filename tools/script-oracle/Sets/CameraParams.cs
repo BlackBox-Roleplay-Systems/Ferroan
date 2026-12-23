@@ -69,10 +69,13 @@
 // `m_host.ParentUUID`, the object's root, and equals the prim's own UUID
 // because the harness's prim is its group's root — and writes `object root`.
 // The replay compares Ferroan's packet against the root UUID of the part its
-// own scene rezzes. The wire bytes themselves are the captured
-// `fixtures/oracle/packet/SetFollowCamProperties.bin` and
-// `ClearFollowCamProperties.bin`, which the protocol's round-trip test already
-// re-encodes and which this row's byte test rebuilds from a recorded pair.
+// own scene rezzes. The wire bytes themselves are the two pre-existing
+// protocol fixtures `fixtures/oracle/packet/SetFollowCamProperties.bin` and
+// `ClearFollowCamProperties.bin` — bytes `cargo xtask oracle generate` wrote
+// from libopenmetaverse at the revision `fixtures/oracle/manifest.json` names,
+// the OpenMetaverse build Tranquillity ships, and not captures from a running
+// region — which the protocol's round-trip test already re-encodes and which
+// this row's byte test rebuilds from a recorded pair.
 //
 // A parameter is recorded as `code=text@bits`, the text .NET's round-trip
 // format writes under the invariant culture and the bits the wire carries.
