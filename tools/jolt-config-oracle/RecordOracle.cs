@@ -357,6 +357,10 @@ static partial class RecordOracle
         // Q574 (P3.87): the seven speed-modifier channels and the guard probe.
         foreach ((string file, _, _) in SpeedModifierChannels)
             manifest.Append(file).Append('\n');
+        // Q149 (P3.14c): the harness's two avatar push scenarios, named here in
+        // the order Generate writes them, beside the guard probe.
+        manifest.Append("avatar-push-up").Append('\n');
+        manifest.Append("avatar-push-flood").Append('\n');
         manifest.Append("avatar-guard").Append('\n');
         manifest.Append("avatar-jump").Append('\n');
         manifest.Append("avatar-jump-air").Append('\n');
@@ -583,6 +587,12 @@ static partial class RecordOracle
             RejectMachinePaths(avatarModifier, reference);
             File.WriteAllText(Path.Combine(directory, file + ".txt"), avatarModifier);
         }
+        string avatarPushUp = AvatarPushText("push-avatar");
+        RejectMachinePaths(avatarPushUp, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-push-up.txt"), avatarPushUp);
+        string avatarPushFlood = AvatarPushText("push-flood");
+        RejectMachinePaths(avatarPushFlood, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-push-flood.txt"), avatarPushFlood);
         string avatarGuard = AvatarGuardText();
         RejectMachinePaths(avatarGuard, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-guard.txt"), avatarGuard);
