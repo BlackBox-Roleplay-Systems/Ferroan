@@ -75,6 +75,17 @@ impl TerrainFrame {
     /// read-modify-write the five viewer-driven paths run; the frame thread
     /// does not wait for it.
     ///
+    /// `use_estate_sun` is the value the caller supplies and not a read of the
+    /// scene's model, for the reason [`SettingsSaveJob::use_estate_sun`] gives:
+    /// the pin assigns the model in `osSetRegionSunSettings`
+    /// (`LSLSystemAPI.cs` 13546) and `Save()` at 13549 persists whatever the
+    /// model holds, so the assignment and the save belong to the same caller,
+    /// and that caller is Q520's. This arm does not assign the model either,
+    /// and the measured reason is that nothing reads it: the field is filled by
+    /// the load, no packet sends it — the estate-menu packet sends the literal
+    /// `false` — and no write path copies it onto a row, so an assignment here
+    /// would move a field no path can observe.
+    ///
     /// `done` is the caller's answer: `Ok(())` once the row is stored, `Err`
     /// with the store's own words when the read or the write failed, `Err` when
     /// the queue is full or closed and the save was never admitted, and `Ok`

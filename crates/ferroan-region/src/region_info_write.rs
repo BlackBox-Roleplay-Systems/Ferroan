@@ -337,17 +337,38 @@ pub enum RegionWriteJob {
     /// five above it starts from a *script* and not from a viewer, so the pin's
     /// inline `OnSave?.Invoke(this)` (`RegionSettings.cs` 120-123) runs here
     /// instead, and the frame thread never waits on the row. The job carries
-    /// the model's `UseEstateSun` as it stood at the admit and the caller's
-    /// answer, and the leg assigns the one onto the row it opens — the same
-    /// read-modify-write [`save_settings_row`] runs for the five, and with the
-    /// same two refusals.
+    /// the value the caller put on the door and the caller's answer, and the
+    /// leg assigns the one onto the row it opens — the same read-modify-write
+    /// [`save_settings_row`] runs for the five, and with the same two refusals.
     ///
-    /// No fan-out and no trigger: `osSetRegionSunSettings` calls `rs.Save()`
-    /// and nothing else, the estate packet's sun fields are the literals
-    /// `EstateManagementModule.cs` 1908 and 1911 put in the args whatever the
-    /// settings hold, and `TriggerRegionInfoChange()`'s only subscriber is the
-    /// covenant check [docs/found/Q616.md] records as inert. The write has no
-    /// wire observable, which is Q520's row's own finding.
+    /// The value is the caller's and not the scene's model, and that is the
+    /// pin's own division: `osSetRegionSunSettings` (`LSLSystemAPI.cs`
+    /// 13539-13551) assigns `rs.UseEstateSun` at 13546 and calls `rs.Save()` at
+    /// 13549, so `Save()` persists whatever the model holds and the assignment
+    /// belongs to the caller a few lines above it. Q520's row owns that
+    /// function; this row owns neither the assignment nor a door that reads the
+    /// model instead. The model's `use_estate_sun` is filled by the load
+    /// (`RegionInfoSettings::from_stored`, `region_info.rs` 321) and read by
+    /// nothing in production,
+    /// because the estate-menu packet sends the literal `false`
+    /// (`region_info.rs` 868, `EstateManagementModule.cs` 1911) and no write
+    /// path copies the field onto a row — `apply_row`'s twelve are not among
+    /// them — so the two cannot disagree on the wire. [docs/found/Q803.md]
+    /// records the measurement and what Q520 owes when it starts assigning the
+    /// field.
+    ///
+    /// No fan-out and no trigger that reaches a subscriber. The pin's sun call
+    /// does raise one thing after the save: `TriggerEstateToolsSunUpdate`, on
+    /// `World.EventManager`, at 13550. That event is declared at
+    /// `EventManager.cs` 786-787 and raised from four call sites in the pin's
+    /// tree — `OSSL_Api.cs` 1516 and 1540, `LSLSystemAPI.cs` 13550 and 21541 —
+    /// and subscribed nowhere in it, so the invoke walks an empty invocation
+    /// list. The estate packet's sun fields are the literals
+    /// `EstateManagementModule.cs` 1908 (`sunHour = 0`) and 1911
+    /// (`useEstateSun = false`) put in the args whatever the settings hold, and
+    /// `TriggerRegionInfoChange()`'s only subscriber is the covenant check
+    /// [docs/found/Q616.md] records as inert. The write has no wire observable,
+    /// which is Q520's row's own finding.
     SettingsSave(ferroan_scene::SettingsSaveJob),
 }
 
@@ -556,15 +577,15 @@ async fn run_job(
 }
 
 /// One script-driven `RegionSettings.Save()` end to end (Q803): the row the
-/// store holds, the model's `UseEstateSun` assigned onto it, and the write.
-/// The same read-modify-write and the same two refusals as the five
+/// store holds, the `UseEstateSun` the caller supplied assigned onto it, and
+/// the write. The same read-modify-write and the same two refusals as the five
 /// viewer-driven paths — no store configured is the pin's `OnSave?.Invoke`
 /// with no subscriber, and a store with no row for this region has nothing to
 /// modify — so a skipped save answers `Ok` and is logged by
 /// [`save_settings_row`] rather than refused.
 ///
-/// No fan-out and no trigger, for the reason [`RegionWriteJob::SettingsSave`]
-/// gives: the pin's sun call saves and sends nothing.
+/// No fan-out and no trigger that reaches a subscriber, for the reason
+/// [`RegionWriteJob::SettingsSave`] gives.
 async fn write_settings_save_job(
     store: Option<&ObjectStore>,
     region: Uuid,

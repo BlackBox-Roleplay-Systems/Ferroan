@@ -108,7 +108,17 @@ pub const SETTINGS_SAVE_JOBS: usize = 4;
 /// `StoreRegionSettings` does with the same three properties.
 #[derive(Debug)]
 pub struct SettingsSaveJob {
-    /// `RegionSettings.UseEstateSun`, the model's value at the admit.
+    /// `RegionSettings.UseEstateSun` (`RegionSettings.cs` 363-368), the value
+    /// the caller put on the door — not a read of the scene's model. The pin's
+    /// division is the other way round and belongs to a row this one does not
+    /// own: `osSetRegionSunSettings` (`LSLSystemAPI.cs` 13539-13551) assigns
+    /// `rs.UseEstateSun` at 13546 and calls `rs.Save()` at 13549, so the model
+    /// is assigned by the caller and persisted by the save, and Q520's row owns
+    /// that caller. The model's field is filled by the load and read by nothing
+    /// in production, so a caller that does not assign it leaves the field
+    /// stale with no path that notices;
+    /// [docs/found/Q803.md](../../../docs/found/Q803.md) records the
+    /// measurement.
     pub use_estate_sun: bool,
     /// The caller's answer: `Ok(())` once the row is stored, `Err` with the
     /// store's own words when the read or the write failed, and a save the
