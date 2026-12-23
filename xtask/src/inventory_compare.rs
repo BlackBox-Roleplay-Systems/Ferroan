@@ -2098,6 +2098,95 @@ mod tests {
         assert!(parsed.known.is_empty());
     }
 
+    /// The same fixture read with its statement last instead of between forms. The
+    /// replay runs a late statement before each form and iterates the forms, so one
+    /// placed after the last has no form to run before; keeping it at that position
+    /// would have dropped it without a word, and the compare would have answered
+    /// against a state the pin was never recorded in.
+    #[test]
+    fn the_recording_refuses_a_statement_the_fixture_places_after_its_last_form() {
+        let value = serde_json::json!({
+            "known_uuids": [],
+            "steps": [
+                {"kind": "sql", "sql": "delete from inventoryfolders"},
+                {"kind": "post", "label": "one", "shard": false, "status": 200,
+                 "contentType": "application/xml", "reply": "", "body": "METHOD=GETFOLDER"},
+                {"kind": "sql", "sql": "insert into inventoryfolders (folderName) values ('two')"},
+            ],
+        });
+        let parsed = parse_recording(&value);
+        assert!(
+            parsed.is_err(),
+            "a statement after the last form must be refused and not kept"
+        );
+        let error = parsed.err().unwrap_or_default();
+        assert!(
+            error.contains("at 1") && error.contains("after its last form"),
+            "the refusal names the position it cannot place: {error}"
+        );
+    }
+
+    /// An empty store to read. `open` does not ask for a missing file to be created
+    /// (sqlx-sqlite 0.8.6 defaults `create_if_missing` to false at
+    /// `src/options/mod.rs:198`, and the live path never needs it because it copies
+    /// the seed store into place first), so the file is made here: a zero-length file
+    /// is an empty SQLite database and takes the statements below.
+    #[cfg(target_os = "linux")]
+    fn empty_store(path: &std::path::Path) -> Result<(), String> {
+        std::fs::write(path, []).map_err(|error| {
+            format!(
+                "could not create the empty store {}: {error}",
+                path.display()
+            )
+        })
+    }
+
+    /// The dump reads a cell's own type and not its column's. The store declares two
+    /// `INTEGER` columns on `inventoryfolders` and twelve on `inventoryitems`
+    /// (docs/found/Q28g2.md), and the first draft of `cell` read every cell as text
+    /// and propagated the refusal, which reddened the first row the dump reached with
+    /// `mismatched types; Rust type Option<String> ... is not compatible with SQL type
+    /// INTEGER`. That fix had no witness: `cell` and `dump_store` are Linux-only and
+    /// no test reached them, so putting the text-first read back would have passed
+    /// this suite. This one does, over a store whose columns declare no type at all --
+    /// the stronger form of the point, SQLite typing the value and not the column --
+    /// and its one folder row covers all five branches of the dispatch: text, integer,
+    /// NULL, a uuid the recording wrote and a uuid a server drew.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_dump_reads_a_cells_own_type_and_not_its_columns() {
+        const KNOWN: &str = "11111111-1111-4111-8111-111111111111";
+        const DRAWN: &str = "22222222-2222-4222-8222-222222222222";
+        let store = std::env::temp_dir().join(format!("q28g2-cell-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&store);
+        read(empty_store(&store));
+        let folder_columns = FOLDER_COLUMNS.join(", ");
+        let statements = vec![
+            format!("CREATE TABLE inventoryfolders ({folder_columns})"),
+            format!("CREATE TABLE inventoryitems ({})", ITEM_COLUMNS.join(", ")),
+            // Positional against FOLDER_COLUMNS' own order, which is the order the
+            // recording's seed writes them and the order the dump selects in.
+            format!(
+                "INSERT INTO inventoryfolders ({folder_columns}) VALUES \
+                 ('Objects', 7, 3, '{KNOWN}', '{DRAWN}', NULL)"
+            ),
+        ];
+        let counts = read(apply_seed(&store, &statements));
+        assert_eq!(counts, (1, 0), "the store the dump reads");
+        let dump = read(dump_store(&store, &[KNOWN.to_string()]));
+        let _ = std::fs::remove_file(&store);
+        assert!(
+            dump.contains(
+                "folderName=Objects type=7 version=3 \
+                 folderID=11111111-1111-4111-8111-111111111111 agentID=generated \
+                 parentFolderID=NULL"
+            ),
+            "each cell renders by its own value's type: {dump}"
+        );
+        assert!(dump.contains("-- inventoryfolders: 1 rows"), "{dump}");
+        assert!(dump.contains("-- inventoryitems: 0 rows"), "{dump}");
+    }
+
     /// A phase requires the two sides equal to each other and, where the
     /// recording answers, equal to it. A difference on either is an error naming
     /// the form, and the two reddens are different: one is a side that answered
