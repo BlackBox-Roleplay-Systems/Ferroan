@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use ferroan_db::open_sqlite_file;
 use ferroan_services::account::{
-    AccountHttp, AccountService, AccountStore, FixedClock, NewAccount,
+    AccountHttp, AccountPlugins, AccountService, AccountStore, FixedClock, NewAccount,
 };
 use ferroan_services::alias::{AliasHttp, AliasService, AliasStore};
 use tower::ServiceExt;
@@ -484,6 +484,7 @@ async fn open_accounts() -> (
         Arc::new(FixedClock {
             unix_time: 1_700_000_000,
         }),
+        AccountPlugins::none(),
     )
     .await
     .unwrap();

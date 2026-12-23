@@ -43,7 +43,16 @@ pub struct AppearanceItem {
     pub asset: Uuid,
 }
 
-const DEFAULT_ITEMS: [AppearanceItem; 6] = [
+/// `AvatarWearable.defaultWearables` (`AvatarWearable.cs` 226-264), in the order
+/// its slot constants put them: BODY, SKIN, HAIR, EYES, SHIRT and PANTS (50-55).
+/// Each entry's `item` is the pin's `DEFAULT_*_ITEM` and its `asset` the
+/// matching `DEFAULT_*_ASSET` (78-94), and `AvatarAppearance`'s default
+/// constructor fills slots 0 to 5 with them through `SetDefaultWearables`
+/// (`AvatarAppearance.cs` 327-330). `UserAccountService`'s
+/// `CreateDefaultAppearanceEntries` replaces all six with items it has just made,
+/// and `CopyWearablesAndAttachments` reads the six back out of a model's
+/// appearance, so both readers need the constants and not a copy of them.
+pub const DEFAULT_ITEMS: [AppearanceItem; 6] = [
     AppearanceItem {
         item: uuid!("66c41e39-38f9-f75a-024e-585989bfaba9"),
         asset: uuid!("66c41e39-38f9-f75a-024e-585989bfab73"),
@@ -87,6 +96,23 @@ impl WearableLayers {
             *existing = item;
         } else if self.0.len() < 5 {
             self.0.push(item);
+        }
+    }
+
+    /// The whole of `AvatarAppearance.SetWearable(index, layer)`
+    /// (`AvatarAppearance.cs` 516-531): clear the layer at 528, then `Add` every
+    /// item the source carries at 530, so the nil ids `Add` drops (153-154) and
+    /// the five-item cap (160-161) stay in force. Clearing rather than joining is
+    /// what makes the defaults a fresh appearance carries in slots 0 to 5 get
+    /// replaced. Two callers, because the pin has one method and the two it
+    /// serves hand it differently: `CreateDefaultAppearanceEntries` passes a
+    /// layer of exactly one item (`UserAccountService.cs` 978) and
+    /// `CopyWearablesAndAttachments` builds one layer and stores it at 1141,
+    /// adding to it at 1130 in the order the rows are written.
+    pub fn replace_all(&mut self, items: &[AppearanceItem]) {
+        self.0.clear();
+        for item in items {
+            self.add(item.clone());
         }
     }
 }
