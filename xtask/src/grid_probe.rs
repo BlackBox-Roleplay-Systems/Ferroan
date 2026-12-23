@@ -953,6 +953,38 @@ pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), Strin
     )
 }
 
+/// The position check for a run whose GridUser service moved to
+/// `ferroan-robust` (Q36g2).
+///
+/// The region posts `setposition` at `GridUserServerURI`, which that run
+/// rewrites to the Rust listener, and no proxy of the run sits in front of
+/// it — so the request side [`verify_csharp_login_files`] compares is not on
+/// Robust's private proxy and the capture check has nothing to read. The two
+/// witnesses the run does capture are compared instead: `arrival_position`
+/// is the position the bot observed over UDP on the circuit the login
+/// opened, and `last_position` is the row the grid-user service holds for
+/// that principal, read after the arrival settled. They are the same claim
+/// the capture check makes — what the region stored is what the region
+/// sent — witnessed from the two ends instead of from one, and a run that
+/// sends a position the service does not hold reddens it.
+///
+/// `--rust avatar` keeps the first login's file, because the relog appends
+/// another report and rewrites `root-arrival-online.json`; the caller names
+/// which one.
+pub(super) fn verify_rust_login_position(online_path: &Path) -> Result<(), String> {
+    let online = read(online_path)?;
+    let stored: [f32; 3] = serde_json::from_value(online["last_position"].clone())
+        .map_err(|e| format!("invalid observed GridUser LastPosition: {e}"))?;
+    let arrived: [f32; 3] = serde_json::from_value(online["arrival_position"].clone())
+        .map_err(|e| format!("invalid observed arrival position: {e}"))?;
+    if arrived != stored {
+        return Err(format!(
+            "GridUser LastPosition {stored:?} differs from the observed arrival {arrived:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// `setposition` from one capture against one saved GridUser observation.
 /// `--rust avatar` keeps the first login's files, because the relog appends
 /// another report and rewrites `root-arrival-online.json`.

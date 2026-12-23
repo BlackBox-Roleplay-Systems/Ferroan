@@ -273,7 +273,27 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
     Err("root-arrival capture has no outgoing arrival".into())
 }
 
-pub(super) fn compare_root_arrival(directory: &Path) -> Result<String, String> {
+/// The root-arrival wire comparison against `fixtures/root-arrival/`.
+///
+/// `rust_regions` says the regions posted both of their exchanges to a Rust
+/// listener instead of C# Robust's private port, so the capture holds neither
+/// and the comparison drops out: `--rust login` points the regions'
+/// `PresenceServerURI` and `GridUserServerURI` at the one Rust listener
+/// (Q36g2), and no proxy of the run sits in front of it. This is the shape
+/// `compare` already carries for `--rust grid`'s register and deregister
+/// exchanges (Q29f), and the line says what witnessed each exchange instead,
+/// because a reader must not take the fixture comparison for having run. The
+/// condition is the login flag and not the two service flags beside it: a
+/// `--region ferroan` run with `--rust griduser` or `--rust presence` alone
+/// moves one exchange only, keeps the other in the capture, and still gets
+/// the comparison — and a name that went missing there refuses, as it should.
+pub(super) fn compare_root_arrival(
+    directory: &Path,
+    rust_regions: bool,
+) -> Result<String, String> {
+    if rust_regions {
+        return Ok("root arrival http: the Presence report and the GridUser setposition went to the Rust listener, which no proxy of this run sits in front of; the settle probe read both from that listener, and `live compare presence` and `live compare griduser` compare those two forms with C#".to_string());
+    }
     let mut actual = root_arrival_exchanges(directory)?;
     let baseline: Value = serde_json::from_slice(&bounded(
         &crate::repo_root().join("fixtures/root-arrival/exchanges.json"),
@@ -1331,7 +1351,26 @@ fn near_vec(got: [f32; 3], expected: [f32; 3]) -> bool {
 }
 
 /// Presence `logoutregion` at Ferroan region start and stop.
-pub(super) fn compare_logout_region(directory: &Path) -> Result<String, String> {
+///
+/// `rust_regions` says the region posted both calls to a Rust listener instead
+/// of C# Robust's private port, so the capture holds neither and the
+/// comparison reports what it did not witness rather than passing. The two
+/// calls are still made and still succeed — `ferroan-services`' presence
+/// handler answers `logoutregion` (`crates/ferroan-services/src/presence/http.rs`
+/// 122) and the region's own form is pinned offline by
+/// `presence_logoutregion_matches_csharp_and_ignores_failure` — but no capture
+/// of this run holds them, and a reader must not take the line for the
+/// comparison having run. Restoring it needs a capturing proxy bound in front
+/// of the Rust presence listener for the region's whole lifetime, which
+/// `live_proxy::Proxies` can start and the row's `live compare login` work can
+/// place; `docs/found/Q36g2.md` records the loss.
+pub(super) fn compare_logout_region(
+    directory: &Path,
+    rust_regions: bool,
+) -> Result<String, String> {
+    if rust_regions {
+        return Ok("presence logoutregion: not compared; the region's start and stop calls went to the Rust listener, which no proxy of this run sits in front of, so no capture here witnesses them".to_string());
+    }
     let fixture: Value = serde_json::from_slice(&bounded(
         &crate::repo_root().join("fixtures/pin3/login-robustness.json"),
         MAX_BODY,

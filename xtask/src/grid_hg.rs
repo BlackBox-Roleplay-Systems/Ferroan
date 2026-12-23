@@ -431,6 +431,9 @@ pub(super) fn start_second_grid(
         &mut robust,
         None,
         None,
+        // The second grid carries no Rust service (Q37a1a), so the skeleton
+        // stays on its own Robust.
+        None,
         private_port,
         super::AccountSeed {
             first: HG_ACCOUNT_FIRST,

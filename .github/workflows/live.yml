@@ -525,7 +525,16 @@ jobs:
     # on the green maximum run would have reached 48m00s. The same 1.5
     # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.45, rounded up).
     # Its table is in docs/found/Q591c.md.
-    timeout-minutes: 70
+    #
+    # Q36g2 adds two steps after `Check login with the Rust avatar service`,
+    # the step that records the `AvatarAppearance` body both of them read: the
+    # Rust login over the C# regions, and the same over the Ferroan region.
+    # Measured on a 64-CPU box with warm caches, 54 s and 2m49s — 3.7 min and
+    # a 28th step — so the worst observed moves to about 50m and the same 1.5
+    # rule makes 75. Both figures are local measurements and not CI history;
+    # the runner is slower than this box, and `docs/found/Q36g2.md` carries
+    # the runs' own lines beside them.
+    timeout-minutes: 75
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -559,6 +568,10 @@ jobs:
         run: cargo xtask live run login grid
       - name: Check login with the Rust avatar service
         run: cargo xtask live run login grid --rust avatar
+      - name: Check login with the Rust login service
+        run: cargo xtask live run login grid --rust login
+      - name: Check login with the Rust login service on the Ferroan region
+        run: cargo xtask live run login grid --region ferroan --rust login
       - name: Compare C# and Ferroan authentication services
         run: cargo xtask live compare auth
       - name: Compare C# and Ferroan grid-user services

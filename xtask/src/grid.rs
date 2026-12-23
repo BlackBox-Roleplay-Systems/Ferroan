@@ -1470,7 +1470,25 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     // (Q36g2's decision one); GridUser keeps its own fallback to Robust's
     // private proxy, which `--rust griduser` and `--rust login` both replace
     // with the Rust listener before it is reached.
+    // The inventory store the mounted login reads its skeleton from (Q36g2).
+    // `None` leaves the skeleton on C# Robust, which is where it has always
+    // gone; `--rust login` moves the service and the skeleton with it.
+    let inventory_uri = if rust_inventory {
+        rust_uri.as_deref()
+    } else {
+        None
+    };
     let private_probe_uri = format!("http://{ADVERTISED}:{private_proxy}");
+    // The address the isolated missing-session probe puts its own proxy in
+    // front of: the presence service that serves this run's sessions, which
+    // since Q36g2 is `ferroan-robust`'s when the login moved there. Robust's
+    // private port no longer answers `/presence` in that case — its
+    // `PresenceServiceConnector` is dropped with the URI — so the probe there
+    // would read a refusal as a session.
+    let presence_upstream = match (rust_login_presence, rust_port) {
+        (true, Some(port)) => SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        _ => SocketAddr::from((ROBUST_BIND, robust_private)),
+    };
     let presence_probe_uri = region_presence_uri
         .clone()
         .unwrap_or_else(|| private_probe_uri.clone());
@@ -1564,6 +1582,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         require_started_mut(&mut grid.robust, "Robust")?,
         account_uri.as_deref(),
         auth_uri.as_deref(),
+        inventory_uri,
         robust_private,
         AccountSeed {
             first: "Test",
@@ -1578,6 +1597,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         require_started_mut(&mut grid.robust, "Robust")?,
         account_uri.as_deref(),
         auth_uri.as_deref(),
+        inventory_uri,
         robust_private,
         AccountSeed {
             first: "Chat",
@@ -1909,7 +1929,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 report.lines.push_str("\nsecond login: pass");
             }
             let line = runtime.block_on(login_probe::probe(&format!("http://{ADVERTISED}:{home_port}"), &root, ferroan))?;
-            capture_missing_presence(SocketAddr::from((ROBUST_BIND, robust_private)), &root)?;
+            capture_missing_presence(presence_upstream, &root)?;
             report.lines.push('\n'); report.lines.push_str(&line);
         }
         if ferroan && row.inventory_probe {
@@ -1987,7 +2007,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     // Rust service, so it runs before the regions are stopped.
     let grid_note = grid_service_note(grid_uri.as_deref());
     let cleanup = grid.stop();
-    let report = match (
+    // `mut` because the login-position substitution below appends a line to
+    // the report the run made (Q36g2).
+    let mut report = match (
         report,
         relay_result,
         cleanup,
@@ -2072,7 +2094,25 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let proxy_report = proxy_report(&captures, &grid.passwords)?;
     let compare = row.compare;
     if compare == ferroan_bot::register::Compare::Login && !ferroan {
-        if rust_avatar {
+        if rust_griduser {
+            // Q36g2: the region posts `setposition` at `GridUserServerURI`,
+            // which this run rewrites to the Rust listener, and no proxy of
+            // the run sits in front of it — so the capture the check below
+            // reads holds no `setposition` record and the run would refuse a
+            // login that stored its position correctly. The two witnesses
+            // the run does capture are compared instead, and the line says
+            // so, because a reader must not take the capture check for
+            // having run.
+            let online = if rust_avatar {
+                root.join("root-arrival-online-first.json")
+            } else {
+                root.join("root-arrival-online.json")
+            };
+            login_probe::verify_rust_login_position(&online)?;
+            report.lines.push_str(
+                "\nlogin position: GridUser LastPosition equals the observed arrival; the region's setposition goes to the Rust listener, which this run does not proxy",
+            );
+        } else if rust_avatar {
             login_probe::verify_csharp_login_files(
                 &root.join("root-arrival-online-first.json"),
                 &root.join("proxy-robust-private-first.cap"),
@@ -2278,11 +2318,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         // `live compare grid` witnesses that surface against C#.
         let comparison = login_capture::compare(&root, !rust_grid)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
-            login_capture::compare_root_arrival(&root)?
+            // The same substitution one branch above: `--rust login` sends
+            // both regions' Presence report and GridUser `setposition` to the
+            // Rust listener, so the private capture holds neither and the
+            // root-arrival fixture comparison drops those two names (Q36g2).
+            // The settle probe read both from that listener, and the
+            // comparison's own line names the two commands that witness the
+            // forms against C#.
+            login_capture::compare_root_arrival(&root, rust_login)?
         } else {
             String::new()
         };
-        let logout_region = login_capture::compare_logout_region(&root)?;
+        let logout_region = login_capture::compare_logout_region(&root, rust_login)?;
         Ok(format!(
             "{}\nlogout: LogoutReply\n{comparison}\n{arrival}\n{logout_region}\n{proxy_report}",
             report.lines
@@ -3014,12 +3061,13 @@ fn provision_account(
     proc: &mut Proc,
     account_uri: Option<&str>,
     auth_uri: Option<&str>,
+    inventory_uri: Option<&str>,
     private_port: u16,
     user: AccountSeed<'_>,
     passwords: &[String],
 ) -> Result<(), String> {
     if let Some(uri) = account_uri {
-        provision_remote_account(uri, auth_uri, private_port, user)?;
+        provision_remote_account(uri, auth_uri, inventory_uri, private_port, user)?;
         if live::log_contains(&proc.log, user.password)? {
             return Err("the Robust log contains a password".to_string());
         }
@@ -3084,11 +3132,18 @@ fn create_account(
 /// With the remote connector, the account row is `POST /accounts`, the
 /// password is `POST /auth/plain`, and the inventory skeleton is
 /// `POST /xinventory`. The password stays on C# Robust unless `--rust auth`
-/// points it at the Rust service. None of these requests is written to a log.
+/// points it at the Rust service, and the skeleton stays there unless the
+/// Rust process serves the inventory service — which since Q36g2 a `--rust
+/// login` run does, and the mounted login reads its skeleton from that store
+/// and refuses the login on an empty one (`LLLoginService.cs` 539–545).
+/// Both readers are then served: Robust's `/xinventory` keeps the C# region's
+/// inventory whole, and the Rust process's answers the login. None of these
+/// requests is written to a log.
 #[cfg(target_os = "linux")]
 fn provision_remote_account(
     account_uri: &str,
     auth_uri: Option<&str>,
+    inventory_uri: Option<&str>,
     private_port: u16,
     user: AccountSeed<'_>,
 ) -> Result<(), String> {
@@ -3135,6 +3190,25 @@ fn provision_remote_account(
     )?;
     if !inventory.contains("True") {
         return Err(format!("could not create inventory for {first} {last}"));
+    }
+    // Q36g2: the mounted login reads its skeleton from the store the Rust
+    // process serves and refuses the login on an empty one, so a run whose
+    // inventory moved to `ferroan-robust` posts the same form there too.
+    // Both answers carry the string `"True"` — `HandleCreateUserInventory`
+    // (234–250) builds the compact document, and Ferroan's route builds the
+    // same one — and each process is posted once, so neither store is asked
+    // to ensure a folder twice.
+    if let Some(uri) = inventory_uri {
+        let rust = post_form(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, rust_service_port(uri)?)),
+            "/xinventory",
+            &format!("METHOD=CREATEUSERINVENTORY&PRINCIPAL={uuid}"),
+        )?;
+        if !rust.contains("True") {
+            return Err(format!(
+                "could not create inventory for {first} {last} on the Rust inventory service"
+            ));
+        }
     }
     Ok(())
 }

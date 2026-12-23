@@ -161,6 +161,9 @@ pub(super) fn run(bulk: bool) -> Result<String, String> {
                 &mut robust,
                 None,
                 None,
+                // The memory runs carry no Rust service, so the skeleton
+                // stays on C# Robust.
+                None,
                 robust_private,
                 AccountSeed {
                     first,
