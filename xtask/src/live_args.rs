@@ -1736,6 +1736,14 @@ mod tests {
             "parcel-multi",
             "parcel-lone",
             "parcel-legacy",
+            // The four this list was missing when Q153a added the third
+            // selection to the sweep: every registered scenario is in
+            // `tools/bot/src/register_rows.snap`, and these four were not
+            // here, so the product below never reached them.
+            "animations",
+            "bakes",
+            "parcel-hide",
+            "set-appearance",
             "not-a-scenario",
         ];
         for scenario in KNOWN {
@@ -1811,6 +1819,10 @@ mod tests {
                 | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
+                | "animations"
+                | "bakes"
+                | "parcel-hide"
+                | "set-appearance"
         ) && region
             && !grid
         {
@@ -1897,6 +1909,10 @@ mod tests {
                 | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
+                | "animations"
+                | "bakes"
+                | "parcel-hide"
+                | "set-appearance"
         ) && !region))
             && (!grid || region || !physics.is_basic())
         {
