@@ -72,7 +72,7 @@ the wear-replace set collected and 720 lifts only one carrying an item id, so a
 temp group at the point is credited as gone and never lifted, and the wearer ends
 one past the cap. `attach-bound-temp-at-point-exceeds-38` in the fixture records
 the pin at 39, `a_temp_group_at_the_point_is_not_lifted` records 720's guard here,
-and `docs/tranquillity-bugs/tb407-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md`
+and `docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md`
 names the bug; Ferroan refuses where the pin admits, and lifting the temp instead
 would owe a decision of its own.
 
@@ -84,7 +84,7 @@ byte 1146 and the flag 1149 goes with it, ahead of that pass and of 1130's
 storage delete. The pin's order is the reverse and cannot be, because its own
 test at 703 runs before both halves and its list cannot fill between them; this
 row's re-test at the append can refuse after 703's mirror passed, which is the
-temp-group shape [TB407](../../../docs/tranquillity-bugs/tb407-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
+temp-group shape [TB408](../../../docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
 records, and a refusal that had already written the parent, the offset and the
 point byte would leave a group the scene calls an attachment and the presence's
 list does not hold. Its per-part `RemoveFromPhysics`

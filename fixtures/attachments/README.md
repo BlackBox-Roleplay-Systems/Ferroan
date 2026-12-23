@@ -151,7 +151,7 @@ carries no item id, and the wearer ends at 39 against
 whose thirty-eight all carry one, ends at 1 from the same start, and the
 `wear-replaces-all` pair — two groups at the point, one carrying an item id —
 reads 1 with the option on and 2 with it off.
-[TB407](../../docs/tranquillity-bugs/tb407-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
+[TB408](../../docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
 names the bug. The Rust side refuses the thirty-ninth, and
 `the_attach_outcomes_match_the_attach_oracle` asserts the fixture's 39 against
 that refusal rather than comparing it.

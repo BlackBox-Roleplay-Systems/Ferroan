@@ -752,7 +752,7 @@ impl Scene {
         // and it cannot be otherwise, because its own test at 703 runs before
         // both and its list cannot fill between them on a single-threaded
         // frame. Ferroan's re-test can refuse after the 703 mirror passed,
-        // which is the temp-group shape TB407 records, and a refusal that had
+        // which is the temp-group shape TB408 records, and a refusal that had
         // already written the parent, the offset and the point byte would leave
         // a group the scene calls an attachment and the presence's list does not
         // hold, with its stored row deleted at 1130 on top. The row decides the

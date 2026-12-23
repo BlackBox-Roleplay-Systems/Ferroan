@@ -1174,7 +1174,7 @@ fn the_attach_outcomes_match_the_attach_oracle() {
         let local_id = if miss { 1000 } else { test_local };
         attach_post(&mut scene, wearer(), local_id, asked);
 
-        // TB407: the fixture records the pin wearing a thirty-ninth, because 703
+        // TB408: the fixture records the pin wearing a thirty-ninth, because 703
         // credits the temp group 720 will not lift. This side refuses instead, so
         // the three keys a wear would have written are the divergence and the
         // count the fixture carries is the evidence of it.

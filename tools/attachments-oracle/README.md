@@ -290,7 +290,7 @@ lifted by nobody because 720 requires an item id, leaving the wearer at 39
 against `Constants.MaxAgentAttachments` of 38 — and its counterpart
 `attach-bound-wear-replace-frees-a-slot`, whose thirty-eight all carry one, ends
 at 1 from the same start.
-[TB407](../../docs/tranquillity-bugs/tb407-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
+[TB408](../../docs/tranquillity-bugs/tb408-a-temp-attachment-at-the-point-is-counted-but-not-lifted.md)
 names the bug.
 
 ## Variants and cases
