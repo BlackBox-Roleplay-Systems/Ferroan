@@ -94,8 +94,11 @@ impl TerrainFrame {
     /// admits the job with nobody waiting.
     ///
     /// A refused post is [`TerrainError::Stopped`], like every other request on
-    /// a frame that has stopped; a refused *queue* is the `Err` above and the
-    /// `region.settings-saves` readout.
+    /// a frame that has stopped. A refused *queue* is the `Err` above, and only
+    /// the full one also reports `region.settings-saves`: that arm meets the
+    /// bound and says so, while the closed one has no bound to report — a queue
+    /// with no receiver is not a queue at [`SETTINGS_SAVE_JOBS`] — so it logs
+    /// the loss and answers, and leaves the readout to the log.
     pub fn save_region_settings(
         &self,
         use_estate_sun: bool,
