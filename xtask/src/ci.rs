@@ -352,10 +352,6 @@ pub(crate) fn gate() -> ExitCode {
     // instead of guessing the quick path.
     let event = env::var("EVENT_NAME").unwrap_or_default();
     let result = (|| {
-        let mut jobs = Vec::with_capacity(LIVE_JOBS.len());
-        for name in LIVE_JOBS {
-            jobs.push((name, read(name)?));
-        }
         // Q810: read before the eleven, so a workflow that lost the variable
         // fails here with its name rather than as a missing job result.
         let compile = read(COMPILE_JOB)?;
@@ -363,6 +359,10 @@ pub(crate) fn gate() -> ExitCode {
             return Err(format!(
                 "{COMPILE_JOB} result: {compile} (the script oracle must compile)"
             ));
+        }
+        let mut jobs = Vec::with_capacity(LIVE_JOBS.len());
+        for name in LIVE_JOBS {
+            jobs.push((name, read(name)?));
         }
         evaluate_for_event(&event, &read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
     })();
