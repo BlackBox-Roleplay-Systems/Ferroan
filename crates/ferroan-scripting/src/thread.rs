@@ -5676,17 +5676,17 @@ impl ScriptThread {
     /// item the thread does not hold is dropped on the command loop, as the
     /// pin's `PostScriptEvent` drops a post to an item it no longer knows.
     ///
-    /// The finiteness rule is [`ScriptThread::post_object`]'s ground
-    /// position's: every float the posted kind carries must be finite —
-    /// the head crosses the boundary into the engine's vector and rotation
-    /// pushes — and the frame's check produces finite values by construction,
-    /// since a non-finite target or pose answers the pin's own comparisons
-    /// false at `SceneObjectGroup.cs` 6401 and 6448 and posts no `at` event
-    /// at all. The refusal carries no readout, the shape the object post's
-    /// ground position takes. The two `not_at` kinds post no arguments
-    /// (`PhloxEngine.cs` 1570 and 1584) and so carry nothing to check; the
-    /// unused pair of the two `at` kinds is likewise unchecked, because the
-    /// head's shim pushes only the pair the index names.
+    /// The finiteness rule is [`ScriptThread::post_object`]'s ground position's:
+    /// every float the posted kind carries must be finite — the head crosses the
+    /// boundary into the engine's vector and rotation pushes. A NaN answers the
+    /// pin's comparisons false at `SceneObjectGroup.cs` 6401 and 6448 and posts
+    /// no `at` event; an infinity answers `inf <= inf` true, is reached, and
+    /// posts a non-finite pair this turns away, so the walk reports the refusal
+    /// through `script.targets-nonfinite-post` and not by logging it — the pin
+    /// serves the event, and [found/Q466.md](../../../docs/found/Q466.md) §1.7
+    /// records the divergence. The two `not_at` kinds post no arguments
+    /// (`PhloxEngine.cs` 1570 and 1584); the unused pair of the two `at` kinds is
+    /// unchecked, the shim pushing only the pair the index names.
     pub fn post_target(&self, item: Uuid, post: TargetPost) -> Result<(), ScheduleError> {
         match post.event {
             TargetEvent::AtTarget => {

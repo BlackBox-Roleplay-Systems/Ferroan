@@ -31,8 +31,8 @@
 use super::*;
 
 use ferroan_diag::{
-    Kind, SCRIPT_TARGETS_PER_OBJECT, SCRIPT_TARGETS_PER_REGION, SCRIPT_TARGETS_PER_SCRIPT,
-    drop_bound, observe,
+    Kind, SCRIPT_TARGETS_NONFINITE_POST, SCRIPT_TARGETS_PER_OBJECT, SCRIPT_TARGETS_PER_REGION,
+    SCRIPT_TARGETS_PER_SCRIPT, drop_bound, observe,
 };
 use ferroan_scripting::{TargetEvent, TargetPost};
 
@@ -141,6 +141,24 @@ impl Scene {
     fn report_target_eviction(route: &'static str) {
         let cap = crate::targets::TARGETS_PER_SCRIPT as u64;
         drop_bound(SCRIPT_TARGETS_PER_SCRIPT, Kind::Hard, cap, cap + 1, route);
+    }
+
+    /// The one refusal the walk can make (Q466): a reached waypoint whose target
+    /// or whose pose holds a non-finite component, which `post_target` turns away
+    /// because the head carries the pair into the engine's vector and rotation
+    /// pushes. The bound is zero, so `configured` is 0 and `observed` is the
+    /// arrival that crossed it — there is nothing to count past one, the helper
+    /// logging the first in full and the rest of the minute. The route names the
+    /// site and not the kind: the same walk raises both `at` kinds and the two
+    /// are told apart by the post's own index, which the bound does not carry.
+    fn report_nonfinite_post() {
+        drop_bound(
+            SCRIPT_TARGETS_NONFINITE_POST,
+            Kind::Hard,
+            0,
+            1,
+            "target-walk",
+        );
     }
 
     /// `llTargetRemove` (Q466): `m_host.ParentGroup.UnregisterTargetWaypoint
@@ -366,10 +384,12 @@ impl Scene {
                         },
                     ),
                 };
-                if let Err(error) = thread.post_target(script, post) {
-                    log::warn!(
-                        "ferroan-scene: a target event did not reach the script thread: {error}"
-                    );
+                // A post the script thread refuses is a non-finite pair, and
+                // the refusal is reported through the bound and not logged
+                // here: the walk runs every frame, so a line per frame per
+                // target would be unbounded and would carry no id.
+                if thread.post_target(script, post).is_err() {
+                    Self::report_nonfinite_post();
                 }
             }
         }

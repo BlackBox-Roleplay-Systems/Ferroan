@@ -1323,6 +1323,18 @@ pub const SCRIPT_TARGETS_PER_OBJECT: &str = "script.targets-per-object";
 /// own root count per frame, never a refusal, and unreachable in a region the
 /// object cap admits.
 pub const SCRIPT_TARGETS_PER_REGION: &str = "script.targets-per-region";
+/// Posts the target walk may hand the script thread carrying a non-finite
+/// component (Q466). The bound is **zero** and the id is not a capacity: a
+/// reached waypoint whose target position or rotation holds an infinity or a NaN
+/// has its post refused at [`ferroan_scripting::ScriptThread::post_target`],
+/// because the head carries the pair across the C boundary into the engine's
+/// vector and rotation pushes, and the walk reports the refusal here rather than
+/// logging it once a frame per hit. The pin serves the event — `inf <= inf` is
+/// its own answer at `SceneObjectGroup.cs` 6401 and it posts the non-finite pair
+/// through — so this is a divergence and the row records it as one. `configured`
+/// is 0, the bound, and `observed` is 1, the arrival that crossed it; the helper
+/// logs the first in full and counts the rest of the minute.
+pub const SCRIPT_TARGETS_NONFINITE_POST: &str = "script.targets-nonfinite-post";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
