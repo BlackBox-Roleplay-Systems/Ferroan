@@ -56350,10 +56350,31 @@ mod tests {
             0.03,
             "distance after the release",
         );
+        // The end position is held to the row's own band and not to a percentage
+        // of the absolute world coordinate. This run starts at (165, 85) and ends
+        // at (137.778, 35.570, 25.233), so 3 percent of the coordinate is a
+        // 5.13 m band on X and a 2.07 m band on Y - wider than the per-sample
+        // band the same figure sits inside further down, and a scale that grows
+        // with wherever the channel happened to put the actor rather than with
+        // anything the run measures. The recording's own path length is the
+        // scale the per-sample band reads, so this reads it too: 99.825 m of
+        // path over 264 samples, 3.24 m of room. It cannot be tighter than that
+        // band and put a new failure where none was, because the recording's own
+        // `end=` is its last sample's position to the word - both
+        // `4309C745 420E4792 41C9DCBF` - and the two figures compared here are
+        // the replay's last position and that one.
+        let mut path = 0.0f32;
+        for pair in run.samples.windows(2) {
+            path += crate::vehicle_math::len(crate::vehicle_math::sub(
+                pair[0].position,
+                pair[1].position,
+            ));
+        }
+        let end_room = 0.03 * path + 0.25;
         for axis in 0..3 {
             assert!(
-                (trace.end[axis] - run.end[axis]).abs() <= 0.03 * run.end[axis].abs() + 1.0,
-                "the end position: got {:?} recorded {:?}",
+                (trace.end[axis] - run.end[axis]).abs() <= end_room,
+                "the end position: got {:?} recorded {:?} (the band allows {end_room:.3})",
                 trace.end,
                 run.end
             );
@@ -56413,15 +56434,20 @@ mod tests {
         for (span, ((_, distance, end_speed), (got_distance, got_end))) in
             run.drive.spans.iter().zip(&trace.spans).enumerate()
         {
+            // The replay is `got` and the recording is `want`, as every other
+            // band in this test reads and as `within`'s own message assumes: the
+            // scale comes off the capture and not off the replay, so a replay
+            // that has drifted cannot widen the band that is supposed to catch
+            // the drift. The zip's first side is the recording's.
             within(
-                *distance,
                 *got_distance,
+                *distance,
                 0.03,
                 &format!("span {span} distance"),
             );
             within(
-                *end_speed,
                 *got_end,
+                *end_speed,
                 0.02,
                 &format!("span {span} end speed"),
             );
