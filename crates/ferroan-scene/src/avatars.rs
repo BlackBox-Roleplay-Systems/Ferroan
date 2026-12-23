@@ -371,6 +371,27 @@ pub enum AvatarPacket {
     /// marks 189 `Unencoded`, so the circuit carries it reliable and plain,
     /// as the pin's own packet class does.
     ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `SendRemoveInventoryItem` (270, Q571d): the worn item leaves the
+    /// viewer's inventory with the object a ground detach rezzed
+    /// (`AttachmentsModule.cs` 892 at Pin10 `7dbaf74dd6`). The frame builds
+    /// the message and leaves `AgentData.SessionID` nil; the circuit stamps
+    /// the viewer's own session, as it does `RegionInfo` and
+    /// `EstateAccessList`. The pin's sender sets `Header.Zerocoded`
+    /// (`LLClientView.cs`'s `SendRemoveInventoryItem`) on a packet class
+    /// whose constructor leaves it off, and writes it on the `Asset`
+    /// category, which this circuit does not model — the task outbox carries
+    /// it as it carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
+    RemoveInventoryItem(Box<ferroan_protocol::msgs::RemoveInventoryItem>),
+    /// `SendClearFollowCamProperties` (160, Q571d): the scripted camera
+    /// parameters a detached object set are cleared, which
+    /// `AttachmentsModule.ClearScriptedCamera` (911–914) does through
+    /// `sp.ControllingClient?.SendClearFollowCamProperties(so.UUID)` — the
+    /// group's uuid, the id `llSetCameraParams` sent. The pin writes it on the
+    /// `Task` category and the template marks 160 `Trusted Unencoded`, and
+    /// the packet class sets no header field, so the circuit's reliable and
+    /// plain defaults are the wire's. The packet carries no `AgentData`, so
+    /// there is no session to stamp.
+    ClearFollowCamProperties(Box<ferroan_protocol::msgs::ClearFollowCamProperties>),
     /// `LLClientView.SendGenericMessage` (Q569d, 1335-1408): one viewer's
     /// `GenericMessage` (261) — the light-share push's `Windlight` and
     /// `WindlightReset` ride it (`EnvironmentModule.SendLightShare`

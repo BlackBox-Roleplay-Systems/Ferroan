@@ -90,6 +90,10 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+// The four bindable camera calls of Q480 (P4.G9.6): the two deprecated
+// take-and-release stubs and the two constant getters the frame relays, the
+// row's other eight still blocked on scene state (docs/found/Q480.md).
+mod camera;
 mod collation_tables;
 mod dotnet_sort;
 mod dotnet_tables;
@@ -149,6 +153,11 @@ mod strings;
 // float (D181).
 mod wallclock;
 
+// The two constant getters, re-exported at the crate root for the frame's
+// relay as the wallclock bodies are; the two deprecated stubs answer through
+// the generated pure dispatch, as every binding row's body does.
+pub use camera::{camera_aspect, camera_fov};
+pub(crate) use camera::{release_camera, take_camera};
 /// The walk's throttle sleep, re-exported for the binding's unit test (the
 /// port's own tests name it directly).
 #[cfg(test)]

@@ -3,12 +3,16 @@
 The output of [tools/attachments-oracle](../../tools/attachments-oracle/README.md)
 on Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts
 and the gate's inputs Q571b compares against, the report formats the
-attachments console commands print, and the three other commands' verdicts. The
-stack is .NET 10 (no patch recorded, see below), Nini 0.9.2.16 and OpenMetaverse
-1.2.9; the first lines of every file record the pin, the packages, the
-recording host's culture, the cited sources and the sender. No runtime line is
-recorded: no verdict consults a runtime table, so a .NET 10 patch change alters
-no byte and `verify` stays green across one.
+attachments console commands print, the three other commands' verdicts, and the
+detach outcomes and save-queue close outcomes Q571d compares against, recorded
+from a real Scene. The stack is .NET 10 (no patch recorded, see below), Nini
+0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file record the pin,
+the packages, the recording host's culture, the cited sources and the sender.
+The first three files record no runtime line: no verdict consults a runtime
+table, so a .NET 10 patch change alters no byte and `verify` stays green across
+one. `detach.txt` does consult a clock and says so in its own header; what it
+records of the clock is a whole number of seconds and a comparison against a
+fixed instant, never an absolute time.
 
 `config.txt` holds one block per variant — sixteen in all: fourteen synthetic
 and the two shipped runs, `shipped-section` on the `[Attachments]` block
@@ -66,10 +70,61 @@ and `extra-absent` or
 region console's invoker UUID and that every verdict is over the words after
 the registered ones.
 
-`config-digest.txt`, `report-digest.txt` and `commands-digest.txt` are the
-lowercase hex SHA-256 of each file's text plus a newline. The fixtures record
-no runtime line on purpose, and regenerating over the committed files leaves
-`git status` clean.
+`detach.txt` records the Q571d round: twelve cases, one fresh Scene each, over
+the pin's own `AttachmentsModule`, `BasicInventoryAccessModule` and
+`AvatarFactoryModule` set up the way the pin's own `AttachmentCameraTests`
+(55–80) sets them up. Two `warning` header lines carry the save queue's two
+close-out templates verbatim out of the embedded `AvatarFactoryModule.cs`, hole
+`{AgentId}` included, because the oracle captures no log output; fourteen
+`harness` lines then say what drives each case and what it deliberately does not
+record. Each `case` block opens with `wear`, `call`, `enabled`, `attached`,
+`group`, `prim-count`, `worn-point` and `asked-local-id`, then whatever the case
+adds — `drop-position` and `drop-rotation` for the two positioned forms, `actor`
+for the mismatch, `rez-handler false` for the rez refusal — and then a `before`
+and an `after` side read off the pin's own objects around the call: the group's
+`position` and `rotation`, `is-attachment`, one `shape-state` line per part keyed
+by that part's UUID, `last-attach-point`, `from-item-id`, `attached-avatar`,
+`attachment-count`, the `appearance` count and its `appearance-entry` lines,
+`perms-mask`, `perms-granter`, `group-changed` and `save-queue`. The `after` side
+adds `save-deadline-seconds` when an entry is present, `rezzed stamped` or
+`rezzed not-stamped`, the `sends` and their `send <i> <kind> <arg>` lines in
+order, the `deletes` and their `delete <i> agent <uuid> items <n>
+items-are-from-item <b>` lines, and `write`, which names the avatar-service
+write the call reached and is followed by a `message` line only if the call
+threw — none of the twelve does at this pin.
+
+Three of the twelve are the save-queue cases, and they carry no group state
+lines: `invokes`, `presence-gone`, `entry-removed-by` and `warning-witness` say
+which private path ran, whether the presence was gone when it ran, who took the
+entry out of the queue and which of the two header warnings is the witness for
+the branch that state forces. `write` reports the avatar-service write and not
+the invoked method's return, because `FlushAppearanceSaveOnClose` returns
+normally on its own loss leg (136–142) and `SaveAppearance` on its own
+(891–901). The scene registers no avatar-service module, so the harness installs
+a recording `IAvatarService` in `Scene.m_AvatarService` (346): both no-presence
+cases then read `write not-attempted` by measurement and not by inference, and
+the flushed one reads `write completed` with the call observed.
+
+Values the pin generates at random are recorded by role and never as values.
+The wear's own inventory item comes from `InventoryAccessModule.CreateItemForObject`
+(722–889) with `UUID.Random()` and a wall-clock date (879–886), so `FromItemID`
+and everything derived from it — the appearance entry's item id, the delete's
+argument, the send's — is `set` or `zero` and `from-item` or `other`; the scene's
+local ids come off a counter its constructor seeds from `Random.Shared`
+(`Scene.cs` 870), so `asked-local-id` is `own` or `miss`. The ids that *are*
+fixture values are the region's, the two agents', the script item's and its
+asset's, and the group's own two part UUIDs, which `SceneHelpers.CreateSceneObject`
+(718–735) derives from the tail the round passes. Floats are invariant `R`, so
+the `env culture` line documents the other three files and not this one, and the
+appearance entries and the `shape-state` lines are sorted by the key they carry
+rather than by a dictionary's or an array's order.
+
+`config-digest.txt`, `report-digest.txt`, `commands-digest.txt` and
+`detach-digest.txt` are the lowercase hex SHA-256 of each file's text plus a
+newline. The first three files record no runtime line on purpose, and
+regenerating over the committed files leaves `git status` clean; `detach.txt` is
+reproducible for the reasons its own header gives, and `verify` — which
+re-renders it and compares bytes — is the measure.
 
 The Rust side compares against these files, never a Ferroan round trip.
 `attachments_verdicts_match_the_attachments_oracle` in
