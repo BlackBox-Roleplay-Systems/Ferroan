@@ -48,7 +48,7 @@
 //! `end_permissions` and `Request::PermsEnd`, answered on the frame thread
 //! the way the listen release of the same reset is — the grant and the
 //! controls being frame state under D39 that `apply_reset`'s own thread
-//! cannot write, and `set_item_grant`'s runtime mutex (6465-6468) forbidding
+//! cannot write, and `set_item_grant`'s runtime mutex (6753-6756) forbidding
 //! a second lock there. An unload and `OwnerChanged` at 3559 reach none of
 //! it: Ferroan holds no path that unloads a held session, and the owner
 //! change is another row's seam (docs/found/Q809.md). What the pin does
