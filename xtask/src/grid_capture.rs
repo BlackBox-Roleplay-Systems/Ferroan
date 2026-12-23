@@ -220,9 +220,9 @@ pub(super) fn service_exchanges(directory: &Path) -> Result<Value, String> {
 /// from the capture the proxy wrote and not from the private one. The
 /// GridUser `setposition` went to the same listener with no proxy in front of
 /// it, so it is not in this map and the comparison's own name list says which
-/// exchange it compared; the settle probe and `verify_rust_login_position`
-/// witness that one. Every other Ferroan run has both exchanges in the
-/// private capture, and this returns both and requires them as it always did.
+/// exchange it compared; the settle probe witnesses that one. Every other
+/// Ferroan run has both exchanges in the private capture, and this returns
+/// both and requires them as it always did.
 pub(super) fn root_arrival_exchanges(
     directory: &Path,
     presence_capture: Option<&Path>,
@@ -309,12 +309,17 @@ pub(super) fn root_arrival_marker(directory: &Path, revision: &str) -> Result<Va
 /// The login moved the GridUser `setposition` to that listener too, and no
 /// capturing proxy sits in front of that half, so under `Some` the Presence
 /// report is compared here and the setposition is not, and the line names the
-/// three things that witnessed it instead: the settle probe read the
-/// `LastPosition` the region stored from that listener and compared its XY
-/// axes with the C# baseline, `verify_rust_login_position` compared that row
-/// with the arrival the same observation recorded over UDP, and
-/// `live compare griduser` posts the same `setposition` forms to the pin's
-/// connector and to this service. This is the shape `compare` already carries for `--rust grid`'s
+/// two things that witnessed it instead: the settle probe read the
+/// `LastPosition` the region stored from that listener, compared its XY axes
+/// with the C# baseline and the row with the arrival the same observation
+/// recorded over UDP, and `live compare griduser` posts the same
+/// `setposition` forms to the pin's connector and to this service. The
+/// settle probe makes that last comparison itself on this path — its ferroan
+/// arm requires the stored row to equal the observed arrival exactly
+/// (`grid_probe.rs`'s `online_matches`) — so the C# run's
+/// `verify_rust_login_position`, needed only because the C# settle allows a
+/// terrain Z step, is not this run's witness and the line does not name it.
+/// This is the shape `compare` already carries for `--rust grid`'s
 /// register and deregister exchanges (Q29f), and a reader must not take the
 /// fixture comparison for having covered both. The condition is the capture
 /// and not the two service flags beside it: a `--region ferroan` run with
@@ -390,7 +395,7 @@ pub(super) fn compare_root_arrival(
         }
     }
     if presence_capture.is_some() {
-        return Ok("root arrival http: the Presence report matches C# (terrain Z pending), read from the capture in front of the Rust presence listener; of the two exchanges the fixture holds, the GridUser setposition is the one with no capturing proxy in front of it, and three things witnessed it instead: the settle probe read the `LastPosition` the region stored from that listener and compared its XY axes with the C# baseline, `verify_rust_login_position` compared that row with the arrival the same observation recorded over UDP, and `live compare griduser` posts that form to the pin's connector and to this service".to_string());
+        return Ok("root arrival http: the Presence report matches C# (terrain Z pending), read from the capture in front of the Rust presence listener; of the two exchanges the fixture holds, the GridUser setposition is the one with no capturing proxy in front of it, and two things witnessed it instead: the settle probe read the `LastPosition` the region stored from that listener, compared its XY axes with the C# baseline and the row with the arrival the same observation recorded over UDP, and `live compare griduser` posts that form to the pin's connector and to this service".to_string());
     }
     Ok(
         "root arrival http: Presence report and GridUser setposition match C# (terrain Z pending)"
@@ -2620,11 +2625,19 @@ mod tests {
             line.contains("read from the capture in front of the Rust presence listener"),
             "{line}"
         );
-        // The three witnesses the line names for the exchange it skips, each
-        // under the name a reader would look up.
-        assert!(line.contains("verify_rust_login_position"), "{line}");
+        // The two witnesses the line names for the exchange it skips, each
+        // under the name a reader would look up, and the C# run's position
+        // check is not among them: this run's settle probe performs the
+        // row-versus-arrival comparison itself, so naming
+        // `verify_rust_login_position` here would name a witness this run does
+        // not have.
         assert!(line.contains("the settle probe"), "{line}");
         assert!(line.contains("live compare griduser"), "{line}");
+        assert!(
+            line.contains("the row with the arrival the same observation recorded over UDP"),
+            "{line}"
+        );
+        assert!(!line.contains("verify_rust_login_position"), "{line}");
         // The line the substitution answered before claimed no proxy of the run
         // sat in front of the listener at all; this one does not, and the
         // setposition it skips is named with its own witness.

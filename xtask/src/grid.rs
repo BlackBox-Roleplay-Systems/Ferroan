@@ -2376,8 +2376,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             // region's Presence report is behind the presence capture this run
             // binds, so the comparison reads it from there and still compares
             // it with the C# baseline; the setposition has no proxy in front
-            // of it, so the settle probe and `verify_rust_login_position`
-            // witness it and the comparison's own line names them (Q36g2).
+            // of it, so the settle probe witnesses it — reading the stored
+            // row, comparing its XY axes with the C# baseline and requiring
+            // the row to equal the observed arrival — and the comparison's own
+            // line names it (Q36g2).
             login_capture::compare_root_arrival(&root, captures.presence.as_deref())?
         } else {
             String::new()

@@ -578,10 +578,11 @@ jobs:
       # fixtures/root-arrival/exchanges.json and the two logoutregion calls
       # against fixtures/pin3/login-robustness.json. The GridUser setposition
       # is the one exchange no capturing proxy of this run sits in front of, and
-      # the report line names its three witnesses: the settle probe, which read
-      # the stored LastPosition from that listener, verify_rust_login_position,
-      # which compared that row with the observed arrival, and live compare
-      # griduser, which posts the same form to the pin's connector. The grid
+      # the report line names its two witnesses: the settle probe, which read
+      # the stored LastPosition from that listener, compared its XY axes with
+      # the C# baseline and the row with the observed arrival the same
+      # observation recorded over UDP, and live compare griduser, which posts
+      # the same form to the pin's connector. The grid
       # http line carries the presence capture's count beside the four. The step
       # still proves the login, the admission, the settle against the C# baseline
       # and the logout on the Ferroan region.
