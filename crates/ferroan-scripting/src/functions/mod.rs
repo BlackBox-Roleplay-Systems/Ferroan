@@ -116,6 +116,11 @@ mod ossl_pen_color;
 // font, pen-size, pen-colour and pen-cap calls, beside Q432d's three
 // `osSetPenColor` forms — the row's remaining twelve-command family.
 mod ossl_pen_font_transforms;
+// The three pure bodies of P4.G22.2 (Q545): the two simulator-memory
+// getters over the process's own working set and the console command behind
+// its Severe gate line. The stats and version bodies of the same row are
+// scene bindings and live in the frame's handler, not here.
+mod ossl_simulator;
 // The twelve plain string helpers of P4.F1.12 (Q346), and the collation
 // tables their culture-aware `StartsWith` and `EndsWith` read.
 mod ossl_strings;
@@ -184,6 +189,11 @@ pub(crate) use ossl_pen_font_transforms::{
     os_draw_reset_transform, os_draw_rotation_transform, os_draw_scale_transform,
     os_draw_translation_transform, os_set_font_name, os_set_font_size, os_set_pen_cap,
     os_set_pen_colour, os_set_pen_size,
+};
+// The three Q545 bodies, re-exported for the generated dispatch as every
+// binding row's body is.
+pub(crate) use ossl_simulator::{
+    os_console_command, os_get_simulator_memory, os_get_simulator_memory_kb,
 };
 // The twelve plain string bodies of P4.F1.12 (Q346), re-exported for the
 // generated dispatch as every binding row's body is: the ten `*_entry` names
@@ -290,10 +300,18 @@ pub use list_sort::{
 // and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
 // `float_to_integer` through this module's own bodies. The UUID test itself is
 // main's `pub use omv::uuid_try_parse` above.
+//
+// Q491 promotes the two the parcel media handler reads: the pin's
+// `LSLList.GetLSLIntegerItem` (`InWorldz.Phlox/Types/LSLList.cs` 414-435)
+// reaches a code element's string and float arms through exactly these two,
+// and ferroan-scene's frame handler calls them rather than carry a second
+// transcription of the pin's rules. docs/found/Q491.md records the
+// misattribution the promotion fixes.
 pub(crate) use net::{
-    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
-    try_parse_lsl_vector, vector_fixed_six,
+    cast_to_float, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation, try_parse_lsl_vector,
+    vector_fixed_six,
 };
+pub use net::{cast_to_int, float_to_integer};
 use std::collections::HashSet;
 
 use ferroan_diag::{

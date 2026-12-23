@@ -68,8 +68,8 @@ pub use notation::{from_notation, to_notation, to_notation_full};
 // `OSD.AsString` of a real, reused by ports that model the OSD layer (Q222).
 pub use number::format_real;
 pub use xml_llsd::{
-    from_xml, from_xml_element, to_pretty_xml_string, to_serialized_xml, to_xml, to_xml_formal,
-    to_xml_spaced, to_xml_string,
+    from_xml, from_xml_element, to_pretty_xml_string, to_serialized_xml, to_xml, to_xml_builder,
+    to_xml_formal, to_xml_spaced, to_xml_string,
 };
 
 /// Why a document could not be read.

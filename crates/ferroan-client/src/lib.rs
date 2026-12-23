@@ -67,7 +67,7 @@ pub use estate_owner_message::{
     RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
     TerrainTextureMessage,
 };
-pub use event_queue::EventQueueError;
+pub use event_queue::{EventQueueError, windlight_refresh_event};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
@@ -76,7 +76,7 @@ pub use names::{
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{
     HomeInfo, HomeOutcome, HomeSource, SERVER_TELEPORT_QUEUE, ServerTeleportCommand,
-    ServerTeleportHub,
+    ServerTeleportHub, TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
 };
 pub use source_hop::{
     CONNECT_INNER, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL, NOT_FOUND, RESOLVE_FAILED,

@@ -128,6 +128,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     ) = stage_http(
         &config,
         &terrain,
+        &region_settings,
         &log_guard,
         &meters,
         &simulation,
@@ -246,6 +247,28 @@ async fn stage_config(
     // ports.
     config.resolve_experience().await?;
     let terrain = load_terrain(&config).await?;
+    // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
+    // commands register only past the gate (111–121 returns before the
+    // registrations at 123–150), and the gate's warning is the pin's text,
+    // typo included (119). The remote console is Ferroan's only console
+    // surface, so all four land there — including the one the pin puts on the
+    // region console (`docs/found/Q571b.md` records the mapping); the console
+    // exists only with `[Network] ConsoleUser`, and
+    // `register_console_command` is a no-op without it, as the pin's
+    // `m_regionConsole?.AddCommand` is without a region console.
+    if let Some(frame) = &terrain {
+        let active = frame
+            .attachments_active()
+            .map_err(|error| RunError::Terrain(error.to_string()))?
+            .wait()
+            .await
+            .map_err(|error| RunError::Terrain(error.to_string()))?;
+        if active {
+            register_attachments_console(Arc::clone(frame), &log_guard);
+        } else if config.attachments.enabled {
+            tracing::warn!("{}", ferroan_scene::attachments::GATE_WARNING);
+        }
+    }
     // The stored region settings are read before the script walk: the
     // pin's `CreateScriptInstance` returns before starting an item when
     // `RegionSettings.DisableScripts` is on
@@ -328,6 +351,14 @@ async fn stage_environment(
             Err(error) => {
                 tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
             }
+        }
+        // Q735: the Xfer download machine's two clocks open with the region,
+        // as the pin's module load does (`XferModule.Initialise` 68-72): the
+        // first tick waits about 30.75 s and the first expiry sweep about
+        // 330 s from here. The post needs no wait — no viewer request arrives
+        // before the frame thread drains it.
+        if let Err(error) = frame.xfer_initialise() {
+            tracing::warn!("ferroan-region: the xfer module was not initialised: {error}");
         }
         // The service source, installed beside the grid and before the walk
         // for the same reason: every started item's admission boxes its
@@ -662,30 +693,38 @@ async fn stage_caps(
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
+    // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
+    // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
+    // names, so the service holds no state and no scene; its name is disjoint
+    // from every name below, so it is tried first.
+    let map_layer = ferroan_region::world_map::map_layer_service();
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
+            map_layer,
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
                             ferroan_region::viewer_bakes::compose(
                                 ferroan_region::viewer_bakes::compose(
-                                    parcel_props_caps.service(),
-                                    parcel_caps.service(),
+                                    ferroan_region::viewer_bakes::compose(
+                                        parcel_props_caps.service(),
+                                        parcel_caps.service(),
+                                    ),
+                                    region_info_caps.service(),
                                 ),
-                                region_info_caps.service(),
+                                estate_access_caps.service(),
                             ),
-                            estate_access_caps.service(),
+                            estate_change_info_caps.service(),
                         ),
-                        estate_change_info_caps.service(),
+                        inventory_caps,
                     ),
-                    inventory_caps,
+                    experience_caps.service(),
                 ),
-                experience_caps.service(),
+                media.service(),
             ),
-            media.service(),
         )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
@@ -781,6 +820,14 @@ async fn stage_workers(
     // (`EntityTransferModule.cs` 1722, 1742). Built here, beside the drives,
     // because the estate handler's attach below (Q663) shares it: the two
     // home methods' pre-start packet rides the same seats the door does.
+    // The name read is Q511's leg of the same door: the `osTeleportAgent`
+    // and `osTeleportOwner` region-name forms hand a foreign name to
+    // `Scene.RequestTeleportLocation`, which resolves it through
+    // `GridService.GetRegionByName` and answers "The region '<name>' could
+    // not be found." on a zero handle (`Scene.cs` 5402-5417 at Pin10). The
+    // pin reaches that lookup from `Util.FireAndForget`'s thread, so
+    // Ferroan's circuit runs it off its own loop and the answer comes back
+    // on the agent's seat (D6).
     let teleport_hub = ServerTeleportHub::new();
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
@@ -1254,6 +1301,7 @@ async fn stage_workers(
         circuit.install_server_teleport(
             teleport_hub.clone(),
             Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
+            Arc::new(ferroan_region::grid::GridNameSource::new(&config)),
         );
         let sink_hub = teleport_hub.clone();
         let installed = frame
@@ -1470,6 +1518,10 @@ async fn stage_estate(
         let handshake_config = config.handshake.clone();
         let handshake_caps = caps.clone();
         match frame.set_handshake_builder(Arc::new(move |agent, terrain| {
+            // Q569d: the latch `SendRegionHandshake`'s PBR arm makes
+            // (LLClientView.cs 972-982), the bit `GetViewerCaps` preserves
+            // at 13783, noted for the viewer this packet is built for.
+            ferroan_region::light_share_push::note_handshake_pbr(&handshake_caps, agent);
             terrain_handshake_for(&handshake_config, &handshake_caps, agent, terrain)
         })) {
             Ok(pending) => {
@@ -1523,6 +1575,7 @@ async fn stage_estate(
 async fn stage_http(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
+    region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
     log_guard: &ferroan_log::Guard,
     meters: &Arc<RegionMeters>,
     simulation: &SimulationState,
@@ -1602,6 +1655,31 @@ async fn stage_http(
     // (177–190) publishes `currency-base-uri`. Both are the one call, which a
     // test drives (Q709).
     app = ferroan_region::currency::attach(app, &config, &simulation);
+    // `WorldMapModule.AddHandlers` registers one handler on the default server
+    // (231–235): `regionImage` plus this region's id with its
+    // dashes removed, answered by `OnHTTPGetMapImage` (1152–1237) from the
+    // stored map tile. The tile id is the settings row's `map_tile_ID` column,
+    // which is `RegionSettings.TerrainImageID`
+    // (`PGSQLSimulationData.cs` 1129 and 1682). It is read once here because
+    // the frame publishes no live `RegionSettings`: a row P5.58 (Q674) writes,
+    // or an estate refresh replaces, after startup is not seen until the next
+    // start. [docs/found/Q646.md](../../../docs/found/Q646.md) records that and
+    // the two `IndexPHPHandler` arms this does not carry.
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok();
+    let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    let region_image = Arc::new(ferroan_region::world_map::RegionImage::new(
+        config.id,
+        region_settings
+            .as_deref()
+            .map(|settings| settings.map_tile_id)
+            .unwrap_or(Uuid::nil()),
+        assets,
+    ));
+    app = app.merge(region_image.routes());
     // `EstateModule.Initialise` (67–96 at Pin10 `7dbaf74dd6`) puts
     // `/estate` on the default server when the module is on — which the
     // absent `[Estates]` section leaves it (83–86), the shipped defaults

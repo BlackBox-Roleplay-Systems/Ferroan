@@ -28,7 +28,7 @@ One hundred and three of the files are the oracle's. Forty-four are the Q36a rec
 
 - The reply's two key sets, the buddy list and both serializers over twenty fixed input sets (Q36f): `reply-keys-*.xml`, `reply-keys-*.llsd` and `request-keys.json`. Each case records the same object twice, as `BaseHttpServer` serializes `ToHashtable` (492–610) and through `OSDParser.SerializeLLSDXmlBytes` over `ToOSDMap` (612–732). The XML-RPC comparison is byte for byte, which is what makes the pin's `XmlTextWriter` spellings observable — a CLR null as `<value />` and not `<value><nil/>`, an empty `ArrayList` as `<array><data /></array>` — and the LLSD comparison folds every map ordinally, because `XmlRpcResponseSerializer` writes members in ordinal key order and `ArrayListToOSDArray` walks a real `Hashtable` (740) whose enumeration is a per-process one. Array order is not folded. `request-keys.json` carries each case's inputs, the `seconds_since_epoch` both serializers read from the wall clock (525, 631) and `osd_top_level_keys`, the live `OSDMap`'s insertion order per case. `SerializeLLSDXmlBytes` sorts every map before it writes one, so all twenty recorded files are in ordinal order and that sequence is a property of the recording rather than of the wire; the two forms test their conditionals in a different order (557–597 against 696–720), and the recording is where that shows. `tests/login_keys.rs` (13 tests) also drives every case through `LLLoginHandlers`' two registered handlers and compares the XML-RPC bytes with the fixture.
 
-## `flow/` — what the service decides (Q36b–Q36d)
+## `flow/` — what the service decides (Q36b–Q36g1)
 
 The files beside this one record the wire: what `LLLoginHandlers` and
 `LLLoginResponse` answer. [`flow/`](flow/) records the service behind them, and
@@ -144,9 +144,31 @@ cargo xtask login flow verify
   relaunch, and the `uri:` start-location's parsed coordinates — past the
   fixed band in opposite directions — riding both vector members at the raw
   float rule's spelling.
+- `flow/success.json`, `success-full.xml`/`.llsd` and
+  `success-no-services.xml`/`.llsd` — the success replies (Q36g1): the `Login`
+  driven past the launch's answer at 654 to the tail at 656–689 and the reply
+  it constructs, recorded twice the way the two handlers serialize it:
+  `success-<case>.xml` is `ToHashtable` as `BaseHttpServer` serializes it and
+  `success-<case>.llsd` is `ToOSDMap` through `OSDParser.SerializeLLSDXmlBytes`.
+  The two cases: `full` configures everything the tail reads — the friends
+  service with the four rows `ConvertFriendListItem` answers and skips, the
+  gestures, the library and a registered external endpoint — and `no-services`
+  configures none of them, the grid the pin's own null guards answer; its LLSD
+  form is the catch's `InternalError` map over the library-root throw TB350
+  records while its XML form is the full success map. Each case carries the
+  config, the request, both replies, the stubs' configured inputs and the whole
+  call sequence in order — thirteen calls for `full`, eleven for `no-services`,
+  the two fewer being the friends fetch behind the guard at 658 and the home
+  `GetRegionByUUID` the zero-`home_region` guard at 573 skips — and
+  four members are substituted rather than captured: the circuit code, the
+  session id, the caps path inside `seed_capability` and the epoch, the oracle
+  checking the epoch against its own clock inside the window the god-kill
+  timestamp is checked in before it substitutes. `tests/login_flow.rs` feeds
+  Ferroan those same inputs and compares the whole call sequence, the XML byte
+  for byte and the LLSD member for member.
 - `flow/manifest.txt` — the revision and every member the recording fixes
   rather than captures.
 
-`flow/` holds exactly those seven files and `flow verify` fails on a stray one.
+`flow/` holds exactly those twelve files and `flow verify` fails on a stray one.
 
 The identities are fixed test values. No live grid or real account is involved.

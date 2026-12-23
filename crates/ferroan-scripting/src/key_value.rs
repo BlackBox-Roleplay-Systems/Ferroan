@@ -326,6 +326,10 @@ fn text_of<'a>(arg: &'a LaneArg, function: &str) -> Result<&'a [u8], LaneFault> 
             function,
             "carries an integer where a string is declared",
         )),
+        LaneArg::Float(_) => Err(fault(
+            function,
+            "carries a float where a string is declared",
+        )),
     }
 }
 

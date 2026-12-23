@@ -1,0 +1,5 @@
+# `xfer.files`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `xfer.files` | 256 registered files per region | `crates/ferroan-scene/src/xfer.rs` | hard | no | No matching C# bound: the pin's `NewFiles` dictionary (`XferModule.cs` 42) grows with whatever producers register and `AddNewFile` (155) returns true unconditionally. Its three callers register one or a few files per region — a terrain save under a random UUID (`EstateManagementModule.cs` 1886), a mute list under `mutes` plus an agent id (`MuteListModule.cs` 193) and a task inventory under `inventory_` plus a UUID plus `.tmp` (`SceneObjectPartInventory.cs` 1671) — so 256 is a backstop for a runaway producer, not a working cap. Re-registering an existing name increments its references (162) and is never refused by this bound. |
