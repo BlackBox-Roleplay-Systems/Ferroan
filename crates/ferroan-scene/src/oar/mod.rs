@@ -72,7 +72,7 @@ mod control;
 // Q219b: the reader half of the object load, which runs off the frame thread
 // and feeds the frame's bounded queue. `pub` and not `pub(crate)` because the
 // caller that spawns it lives in another crate — `ferroan_scene::oar::drive::run`,
-// reached through the `pub mod oar` at `lib.rs` 151 — and Q384's console command
+// reached through the `pub mod oar` at `lib.rs` 152 — and Q384's console command
 // is that caller. No production caller spawns it yet and this branch's tests are
 // the only spawners; `docs/found/Q219b.md` records what follows from that.
 pub mod drive;
