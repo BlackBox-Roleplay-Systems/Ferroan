@@ -79,6 +79,15 @@ pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
 /// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
 /// and has no matching cap.
 pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen region-by-name reads in flight (Q511). The same
+/// argument as the home reads one step further along the pin's path:
+/// `Scene.RequestTeleportLocation`'s name overload runs
+/// `GridService.GetRegionByName` synchronously (`Scene.cs` 5402-5409 at Pin10
+/// `7dbaf74dd6`), and the `os*` region-name bodies reach it from
+/// `Util.FireAndForget`'s thread, so Ferroan's circuit runs it off its own
+/// loop and the seat queue's bound does not bound it either.
+pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -1470,6 +1479,19 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// a ceiling over the caller's figure; the bytes an upload assembles are
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
+/// pair (`script.memory-status-bytes`, Q545). The pin's
+/// `Util.GetPhysicalMemUse` (`Util.cs` 3669-3673 at Pin10) asks the process
+/// for its own `WorkingSet64`; Ferroan's Linux reader asks the kernel for the
+/// same figure through the `VmRSS` line of the process's own status file —
+/// the file `xtask/src/memory.rs`'s sampler reads — and the bound keeps a
+/// kernel file that stopped being one from filling memory the working set
+/// itself is measuring. The read stops one byte past the bound, so a longer
+/// file is refused whole under this id and the call answers no reading, as
+/// a host with no reader does. Linux writes about 1.5 KiB; the bound is
+/// Ferroan's guard, not the pin's.
+pub const SCRIPT_MEMORY_STATUS_BYTES: &str = "script.memory-status-bytes";
 
 /// The largest codestream `cargo xtask sculpt-j2k` reads
 /// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000
