@@ -26,7 +26,11 @@
 // Ported to Rust for Ferroan from:
 //   Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs
 //   Source/OpenSim.Framework/{LandData,ViewerDaycycle,ViewerEnvironment,ViewerSky,ViewerWater}.cs
-//   Source/OpenSim.Region.CoreModules/World/Land/{LandObject,LandManagementModule}.cs
+//   Source/OpenSim.Region.CoreModules/World/Land/{LandChannel,LandObject,LandManagementModule}.cs
+//     (LandChannel.ClearAllEnvironments 216-221 and LandObject.StoreEnvironment
+//       2152-2168 are Q716's parcel-environment clear, with the store's own
+//       environment column at SQLiteSimulationData.cs 1528 and its load at
+//       2077-2096)
 //   Source/OpenSim.Data.MySQL/MySQLSimulationData.cs (LoadLandObjects, BuildLandData)
 //   Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs (LoadLandObjects, BuildLandData)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
@@ -40,16 +44,27 @@
 //! (`MySQLSimulationData.BuildLandData`, `PGSQLSimulationData.BuildLandData`).
 //! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
+pub mod access;
+pub mod buy;
+pub mod buy_pass;
+pub mod cap_body;
+pub mod divide;
 pub mod edit;
+pub mod god;
+pub mod info;
+pub mod join;
 pub mod oar;
 mod overlay;
+mod owners;
 mod properties;
 pub mod returning;
 pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
-pub(crate) use properties::{LivePrim, prim_counts};
+pub(crate) use owners::object_owners;
+pub use owners::{OwnerEntry, ParcelOwners, object_owner_reply};
+pub(crate) use properties::{LivePrim, PosedRoot, forced_select_ids, prim_counts, select_over};
 pub use properties::{ParcelPropertiesSend, ParcelRegion, PrimCounts, PropertiesRequest};
 
 use std::collections::HashMap;
@@ -71,6 +86,16 @@ const MAX_PARCELS: i64 = 65_536;
 const MAX_ACCESS: i64 = 65_536;
 const MAX_BYTES: i64 = 64 * 1024 * 1024;
 
+/// `LandData.EnvironmentVersion` with no environment: `LandObject.StoreEnvironment`
+/// (`LandObject.cs` 2156-2157) sets it to `-1` for a null `ViewerEnvironment`,
+/// the store load writes the same `-1` for a null or empty `environment` cell
+/// (`SQLiteSimulationData.cs` 2077-2089, the column at 1528) and this crate's own
+/// load writes it at 1433-1434 and 1628-1629. It is also the value a fresh
+/// parcel starts at
+/// (`LandData.cs` 741, 753-754), so a parcel that never held an environment is
+/// the one [`ParcelMap::clear_environments`] does not count.
+const NO_ENVIRONMENT_VERSION: i32 = -1;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ParcelError {
     #[error("parcel store: {0}")]
@@ -91,6 +116,18 @@ pub struct LandAccess {
     pub agent: Uuid,
     pub flags: u32,
     pub expires: i32,
+}
+
+/// The `music_url` field's test-only reader: the JSON text into one shared
+/// allocation, the type the field carries.
+#[cfg(test)]
+fn music_url_from_json<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Arc::from(
+        <String as serde::Deserialize>::deserialize(deserializer)?.as_str(),
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,7 +154,13 @@ pub struct Parcel {
     pub media_auto_scale: u8,
     pub media_id: Uuid,
     pub media_url: String,
-    pub music_url: String,
+    /// The music URL. A reset writes one shared allocation to every parcel of
+    /// the region, the way the pin assigns one `string` reference to every
+    /// `LandData` (`RemoteAdminPlugin.cs` 2276-2281, 2296-2297;
+    /// docs/found/Q696.md), so the stored text does not scale with the parcel
+    /// count the way a per-parcel copy would.
+    #[cfg_attr(test, serde(deserialize_with = "music_url_from_json"))]
+    pub music_url: Arc<str>,
     pub pass_hours: f32,
     pub pass_price: i32,
     pub snapshot: Uuid,
@@ -146,6 +189,24 @@ pub struct Parcel {
     pub environment: Option<String>,
     pub environment_version: i32,
     pub access: Vec<LandAccess>,
+    /// The `Bitmap` column bytes this parcel's land row arrived with
+    /// (Q648). The bytes ride the parcel itself, so no second vector in
+    /// [`ParcelMap`] can fall out of index alignment with the parcels: an
+    /// edit clones the parcel and keeps them, a reconstruction clones them
+    /// with it, and the one site that must not carry them — the divide's
+    /// created parcel, which has no land row of its own — clears them where
+    /// it builds it. The pin's `StoreLandObject` (1073-1127) writes
+    /// `land.Bitmap` back whatever an edit changed through `fillLandRow`'s
+    /// `row["Bitmap"] = land.Bitmap` (`SQLiteSimulationData.cs` 2446), and
+    /// an edit never moves a parcel, so a store write returns the bytes the
+    /// load read rather than rebuilding them from the cell grid — the grid's
+    /// legacy 512-byte stride and the load's clip are not invertible past a
+    /// 256 m region. A generated parcel (`fill_unclaimed`) has no row and
+    /// answers `None`; the writer falls back to the 256 m whole-region
+    /// bitmap for it. The load's clip bounds these bytes at the region
+    /// grid's byte count.
+    #[cfg_attr(test, serde(default))]
+    pub stored_bitmap: Option<Arc<[u8]>>,
 }
 
 impl Parcel {
@@ -177,7 +238,7 @@ impl Parcel {
             media_auto_scale: 0,
             media_id: Uuid::nil(),
             media_url: String::new(),
-            music_url: String::new(),
+            music_url: Arc::from(""),
             pass_hours: 0.0,
             pass_price: 0,
             snapshot: Uuid::nil(),
@@ -195,6 +256,7 @@ impl Parcel {
             other_clean_time: 0,
             environment: None,
             access: Vec::new(),
+            stored_bitmap: None,
         }
     }
 }
@@ -204,9 +266,19 @@ struct StoredParcel {
     bitmap: Vec<u8>,
 }
 
-/// `PermissionsModule.IsAdministrator`, supplied by the region. The default
-/// answers false. The region installs `StaffGate`'s god rule.
+/// `PermissionsModule.IsAdministrator`, supplied by the region: the force
+/// owner's gate (`LandManagementModule.cs` 1731). The default answers false.
+/// The region installs `StaffGate`'s god rule.
 pub type Administrator = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
+
+/// `ScenePresence.IsGod`, supplied by the region from the same gate
+/// (`StaffGate::is_god_mode`): the god mark's gate (2398), which is not the
+/// rule above — the pin reads the two through different objects and they
+/// disagree for a grid god who has not turned god mode on. The default
+/// answers false, which is the pin's starting `IsGod` on the shipped
+/// `[Permissions]` section, where neither mode key is on and the viewer's
+/// god-mode toggle is not ported.
+pub type GodMode = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 
 /// The three estate flags a parcel edit reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -236,6 +308,9 @@ struct EstateBan {
     /// onto the parcel's flags at 694-699.
     deny_anonymous: bool,
     administrator: Administrator,
+    /// `ScenePresence.IsGod`, the god mark's gate (2398), and not the rule
+    /// above: see [`GodMode`].
+    god_mode: GodMode,
 }
 
 impl EstateBan {
@@ -247,7 +322,43 @@ impl EstateBan {
             deny_minors: false,
             deny_anonymous: false,
             administrator: Arc::new(|_| false),
+            god_mode: Arc::new(|_| false),
         }
+    }
+}
+
+/// One `XmlRpcResetLand` request's three optional writes
+/// (`RemoteAdminPlugin.cs` 2265-2309, Pin10 `7dbaf74dd6`), each parsed by the
+/// remote-admin listener before it reaches the frame. A field is `Some` only
+/// when the request carried the member and its text parsed: `group` is the
+/// `UUID.TryParse` result (2274-2275), `music` the member's text however it
+/// came (2276-2281 — an empty or all-whitespace member's text never arrives:
+/// the reader captures none for it, the deserializer boxes the null the guard
+/// skips, which `reset-land.json` records; `Some("")` stays representable
+/// because the pin's setter stores the text any caller hands it), and `flags`
+/// the `UInt32.TryParse` result (2283-2284).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetLand {
+    /// `LandData.GroupID` (LandData.cs 350-360), which the pin writes whether
+    /// or not the parcel is group-owned.
+    pub group: Option<Uuid>,
+    /// `LandData.MusicURL` (LandData.cs 543-553).
+    pub music: Option<String>,
+    /// `LandData.Flags` (LandData.cs 410-420), with no masking: the pin's
+    /// setter stores the `uint` as it arrives.
+    pub flags: Option<u32>,
+}
+
+impl ResetLand {
+    /// Whether the request asked for any write at all. The pin still calls
+    /// `UpdateLandObject` for every parcel when it asked for none (2302), but
+    /// that swaps each `LandData` for an identical copy and fires the event a
+    /// production region's subscriptions hold — re-storing the same row, which
+    /// no caller of this map can read apart — so a request with all three
+    /// fields `None` changes nothing a caller can read here
+    /// (docs/found/Q696.md records the difference).
+    pub fn is_empty(&self) -> bool {
+        self.group.is_none() && self.music.is_none() && self.flags.is_none()
     }
 }
 
@@ -268,6 +379,16 @@ pub struct ParcelMap {
 impl ParcelMap {
     pub fn parcels(&self) -> &[Parcel] {
         &self.parcels
+    }
+
+    /// The cell grid's side and height, the two `LandBitmap.GetLength` bounds
+    /// the geometry walks read (`LandObject.cs` 1219-1223's loop and 197's
+    /// index). An empty map answers (0, 0).
+    pub fn extents(&self) -> (i32, i32) {
+        if self.width == 0 {
+            return (0, 0);
+        }
+        (self.width as i32, (self.cells.len() / self.width) as i32)
     }
 
     /// Parcel at a four-metre cell, with (0, 0) in the southwest.
@@ -333,8 +454,15 @@ impl ParcelMap {
 
     /// `m_landList.TryGetValue(localID)`: the stored parcel by its local id.
     /// The UDP parcel packets address the map by this id
-    /// (`LandManagementModule.cs` 1687, 2379).
+    /// (`LandManagementModule.cs` 1687, 2379). An id below 1 answers nothing:
+    /// the pin's dictionary never holds one (`AddLandObject` 755 assigns from
+    /// `m_lastLandLocalID + 1`, so the first parcel is 1), and a parcel a join
+    /// removed keeps its slot with its local id zeroed (`parcels::join`), which
+    /// this refusal is what makes unanswerable.
     pub fn by_local_id(&self, local_id: i32) -> Option<&Parcel> {
+        if local_id < 1 {
+            return None;
+        }
         self.parcels
             .iter()
             .find(|parcel| parcel.local_id == local_id)
@@ -359,6 +487,37 @@ impl ParcelMap {
         })
     }
 
+    /// The region's default parcel: local id 1 when the map holds it, and the
+    /// first parcel otherwise. This is the rule `default_parcel_identity` reads
+    /// at startup and D39's ordinary-path write covers — the default
+    /// whole-region parcel — so the frame's store-write gate (Q648) and the
+    /// region's initial write name the same parcel.
+    pub fn default_parcel(&self) -> Option<&Parcel> {
+        self.parcels
+            .iter()
+            .find(|parcel| parcel.local_id == 1)
+            .or_else(|| self.parcels.first())
+    }
+
+    /// [`Self::default_parcel`]'s local id.
+    pub fn default_local_id(&self) -> Option<i32> {
+        self.default_parcel().map(|parcel| parcel.local_id)
+    }
+
+    /// The `Bitmap` column bytes this parcel's land row arrived with (Q648),
+    /// or `None` for a generated parcel. A store write returns these bytes the
+    /// way the pin's `fillLandRow` returns `land.Bitmap`; the writer falls back
+    /// to the 256 m whole-region bitmap when there are none. The bytes ride
+    /// the parcel itself, so this answers what the found parcel carries
+    /// whatever a reconstruction did to the vector around it.
+    pub fn stored_bitmap(&self, local_id: i32) -> Option<&[u8]> {
+        self.parcels
+            .iter()
+            .find(|parcel| parcel.local_id == local_id)?
+            .stored_bitmap
+            .as_deref()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_description(&mut self, local_id: i32, description: String) {
         if let Some(parcel) = self
@@ -381,6 +540,17 @@ impl ParcelMap {
         ban.tax_free = tax_free;
     }
 
+    /// `EstateSettings.AddEstateManager` / `RemoveEstateManager` (Q617): the
+    /// estate manager delta replaces the list this mirror reads. The region
+    /// decides the list — the cap, the duplicate and the zero rules are the
+    /// gate's, in `StaffGate::estate_access_delta` — and this carries it to
+    /// the parcel edits' `IsEstateManagerOrOwner` read. The row stays shared
+    /// through [`Self::replaced`], as [`Self::set_estate`] requires.
+    pub fn set_managers(&self, managers: Vec<Uuid>) {
+        let mut ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+        ban.managers = managers;
+    }
+
     /// `IsAdministrator`. The region passes the permissions god rule.
     pub fn set_administrator(&self, administrator: Administrator) {
         self.ban
@@ -396,6 +566,25 @@ impl ParcelMap {
             Arc::clone(&ban.administrator)
         };
         administrator(agent)
+    }
+
+    /// `ScenePresence.IsGod` (`GodController.cs` 128), the god mark's gate
+    /// (`LandManagementModule.cs` 2398). The region passes
+    /// `StaffGate::is_god_mode`; the default answers false.
+    pub fn set_god_mode(&self, god_mode: GodMode) {
+        self.ban
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .god_mode = god_mode;
+    }
+
+    /// The installed `IsGod` rule. The lock is released before the call.
+    pub fn is_god_mode(&self, agent: Uuid) -> bool {
+        let god_mode = {
+            let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+            Arc::clone(&ban.god_mode)
+        };
+        god_mode(agent)
     }
 
     #[cfg(test)]
@@ -503,6 +692,86 @@ impl ParcelMap {
         })
     }
 
+    /// `LandChannel.ClearAllEnvironments` (`LandChannel.cs` 216-221): every
+    /// parcel's stored environment set to null, which
+    /// `LandObject.StoreEnvironment` (2152-2168) does by assigning
+    /// `LandData.Environment = null` and `LandData.EnvironmentVersion = -1`.
+    ///
+    /// The answer is the cleared map and the local ids whose version **moved**,
+    /// because 2163-2167 runs `UpdateLandObject` and
+    /// `SendLandUpdateToAvatarsOverMe` only when
+    /// `lastVersion != LandData.EnvironmentVersion`. The returned map is
+    /// `UpdateLandObject`'s in-memory half —
+    /// `LandManagementModule.UpdateLandObject` (252-275) swapping
+    /// `land.LandData` (265) — and the ids drive the frame's send walk,
+    /// `send_land_update_over_me`, budgeted at `region.estate-clear-walks`
+    /// walks per write; the
+    /// event half, `TriggerLandObjectUpdated` (274), which at the pin
+    /// persists the cleared environment through
+    /// `simDataService.StoreLandObject` (`Scene.cs` 953), has no arm here and
+    /// is recorded in docs/found/Q716.md. A parcel that held no environment
+    /// already carries `-1` — the store load writes `-1` with a null cell
+    /// (`SQLiteSimulationData.cs` 2077-2081) — so it is stored like every
+    /// other and counted in neither list. The cell grid, the width, the text
+    /// bound and the shared estate row
+    /// carry over as [`Self::replaced`] carries them: an environment is a stored
+    /// field, and nothing here moves a parcel.
+    pub fn clear_environments(&self) -> (ParcelMap, Vec<i32>) {
+        let mut parcels = self.parcels.clone();
+        let mut moved = Vec::new();
+        for parcel in &mut parcels {
+            if parcel.environment_version != NO_ENVIRONMENT_VERSION {
+                moved.push(parcel.local_id);
+            }
+            parcel.environment = None;
+            parcel.environment_version = NO_ENVIRONMENT_VERSION;
+        }
+        (
+            Self {
+                width: self.width,
+                cells: Arc::clone(&self.cells),
+                parcels,
+                ban: Arc::clone(&self.ban),
+                text_limit: self.text_limit,
+            },
+            moved,
+        )
+    }
+
+    /// `XmlRpcResetLand`'s parcel loop (`RemoteAdminPlugin.cs` 2291-2305):
+    /// every parcel of the region takes the request's writes, in the pin's
+    /// field order — music, then group, then flags — and none of the three is
+    /// gated on a permission, an estate or the parcel's owner. The result is
+    /// the map the frame then holds, the way the pin's `UpdateLandObject`
+    /// (LandManagementModule.cs 252-275) leaves each land object holding the
+    /// written `LandData`; the pin swaps each `LandData` for a copy of itself
+    /// here, which reads the same to every caller but this map.
+    pub fn reset_land(&self, reset: &ResetLand) -> ParcelMap {
+        // One allocation for the whole region's write, the way the pin assigns
+        // one `string` reference to every `LandData` (2296-2297): the stored
+        // text is not multiplied by the parcel count (docs/found/Q696.md).
+        let music = reset.music.as_deref().map(Arc::from);
+        let mut parcels = self.parcels.clone();
+        for parcel in &mut parcels {
+            if let Some(shared) = &music {
+                parcel.music_url = Arc::clone(shared);
+            }
+            if let Some(group) = reset.group {
+                parcel.group = group;
+            }
+            if let Some(flags) = reset.flags {
+                parcel.flags = flags;
+            }
+        }
+        ParcelMap {
+            width: self.width,
+            cells: Arc::clone(&self.cells),
+            parcels,
+            ban: Arc::clone(&self.ban),
+            text_limit: self.text_limit,
+        }
+    }
+
     /// `IsBannedFromLand`'s exemptions (`LandObject.cs` 873–885): `TaxFree`,
     /// `IsAdministrator`, `IsEstateManagerOrOwner`, then the parcel owner.
     pub(crate) fn exempts(&self, agent: Uuid, parcel_owner: Uuid) -> bool {
@@ -541,6 +810,11 @@ impl ParcelMap {
             cells[i] = data.local_id as u32;
             data.area += 16;
         }
+        // The row's bitmap bytes ride the parcel itself, so a later store
+        // write returns them the way `fillLandRow` returns `land.Bitmap`
+        // (Q648), and no second vector can fall out of index alignment with
+        // the parcels.
+        data.stored_bitmap = Some(Arc::from(bitmap));
         self.parcels.push(data);
     }
 
@@ -556,6 +830,8 @@ impl ParcelMap {
                 parcel.local_id = self.parcels.len() as i32 + 1;
                 parcel.area = (16 * unclaimed) as i32;
                 let id = parcel.local_id as u32;
+                // A generated parcel has no land row and no stored bitmap;
+                // the writer's fallback is the bytes Q74's initial write uses.
                 self.parcels.push(parcel);
                 id
             };
@@ -597,15 +873,123 @@ pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
     map
 }
 
+/// One parcel covering a 256 m region at a `LandData.Dwell`, exported the
+/// way [`test_parcel_cover`] is: the Q654 dwell wire replay (ferroan-client's
+/// circuit test) compiles this crate as a dependency and builds its frame
+/// with it, so `cfg(test)` would hide the constructor. This is a test fixture
+/// builder, not a region input: the live parcel map comes from the parcel
+/// store at startup, and no viewer edit moves `Dwell`.
+#[doc(hidden)]
+pub fn test_parcel_dwell(owner: Uuid, dwell: f32) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let mut parcel = Parcel::estate_land(owner, 1);
+    parcel.local_id = 1;
+    parcel.area = 256 * 256;
+    parcel.simwide_area = parcel.area;
+    parcel.dwell = dwell;
+    map.parcels.push(parcel);
+    Arc::make_mut(&mut map.cells).fill(1);
+    map.set_estate(Some(owner), Vec::new(), false);
+    map
+}
+
+/// One parcel of the Q654 dwell replay: its local id, its `LandData.Dwell`
+/// and the cell rectangles its bitmap marks, in cell coordinates
+/// (inclusive `(x0, y0, x1, y1)` pairs over the 4 m grid).
+#[cfg(test)]
+pub struct DwellCase {
+    /// The parcel's `LocalID`, which the map's cell grid stores.
+    pub local_id: i32,
+    /// The parcel's `LandData.Dwell`, sent in the reply as the packet's
+    /// float.
+    pub dwell: f32,
+    /// The marked cells, as inclusive cell-coordinate rectangles.
+    pub rects: Vec<(i32, i32, i32, i32)>,
+}
+
+/// The Q654 dwell replay's region map: the fixture's case parcels over a
+/// 256 m region, each marking its rectangles and carrying its dwell.
+/// `cfg(test)` like [`test_parcel_bands`]: the replay lives in this crate's
+/// frame tests, and a fixture builder that writes into `map.cells` stays out
+/// of the production library.
+#[cfg(test)]
+pub fn test_dwell_map(parcels: &[DwellCase]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    for case in parcels {
+        let mut parcel = Parcel::estate_land(Uuid::nil(), 1);
+        parcel.local_id = case.local_id;
+        parcel.dwell = case.dwell;
+        map.parcels.push(parcel);
+        let width = map.width as i32;
+        let cells = Arc::make_mut(&mut map.cells);
+        for &(x0, y0, x1, y1) in &case.rects {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let index = (y * width + x) as usize;
+                    cells[index] = case.local_id as u32;
+                }
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
+/// The region map at a grid of `cols × rows` sixteen-metre parcels, every one
+/// carrying a stored environment at a version the loader never writes, so a
+/// [`Self::clear_environments`] names all of them. The `MAX_PARCELS` bound is
+/// the 256 × 256 grid — the 4096 m edge [`crate::height::check_edge`] allows —
+/// and that is the map the estate clear's walk budget drives; smaller grids
+/// scale the same shape down. `cfg(test)` like [`test_dwell_map`]: a fixture
+/// builder that writes into `map.cells` stays out of the production library.
+#[cfg(test)]
+pub fn test_grid_environment_map(owner: Uuid, cols: usize, rows: usize) -> ParcelMap {
+    // INFALLIBLE: the grids this builds keep `cols * 16` and `rows * 16`
+    // inside the edge range `check_edge` accepts (16..=4096, a multiple of 16).
+    #[allow(clippy::expect_used)]
+    let side_x = u32::try_from(cols * 16).expect("grid columns");
+    #[allow(clippy::expect_used)]
+    let side_y = u32::try_from(rows * 16).expect("grid rows");
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([side_x, side_y]).expect("region");
+    let width = map.width;
+    let cell_rows = map.cells.len() / width;
+    let cells = Arc::make_mut(&mut map.cells);
+    let mut local_id: i32 = 0;
+    for py in 0..cell_rows / 4 {
+        for px in 0..width / 4 {
+            local_id += 1;
+            let mut parcel = Parcel::estate_land(owner, 1);
+            parcel.local_id = local_id;
+            parcel.area = 256;
+            parcel.simwide_area = (width * 4 * cell_rows * 4) as i32;
+            parcel.environment = Some("a windlight".to_owned());
+            parcel.environment_version = local_id;
+            map.parcels.push(parcel);
+            for y in py * 4..py * 4 + 4 {
+                for x in px * 4..px * 4 + 4 {
+                    cells[y * width + x] = local_id as u32;
+                }
+            }
+        }
+    }
+    map.set_estate(Some(owner), Vec::new(), false);
+    map
+}
+
 /// One band of parcels for [`test_parcel_bands`]: the integer-metre X range a
 /// parcel covers across every Y, and the `LandData` values its row carries.
 ///
-/// `cfg(test)` and not `pub` the way [`test_parcel_cover`] is: that one is
-/// exported because a region's tests compile this crate as a dependency and
-/// build frames with it, and this one's only caller is this crate's own region
-/// identity replay, so gating it keeps a fixture builder that writes into
-/// `map.cells` out of the production library entirely.
-#[cfg(test)]
+/// Exported the way [`test_parcel_cover`] is, because a region's tests compile
+/// this crate as a dependency and build frames with it: Q696's reset-land
+/// fixture mirror builds its three parcels through it. The band fields are the
+/// ones the reset writes carry per parcel; a field they do not hold, the music
+/// URL among them, a region's test sets through [`ParcelMap::replaced`] after
+/// the build.
 pub struct ParcelBand {
     /// Inclusive lower bound in integer metres.
     pub min_x: i32,
@@ -627,10 +1011,10 @@ pub struct ParcelBand {
 /// parcel, which is the branch `llScriptDanger`'s `parcel == null` reads
 /// (`LSLSystemAPI.cs` 11102-11103 at Pin10 `7dbaf74dd6`). The live parcel map
 /// comes from the parcel store at startup. This is what the region identity
-/// replay (Q459) builds its parcels from, and unlike [`test_parcel_cover`] its
-/// only caller is inside this crate's own test tree, so it is `cfg(test)` and
-/// is never part of the library a region links.
-#[cfg(test)]
+/// replay (Q459) builds its parcels from, and what Q696's reset-land fixture
+/// mirror builds its three-parcel world with; it is exported the way
+/// [`test_parcel_cover`] is, for the region tests that compile this crate as a
+/// dependency.
 pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
     // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
     #[allow(clippy::expect_used)]
@@ -663,6 +1047,165 @@ pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
     map
 }
 
+/// One band of parcels for [`test_parcel_media_bands`]: the integer-metre X
+/// range a parcel covers across every Y, the parcel's own id and owner, and
+/// the nine `LandData` fields Q491's four calls read and write.
+///
+/// [`ParcelBand`] carries the five fields the region identity replay (Q459)
+/// needs and no media field, and a band that added them there would re-wrap
+/// every literal that replay builds; this is the row's own builder, gated the
+/// same way, and its only caller is Q491's parcel media and music replay.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct ParcelMediaBand {
+    /// Inclusive lower bound in integer metres.
+    pub min_x: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_x: i32,
+    /// `LandData.GlobalID` (`LandData.cs` 335), the id the pin's receiver
+    /// filter compares `ScenePresence.currentParcelUUID` against
+    /// (`LSLSystemAPI.cs` 11030).
+    pub id: Uuid,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// `LandData.GroupID`.
+    pub group: Uuid,
+    /// `LandData.IsGroupOwned`, which `HasParcelPowers` (11154) reads.
+    pub group_owned: bool,
+    /// `LandData.Flags`. The oracle's two bands both carry
+    /// `ParcelFlags.AllowOtherScripts` (0x2): a band the part rezzes in must
+    /// allow scripts on another owner's land or `PhloxEngine.ParcelAllowsScripts`
+    /// (1487-1494) starts the script paused, and the recording's region-start
+    /// section reads that grant.
+    pub flags: u32,
+    /// `LandData.MediaURL` (516).
+    pub media_url: String,
+    /// `LandData.MediaID` (501).
+    pub media_id: Uuid,
+    /// `LandData.MediaAutoScale` (486).
+    pub media_auto_scale: u8,
+    /// `LandData.MediaType` (528).
+    pub media_type: String,
+    /// `LandData.MediaDescription` (729).
+    pub media_description: String,
+    /// `LandData.MediaWidth` (199).
+    pub media_width: i32,
+    /// `LandData.MediaHeight` (183).
+    pub media_height: i32,
+    /// `LandData.MediaLoop` (167).
+    pub media_loop: bool,
+    /// `LandData.MusicURL`, the field `llSetParcelMusicURL` writes and
+    /// `llGetParcelMusicURL` reads.
+    pub music_url: String,
+}
+
+/// A test fixture builder, not a region input: the same banded region
+/// [`test_parcel_bands`] builds, carrying the media fields Q491's row reads
+/// and writes. Each band's parcel is `LandData` at its own `id` and owner, so
+/// a lookup by position answers the band the position falls in and the pin's
+/// `currentParcelUUID == landData.GlobalID` filter has an id to compare.
+/// Nothing outside the bands is a parcel, which is the branch
+/// `HasParcelPowers`'s `parcel?.LandData` reads (`LSLSystemAPI.cs` 11151).
+#[cfg(test)]
+pub fn test_parcel_media_bands(bands: &[ParcelMediaBand]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let rows = map.cells.len() / map.width;
+    for (index, band) in bands.iter().enumerate() {
+        // The cell index the map stores is one past the parcel's position, and
+        // zero means no parcel (`at_cell` subtracts one and refuses zero).
+        let id = (index + 1) as u32;
+        let mut parcel = Parcel::estate_land(band.owner, 1);
+        parcel.local_id = id as i32;
+        parcel.id = band.id;
+        parcel.group = band.group;
+        parcel.group_owned = band.group_owned;
+        parcel.flags = band.flags;
+        parcel.media_url = band.media_url.clone();
+        parcel.media_id = band.media_id;
+        parcel.media_auto_scale = band.media_auto_scale;
+        parcel.media_type = band.media_type.clone();
+        parcel.media_description = band.media_description.clone();
+        parcel.media_size = [band.media_width, band.media_height];
+        parcel.media_loop = band.media_loop;
+        // `Parcel::music_url` is an `Arc<str>` since Q696's retype while the
+        // band's own field stays the `String` the recording's bytes decode
+        // into, so the fixture shares the band's text into the field.
+        parcel.music_url = Arc::from(band.music_url.as_str());
+        map.parcels.push(parcel);
+        let first = (band.min_x / 4).max(0) as usize;
+        let last = ((band.max_x - 1) / 4).clamp(0, map.width as i32 - 1) as usize;
+        let cells = Arc::make_mut(&mut map.cells);
+        for row in 0..rows {
+            for column in first..=last {
+                cells[row * map.width + column] = id;
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
+/// One rectangle of parcels for [`test_parcel_rects`]: the integer-metre box a
+/// parcel covers and the `LandData` values its row carries.
+#[cfg(test)]
+pub struct ParcelRect {
+    /// Inclusive lower bound in integer metres.
+    pub min_x: i32,
+    /// Inclusive lower bound in integer metres.
+    pub min_y: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_x: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_y: i32,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// `LandData.GroupID`.
+    pub group: Uuid,
+    /// `LandData.IsGroupOwned`.
+    pub group_owned: bool,
+    /// `LandData.Name`.
+    pub name: String,
+}
+
+/// A test fixture builder, not a region input: a 256 m region covered by
+/// rectangles, each the box `[min_x, max_x) x [min_y, max_y)` in integer
+/// metres, with nothing outside them, so a lookup in a gap answers no parcel —
+/// the branch `LandManagementModule.GetLandObject` (1029-1055) takes when its
+/// cell holds no local id. The local ids run 1 up in the order the rectangles
+/// are given, the order `AddLandObject` (746-828) assigns them at the pin, and
+/// the area is the box's, as `UpdateGeometryValues` (1329-1330) leaves it.
+/// This is what the object-owners replay (Q655) builds its parcels from, and
+/// like [`test_parcel_bands`] it is `cfg(test)`, so it is never part of the
+/// library a region links.
+#[cfg(test)]
+pub fn test_parcel_rects(rects: &[ParcelRect]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let cells = Arc::make_mut(&mut map.cells);
+    for (index, rect) in rects.iter().enumerate() {
+        let id = (index + 1) as u32;
+        let mut parcel = Parcel::estate_land(Uuid::nil(), 1);
+        parcel.local_id = id as i32;
+        parcel.owner = rect.owner;
+        parcel.group = rect.group;
+        parcel.group_owned = rect.group_owned;
+        parcel.name = rect.name.clone();
+        parcel.area = (rect.max_x - rect.min_x).max(0) * (rect.max_y - rect.min_y).max(0);
+        parcel.simwide_area = parcel.area;
+        map.parcels.push(parcel);
+        for y in rect.min_y.clamp(0, 256)..rect.max_y.clamp(0, 256) {
+            for x in rect.min_x.clamp(0, 256)..rect.max_x.clamp(0, 256) {
+                cells[(y / 4) as usize * map.width + (x / 4) as usize] = id;
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
 #[cfg(test)]
 impl ParcelMap {
     /// One parcel covering a 256 m region. `flags` replaces the estate defaults.
@@ -677,6 +1220,25 @@ impl ParcelMap {
         }
     }
 
+    /// A 256 m region whose east half holds no parcel: local id 1 covers
+    /// x < 128 and the east cells are unmarked. The `ParcelInfoRequest`
+    /// gap-cell path (Q701b) needs it: the pin's clipped lookup throws on an
+    /// unmarked cell (`m_landList[0]`, a `KeyNotFoundException` its catch does
+    /// not take), so a request for the east half answers nothing and caches
+    /// nothing.
+    pub(crate) fn test_west_only(owner: Uuid) -> Self {
+        let mut map = Self::test_east_west(owner, 0);
+        let width = map.width;
+        let height = map.cells.len() / width;
+        let cells = Arc::make_mut(&mut map.cells);
+        for y in 0..height {
+            for x in width / 2..width {
+                cells[y * width + x] = 0;
+            }
+        }
+        map
+    }
+
     /// `AnyAVSounds` and `GroupAVSounds` on the single parcel from
     /// [`Self::test_cover`], which `LandData` loads as true and true
     /// (`ScenePresence.ParcelAllowThisAvatarSounds` reads both).
@@ -684,6 +1246,22 @@ impl ParcelMap {
         if let Some(parcel) = self.parcels.first_mut() {
             parcel.any_av_sounds = any;
             parcel.group_av_sounds = group;
+        }
+    }
+
+    /// The environment half of [`Self::clear_environments`]'s fixture: a stored
+    /// windlight and its version. The store load writes both
+    /// (`LandData.Environment` and `LandData.EnvironmentVersion`,
+    /// `SQLiteSimulationData.cs` 2094-2096, the null and empty branches above
+    /// it writing `-1` with a null cell at 2077-2089) and nothing on a
+    /// running region writes them but [`Self::clear_environments`], so a frame
+    /// test that wants a parcel with an environment needs this seam and no
+    /// other. `index` is a position in the vector, the way
+    /// [`Self::test_east_west`] builds it.
+    pub(crate) fn set_test_environment(&mut self, index: usize, version: i32, text: Option<&str>) {
+        if let Some(parcel) = self.parcels.get_mut(index) {
+            parcel.environment = text.map(str::to_owned);
+            parcel.environment_version = version;
         }
     }
 
@@ -1287,7 +1865,7 @@ fn build_land_data(row: &SqliteRow) -> Result<Parcel, ParcelError> {
         media_auto_scale: integer(row, "MediaAutoScale")?,
         media_id: uuid(row, "MediaTextureUUID")?,
         media_url: required(row, "MediaURL")?,
-        music_url: required(row, "MusicURL")?,
+        music_url: Arc::from(required::<String>(row, "MusicURL")?.as_str()),
         pass_hours: required::<f64>(row, "PassHours")? as f32,
         pass_price: integer(row, "PassPrice")?,
         snapshot: uuid(row, "SnapshotUUID")?,
@@ -1312,6 +1890,8 @@ fn build_land_data(row: &SqliteRow) -> Result<Parcel, ParcelError> {
         environment_version: version.unwrap_or(-1),
         simwide_area: 0,
         access: Vec::new(),
+        // The row's bytes ride the parcel in `insert`, the load's one writer.
+        stored_bitmap: None,
     })
 }
 
@@ -1483,7 +2063,7 @@ fn remote_parcel(
                 .map_err(|_| ParcelError::Column("MediaAutoScale"))?,
             media_id: remote_uuid(row, "MediaTextureUUID")?,
             media_url: remote_text(row, "MediaURL")?,
-            music_url: remote_text(row, "MusicURL")?,
+            music_url: Arc::from(remote_text(row, "MusicURL")?.as_str()),
             pass_hours: remote_f32(row, "PassHours")?,
             pass_price: remote_i32(row, "PassPrice")?,
             snapshot: remote_uuid(row, "SnapshotUUID")?,
@@ -1507,6 +2087,9 @@ fn remote_parcel(
             environment_version: version.unwrap_or(-1),
             simwide_area: 0,
             access: access.remove(&id).unwrap_or_default(),
+            // The row's bytes ride the parcel in `insert`, the load's one
+            // writer; `bitmap` carries them until then.
+            stored_bitmap: None,
         },
         bitmap: remote_bytes(row, "Bitmap")?,
     })
@@ -1920,6 +2503,18 @@ mod tests {
             (rest.name.as_str(), rest.area),
             ("Your Parcel", 4096 * 4096 - 513 * 16)
         );
+        // The region-sized column comes back whole (Q648 review round): the
+        // load clip is the region grid's byte count, so a column the pin's
+        // own writers produce is never truncated — at 4096 m as at 256 m.
+        let first = map.at_cell(0, 0).unwrap();
+        let expected_len: usize = bitmap_bytes.try_into().unwrap();
+        let mut expected = vec![0u8; expected_len];
+        expected[0] = 0x01;
+        assert_eq!(
+            map.stored_bitmap(first.local_id),
+            Some(expected.as_slice()),
+            "the region-sized column rides back whole"
+        );
     }
 
     #[tokio::test]
@@ -1943,6 +2538,70 @@ mod tests {
             .unwrap();
         assert_eq!(bitmaps, [vec![0x82, 1, 2, 3], vec![]]);
         pool.close().await;
+    }
+
+    /// Q648's invariant on the production path: the load carries each row's
+    /// own `Bitmap` bytes on the parcel, and an edit through `replaced` —
+    /// the door every stored edit goes through — keeps them, so a store
+    /// write returns the bytes the row arrived with. The seeded column is
+    /// not the writer's whole-region fallback (512 bytes of `0xFF`), so an
+    /// attach the load dropped or bytes a reconstruction lost both redden
+    /// this; the generated parcel's `None` is the fallback's own case.
+    #[tokio::test]
+    async fn an_edit_of_a_loaded_parcel_keeps_its_stored_bitmap() {
+        let copy = CopiedStore::new("regionstore/objects.db");
+        let connection = copy.connection();
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        sqlx::raw_sql(SEED).execute(sqlite).await.unwrap();
+        sqlx::query(
+            "UPDATE land SET Bitmap = CASE Name WHEN 'West' THEN x'820102030405' ELSE x'' END",
+        )
+        .execute(sqlite)
+        .await
+        .unwrap();
+        pool.close().await;
+        let region = "11111111-1111-1111-1111-111111111111".parse().unwrap();
+        let map = open_parcels(Some(&connection), region, [32, 16], Uuid::nil())
+            .await
+            .unwrap();
+        // West is local id 1, the default parcel; the load clips the column
+        // to the 32-cell grid's four bytes.
+        let default = map.default_parcel().cloned().expect("the seed holds one");
+        assert_eq!(default.local_id, 1);
+        let local_id = default.local_id;
+        let loaded = [0x82u8, 1, 2, 3];
+        assert_eq!(
+            map.stored_bitmap(local_id),
+            Some(loaded.as_slice()),
+            "the load carries the row's own bytes on the parcel"
+        );
+        // Every stored edit is a clone with fields written and a
+        // replacement; the bytes ride the clone.
+        let mut edited = default;
+        edited.name = "Renamed by the edit".to_string();
+        let next = map
+            .replaced(local_id, edited)
+            .expect("the replacement finds what the default read");
+        assert_eq!(
+            next.by_local_id(1).expect("stored").name,
+            "Renamed by the edit"
+        );
+        assert_eq!(
+            next.stored_bitmap(1),
+            Some(loaded.as_slice()),
+            "the edit keeps the loaded bytes"
+        );
+        // The generated parcel has no row and answers None: the writer's
+        // fallback case, the bytes Q74's initial write uses.
+        let generated = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.name == "Your Parcel")
+            .expect("fill_unclaimed generated the region's remainder");
+        assert_eq!(map.stored_bitmap(generated.local_id), None);
     }
 
     #[test]
@@ -2056,5 +2715,254 @@ mod tests {
             })
         });
         assert!(overflows);
+    }
+
+    /// [`ParcelMap::clear_environments`] stores every parcel and names only the
+    /// ones whose version moved. The two halves are separate because the pin
+    /// separates them: `LandChannel.ClearAllEnvironments` (216-221) calls
+    /// `StoreEnvironment(null)` on every parcel in `AllParcels()`, and
+    /// `LandObject.StoreEnvironment` (2152-2168) assigns the null and the `-1`
+    /// and then runs `UpdateLandObject` and
+    /// `SendLandUpdateToAvatarsOverMe` at 2163-2167 only where
+    /// `lastVersion != LandData.EnvironmentVersion`. A parcel the loader gave no
+    /// environment already holds `-1` with a null cell
+    /// (`SQLiteSimulationData.cs` 2077-2081), so the clear stores it like every
+    /// other and sends it nothing — and a port that named
+    /// every parcel it stored would fan out a land update to avatars over a
+    /// parcel that never had a windlight.
+    #[test]
+    fn clear_environments_stores_every_parcel_and_names_only_the_moved() {
+        let owner = Uuid::from_u128(3);
+        let mut map = ParcelMap::test_east_west(owner, 0);
+        // Local id 1 holds an environment; local id 2 keeps the loader's null
+        // and `-1`. The order is reversed at the end, so a positional read of
+        // the moved list cannot pass on either arrangement.
+        map.parcels[0].environment = Some("a windlight".to_owned());
+        map.parcels[0].environment_version = 7;
+        assert_eq!(map.parcels[1].environment, None);
+        assert_eq!(map.parcels[1].environment_version, -1);
+
+        let (cleared, moved) = map.clear_environments();
+        assert_eq!(moved, vec![1], "only the parcel whose version moved");
+        for parcel in &cleared.parcels {
+            assert_eq!(
+                parcel.environment, None,
+                "parcel {} stored",
+                parcel.local_id
+            );
+            assert_eq!(parcel.environment_version, -1, "parcel {}", parcel.local_id);
+        }
+        assert_eq!(cleared.parcels.len(), map.parcels.len());
+        // The map the caller started from is untouched: the frame swaps in the
+        // answer, so a clear that wrote through would leave the old parcels'
+        // environments in the map the rest of the frame reads.
+        assert_eq!(map.parcels[0].environment.as_deref(), Some("a windlight"));
+        assert_eq!(map.parcels[0].environment_version, 7);
+        // What carries over is what `replaced` carries over: the grid, the
+        // width, the text bound and the shared estate row. An environment is a
+        // stored field and nothing here moves a parcel.
+        assert_eq!(cleared.width, map.width);
+        assert_eq!(cleared.text_limit, map.text_limit);
+        assert!(Arc::ptr_eq(&cleared.cells, &map.cells));
+        assert!(Arc::ptr_eq(&cleared.ban, &map.ban));
+        assert_eq!(cleared.cells.len(), map.cells.len());
+
+        // Both parcels hold environments: both are named, in local-id order
+        // because that is the order the loader built the vector in.
+        let mut both = ParcelMap::test_east_west(owner, 0);
+        both.parcels[0].environment = Some("a windlight".to_owned());
+        both.parcels[0].environment_version = 7;
+        both.parcels[1].environment = Some("another windlight".to_owned());
+        both.parcels[1].environment_version = -3;
+        let (_, moved) = both.clear_environments();
+        assert_eq!(moved, vec![1, 2]);
+
+        // Neither holds one: nothing is named and both are still stored, which
+        // is the case the loader's `-1` makes reachable on every region that
+        // has never had a windlight set.
+        let none = ParcelMap::test_east_west(owner, 0);
+        let (cleared, moved) = none.clear_environments();
+        assert!(moved.is_empty());
+        assert!(cleared.parcels.iter().all(|p| p.environment.is_none()));
+
+        // The reversed vector names the same two local ids in the reversed
+        // order: the list is walked in the vector's order, which is the order
+        // the loader built it in and the order the frame's land updates go out
+        // in. A list sorted by local id would send them the other way round on
+        // a region whose vector is not in local-id order.
+        let mut reversed = ParcelMap::test_east_west(owner, 0);
+        reversed.parcels[0].environment = Some("a windlight".to_owned());
+        reversed.parcels[0].environment_version = 7;
+        reversed.parcels[1].environment = Some("another windlight".to_owned());
+        reversed.parcels[1].environment_version = -3;
+        reversed.parcels.reverse();
+        let (_, moved) = reversed.clear_environments();
+        assert_eq!(moved, vec![2, 1], "the moved list follows the vector");
+    }
+
+    /// The three X bands the Q696 reset-land fixture mirror builds, as the
+    /// pin's world seeds them: West at flags `0x101`, Middle at `0x202`, East
+    /// (two columns wide there, one band here) at `0x404`, each with its own
+    /// owner, group and name. The music URL is not a band field, so
+    /// [`test_bands_with_music`] sets it through [`ParcelMap::replaced`] after
+    /// the build, the way a region edit does.
+    fn test_reset_bands() -> [ParcelBand; 3] {
+        [
+            ParcelBand {
+                min_x: 0,
+                max_x: 4,
+                owner: Uuid::from_u128(0xa1),
+                group: Uuid::from_u128(0xb1),
+                flags: 0x101,
+                name: "West Band".to_owned(),
+            },
+            ParcelBand {
+                min_x: 4,
+                max_x: 8,
+                owner: Uuid::from_u128(0xa2),
+                group: Uuid::from_u128(0xb2),
+                flags: 0x202,
+                name: "Middle Band".to_owned(),
+            },
+            ParcelBand {
+                min_x: 8,
+                max_x: 16,
+                owner: Uuid::from_u128(0xa3),
+                group: Uuid::from_u128(0xb3),
+                flags: 0x404,
+                name: "East Band".to_owned(),
+            },
+        ]
+    }
+
+    /// The bands with the fixture's music URLs written through `replaced`.
+    fn test_bands_with_music() -> ParcelMap {
+        let mut map = test_parcel_bands(&test_reset_bands());
+        for (index, music) in ["http://west.test/stream", "http://middle.test/stream", ""]
+            .into_iter()
+            .enumerate()
+        {
+            let mut parcel = map.parcels()[index].clone();
+            parcel.music_url = Arc::from(music);
+            map = map
+                .replaced(parcel.local_id, parcel)
+                .expect("the band parcel");
+        }
+        map
+    }
+
+    /// [`ParcelMap::reset_land`] (P5.76b, Q696): the pin's loop writes the
+    /// request's parsed fields onto every parcel of the region
+    /// (`RemoteAdminPlugin.cs` 2296-2302, through `UpdateLandObject`), so all
+    /// three parcels keep them, and a field the request did not parse keeps
+    /// the seed's own value. The writes carry no other field: the owners,
+    /// names and local ids stand, and the cell grid and the estate ban are
+    /// shared with the map the reset started from, not rewritten.
+    #[test]
+    fn reset_land_writes_the_parsed_fields_onto_every_parcel() {
+        let map = test_bands_with_music();
+        assert_eq!(map.parcels().len(), 3);
+
+        // All three fields parsed: every parcel keeps them.
+        let group = Uuid::from_u128(0xc1);
+        let next = map.reset_land(&ResetLand {
+            group: Some(group),
+            music: Some("http://reset.test/stream".to_owned()),
+            flags: Some(305419896),
+        });
+        for parcel in next.parcels() {
+            assert_eq!(parcel.group, group);
+            assert_eq!(&*parcel.music_url, "http://reset.test/stream");
+            assert_eq!(parcel.flags, 305419896);
+        }
+        // Everything the request does not carry stands, per parcel.
+        let owners: Vec<u128> = next
+            .parcels()
+            .iter()
+            .map(|parcel| parcel.owner.as_u128())
+            .collect();
+        assert_eq!(owners, vec![0xa1, 0xa2, 0xa3]);
+        let names: Vec<&str> = next
+            .parcels()
+            .iter()
+            .map(|parcel| parcel.name.as_str())
+            .collect();
+        assert_eq!(names, ["West Band", "Middle Band", "East Band"]);
+        let local_ids: Vec<i32> = next.parcels().iter().map(|p| p.local_id).collect();
+        assert_eq!(local_ids, vec![1, 2, 3]);
+        // The grid is shared, not rewritten: a cell reads the parcel the band
+        // covers before and after the reset.
+        assert!(std::sync::Arc::ptr_eq(&next.cells, &map.cells));
+        assert!(std::sync::Arc::ptr_eq(&next.ban, &map.ban));
+        assert_eq!(next.at_cell(0, 0).unwrap().local_id, 1);
+        assert_eq!(next.at_cell(1, 0).unwrap().local_id, 2);
+        assert_eq!(next.at_cell(2, 0).unwrap().local_id, 3);
+        // The map the reset started from is untouched: the writes go into a
+        // new parcel vector.
+        assert_eq!(map.parcels()[0].group, Uuid::from_u128(0xb1));
+        assert_eq!(&*map.parcels()[0].music_url, "http://west.test/stream");
+        assert_eq!(map.parcels()[2].flags, 0x404);
+
+        // One field alone: the music write lands, and the group and flags the
+        // request did not parse keep each parcel's own seed. An empty write is
+        // a write like any other at this level — it overwrites the URL with
+        // the empty text — though the reset body never hands one out from an
+        // empty member: the deserializer boxes those as null and the guard
+        // skips them (docs/found/Q696.md).
+        let only_music = map.reset_land(&ResetLand {
+            group: None,
+            music: Some(String::new()),
+            flags: None,
+        });
+        let seeded_groups: Vec<u128> = only_music
+            .parcels()
+            .iter()
+            .map(|parcel| parcel.group.as_u128())
+            .collect();
+        assert_eq!(seeded_groups, vec![0xb1, 0xb2, 0xb3]);
+        let seeded_flags: Vec<u32> = only_music.parcels().iter().map(|p| p.flags).collect();
+        assert_eq!(seeded_flags, vec![0x101, 0x202, 0x404]);
+        for parcel in only_music.parcels() {
+            assert_eq!(&*parcel.music_url, "");
+        }
+
+        // An empty reset reads the same everywhere: the pin swaps each
+        // `LandData` for an identical copy here (which no caller can read),
+        // and Ferroan's frame skips the rebuild; either way the map agrees.
+        let none = map.reset_land(&ResetLand {
+            group: None,
+            music: None,
+            flags: None,
+        });
+        assert!(
+            none.parcels()
+                .iter()
+                .zip(map.parcels())
+                .all(|(left, right)| left == right)
+        );
+        assert!(
+            ResetLand {
+                group: None,
+                music: None,
+                flags: None,
+            }
+            .is_empty()
+        );
+        assert!(
+            !ResetLand {
+                group: Some(Uuid::nil()),
+                music: None,
+                flags: None,
+            }
+            .is_empty()
+        );
+        assert!(
+            !ResetLand {
+                group: None,
+                music: Some(String::new()),
+                flags: None,
+            }
+            .is_empty()
+        );
     }
 }

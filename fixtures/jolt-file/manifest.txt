@@ -5,6 +5,7 @@ compile OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs
 compile OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs
 compile OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
 compile OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
+compile OpenSim.Framework/SimStats.cs
 compile OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs
 compile OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs
@@ -53,6 +54,7 @@ vehicle-step
 console
 sensor
 avatar-status
+vehicle-status
 physics-enabled
 sculpt
 targets

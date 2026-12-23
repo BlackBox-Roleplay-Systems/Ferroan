@@ -629,8 +629,16 @@ fn limit_scale_for_byte_encoding(value: f32) -> f32 {
 /// `GetLSLIntegerItem` (LSLList.cs 414-435): an int element is itself, a
 /// float goes through [`float_to_integer`], a text or key element through
 /// [`cast_to_int`], and every other element answers 0. (The pin's index
-/// guard has no counterpart here: the loop reads paired slots only.)
-fn get_lsl_integer_item(value: &ListValue) -> i32 {
+/// guard has no counterpart here: both callers read slots that exist. Q506's
+/// rules loop reads paired slots only; Q490's `llSetPrimMediaParams` and
+/// `llGetPrimMediaParams` read the code at every index and its value inside
+/// the arm that takes one, and neither can reach a slot past the list.)
+/// Crate-visible because Q490's prim media rule walk
+/// (`frame/scene_prim_media.rs`) reads the same accessor: a second copy of the
+/// culture-independent parse would be a second behaviour to keep in step with
+/// this one, and the two would answer a script differently (Q558's reason for
+/// making `iw_match_string` public).
+pub(crate) fn get_lsl_integer_item(value: &ListValue) -> i32 {
     match value {
         ListValue::Int(int) => *int,
         ListValue::Float(float) => float_to_integer(f64::from(*float)),
@@ -667,7 +675,7 @@ fn float_to_integer(value: f64) -> i32 {
 /// only) does not take — the script dies. docs/found/Q506.md records the
 /// divergence; this port slices the "0x" the match names and answers its
 /// value.
-fn cast_to_int(text: &str) -> i32 {
+pub(crate) fn cast_to_int(text: &str) -> i32 {
     let text = text.strip_prefix('+').unwrap_or(text);
     let bytes = text.as_bytes();
     let mut index = 0;

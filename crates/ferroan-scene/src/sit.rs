@@ -321,16 +321,20 @@ pub fn seat_pose(part: &ObjectPart, legacy: bool, avatar_height: f32) -> ([f32; 
         let x = 2.0 * (r[0] * r[2] + r[1] * r[3]);
         let y = 2.0 * (-r[0] * r[3] + r[1] * r[2]);
         let z = -r[0] * r[0] - r[1] * r[1] + r[2] * r[2] + r[3] * r[3];
-        // 3895: `up * Appearance.AvatarHeight * 0.02638f`. The pin's own
-        // expression, with the height read through the same guard the engine
-        // seat uses (D210): a non-finite height would otherwise put a NaN into
-        // `new_pos`, and this offset is what the seated getter and the camera
-        // derive from.
-        let lift = seated_avatar_height(avatar_height) * 0.02638f32;
+        // 3895: `up * Appearance.AvatarHeight * 0.02638f`, whose C# association
+        // is left to right — per component `(up * height) * 0.02638` — so the
+        // height is not hoisted into one lift factor: `x * (height * 0.02638)`
+        // rounds differently on the inexact up axes, one ulp on the 40-degree
+        // tilt at the default height, which is the case
+        // `fixtures/sit-pose/poses.txt` records (Q198). The height itself is
+        // read through the same guard the engine seat uses (D210): a
+        // non-finite height would otherwise put a NaN into `new_pos`, and this
+        // offset is what the seated getter and the camera derive from.
+        let height = seated_avatar_height(avatar_height);
         new_pos = [
-            part.sit_target_position[0] + x * lift + SIT_TARGET_ADJUSTMENT[0],
-            part.sit_target_position[1] + y * lift + SIT_TARGET_ADJUSTMENT[1],
-            part.sit_target_position[2] + z * lift + SIT_TARGET_ADJUSTMENT[2],
+            part.sit_target_position[0] + x * height * 0.02638f32 + SIT_TARGET_ADJUSTMENT[0],
+            part.sit_target_position[1] + y * height * 0.02638f32 + SIT_TARGET_ADJUSTMENT[1],
+            part.sit_target_position[2] + z * height * 0.02638f32 + SIT_TARGET_ADJUSTMENT[2],
         ];
     }
     if part.parent_id != 0 {
@@ -419,6 +423,183 @@ pub fn sit_seat_height(avatar_height: f32) -> f32 {
     let box_z = (height + AVATAR_BOX_ADJUST).max(AVATAR_BOX_MIN_Z);
     // 3500-3501: m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5.
     box_z * 0.5
+}
+
+/// The recorded explicit-target seat poses, `fixtures/sit-pose/poses.txt`,
+/// shared by the pose test here and the frame test in `frame.rs`.
+#[cfg(test)]
+pub(crate) mod pose_fixture {
+    /// One recorded row: the geometry and the two branch inputs the oracle
+    /// fed the pin, and the pose the pin's presence carried afterwards. Every
+    /// figure is a read-back from the pin's own objects — the stored rotations
+    /// and the stored root position, not the case's constants — so both sides
+    /// consume the same bits.
+    pub(crate) struct Row {
+        pub name: String,
+        /// 1 = the seat is the root part, 2 = the seat is a child part.
+        pub kind: i64,
+        pub legacy: bool,
+        pub height: f32,
+        pub root_pos: [f32; 3],
+        pub root_rot: [f32; 4],
+        pub child_rot: [f32; 4],
+        pub child_off: [f32; 3],
+        pub tgt_pos: [f32; 3],
+        pub tgt_rot: [f32; 4],
+        pub seat_pos: [f32; 3],
+        pub seat_rot: [f32; 4],
+        pub world: [f32; 3],
+        /// The presence's rotation before the sit: the pin's `Rotation` setter
+        /// (965-992) keeps it when the pose's own rotation is not finite or
+        /// squares under 1e-6, so a degenerate target's `seat_rot` is this.
+        pub pres_rot: [f32; 4],
+        /// Whether the setter let the composed pose rotation land: the
+        /// presence's `Rotation` after the sit differs from `pres_rot`. The
+        /// oracle reads it back off the pin, so the tests' accepted-or-
+        /// retained branch keys on the recording and not on Ferroan's own
+        /// pose value filtered by the production rule.
+        pub landed: bool,
+    }
+
+    fn take<T: std::str::FromStr>(token: &str, name: &str, what: &str) -> T {
+        token
+            .parse()
+            .unwrap_or_else(|_| panic!("the {what} column {token:?} of {name} is not a number"))
+    }
+
+    /// The pose rotations the pin's `Rotation` setter (965-992) ignores —
+    /// the negation of [`crate::motion::usable_rotation`], the one rule
+    /// stated once.
+    pub(crate) fn rotation_is_degenerate(rotation: [f32; 4]) -> bool {
+        !crate::motion::usable_rotation(rotation)
+    }
+
+    /// Exact comparison of recorded figures, with one deliberate relaxation:
+    /// a recorded NaN demands a NaN. The pin's lift arithmetic turns a
+    /// non-finite sit-target component into a NaN seat offset, and the
+    /// seated getter (786-822) derives a NaN world position from it, so
+    /// those rows record the NaN the pin produced; `f32::NAN` does not equal
+    /// itself, so a plain equality would fail the rows the pin itself wrote.
+    /// Every finite figure still compares exactly, and a transcription that
+    /// guards the lift finite fails where the pin's arithmetic does not.
+    pub(crate) fn assert_figures(actual: &[f32], expected: &[f32], what: &str) {
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "{what}: the figure widths differ"
+        );
+        for (got, recorded) in actual.iter().zip(expected) {
+            if recorded.is_nan() {
+                assert!(
+                    got.is_nan(),
+                    "{what}: the pin recorded NaN, Ferroan computed {got}"
+                );
+            } else {
+                assert_eq!(
+                    *got, *recorded,
+                    "{what}: Ferroan computed {got}, the pin recorded {recorded}"
+                );
+            }
+        }
+    }
+
+    /// The fixture's rows in file order. The layout is the oracle's
+    /// (`tools/sit-pose-oracle/Program.cs`): name, kind, legacy, height, then
+    /// the root's stored position and rotation, the seat's stored
+    /// group-relative rotation and offset, the sit target, the recorded pose
+    /// (`m_pos` as `OffsetPosition` and `Rotation`), the recorded seated world
+    /// position, the presence's rotation before the sit and whether the
+    /// setter let the composed pose rotation land — 40 columns, floats in the
+    /// round-trippable `R` format. The `R` format spells a non-finite figure
+    /// `NaN` or `Infinity`, which Rust parses back; [`assert_figures`] reads a
+    /// recorded NaN as "the figure is NaN".
+    pub(crate) fn rows() -> Vec<Row> {
+        let fixture = include_str!("../../../fixtures/sit-pose/poses.txt");
+        let mut rows = Vec::new();
+        for line in fixture.lines() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            let columns: Vec<&str> = line.split(' ').collect();
+            assert_eq!(columns.len(), 40, "the row carries 40 columns: {line:?}");
+            let name = columns[0].to_owned();
+            let kind = take(columns[1], &name, "kind");
+            assert!(kind == 1 || kind == 2, "the {name} row's kind is {kind}");
+            let legacy = match take::<i64>(columns[2], &name, "legacy") {
+                0 => false,
+                1 => true,
+                other => panic!("the {name} row's legacy flag is {other}"),
+            };
+            let f = |i: usize| -> f32 { take(columns[i], &name, "figure") };
+            let vec3 = |base: usize| -> [f32; 3] { [f(base), f(base + 1), f(base + 2)] };
+            let quat =
+                |base: usize| -> [f32; 4] { [f(base), f(base + 1), f(base + 2), f(base + 3)] };
+            // Columns 3..40: height, root position and rotation, the seat's
+            // stored rotation and offset, the sit target, the pose, the world
+            // position, the pre-sit rotation and the landed flag. Computed
+            // before `name` moves into the row, so the parser closures can
+            // borrow it.
+            let height = f(3);
+            let root_pos = vec3(4);
+            let root_rot = quat(7);
+            let child_rot = quat(11);
+            let child_off = vec3(15);
+            let tgt_pos = vec3(18);
+            let tgt_rot = quat(21);
+            let seat_pos = vec3(25);
+            let seat_rot = quat(28);
+            let world = vec3(32);
+            let pres_rot = quat(35);
+            let landed = match take::<i64>(columns[39], &name, "landed") {
+                0 => false,
+                1 => true,
+                other => panic!("the {name} row's landed flag is {other}"),
+            };
+            let row = Row {
+                name,
+                kind,
+                legacy,
+                height,
+                root_pos,
+                root_rot,
+                child_rot,
+                child_off,
+                tgt_pos,
+                tgt_rot,
+                seat_pos,
+                seat_rot,
+                world,
+                pres_rot,
+                landed,
+            };
+            // The recorded decision must agree with the recorded rotations:
+            // the seat path writes `Rotation` exactly once (3911), so a landed
+            // row's seat rotation is the composed pose — usable by the rule
+            // the setter applies — and a rejected row's is the retained
+            // previous one. A misread flag fails here, before either test
+            // keys a branch on it.
+            assert_eq!(
+                row.landed,
+                row.seat_rot != row.pres_rot,
+                "the {} row's landed flag disagrees with its recorded rotations",
+                row.name
+            );
+            if row.landed {
+                assert!(
+                    crate::motion::usable_rotation(row.seat_rot),
+                    "the {} row's landed seat rotation is not usable",
+                    row.name
+                );
+            }
+            rows.push(row);
+        }
+        assert!(
+            rows.len() >= 18,
+            "the fixture carries {} rows, the grid has eighteen",
+            rows.len()
+        );
+        rows
+    }
 }
 
 #[cfg(test)]
@@ -856,5 +1037,101 @@ mod tests {
             rows >= 10,
             "the fixture carries {rows} rows, the grid has ten"
         );
+    }
+
+    /// Q198: the pin's recorded explicit-target seat pose, exact.
+    /// `tools/sit-pose-oracle` drove a real TestScene presence onto a real
+    /// sit target through the pin's `HandleAgentRequestSit` and recorded the
+    /// pose the presence carried (3911-3912) and the seated world position the
+    /// getter derives (786-822), over the legacy lift, the non-legacy height
+    /// lift, the normalize guards and the root/child composition.
+    ///
+    /// The exactness is the subject: the fixture's 40-degree tilt row differs
+    /// by one ulp between the pin's per-component `(up * height) * 0.02638`
+    /// and a hoisted `height * 0.02638` lift, so no tolerance can tell the
+    /// two apart and a transcription that reorders the arithmetic fails here.
+    /// The child rows pin the quaternion product's term order and the
+    /// `rotate_vec` composition against the pin's own bits.
+    ///
+    /// The setter-guard rows record the retained rotation: the pin's
+    /// `Rotation` setter (965-992) ignores a pose rotation that is not finite
+    /// or whose squared length is under 1e-6, so their seat rotation is the
+    /// presence's pre-sit rotation — the tiny-norm and zero-quaternion roots,
+    /// the child whose tiny-norm target composes to a rotation that is not the
+    /// raw target, and the infinite- and NaN-component targets whose NaN seat
+    /// offsets and world positions the pin's lift arithmetic produced. The
+    /// branch a row takes is the recording's, not the code under test's: the
+    /// `landed` column reads back whether the setter let the composed pose
+    /// rotation land, so a transcription that degenerates a usable composed
+    /// rotation moves the row into the rejected branch — where Ferroan's pose
+    /// rotation is asserted unusable and, for a root, equal to the raw target
+    /// (3901) — and fails against the recorded seat rotation. A child's
+    /// composed value the setter discarded is not recorded; any rejected
+    /// value seats the same avatar.
+    #[test]
+    fn the_explicit_seat_pose_matches_a_pinned_run() {
+        use crate::sit::pose_fixture;
+        for row in pose_fixture::rows() {
+            let mut root = crate::xml::blank_part();
+            root.group_position = row.root_pos;
+            root.rotation = row.root_rot;
+
+            let mut seat = crate::xml::blank_part();
+            seat.sit_target_position = row.tgt_pos;
+            seat.sit_target_rotation = row.tgt_rot;
+            if row.kind == 2 {
+                // Non-zero parent: the composition's child branch (3899-3908).
+                seat.parent_id = 1;
+                seat.rotation = row.child_rot;
+                seat.offset = row.child_off;
+            } else {
+                // The root seat: the pin's root part keeps its position in
+                // GroupPosition and a zero group-relative offset, so the seat
+                // carries the root's own geometry.
+                seat.group_position = row.root_pos;
+                seat.rotation = row.root_rot;
+            }
+
+            let (offset, rotation) = seat_pose(&seat, row.legacy, row.height);
+            pose_fixture::assert_figures(
+                &offset,
+                &row.seat_pos,
+                &format!("the {} seat offset", row.name),
+            );
+            // The branch is the pin's recorded decision — the `landed` column,
+            // whether `Rotation = newRot` (3911) landed — not Ferroan's own
+            // pose value filtered by the production rule: a key that follows
+            // the code under test moves a mutated row into the other branch
+            // and out of the assertion that would catch it.
+            if row.landed {
+                pose_fixture::assert_figures(
+                    &rotation,
+                    &row.seat_rot,
+                    &format!("the {} seat rotation", row.name),
+                );
+            } else {
+                // The setter rejected the composed pose rotation: Ferroan's
+                // must be in the same rejected class, and a root's pose
+                // rotation is the raw target itself (3901).
+                assert!(
+                    pose_fixture::rotation_is_degenerate(rotation),
+                    "the {} pose rotation is usable, the pin's setter rejected it",
+                    row.name
+                );
+                if row.kind == 1 {
+                    pose_fixture::assert_figures(
+                        &rotation,
+                        &row.tgt_rot,
+                        &format!("the {} pose rotation is not the raw target", row.name),
+                    );
+                }
+            }
+            let world = seated_world_position(&root, offset);
+            pose_fixture::assert_figures(
+                &world,
+                &row.world,
+                &format!("the {} seated world position", row.name),
+            );
+        }
     }
 }

@@ -31,16 +31,20 @@
 //   from `crate::functions`. A scene marker carrying it is refused: a scene
 //   call has no Rust body here.
 // - `args` — the LSL argument order, in the order the LSL signature takes
-//   them. A pure marker takes one `s` per string argument and one `i` per
-//   integer argument (at most four `s` and two `i`: `FerroanPureArgs` holds
-//   that many), and the counts are the `checked(strs, ints)` the generated
-//   arm runs. The fourth string slot is Q344's — `llVerifyRSA` takes four
-//   strings and no binding before it did — so the bound and the two struct
-//   mirrors moved together. A scene marker takes `s` text, `i` integer, `k`
-//   key, `f` float, `v` vector, `r` rotation and `l` list arguments (at most
-//   four `s` and `k` between them, four `i`, three `f`, two `v`, two `r` and
-//   two `l`: `FerroanSceneArgs` holds that many), and the counts are the
-//   tuple the generated arm checks.
+//   them. A pure marker takes one `s` per string argument, one `i` per
+//   integer argument, one `f` per float, one `v` per vector and one `l` per
+//   list argument (at most four `s`, four `i`, two `f`, one `v` and two
+//   `l`: `FerroanPureArgs` holds that many), and the counts are the
+//   `checked(strs, ints, floats, vectors, lists)` the generated arm runs.
+//   The fourth string slot is Q344's — `llVerifyRSA` takes four strings and
+//   no binding before it did — and the float, vector and list slots are
+//   Q432d's (Q522's draw calls, Q523's pen, font and transform calls), the
+//   bound and the struct mirrors having moved together. A scene marker
+//   takes `s` text, `i` integer, `k` key, `f` float, `v` vector, `r`
+//   rotation and `l` list arguments (at most four `s` and `k` between them,
+//   five `i`, four `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
+//   holds that many), and the counts are the tuple the generated arm
+//   checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
 //   which the generated arm wraps in `Outcome::Int`/`Outcome::Str`, or
 //   `outcome`, for a body that answers an `Outcome` itself, a binding whose
@@ -89,20 +93,42 @@ const MARKER_PREFIX: &str = "// ferroan-binding ";
 // `FerroanPureArgs` in executor.cpp and executor.rs moved with it.
 const MAX_STR_ARGS: usize = 4;
 
-// The most integer slots `FerroanPureArgs` holds.
-const MAX_INT_ARGS: usize = 2;
+// The most integer slots `FerroanPureArgs` holds. Q522's five-argument
+// `osDrawLine` takes four integers (startX, startY, endX, endY), so the
+// block holds four; the cap stayed at two until that row named the first
+// consumer, as the scene block's float and integer caps did.
+const MAX_INT_ARGS: usize = 4;
+
+// The most float slots `FerroanPureArgs` holds. Q523's transform calls take
+// two (`osDrawScaleTransform`, `osDrawTranslationTransform`), so the block
+// holds two; Q523's pen-colour alpha is the one-float case inside it.
+const MAX_PURE_FLOAT_ARGS: usize = 2;
+
+// The most vector slots `FerroanPureArgs` holds. Q523's `osSetPenColor`
+// vector form takes one, so the block holds one.
+const MAX_PURE_VECTOR_ARGS: usize = 1;
+
+// The most list slots `FerroanPureArgs` holds. Q522's polygon calls take
+// two (the x and y lists), so the block holds two.
+const MAX_PURE_LIST_ARGS: usize = 2;
 
 // The most text slots `FerroanSceneArgs` holds, `s` and `k` between them:
 // a key crosses as its text.
 const MAX_SCENE_TEXT_ARGS: usize = 4;
 
-// The most integer slots `FerroanSceneArgs` holds.
-const MAX_SCENE_INT_ARGS: usize = 4;
+// The most integer slots `FerroanSceneArgs` holds. Q500's
+// `llSetLinkTextureAnim` takes five (link, mode, face, sizex, sizey), so the
+// block holds five; the cap stayed at four until that row named the first
+// consumer, as Q530's three floats did.
+const MAX_SCENE_INT_ARGS: usize = 5;
 
 // The most float slots `FerroanSceneArgs` holds. Q530's
-// `osSetInertiaAsCylinder` takes three (mass, radius, length), so the block
-// holds three; the cap stayed at two until that row named the first consumer.
-const MAX_SCENE_FLOAT_ARGS: usize = 3;
+// `osSetInertiaAsCylinder` takes three (mass, radius, length) and Q469's
+// `llSetPhysicsMaterial` takes four (mask, gravity multiplier, restitution,
+// friction, density of which the four floats are the last), so the block
+// holds four; the cap stayed at two until the first row named a consumer, and
+// at three until Q469 named the next.
+const MAX_SCENE_FLOAT_ARGS: usize = 4;
 
 // The most vector slots `FerroanSceneArgs` holds.
 const MAX_SCENE_VECTOR_ARGS: usize = 2;
@@ -123,6 +149,15 @@ const MAX_ID: i64 = i32::MAX as i64 - 1;
 pub enum Arg {
     Str,
     Int,
+    // `f`: a float argument (Q432d).
+    Float,
+    // `v`: a vector argument, three components (Q432d).
+    Vector,
+    // `l`: a list argument, nested lists included (Q432d). It crosses as
+    // the scene walk's own flat preorder, charged against the same budgets
+    // (`script.scene-list-bytes`, `script.scene-list-depth`) and decoded
+    // into the same `crate::scene::ListValue`.
+    List,
 }
 
 // One LSL argument slot of a scene binding, in the order the LSL signature
@@ -182,10 +217,27 @@ pub enum SceneMark {
     Write,
 }
 
-// What one marker is. The two kinds never mix: a pure marker names the Rust
+// Which lane the pin's shim routes a lane call to (Q370), the marker's `lane`
+// key: `service` for the `Defer` shims that may reach a service, `async` for
+// the `RunAsync` ones. `ferroan_scripting::LaneKind` is the runtime's own
+// pair; this is the declaration's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneMark {
+    // `Defer` with the needs-service argument true (`SyscallShim.cs`
+    // 6350-6356 and 7148-7155 at Pin10): the deadline, the failure value and
+    // the sweep.
+    Service,
+    // `RunAsync` (`SyscallShim.cs` 2331-2343 and 2345-2357): no deadline, and
+    // the failure value is never used.
+    Async,
+}
+
+// What one marker is. The three kinds never mix: a pure marker names the Rust
 // body the dispatch calls, a scene marker names the frame's handler the
-// request path calls, and the generators, the enums and the dispatches are
-// per kind.
+// request path calls, and a lane marker names the one C entry every deferred
+// call shares and the lane the pin's shim routes it to, so the generated
+// registration is a `register_lane` and the file carries no trampoline. The
+// generators, the enums and the dispatches are per kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkerKind {
     Pure {
@@ -195,6 +247,11 @@ pub enum MarkerKind {
     },
     Scene {
         mark: SceneMark,
+        args: Vec<SceneArg>,
+        result: SceneResult,
+    },
+    Lane {
+        lane: LaneMark,
         args: Vec<SceneArg>,
         result: SceneResult,
     },
@@ -257,7 +314,7 @@ pub struct BindingFile {
 // `gate` — whose two values are `none` and `handler` — is refused on a pure
 // marker and off the `ossl` table, the only kind whose generated arm would
 // otherwise carry a test to suppress.
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
     "id",
     "name",
     "rust",
@@ -267,8 +324,17 @@ const KEYS: [&str; 10] = [
     "cfn",
     "tables",
     "scene",
+    "lane",
     "gate",
 ];
+
+// The two tables a lane marker may name (Q370). The generated registration
+// derives the LSL name the lane looks its body up by — the name the engine's
+// `builtins.txt` declares and the compiler imports — by prefixing the marker's
+// stripped `lsl` with `ll`, which is right on both of these and wrong on an
+// `iw` or `ossl` table, where the prefix is the table's own. A row that needs
+// one extends this list and the derivation with it.
+const LANE_TABLES: [&str; 2] = ["ll", "llcompat"];
 
 // Parses one marker line and validates its fields. `text` is the whole line
 // as it stands in the file and `line` its one-based number, both for the
@@ -297,6 +363,32 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
             .ok_or_else(|| format!("line {line}: marker lacks `{key}`"))
     };
     let is_scene = fields.contains_key("scene");
+    // A lane marker is its own kind and carries none of the others' keys
+    // (Q370): the lane's one C entry serves every deferred call, so there is
+    // no per-function trampoline to name, no Rust body to dispatch and no
+    // generated master-switch test to suppress.
+    if fields.contains_key("lane") {
+        if is_scene {
+            return Err(format!(
+                "line {line}: a lane marker carries `scene`; a lane call runs on the lane's worker and the frame does not answer it"
+            ));
+        }
+        if fields.contains_key("rust") {
+            return Err(format!(
+                "line {line}: a lane marker carries `rust`; a lane call's body is registered per session and the dispatch does not name it"
+            ));
+        }
+        if fields.contains_key("cfn") {
+            return Err(format!(
+                "line {line}: a lane marker carries `cfn`; the lane's one C entry `ferroan_lane_call` serves every deferred call and the generated registration names it by the LSL name, so there is no per-function trampoline"
+            ));
+        }
+        if fields.contains_key("gate") {
+            return Err(format!(
+                "line {line}: a lane marker carries `gate`; the generated arm runs no master-switch test for a lane call"
+            ));
+        }
+    }
     let kind = match fields.get("scene").copied() {
         Some(scene) => {
             if fields.contains_key("rust") {
@@ -310,6 +402,11 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
                 result: parse_scene_result(need("result")?, line)?,
             }
         }
+        None if fields.contains_key("lane") => MarkerKind::Lane {
+            lane: parse_lane_mark(need("lane")?, line)?,
+            args: parse_scene_args(need("args")?, line)?,
+            result: parse_scene_result(need("result")?, line)?,
+        },
         None => {
             if fields.contains_key("gate") {
                 return Err(format!(
@@ -358,16 +455,59 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
         }
         None => Gate::Checked,
     };
-    Ok(Marker {
+    // A lane marker carries no trampoline, so it carries no `cfn` either: the
+    // scan refuses the key above and the generated registration names the
+    // lane's one C entry itself (Q370).
+    let cfn = match &kind {
+        MarkerKind::Lane { .. } => String::new(),
+        _ => parse_word(need("cfn")?, line, "cfn", Word::Any)?,
+    };
+    let marker = Marker {
         line,
         id: parse_id(need("id")?, line)?,
         name: parse_word(need("name")?, line, "name", Word::Caps)?,
         kind,
         lsl: parse_word(need("lsl")?, line, "lsl", Word::Any)?,
-        cfn: parse_word(need("cfn")?, line, "cfn", Word::Any)?,
+        cfn,
         tables,
         gate,
-    })
+    };
+    validate_lane(&marker, line)?;
+    Ok(marker)
+}
+
+// The shape a lane marker's own keys admit (Q370): the tables the generated
+// registration can derive an LSL name for, the argument kinds the lane's wire
+// carries (`LaneArg` is text, key and integer and nothing else) and the answer
+// kinds the lane can push back (`LaneAnswer` is void, string, key and integer).
+fn validate_lane(marker: &Marker, line: usize) -> Result<(), String> {
+    let MarkerKind::Lane { args, result, .. } = &marker.kind else {
+        return Ok(());
+    };
+    for table in &marker.tables {
+        if !LANE_TABLES.contains(&table.as_str()) {
+            return Err(format!(
+                "line {line}: a lane marker names the table `{table}`; the generated registration derives the LSL name by prefixing `ll`, which is right on {} and wrong elsewhere",
+                LANE_TABLES.join("` and `")
+            ));
+        }
+    }
+    for arg in args {
+        if !matches!(arg, SceneArg::Text | SceneArg::Int | SceneArg::Key) {
+            return Err(format!(
+                "line {line}: a lane marker's `args` carries an argument the lane's wire does not; the lane parses text, key and integer and nothing else"
+            ));
+        }
+    }
+    if !matches!(
+        result,
+        SceneResult::Void | SceneResult::Int | SceneResult::Text | SceneResult::Key
+    ) {
+        return Err(format!(
+            "line {line}: a lane marker's `result` is not one the lane can answer; the lane pushes void, text, key and integer and nothing else"
+        ));
+    }
+    Ok(())
 }
 
 fn parse_id(value: &str, line: usize) -> Result<i64, String> {
@@ -424,6 +564,9 @@ fn parse_args(value: &str, line: usize) -> Result<Vec<Arg>, String> {
     let mut args = Vec::new();
     let mut strs = 0;
     let mut ints = 0;
+    let mut floats = 0;
+    let mut vectors = 0;
+    let mut lists = 0;
     for c in value.chars() {
         match c {
             's' => {
@@ -434,16 +577,33 @@ fn parse_args(value: &str, line: usize) -> Result<Vec<Arg>, String> {
                 ints += 1;
                 args.push(Arg::Int);
             }
+            'f' => {
+                floats += 1;
+                args.push(Arg::Float);
+            }
+            'v' => {
+                vectors += 1;
+                args.push(Arg::Vector);
+            }
+            'l' => {
+                lists += 1;
+                args.push(Arg::List);
+            }
             other => {
                 return Err(format!(
-                    "line {line}: args `{value}` carries `{other}`, which is not `s` or `i`"
+                    "line {line}: args `{value}` carries `{other}`, which is not `s`, `i`, `f`, `v` or `l`"
                 ));
             }
         }
     }
-    if strs > MAX_STR_ARGS || ints > MAX_INT_ARGS {
+    if strs > MAX_STR_ARGS
+        || ints > MAX_INT_ARGS
+        || floats > MAX_PURE_FLOAT_ARGS
+        || vectors > MAX_PURE_VECTOR_ARGS
+        || lists > MAX_PURE_LIST_ARGS
+    {
         return Err(format!(
-            "line {line}: args `{value}` overflows FerroanPureArgs (at most {MAX_STR_ARGS} string and {MAX_INT_ARGS} integer slots)"
+            "line {line}: args `{value}` overflows FerroanPureArgs (at most {MAX_STR_ARGS} string, {MAX_INT_ARGS} integer, {MAX_PURE_FLOAT_ARGS} float, {MAX_PURE_VECTOR_ARGS} vector and {MAX_PURE_LIST_ARGS} list slots)"
         ));
     }
     Ok(args)
@@ -527,6 +687,17 @@ fn parse_scene_args(value: &str, line: usize) -> Result<Vec<SceneArg>, String> {
         ));
     }
     Ok(args)
+}
+
+// The marker's `lane` value: which of the pin's two lanes runs the call.
+fn parse_lane_mark(value: &str, line: usize) -> Result<LaneMark, String> {
+    match value {
+        "service" => Ok(LaneMark::Service),
+        "async" => Ok(LaneMark::Async),
+        other => Err(format!(
+            "line {line}: lane `{other}` is not `service` or `async`, the pin's two lanes"
+        )),
+    }
 }
 
 fn parse_scene_result(value: &str, line: usize) -> Result<SceneResult, String> {
@@ -645,6 +816,14 @@ pub fn validate(files: &[BindingFile]) -> Result<(), String> {
                     file.file, marker.line, marker.name
                 ));
             }
+            // A lane marker has no trampoline of its own: the lane's one C
+            // entry serves every deferred call and the generated registration
+            // names it, so there is nothing here to collide (Q370). The id and
+            // the name above are still checked, which is what reserves the
+            // band.
+            if is_lane(marker) {
+                continue;
+            }
             // One file holds one trampoline; its markers may serve several
             // ids of it (the `iw` arity dispatch does).
             match file_cfn {
@@ -708,7 +887,27 @@ fn is_scene(marker: &Marker) -> bool {
     matches!(marker.kind, MarkerKind::Scene { .. })
 }
 
-// The marker's scene fields, for a scene marker; `None` for a pure one.
+// Whether a marker is a lane marker: the generators, the enums and the
+// registration are per kind, and the one scan tells them apart by the `lane`
+// key alone (Q370).
+fn is_lane(marker: &Marker) -> bool {
+    matches!(marker.kind, MarkerKind::Lane { .. })
+}
+
+// Whether the marker is an `ossl`-table scene marker whose pin body opens
+// with the gate: the generated arm runs the master-switch test in front of
+// it (Q530's shape), and the entry's frameless path runs the same test
+// through the `scene_ids::ossl_gate_check` generated from this one
+// condition (Q545), so the two paths name the same id set. The two
+// exceptions keep the plain arm — `gate=handler` (the pin's body runs the
+// gate itself and answers a denial instead of throwing, Q531) and
+// `gate=none` (the pin's body is ungated, Q546).
+fn ossl_gate_checked(marker: &Marker) -> bool {
+    marker.tables.iter().any(|table| table == "ossl") && marker.gate == Gate::Checked
+}
+
+// The marker's scene fields, for a scene marker; `None` for a pure or a lane
+// one, neither of which has a frame handler.
 fn scene_fields(marker: &Marker) -> Option<(&SceneMark, &[SceneArg], &SceneResult)> {
     match &marker.kind {
         MarkerKind::Scene {
@@ -716,7 +915,7 @@ fn scene_fields(marker: &Marker) -> Option<(&SceneMark, &[SceneArg], &SceneResul
             args,
             result,
         } => Some((mark, args, result)),
-        MarkerKind::Pure { .. } => None,
+        MarkerKind::Pure { .. } | MarkerKind::Lane { .. } => None,
     }
 }
 
@@ -766,9 +965,11 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
          // this file once, at the site the hand-written enum and register_pure\n\
          // used to sit. Each src/bindings/<name>.cpp is a fragment of this one\n\
          // translation unit, not a standalone source: it sees FerroanPureArgs,\n\
-         // pure_string, pure_int and pure_invoke, and the scene section's\n\
-         // FerroanSceneArgs, FerroanSceneElement, FerroanSceneList, scene_invoke\n\
-         // and the scene readers, defined above the include, and the ids below.\n\
+         // pure_string, pure_int, pure_invoke, the pure readers of Q432d's\n\
+         // widened grammar (pure_float, pure_vector, pure_list) and the scene\n\
+         // section's FerroanSceneArgs, FerroanSceneElement, FerroanSceneList,\n\
+         // scene_invoke and the scene readers, defined above the include, and\n\
+         // the ids below.\n\
          // build.rs scans the\n\
          // directory, fails on a repeated id, a repeated name, a second\n\
          // definition of a trampoline or a name registered twice on one table,\n\
@@ -784,7 +985,7 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
          enum : int32_t {\n",
     );
     for (marker, _) in markers_by_id(files) {
-        if is_scene(marker) {
+        if is_scene(marker) || is_lane(marker) {
             continue;
         }
         out.push_str(&format!(
@@ -806,6 +1007,26 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
         }
         out.push_str(&format!(
             "    FERROAN_SCENE_{} = {},\n",
+            marker.name, marker.id
+        ));
+    }
+    out.push_str("};\n");
+    out.push_str(
+        "\n// The lane call ids (Q370), matching the band the item took. No\n\
+         // dispatch reads them: a lane call is looked up by its LSL name on\n\
+         // the script thread's registration map, and the one C entry that\n\
+         // carries it across the boundary serves every deferred call. The\n\
+         // scan reserves them the way it reserves the other two kinds', so a\n\
+         // repeated id still fails the build and a row's band is still the\n\
+         // row's own.\n\
+         enum : int32_t {\n",
+    );
+    for (marker, _) in markers_by_id(files) {
+        if !is_lane(marker) {
+            continue;
+        }
+        out.push_str(&format!(
+            "    FERROAN_LANE_{} = {},\n",
             marker.name, marker.id
         ));
     }
@@ -850,6 +1071,83 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
     out.push_str("    }\n");
     out.push_str("    lua_pop(L, 1);\n");
     out.push_str("}\n");
+    out.push_str("\n// The lane entries of the scan (Q370), as a list and not as a\n");
+    out.push_str("// function: `register_lane` is defined below this include, at a scope\n");
+    out.push_str("// the generated function could not see, so executor.cpp expands the\n");
+    out.push_str("// list once at that scope. A lane call has no per-function trampoline:\n");
+    out.push_str("// `register_lane` pushes the one `ferroan_lane_call` entry with the LSL\n");
+    out.push_str("// name as its upvalue, the name the lane looks its body up by on the\n");
+    out.push_str("// script thread, and the argument read is the wire's own. Two markers of\n");
+    out.push_str("// one LSL name — the two `llTargetedEmail` overloads — are one entry\n");
+    out.push_str("// here, and the body reads the arity off the wire.\n");
+    let entries = lane_entries(files);
+    if entries.is_empty() {
+        // The semicolon is the form's: `register_lane_bindings` in
+        // `executor.cpp` expands the macro as a bare statement with no
+        // semicolon after it, so every form terminates its own replacement —
+        // the list's lines each end in one, and this one has to as well or a
+        // tree with no lane marker does not compile.
+        out.push_str("#define FERROAN_LANE_ENTRIES(L) ((void)(L));\n");
+    } else {
+        let mut lines: Vec<String> = Vec::new();
+        for (table, list) in &entries {
+            for (lsl, short) in list {
+                lines.push(format!(
+                    "    register_lane((L), \"{table}\", \"{lsl}\", \"{short}\");"
+                ));
+            }
+        }
+        out.push_str("#define FERROAN_LANE_ENTRIES(L) \\\n");
+        // Every line but the last ends in the continuation, which is what keeps
+        // the expansion one statement list rather than one statement per line.
+        let last = lines.len() - 1;
+        for (index, line) in lines.iter().enumerate() {
+            if index == last {
+                out.push_str(line);
+                out.push('\n');
+            } else {
+                out.push_str(line);
+                out.push_str(" \\\n");
+            }
+        }
+    }
+    out
+}
+
+// The distinct (table, LSL name) pairs the lane markers register, tables in
+// order and entries within a table by the smallest id among the markers that
+// produced the pair. The full name the lane looks up is the marker's stripped
+// `lsl` prefixed with `ll`, which is what `LANE_TABLES` admits.
+fn lane_entries(files: &[BindingFile]) -> Vec<(String, Vec<(String, String)>)> {
+    let mut kept: BTreeMap<(String, String), i64> = BTreeMap::new();
+    for (marker, _) in markers_by_id(files) {
+        if !is_lane(marker) {
+            continue;
+        }
+        for table in &marker.tables {
+            kept.entry((table.clone(), marker.lsl.clone()))
+                .and_modify(|id| *id = (*id).min(marker.id))
+                .or_insert(marker.id);
+        }
+    }
+    let mut tables: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    for ((table, lsl), id) in &kept {
+        tables
+            .entry(table.clone())
+            .or_default()
+            .push((*id, lsl.clone()));
+    }
+    let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for (table, mut entries) in tables {
+        entries.sort_by_key(|entry| entry.0);
+        out.push((
+            table,
+            entries
+                .into_iter()
+                .map(|(_, lsl)| (format!("ll{lsl}"), lsl))
+                .collect(),
+        ));
+    }
     out
 }
 
@@ -864,7 +1162,7 @@ pub fn generate_ids(files: &[BindingFile]) -> String {
          // marker scan, so the two mirrors cannot drift.\n",
     );
     for (marker, _) in markers_by_id(files) {
-        if is_scene(marker) {
+        if is_scene(marker) || is_lane(marker) {
             continue;
         }
         out.push_str(&format!(
@@ -875,9 +1173,10 @@ pub fn generate_ids(files: &[BindingFile]) -> String {
     out
 }
 
-// The generated scene-call constants, in id order. `lib.rs` wraps them in
-// the public `scene_ids` module the frame's handler matches on, so the frame
-// and the generated dispatch read the one scan's ids.
+// The generated scene-call constants, in id order, and the master-switch
+// test keyed by id. `lib.rs` wraps them in the public `scene_ids` module
+// the frame's handler matches on, so the frame and the generated dispatch
+// read the one scan's ids.
 pub fn generate_scene_ids(files: &[BindingFile]) -> String {
     let mut out = String::new();
     out.push_str(
@@ -896,6 +1195,37 @@ pub fn generate_scene_ids(files: &[BindingFile]) -> String {
             marker.name, marker.id
         ));
     }
+    // The master-switch test the `ossl`-table scene arms run, keyed by the
+    // function id: the one scan and the one `gate=Checked` condition the
+    // arms were generated from, so the entry's frameless path and the arms
+    // name the same id set (Q545).
+    let gated: Vec<String> = markers_by_id(files)
+        .into_iter()
+        .filter(|(marker, _)| is_scene(marker) && ossl_gate_checked(marker))
+        .map(|(marker, _)| format!("SCENE_{}", marker.name))
+        .collect();
+    out.push_str(
+        "\n/// The master-switch test the `ossl`-table scene arms run, keyed\n\
+         /// by the function id. The scene-call entry runs it where the\n\
+         /// thread has no scene context and the dispatch never runs: the\n\
+         /// pin's bodies open with the gate before any host fact, so a\n\
+         /// frameless call dies with the master switch's text as the\n\
+         /// recording carries (Q545), and a thread that never received a\n\
+         /// gate passes, as the pin's `OsslGate(null)` does. The ids are the\n\
+         /// one scan's, from the same `gate=Checked` condition the arms\n\
+         /// carry, so the two paths test the same set.\n\
+         pub(crate) fn ossl_gate_check(func: std::ffi::c_int) -> Result<(), String> {\n",
+    );
+    if gated.is_empty() {
+        out.push_str("    let _ = func;\n    Ok(())\n}\n");
+    } else {
+        out.push_str("    match func {\n");
+        out.push_str(&format!(
+            "        {} => crate::executor::ossl_scene_gate_check(),\n",
+            gated.join(" | ")
+        ));
+        out.push_str("        _ => Ok(()),\n    }\n}\n");
+    }
     out
 }
 
@@ -908,10 +1238,14 @@ pub fn generate_dispatch(files: &[BindingFile]) -> String {
         "// Generated by build.rs from the files in src/bindings/. Do not edit.\n\
          //\n\
          // The ferroan_pure_call dispatch, one arm per pure binding id in id\n\
-         // order. `checked`, `str_at` and `int_at` are ferroan_pure_call's\n\
-         // closures over the argument block; each arm's body is the safe Rust\n\
-         // function the marker's `rust` field names, called with the argument\n\
-         // block's slots in the marker's `args` order.\n",
+         // order. `checked`, `str_at`, `int_at`, `float_at`, `vector_at` and\n\
+         // `list_at` are ferroan_pure_call's closures over the argument\n\
+         // block; each arm's body is the safe Rust function the marker's\n\
+         // `rust` field names, called with the argument block's slots in the\n\
+         // marker's `args` order. An arm whose marker carries list arguments\n\
+         // binds each decoded list first: `list_at` refuses the malformed\n\
+         // shape the charged walk cannot produce with the internal status,\n\
+         // as the count check does.\n",
     );
     out.push_str("\nmatch func {\n");
     for (marker, _) in markers_by_id(files) {
@@ -924,17 +1258,35 @@ pub fn generate_dispatch(files: &[BindingFile]) -> String {
             continue;
         };
         let strs = args.iter().filter(|arg| **arg == Arg::Str).count();
-        let ints = args.len() - strs;
+        let ints = args.iter().filter(|arg| **arg == Arg::Int).count();
+        let floats = args.iter().filter(|arg| **arg == Arg::Float).count();
+        let vectors = args.iter().filter(|arg| **arg == Arg::Vector).count();
+        let lists = args.iter().filter(|arg| **arg == Arg::List).count();
         let call = render_call(rust, args);
         let body = match result {
             ResultKind::Int => format!("Outcome::Int({call})"),
             ResultKind::Str => format!("Outcome::Str({call})"),
             ResultKind::Outcome => call,
         };
-        out.push_str(&format!(
-            "    PURE_{name} => checked({strs}, {ints}).map(|()| {body}),\n",
-            name = marker.name,
-        ));
+        if lists == 0 {
+            out.push_str(&format!(
+                "    PURE_{name} => checked({strs}, {ints}, {floats}, {vectors}, {lists}).map(|()| {body}),\n",
+                name = marker.name,
+            ));
+        } else {
+            // The list arm: each list argument's decoded slot is bound
+            // before the call, `list_at` refusing a malformed one, and the
+            // body takes the bindings by reference in the marker's order.
+            let mut arm = format!(
+                "    PURE_{name} => checked({strs}, {ints}, {floats}, {vectors}, {lists}).and_then(|()| {{\n",
+                name = marker.name,
+            );
+            for slot in 0..lists {
+                arm.push_str(&format!("        let l{slot} = list_at({slot})?;\n"));
+            }
+            arm.push_str(&format!("        Ok({body})\n    }}),\n"));
+            out.push_str(&arm);
+        }
     }
     out.push_str("    _ => {\n");
     out.push_str("        write_err(err, err_cap, \"pure call without a function id\");\n");
@@ -960,7 +1312,10 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
          // marker's `args` reads (text, integer, float, vector, rotation,\n\
          // list); the arm refuses a block whose counts differ and an answer\n\
          // the marker's\n\
-         // `result` does not name.\n",
+         // `result` does not name. A `ValueDelayed` answer's pause — the\n\
+         // sleep and the shout (Q375, Q432d) — rides the thread's slot,\n\
+         // which the entry reads back into the result slot after the\n\
+         // dispatch.\n",
     );
     out.push_str("\nmatch func {\n");
     for (marker, _) in markers_by_id(files) {
@@ -982,10 +1337,12 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
         // `gate=none` names a pin body that reaches neither the gate nor a
         // helper that does (`osGetPSTWallclock`, Q546), because a test the
         // pin's body never runs would kill the script under
-        // `AllowOSFunctions = false` where the pin answers the reading.
-        let arm = if marker.tables.iter().any(|table| table == "ossl")
-            && marker.gate == Gate::Checked
-        {
+        // `AllowOSFunctions = false` where the pin answers the reading. The
+        // entry runs the same test for the gated ids where the dispatch
+        // never runs — a thread with no scene context — through
+        // `scene_ids::ossl_gate_check`, generated from this one condition
+        // (Q545).
+        let arm = if ossl_gate_checked(marker) {
             format!(
                 "    crate::scene_ids::SCENE_{name} => {{\n        if let Err(text) = ossl_scene_gate_check() {{\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }}\n        scene_arm(args, owner, session, item, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap)\n    }},",
                 name = marker.name,
@@ -1012,12 +1369,17 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
 }
 
 // The call the generated pure arm makes: the marker's Rust function with the
-// argument block's slots, strings and integers in their own order, in the
-// LSL signature's order.
+// argument block's slots, strings, integers, floats, vectors and decoded
+// lists in their own order, in the LSL signature's order. A list argument's
+// slot is the arm's own `l<slot>` binding, made by `list_at` before the
+// call and passed by reference.
 fn render_call(rust: &str, args: &[Arg]) -> String {
     let mut slots: Vec<String> = Vec::new();
     let mut next_str = 0;
     let mut next_int = 0;
+    let mut next_float = 0;
+    let mut next_vector = 0;
+    let mut next_list = 0;
     for arg in args {
         match arg {
             Arg::Str => {
@@ -1027,6 +1389,18 @@ fn render_call(rust: &str, args: &[Arg]) -> String {
             Arg::Int => {
                 slots.push(format!("int_at({next_int})"));
                 next_int += 1;
+            }
+            Arg::Float => {
+                slots.push(format!("float_at({next_float})"));
+                next_float += 1;
+            }
+            Arg::Vector => {
+                slots.push(format!("vector_at({next_vector})"));
+                next_vector += 1;
+            }
+            Arg::List => {
+                slots.push(format!("&l{next_list}"));
+                next_list += 1;
             }
         }
     }
@@ -1047,7 +1421,9 @@ fn registration_entries(
     // the markers that produced it.
     let mut kept: BTreeMap<(String, String, String), i64> = BTreeMap::new();
     for (marker, _) in markers_by_id(files) {
-        if is_scene(marker) != scene {
+        // A lane marker has no trampoline and is not registered here: the
+        // generated `register_lane_bindings` below carries it (Q370).
+        if is_lane(marker) || is_scene(marker) != scene {
             continue;
         }
         for table in &marker.tables {

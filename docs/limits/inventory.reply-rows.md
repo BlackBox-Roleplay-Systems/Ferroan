@@ -1,0 +1,5 @@
+# `inventory.reply-rows`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `inventory.reply-rows` | 100,000 rows | `crates/ferroan-services/src/inventory/http.rs` | hard | no | No matching cap. The pin builds every folder and item row into the reply document, and `GetMultipleFoldersContent` answers one collection per `COUNT` slot (`XInventoryInConnector.cs` 356). Ferroan counts the rows a reply carries — folder rows and item rows across the collections — and refuses past 100,000, the same bound as `inventory.rows`, so a single-read method reaches its store bound first. A repeated `F_<id>` key is counted at its first entry and raised by each later entry's increase over its predecessor, so the total never falls; when a later entry carries fewer rows than its predecessor it leaves the total where it was, and the total is then an upper bound on the rows the reply carries rather than that count. The two reads of one key are sequential in a request, so that case needs a write between them. The readout's observed value is the total. |

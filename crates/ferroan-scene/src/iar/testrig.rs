@@ -10,17 +10,22 @@
 //! folder rule, the content order, the `AddFolder` refusals with their
 //! `[XINVENTORY]` warnings, and the creator identification join the pin's
 //! `ConvertFromOpenSim`/`ConvertToOpenSim` pair performs, which turns a stored
-//! `id;data` into `id` plus `data;Unknown User` when the data has no name.
-//! `RecordingInventory` logs every `AddFolder`/`AddItem` argument before the
-//! inner store sees it, and refuses the item names a case lists.
+//! `id;data` into `id` plus `data;Unknown User` when the data has no name. It
+//! carries the asset store Q685's save reads through as well: seeded rows the
+//! `IAssetService.Get` stand-in answers, and nothing else. `RecordingInventory`
+//! logs every `AddFolder`/`AddItem` argument before the inner store sees it, and
+//! refuses the item names a case lists.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use uuid::Uuid;
 
+use crate::oar::save_assets::AssetData;
+
 use super::{
-    FOLDER_TYPE_NONE, IarAccounts, IarFolder, IarInventory, IarItem, IarUser, Notice, md5_hex,
+    FOLDER_TYPE_NONE, IarAccounts, IarAssetStore, IarContent, IarFolder, IarInventory, IarItem,
+    IarSaveInventory, IarStoredAsset, IarUser, Notice, md5_hex,
 };
 
 /// The root folder name `GetRootFolder` looks for.
@@ -86,6 +91,23 @@ pub(super) enum DumpRow {
 pub(super) struct MemoryInventory {
     folders: Vec<IarFolder>,
     items: Vec<IarItem>,
+    accounts: Vec<IarUser>,
+    /// The asset store, keyed by the id `IAssetService.Get` is called with.
+    /// The pin's service answers `null` for a key it does not hold, which is
+    /// this map's miss; an asset stored with no bytes is `Some` with an empty
+    /// `data`, the shape `SaveInvItem` 218–223 refuses beside a null.
+    assets: HashMap<Uuid, AssetData>,
+    /// `parent` to the rows of `folders` naming it, in storage order.
+    ///
+    /// The production service answers `GetFolderContent` with a query on the
+    /// parent column and not by reading every folder the inventory holds, and
+    /// the scan this replaces was O(folders) per open: the save's walk opens
+    /// one folder per node, so a tree of 65,536 children of one root cost 4.3e9
+    /// comparisons and 46.64 seconds of one debug test, where the map answers
+    /// it in a second. The rows come back in the same storage order, which is
+    /// what the fixture's member order and the load's round trip both depend
+    /// on, and `docs/found/Q684.md` carries the measurement.
+    by_parent: HashMap<Uuid, Vec<usize>>,
 }
 
 impl MemoryInventory {
@@ -93,14 +115,39 @@ impl MemoryInventory {
         MemoryInventory {
             folders: Vec::new(),
             items: Vec::new(),
+            accounts: Vec::new(),
+            assets: HashMap::new(),
+            by_parent: HashMap::new(),
         }
+    }
+
+    /// Seed an asset as the fixture's seed section lists it. The pin's oracle
+    /// seeds through `IAssetService.Store`, which answers the id back under the
+    /// key the case gives it.
+    pub fn seed_asset(&mut self, id: Uuid, asset: AssetData) {
+        self.assets.insert(id, asset);
     }
 
     /// Seed a folder as the fixture's seed section lists it. Seeding writes
     /// the column directly; the pin's oracle seeds through `AddFolder`, which
     /// accepts every fixed-id folder the fixture uses.
     pub fn seed_folder(&mut self, folder: IarFolder) {
+        self.by_parent
+            .entry(folder.parent)
+            .or_default()
+            .push(self.folders.len());
         self.folders.push(folder);
+    }
+
+    /// Seed an item as the fixture's seed section lists it, and an account as
+    /// the save's creator lookups resolve it. The pin's oracle seeds both
+    /// through the service, which accepts every fixed-id row the fixture uses.
+    pub fn seed_item(&mut self, item: IarItem) {
+        self.items.push(item);
+    }
+
+    pub fn seed_account(&mut self, user: IarUser) {
+        self.accounts.push(user);
     }
 
     /// The canonical dump from `root`: the folder row, its items in storage
@@ -172,14 +219,24 @@ impl IarInventory for MemoryInventory {
             .cloned()
     }
 
-    fn get_folder_content(&mut self, _owner: Uuid, folder: Uuid) -> Vec<IarFolder> {
+    fn get_folder_content(&mut self, _owner: Uuid, folder: Uuid) -> IarContent {
         // The pin's `GetFolderContent` "disregards the principal and looks by
-        // ID": the query names the parent folder only.
-        self.folders
-            .iter()
-            .filter(|child| child.parent == folder)
-            .cloned()
-            .collect()
+        // ID": the query names the parent folder only. The items are the ones
+        // whose `folder` column names it, in storage order, as `GetFolderItems`
+        // answers them too.
+        IarContent {
+            folders: self
+                .by_parent
+                .get(&folder)
+                .map(|rows| rows.iter().map(|row| self.folders[*row].clone()).collect())
+                .unwrap_or_default(),
+            items: self
+                .items
+                .iter()
+                .filter(|item| item.folder == folder)
+                .cloned()
+                .collect(),
+        }
     }
 
     fn add_folder(&mut self, folder: &IarFolder, notices: &mut Vec<Notice>) -> bool {
@@ -209,6 +266,10 @@ impl IarInventory for MemoryInventory {
                 }
             }
         }
+        self.by_parent
+            .entry(folder.parent)
+            .or_default()
+            .push(self.folders.len());
         self.folders.push(folder.clone());
         true
     }
@@ -290,7 +351,7 @@ impl IarInventory for RecordingInventory {
         self.inner.get_root_folder(user)
     }
 
-    fn get_folder_content(&mut self, owner: Uuid, folder: Uuid) -> Vec<IarFolder> {
+    fn get_folder_content(&mut self, owner: Uuid, folder: Uuid) -> IarContent {
         self.inner.get_folder_content(owner, folder)
     }
 
@@ -310,6 +371,26 @@ impl IarInventory for RecordingInventory {
     }
 }
 
+/// The asset-service stand-in: it records every `Store` argument in call order,
+/// as the oracle's `IAssetService` stub does. The pin discards `Store`'s answer
+/// (`InventoryArchiveReadRequest.cs` 564), so this records and keeps nothing.
+#[derive(Default)]
+pub(super) struct RecordingAssets {
+    pub stores: Vec<IarStoredAsset>,
+}
+
+impl RecordingAssets {
+    pub fn new() -> RecordingAssets {
+        RecordingAssets::default()
+    }
+}
+
+impl IarAssetStore for RecordingAssets {
+    fn store(&mut self, asset: &IarStoredAsset) {
+        self.stores.push(asset.clone());
+    }
+}
+
 /// The account and authentication stand-in: names resolve from the fixture's
 /// seed, and the password check compares the MD5 the command presents.
 pub(super) struct TestAccounts {
@@ -320,6 +401,38 @@ pub(super) struct TestAccounts {
 impl TestAccounts {
     pub fn new(users: Vec<IarUser>, passwords: Vec<(Uuid, String)>) -> TestAccounts {
         TestAccounts { users, passwords }
+    }
+}
+
+impl IarSaveInventory for MemoryInventory {
+    fn get_folder_items(&mut self, _owner: Uuid, folder: Uuid) -> Vec<IarItem> {
+        self.items
+            .iter()
+            .filter(|item| item.folder == folder)
+            .cloned()
+            .collect()
+    }
+
+    fn get_account(&mut self, id: Uuid) -> Option<IarUser> {
+        self.accounts.iter().find(|user| user.id == id).cloned()
+    }
+
+    fn get_asset(&mut self, id: Uuid) -> Option<AssetData> {
+        self.assets.get(&id).cloned()
+    }
+}
+
+impl IarSaveInventory for RecordingInventory {
+    fn get_folder_items(&mut self, owner: Uuid, folder: Uuid) -> Vec<IarItem> {
+        self.inner.get_folder_items(owner, folder)
+    }
+
+    fn get_account(&mut self, id: Uuid) -> Option<IarUser> {
+        self.inner.get_account(id)
+    }
+
+    fn get_asset(&mut self, id: Uuid) -> Option<AssetData> {
+        self.inner.get_asset(id)
     }
 }
 

@@ -32,6 +32,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use uuid::Uuid;
 
+pub use console::{Answer, ConsoleHandle};
 pub use redact::{MAX_SECRETS, SessionSecrets, redact, register_circuit_code, register_secret};
 
 use layer::LogLayer;
@@ -165,6 +166,12 @@ pub struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        // Release a question a console handler is still waiting on: the server is
+        // going away, and `RemoteConsole.cs` 281 would leave it waiting on
+        // `m_DataEvent` forever.
+        if let Some(console) = &self.hub.console {
+            console.stop();
+        }
         self.exporter.take();
     }
 }
@@ -186,13 +193,58 @@ impl Guard {
                 .push(console::ServiceCommand {
                     words,
                     help_xml,
-                    run: Arc::new(run),
+                    run: console::CommandRun::Plain(Arc::new(run)),
+                });
+        }
+    }
+
+    /// Advertise a command whose handler can put a question to the session that
+    /// asked it and wait for the answer (Q804), the way the pin's `land clear`
+    /// closes: `MainConsole.Instance.Prompt(p, def)` over
+    /// `RemoteConsole.ReadLine`. The handler runs on the same blocking thread
+    /// [`Guard::register_console_command`'s does, so `ConsoleHandle::ask` blocks
+    /// there and nowhere else.
+    ///
+    /// Only the console serves this: with no `[Network] ConsoleUser` there is no
+    /// console and the registration is dropped, as it is for the plain form.
+    pub fn register_console_prompt_command(
+        &self,
+        words: &'static [&'static str],
+        help_xml: &'static str,
+        run: impl Fn(&[&str], &ConsoleHandle) -> String + Send + Sync + 'static,
+    ) {
+        if let Some(state) = &self.hub.console {
+            state
+                .service_commands
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(console::ServiceCommand {
+                    words,
+                    help_xml,
+                    run: console::CommandRun::Asking(Arc::new(run)),
                 });
         }
     }
 
     pub fn console_router(&self) -> Option<axum::Router> {
         self.hub.console.clone().map(console::router)
+    }
+
+    /// The words and help XML of every command registered on this process's
+    /// console so far, in registration order — the only observable of the
+    /// registration contract a test outside this crate can read (the pattern
+    /// is `Physics::scene_exists`: a readout where the state is private).
+    pub fn console_service_commands(&self) -> Vec<(&'static [&'static str], &'static str)> {
+        match &self.hub.console {
+            Some(state) => state
+                .service_commands
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .map(|command| (command.words, command.help_xml))
+                .collect(),
+            None => Vec::new(),
+        }
     }
 }
 

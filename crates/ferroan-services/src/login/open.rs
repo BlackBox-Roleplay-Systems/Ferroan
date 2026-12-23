@@ -53,11 +53,11 @@
 //! What does apply is the build's own HTTP-only rule: `https_main` refuses,
 //! as it does for the estate connector.
 //!
-//! The native login service — `LLLoginService` itself — is the next part of
-//! the row (P1.13b, Q36b). [`LoginSetup::open`] validates every read and
-//! hands the process what the section names; the refusal of a module this
-//! build cannot serve yet is the process's, so the validation here stays
-//! unchanged when the service lands.
+//! The native login service — `LLLoginService` itself — landed with Q36g1.
+//! [`LoginSetup::open`] validates every read and hands the process what the
+//! section names; the refusal of a module this build cannot serve is the
+//! process's, and the validation here stayed unchanged when the service
+//! landed.
 
 use ferroan_config::Config;
 
@@ -155,8 +155,9 @@ impl LoginSetup {
     }
 
     /// The refusal the process answers when the section names a module this
-    /// build does not serve yet: the native login service is the next part
-    /// of the row (P1.13b, Q36b). The pin's Robust survives a connector
+    /// build does not serve: the native login service landed with Q36g1 and
+    /// this build serves [`PIN_MODULE`], so the refusal is for any other
+    /// module the section could name. The pin's Robust survives a connector
     /// whose module will not load, but not by the surface going missing:
     /// `ServerUtils.LoadPlugin` logs and returns null (ServerUtils.cs 270,
     /// 278, 284 and 289), the connector's constructor still calls
@@ -167,11 +168,13 @@ impl LoginSetup {
     /// answers as usual. The connector is never built only when the section
     /// or `LocalServiceModule` is absent, where
     /// `ReadLocalServiceFromConfig` throws (84 and 88). This build refuses
-    /// the startup instead, so a grid that enables the login connector
-    /// cannot half-start. `docs/found/Q36a.md` records the difference.
+    /// the startup instead, so a grid that enables a login connector this
+    /// build cannot serve cannot half-start. `docs/found/Q36a.md` records
+    /// the difference the refusal carried before the service landed, and
+    /// `docs/found/Q36g1.md` records the landing.
     pub fn refusal(&self) -> String {
         format!(
-            "the login section names {}; this build does not serve a login service yet",
+            "the login section names {}; this build serves only {PIN_MODULE}",
             self.module
         )
     }
@@ -190,7 +193,12 @@ impl LoginSetup {
 /// The earlier probe recorded `off`, `on`, `yes`, `1`, `0` and the empty
 /// value all throwing; the Q36a probe recorded the NUL and white grammar,
 /// and the four rows the recording carries last hold the two orders apart.
-fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result<bool, LoginError> {
+pub(crate) fn nini_bool(
+    config: &Config,
+    section: &str,
+    key: &str,
+    default: bool,
+) -> Result<bool, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
@@ -215,7 +223,12 @@ fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result
 /// tails included: a `7` with a NUL and a space reads 7, a leading NUL
 /// does not). A value it refuses threw a `FormatException` or an
 /// `OverflowException` in the pin.
-fn nini_int(config: &Config, section: &str, key: &str, default: i32) -> Result<i32, LoginError> {
+pub(crate) fn nini_int(
+    config: &Config,
+    section: &str,
+    key: &str,
+    default: i32,
+) -> Result<i32, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
@@ -228,6 +241,36 @@ fn nini_int(config: &Config, section: &str, key: &str, default: i32) -> Result<i
             "{section} {key} is outside the Int32 range"
         ))),
     }
+}
+
+/// What Nini's reader stores for a key, and so what `GetString` answers:
+/// the value with the reader's own trim applied and every NUL kept. The
+/// connector's reads and `LLLoginService`'s both go through it, and the
+/// order is the rule rather than a detail — white the NUL strip would expose
+/// at an end is white the reader never saw (`nini_bool`'s comment).
+pub(crate) fn nini_text(config: &Config, section: &str, key: &str) -> Option<String> {
+    config
+        .get(section, key)
+        .map(|text| text.trim_end().trim_start_matches([' ', '\t']).to_string())
+}
+
+/// `Util.GetConfigVarFromSections<string>` (`Util.cs` 2154–2174): each
+/// section in order, a section the source does not have is skipped, and a
+/// section that has the key overwrites what the last one found — so the
+/// later section wins even when its value is empty, and an absent key keeps
+/// the running value. `LLLoginService.cs` 124 and 142–172 are the two calls
+/// this login service makes; the gatekeeper one is P1.13c's.
+pub(crate) fn config_var(config: &Config, key: &str, sections: &[&str]) -> String {
+    let mut value = String::new();
+    for section in sections {
+        if !config.section_names().any(|name| name == *section) {
+            continue;
+        }
+        if let Some(text) = nini_text(config, section, key) {
+            value = text;
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -341,11 +384,11 @@ mod tests {
     #[test]
     fn the_refusal_names_the_module() {
         let mut config = Config::default();
-        config.set(SECTION, "LocalServiceModule", PIN_MODULE);
+        config.set(SECTION, "LocalServiceModule", "Some.Other.dll:OtherService");
         let setup = LoginSetup::open(&config).unwrap();
         assert_eq!(
             setup.refusal(),
-            "the login section names OpenSim.Services.LLLoginService.dll:LLLoginService; this build does not serve a login service yet"
+            "the login section names Some.Other.dll:OtherService; this build serves only OpenSim.Services.LLLoginService.dll:LLLoginService"
         );
     }
 

@@ -1,0 +1,680 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "regionSize": 256,
+  "users": {
+    "scope": "00000000-0000-4000-8000-00000005c0be",
+    "estateOwner": "00000000-0000-4000-8000-0000000000e1",
+    "manager": "00000000-0000-4000-8000-0000000000e2",
+    "parcelOwner": "00000000-0000-4000-8000-0000000000a1",
+    "stranger": "00000000-0000-4000-8000-0000000000b1",
+    "parcelGroup": "00000000-0000-4000-8000-0000000000f1",
+    "otherGroup": "00000000-0000-4000-8000-0000000000f2"
+  },
+  "header": {
+    "reliableAsBuilt": true,
+    "zerocodedAsBuilt": false,
+    "id": 205,
+    "frequency": "Low",
+    "msgReliable": 64,
+    "msgZerocoded": 128,
+    "msgResent": 32,
+    "msgAppendedAcks": 16,
+    "chunks": [
+      {
+        "name": "first",
+        "resetList": true,
+        "count": 3,
+        "reliable": true,
+        "zerocoded": true,
+        "resent": false,
+        "appendedAcks": false,
+        "flags": 192,
+        "length": 24
+      },
+      {
+        "name": "rest",
+        "resetList": false,
+        "count": 1,
+        "reliable": true,
+        "zerocoded": true,
+        "resent": false,
+        "appendedAcks": false,
+        "flags": 192,
+        "length": 16
+      },
+      {
+        "name": "full",
+        "resetList": true,
+        "count": 251,
+        "reliable": true,
+        "zerocoded": true,
+        "resent": false,
+        "appendedAcks": false,
+        "flags": 192,
+        "length": 1016
+      }
+    ]
+  },
+  "cases": [
+    {
+      "input": {
+        "id": "owner-select",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 10,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 11,
+            "owner": "stranger",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "owner-select",
+        "actor": "owner",
+        "requestType": 2,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          10
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "owner-select-refused",
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 10,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "owner-select-refused",
+        "actor": "stranger",
+        "requestType": 2,
+        "thrown": null,
+        "called": false,
+        "ids": []
+      }
+    },
+    {
+      "input": {
+        "id": "group-select",
+        "actor": "member",
+        "userLevel": 0,
+        "member": true,
+        "powers": 4194304,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "groupOwned": true,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 20,
+            "owner": "stranger",
+            "group": "parcelGroup",
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 21,
+            "owner": "stranger",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 22,
+            "owner": "stranger",
+            "group": "otherGroup",
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 4,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "group-select",
+        "actor": "member",
+        "requestType": 4,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          20
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "group-select-parcel-group-zero",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 20,
+            "owner": "owner",
+            "group": "parcelGroup",
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 4,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "group-select-parcel-group-zero",
+        "actor": "owner",
+        "requestType": 4,
+        "thrown": null,
+        "called": true,
+        "ids": []
+      }
+    },
+    {
+      "input": {
+        "id": "other-select",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 30,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 31,
+            "owner": "stranger",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 32,
+            "owner": "manager",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 8,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "other-select",
+        "actor": "owner",
+        "requestType": 8,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          31,
+          32
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "list-select",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 40,
+            "owner": "stranger",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 41,
+            "owner": "manager",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 42,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 16,
+        "returnIds": [
+          "stranger"
+        ],
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "list-select",
+        "actor": "owner",
+        "requestType": 16,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          40
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "zero-local-id-excluded",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 0,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": true
+          },
+          {
+            "localId": 50,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "zero-local-id-excluded",
+        "actor": "owner",
+        "requestType": 2,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          50
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "temporary-select",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 80,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 81,
+            "owner": "owner",
+            "group": null,
+            "temporary": true,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "temporary-select",
+        "actor": "owner",
+        "requestType": 2,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          80,
+          81
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "attachment-excluded",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 90,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          },
+          {
+            "localId": 91,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": true,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "attachment-excluded",
+        "actor": "owner",
+        "requestType": 2,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          90
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "estate-manager-refused",
+        "actor": "manager",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": true,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 10,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "estate-manager-refused",
+        "actor": "manager",
+        "requestType": 2,
+        "thrown": null,
+        "called": false,
+        "ids": []
+      }
+    },
+    {
+      "input": {
+        "id": "admin-admits",
+        "actor": "admin",
+        "userLevel": 200,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 60,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "admin-admits",
+        "actor": "admin",
+        "requestType": 2,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          60
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "member-admits-owner-select",
+        "actor": "member",
+        "userLevel": 0,
+        "member": true,
+        "powers": 4194304,
+        "estateManagers": false,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "groupOwned": true,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 70,
+            "owner": "parcelGroup",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "member-admits-owner-select",
+        "actor": "member",
+        "requestType": 2,
+        "thrown": null,
+        "called": true,
+        "ids": [
+          70
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "member-without-power-refused",
+        "actor": "member",
+        "userLevel": 0,
+        "member": true,
+        "powers": 1048576,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "groupOwned": true,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 10,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "member-without-power-refused",
+        "actor": "member",
+        "requestType": 2,
+        "thrown": null,
+        "called": false,
+        "ids": []
+      }
+    },
+    {
+      "input": {
+        "id": "missing-parcel-throws",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": null,
+        "requestType": 2,
+        "returnIds": null,
+        "missingParcel": true
+      },
+      "observed": {
+        "id": "missing-parcel-throws",
+        "actor": "owner",
+        "requestType": 2,
+        "thrown": "KeyNotFoundException",
+        "called": false,
+        "ids": []
+      }
+    },
+    {
+      "input": {
+        "id": "admitted-empty",
+        "actor": "owner",
+        "userLevel": 0,
+        "member": false,
+        "powers": 0,
+        "estateManagers": false,
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "parcelLocalId": 1,
+        "prims": [
+          {
+            "localId": 40,
+            "owner": "owner",
+            "group": null,
+            "temporary": false,
+            "attachment": false,
+            "direct": false
+          }
+        ],
+        "requestType": 16,
+        "returnIds": [
+          "stranger"
+        ],
+        "missingParcel": false
+      },
+      "observed": {
+        "id": "admitted-empty",
+        "actor": "owner",
+        "requestType": 16,
+        "thrown": null,
+        "called": true,
+        "ids": []
+      }
+    }
+  ]
+}

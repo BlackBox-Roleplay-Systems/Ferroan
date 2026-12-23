@@ -482,8 +482,15 @@ namespace OpenSim.Region.Framework.Scenes
         /// <summary>The intersection the doubled group answers, set per scenario.</summary>
         public EntityIntersection Intersection { get; set; }
 
+        /// <summary>
+        /// The pin's group always answers an object — it builds
+        /// `EntityIntersection result = new()` and fills it from the closest
+        /// part hit (SceneObjectGroup.cs 2415-2460), so `SomethingBetween`'s
+        /// `hit.HitTF` (BotManager.cs 1257) never dereferences null. An unset
+        /// scenario intersection is that empty answer.
+        /// </summary>
         public EntityIntersection TestIntersection(Ray ray, bool frontFacesOnly, bool faceCenters)
-            => Intersection;
+            => Intersection ?? new EntityIntersection();
     }
 
     /// <summary>

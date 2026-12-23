@@ -9,6 +9,15 @@ pub enum TerrainError {
     Edge,
     #[error("terrain blob exceeds the byte cap")]
     Blob,
+    /// A `link_message` post's `str` is longer than
+    /// [`ferroan_scripting::POST_LINK_TEXT_BYTES`]. Refused before the frame
+    /// walks the targeted prim's items, because the script thread enforces the
+    /// same cap only after the walk has handed it a post per item; reporting on
+    /// `script.link-message-bytes` once here keeps one oversized fan-out from
+    /// reading as one refusal per item. A post that reaches the script thread
+    /// from elsewhere is still refused there, under the same limit id.
+    #[error("link message text exceeds the byte cap")]
+    LinkMessageText,
     #[error("terrain revision {0} is not Variable2D (22) or Variable2DGzip (23)")]
     Revision(i32),
     #[error("terrain blob is truncated or not gzip")]
@@ -27,6 +36,97 @@ pub enum TerrainError {
     SayInFlight,
     #[error("RAW32 terrain could not be decoded")]
     Raw32,
+    /// LLRAW terrain could not be decoded: the file runs out of stream at a
+    /// cell's `ReadByte` (`LLRAW.cs` 164-176, where the pin's `BinaryReader`
+    /// answers `EndOfStreamException` and `fixtures/llraw` records it), or the
+    /// length cannot name a square. A body one to eleven bytes under the full
+    /// square does not run out there: the last cell's `ReadBytes(11)` (173)
+    /// short-reads and the pin answers a complete channel, as this loader
+    /// does. A length whose square root will not cast to an `int` is
+    /// refused here, as the RAW32 guard is, and a square trimmed above 4096
+    /// reports `terrain.edge` before the allocation the pin makes.
+    #[error("LLRAW terrain could not be decoded")]
+    Llraw,
+    /// The body decoded as no format the pin's Skia carries a codec for. The
+    /// pin throws `IOException("Failed to decode image from stream")` here
+    /// (`GenericSystemDrawing.cs` 106-107), and that is what a conformant
+    /// baseline TIFF body gets at Pin10: the `libSkiaSharp.so` the pin builds
+    /// against carries no `SkTiffCodec` ([D187](../../../docs/DECISIONS.md)).
+    #[error("terrain image could not be decoded from its stream")]
+    ImageDecode,
+    /// A terrain image this loader will not carry: an edge outside 16..=4096, a
+    /// decoder that answered a size other than the one the body's header
+    /// declared, a cell count that will not fit a buffer, or a colour the
+    /// palette's index would take out of range. Only the edge is a bound and
+    /// only the edge reports, through `terrain.image-edge`, before an allocation;
+    /// the counts cannot overflow behind the edge bound that already passed, and
+    /// the rest are bodies and cells the pin's own code throws on rather than
+    /// sizes this repository capped. The pin bounds none of them, because
+    /// `LoadBitmap` (`GenericSystemDrawing.cs` 112-130) sizes the channel from
+    /// whatever bitmap `SKBitmap.Decode` answered.
+    #[error("terrain image is outside the edge and size bounds")]
+    Image,
+    /// `JPEG.LoadStream` (`JPEG.cs` 52-55), which throws
+    /// `NotImplementedException`, and which `TerrainModule.LoadFromStream`
+    /// catches at 465 to throw
+    /// `TerrainException("unable to load heightmap: parser JPEG does not
+    /// support loading")` at 468. The JPEG loader is save-only at this pin.
+    #[error("the JPEG terrain loader does not support loading")]
+    JpegLoadUnsupported,
+    /// `TerrainModule.LoadFromStream` (450-478) found no row of its loader
+    /// table (735-745) whose key the filename ends with, and logs 476 before
+    /// throwing `TerrainException("unable to load heightmap from file
+    /// {filename}: no loader available for that format")` at 477. The
+    /// fixture records the pin's text for an unknown extension, the same
+    /// extension in upper case — the match is case-sensitive — and a name
+    /// with no extension at all.
+    #[error("no terrain loader is available for that file format")]
+    NoLoader,
+    /// A loader answered `NotImplementedException` and `LoadFromStream`
+    /// wrapped it at 465-468 as `TerrainException("unable to load heightmap:
+    /// parser {loader} does not support loading")`, the payload
+    /// interpolating the loader's `ToString()`. The only default-table
+    /// loader that throws is `JPEG` (`JPEG.cs` 52-55);
+    /// [`TerrainError::JpegLoadUnsupported`] is the loader-level refusal the
+    /// dispatch in `crate::terrain_formats` maps to this wrap.
+    #[error("the {0} terrain parser does not support loading")]
+    ParserUnsupported(String),
+    /// This repository's encoder could not write the bitmap the pin's loader
+    /// encodes. The pin's encoder is Skia's and Ferroan links none, so a
+    /// failure here is Ferroan's own and has no counterpart at the pin.
+    #[error("terrain image could not be encoded: {0}")]
+    ImageEncode(String),
+    /// A `.ter` body that ended mid-chunk, mid-`ALTW` or with no `ALTW` at
+    /// all. The pin's `BinaryReader` throws `EndOfStreamException` there
+    /// (`Terragen.cs` 194-205: the typed reads throw, and the loop at a true
+    /// end of file reads a zero-byte tag that falls to the default arm's
+    /// `ReadInt32`), and the fixture records both throws.
+    #[error("terrain Terragen body ended before the loader did")]
+    TerragenTruncated,
+    /// An edge a `.ter` body declares outside 16..=4096, refused before the
+    /// cell buffer is allocated and reported through `terrain.terragen-edge`.
+    /// The pin answers these bodies with its own throws — an edge under the
+    /// floor throws `IndexOutOfRangeException` on the first cell, because
+    /// `TerrainData` sizes its taint array `SizeX / 16 * SizeY / 16` words and
+    /// answers zero under the floor, and a negative edge throws
+    /// `OverflowException` in the array construction — or, for a zero edge,
+    /// with an empty channel; the fixture records which.
+    #[error("terrain Terragen edge is outside 16..=4096")]
+    TerragenEdge,
+    /// A value the pin's `Convert.ToInt16` refuses in `SaveStream`
+    /// (`Terragen.cs` 279, 280 and 296): a scale, a base, a width or a
+    /// non-finite elevation outside `Int16` after its half-to-even rounding.
+    /// The pin throws `OverflowException` there, measured on net10.0 for NaN,
+    /// both infinities and 40000; the payload names the value that crossed.
+    /// The pin's message has two shapes, measured on net10.0 for Q733: the
+    /// conversion's internal int32 step throws first — naming **Int32** — for
+    /// a value that also leaves int32's range and for the non-finite values
+    /// (3e9, NaN, both infinities), and names **Int16** for a value that
+    /// leaves only the short's range (40000, 32768, 2147483647). The
+    /// `terrain-formats` fixture's `3e9` save scene records the Int32 shape
+    /// through the module; this variant refuses both shapes alike.
+    #[error("terrain Terragen save: {0} is outside Int16")]
+    TerragenRange(String),
     /// The region ini's OSSL gate could not be read: `AllowOSFunctions` or
     /// `PermissionErrorToOwner` is neither `true` nor `false`. The pin's
     /// `PhloxEngine.Initialise` throws there, and the region does not start.
@@ -50,6 +150,13 @@ pub enum TerrainError {
     /// start, as the backup interval does not (`region.backup-frames`, Q382).
     #[error("terrain tick configuration: {0}")]
     TerrainConfig(String),
+    /// The region ini's notecard knobs could not be read: `NotecardThrottle`,
+    /// `NotecardPause` or `NotecardCache` is neither `true` nor `false`, or
+    /// `NotecardLineReadCharsMax` is not a signed 32-bit integer. The pin's
+    /// Nini reads throw the same way (`PhloxEngine.cs` 304-323, the lazy cap
+    /// at `LSLSystemAPI.cs` 466-485), and the region does not start (Q375).
+    #[error("notecard configuration: {0}")]
+    Notecard(#[from] crate::notecard::NotecardConfigError),
 }
 
 #[derive(Debug, Error)]

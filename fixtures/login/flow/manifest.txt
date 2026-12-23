@@ -1,0 +1,131 @@
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+mode flow
+service OpenSim.Services.LLLoginService.LLLoginService
+
+The constructor's plugin loads are pointed at this tool's own assembly, which
+holds no public type implementing any of the service interfaces, so
+ServerUtils.LoadPlugin answers null after logging (ServerUtils.cs 186-292)
+and the constructor completes; the two required keys are checked for length
+only (LLLoginService.cs 237-238). The seven services the admission and the
+launch read are then installed as DispatchProxy recorders over the pin's
+protected fields.
+That departs from the way Robust builds the service.
+
+MainConsole.Instance is installed before every construction and the static
+Initialized flag (LLLoginService.cs 53) is cleared, because RegisterCommands
+(289-293) dereferences the console and the pin registers once per process.
+
+Two members are fixed rather than captured, and both are not reproducible:
+  timestamp — the god-kill body's, (uint)Util.UnixTimeSinceEpoch() at
+    LLLoginService.cs 1259 through InstantMessageServiceConnector.cs 92.
+    The oracle checks the captured value against its own clock within 600 s and substitutes 1796000000.
+  the session id — UUID.Random() at LLLoginService.cs 367, which only the
+    exception path's LogoutAgent carries. The call log records its shape
+    (session=<uuid-v4>) and not its value.
+
+The member order inside a captured call body is folded ordinally: a
+Hashtable of strings enumerates in a per-process order because .NET
+randomizes string hashes, so the pin's own order is not fixed either.
+The tags, the values and the member set are the pin's.
+
+god-kill.json is the same POSTs a second time, as the writer emitted
+them and not as a document reads them: one row per grid_instant_message,
+carrying the key the pin read from [Messaging] MessageKey (233-235), the
+body's own to_agent_id and region_id checked against the recorders' answers,
+the fixed timestamp, the posted byte count, the folded body's byte count and
+digest, and the folded body itself. Each row also carries the request
+head's Content-Type as the listener received it, because the writer that set
+it is XmlRpcRequest.Send inside the pinned Library/xmlrpc.dll, a binary and
+not source in the tree, so no reading of the connector settles it: the pin
+posts the bare media type and no charset parameter.
+The fold is over the bytes and not over a parsed document, because a parsed
+value read through InnerText decodes a character reference back to the
+character it names and the rendering writes it raw, which is the one
+distinction this file exists to keep: god-kill-request.xml is written from
+the first POST whose bytes hold no reference, no byte the rendering would
+not reproduce and no line break: the file's consumer strips every line
+break before comparing, because the rendering inserts its own, and a strip
+cannot tell a line break the body carries from one the rendering inserted.
+
+The escaping case's [Messaging] MessageKey is installed on the loaded config
+source through IniConfig.Set rather than parsed out of the ini text, and the
+case's row in admission.json carries it as config_memory beside the text the
+file held. The ini format is line-based: Nini-core 0.9.2.16 was measured to
+keep a raw carriage return and a raw tab inside a value, and to refuse a line
+feed three ways — a quoted value throws IniException "Expected closing quote",
+a backslash and an n stay two characters, a leading line feed breaks the
+assignment, and a trailing carriage return is trimmed. The constructor reads
+the same IConfig either way, so what the pin read is what the recording carries.
+
+The oversized welcome body is recorded as its byte length and its digest,
+not as a megabyte of text: a message over 256 characters is carried as that
+prefix with welcome_truncated true beside its byte length and digest.
+
+destination.json is the destination decision, recorded beside the
+admissions and not through a Login reply, because the launch that
+consumes it is past the admission's boundary and the reply is a later
+row's. The oracle drives the pin's private FindDestination by reflection
+over each case's start and records the destination, where, position,
+lookAt and flags the method answered, beside the call sequence it made.
+Every region row the grid stub answers carries a loopback internal
+endpoint that no recording carries: 618-620's debug line evaluates
+destination.ExternalEndPoint, whose getter reads
+m_internalEndPoint.Port before Util.getEndPoint can return null for a
+blank host, so a row with the default constructor's null endpoint throws
+a NullReferenceException there and the case answers InternalError before
+the launch. The endpoint keeps the stub robust to that line; it is not a
+recorded member.
+
+launch.json is the launch's wire (Q36d): the pin's real
+SimulationServiceConnector installed as the local simulation service (275,
+982-983) over a loopback sink the case scripts, and the Login driven to the
+failure path at 645-651 on purpose — the success path past 654 is the reply's
+row (P1.13f). Each wire row carries the method, the masked target, the four
+headers the connector's shape turns on (Content-Type, X-Content-Encoding,
+Keep-Alive, Connection), the body gunzipped when the send compressed it and
+folded over the three members nothing outside fixes: the random circuit code
+(990), the random caps path (CapsUtil.cs 53-57) and the random session (367),
+each to its shape marker (the two UUID members fold their canonical 8-4-4-4-12
+runs, so a compound value's separators survive the fold and a value that is not
+UUID-shaped keeps its own text), and the body's byte count where the body carries
+no random member — the access questions' own count, byte for byte; the create
+posts' counts answer null, because the random members' digit counts leak into
+every raw length and the fold replaces the values but not the bytes, and
+their folded bodies carry the comparison. The secure session, the service
+session id, the scripted versions and positions and the appearance conversion
+are the case's own and recorded as they came. The pin also carries
+opensim-request-id (WebUtil.cs 649), the per-process diagnostic counter at
+105-113 that no reader branches on; Ferroan omits it, docs/found/Q36d.md
+names the departure and the recording does not carry it. Member order folds
+away — the serializer's order fidelity is the region simulation client's byte
+comparison's job.
+
+success.json is the success reply (Q36g1): the Login driven past the
+launch's answer at 654 to the tail at 656-689 and the reply it constructs.
+Each case is recorded twice, the way the two handlers serialize it:
+success-<id>.xml is ToHashtable (492-610) as BaseHttpServer serializes it,
+and success-<id>.llsd is ToOSDMap (612-732) through
+OSDParser.SerializeLLSDXmlBytes. Four members are substituted rather than
+captured, and tests/login_flow.rs substitutes the same fixed values into
+Ferroan's own reply before it compares — byte for byte on the XML and
+member by member on the LLSD: the circuit code, random per login (990);
+the session, random per login (367); the caps path inside seed_capability,
+random per login (CapsUtil.cs 53-57); and the epoch (525, 631), which the
+oracle checks against its own clock inside the window the god-kill
+timestamp is checked in before it substitutes. A case that answers anything
+but a reply, and a success case that posted a god-kill, fail the run: the
+offline record keeps the second away. The friends recorder is the eighth
+DispatchProxy and the library goes through the constructor's own argument
+(276-280) as a plain object, because Ferroan's library is a value the reply
+reads and not a service the call sequence shows; the reply's library
+sections are the evidence of the read. The endpoint the reply's region
+fields carry is recorded beside the region rows that resolve one —
+Util.getEndPoint (Util.cs 1835-1883) over a registered literal address,
+the host name the pin's DNS lookup and its 300 s cache would serve for
+anything else, which no Ferroan code performs (docs/found/Q36e.md).
+
+A loopback port is replaced by the token <port> wherever one appears. The
+operating system hands the listener its port out and it differs on every run,
+so it is host-local metadata in a byte-compared fixture the way
+Environment.Version is; the scheme, the host and the path the pin was given
+are what the recording carries.

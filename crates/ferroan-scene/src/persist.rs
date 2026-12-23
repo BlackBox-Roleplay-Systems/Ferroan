@@ -38,14 +38,25 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! SQLite backup of one region's prims and its default parcel.
+//! SQLite, MySQL and PostgreSQL backup of one region's prims and its default parcel.
 //!
 //! [`persists`] and [`periodic_due`] decide which groups a backup includes.
 //! The frame queues a [`BackupBatch`] and does not run SQL. [`save_groups`]
 //! replaces each part's prim, shape and task-inventory rows by UUID, and
 //! leaves a part that left the group. [`remove_group`] deletes one group.
 //! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
-//! region has no land row, and no other land.
+//! region has no land row, and no other land. [`store_land_object`] refills one
+//! stored parcel's land row and rewrites its access rows the way
+//! `StoreLandObject` does (Q648); the frame queues it for a stored edit of the
+//! default parcel.
+//!
+//! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
+//! runs the same batch through [`crate::persist_mysql`], which ports
+//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths, and a PostgreSQL pool
+//! through [`crate::persist_pgsql`], which ports `PGSQLSimulationData.cs`'s
+//! `UPDATE`-then-`INSERT` store paths (Q75b, the second half of P2.9b). The
+//! dispatcher below picks the backend from the pool, and the three entry points
+//! share the batch counts and the default parcel's fixture values.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -59,6 +70,7 @@ use crate::error::ObjectError;
 use crate::objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, MAX_TASK_ITEMS, ObjectGroup, ObjectPart,
 };
+use crate::parcels::Parcel;
 
 /// `Scene.cs` `DEFAULT_MIN_TIME_FOR_PERSISTENCE`, in seconds.
 pub const DEFAULT_MIN_SECONDS: i64 = 60;
@@ -66,14 +78,24 @@ pub const DEFAULT_MIN_SECONDS: i64 = 60;
 pub const DEFAULT_MAX_SECONDS: i64 = 600;
 /// One second in `DateTime` ticks. The scene multiplies the second counts by this.
 pub const TICKS_PER_SECOND: i64 = 10_000_000;
+/// One minute in `DateTime` ticks. `LandData.OtherCleanTime` counts minutes and
+/// the autoreturn age is a tick difference, so the comparison scales one side.
+pub const TICKS_PER_MINUTE: i64 = 60 * TICKS_PER_SECOND;
 /// `Scene.cs` `m_update_backup`.
 pub const DEFAULT_BACKUP_FRAMES: u64 = 200;
 /// Largest accepted `UpdateStorageEveryNFrames`. Zero is refused because the frame test divides by it.
 pub const MAX_BACKUP_FRAMES: u64 = 1_000_000;
 
-const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
-const DEFAULT_PARCEL_AREA: i64 = 65_536;
-const DEFAULT_BITMAP_LEN: usize = 512;
+pub(crate) const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
+pub(crate) const DEFAULT_PARCEL_AREA: i64 = 65_536;
+pub(crate) const DEFAULT_BITMAP_LEN: usize = 512;
+/// The fixture parcel's `LandData` constructor values, the set all three store
+/// paths spell. SQLite writes them as literals inside its own statement; MySQL
+/// and PostgreSQL bind them, so they live here once.
+pub(crate) const DEFAULT_PARCEL_NAME: &str = "Your Parcel";
+pub(crate) const DEFAULT_PARCEL_MEDIA_TYPE: &str = "none/none";
+/// `LandData.cs` 66's field initialiser, `(byte)OpenMetaverse.LandingType.Direct`.
+pub(crate) const DEFAULT_PARCEL_LANDING_TYPE: i64 = 2;
 
 /// `[Startup] UseSceneBackup`, `PeriodicBackup` and the persistence window.
 /// `PeriodicBackup` is the scene property, not an ini key. It starts true.
@@ -108,11 +130,58 @@ pub struct BackupBatch {
 
 /// One backup the region task writes, in queue order. `done` is the shutdown
 /// ack. A periodic backup leaves it empty. `finish` tells the writer to exit
-/// after this batch, while the circuit may still hold a sender.
+/// after this batch, while the circuit may still hold a sender. `land` is a
+/// default-parcel store write (Q648) riding the same channel: the writer runs
+/// it before the batch, and an edit queues it alone.
 pub struct QueuedBackup {
     pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
     pub done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     pub finish: bool,
+}
+
+/// One parcel's land-row store as `StoreLandObject` takes it (Q648): the stored
+/// parcel with its edited fields, and the `Bitmap` column bytes its land row
+/// arrived with. A generated default parcel has no row and no bytes; the writer
+/// then stores the same 256 m whole-region bitmap
+/// [`store_default_parcel_if_absent`] writes. The pin's `CreateDefaultParcel`
+/// (LandManagementModule.cs 312-318) encodes the region's own cell grid, which
+/// at 256 m — the only region size the config admits, the region refusing any
+/// other `SizeX`/`SizeY` — is exactly this bitmap: every cell claimed, 512
+/// bytes of `0xFF`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredLand {
+    pub parcel: Parcel,
+    pub bitmap: Option<Vec<u8>>,
+}
+
+/// The `Backup(true)` answer (Q648): the batch the frame collected and the
+/// default-parcel store write that was still pending when the shutdown flush
+/// found the writer's channel full. The region task writes the batch and
+/// carries `land` on that same message: its blocking send puts the write on
+/// the channel before the finish message, and the writer exits on finish
+/// without ever seeing the frame's pending slot. When the flush had room, the
+/// write is already on the channel ahead of the batch and `land` is `None`.
+#[derive(Debug)]
+pub struct ForcedBackupAnswer {
+    pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
+}
+
+/// The frame's one pending default-parcel store write (Q648). The frame holds
+/// at most this: while the writer's channel is full the latest edit replaces
+/// the pending one — a row upsert is idempotent and the newer parcel already
+/// carries the older edit's fields — and a closed channel drops it once, with
+/// the warning [`dropped_warned`] records, because no writer is left to take
+/// it. C#'s `StoreLandObject` is the synchronous call on the edit's own thread;
+/// the frame runs no SQL (D39, Q74), so the write trails the edit by however
+/// long the writer takes. At shutdown the flush either puts the write on the
+/// channel ahead of the region's messages, or — channel full — hands it back
+/// in the [`ForcedBackupAnswer`] the region carries before the finish message.
+#[derive(Debug, Default)]
+pub struct LandQueue {
+    pub pending: Option<StoredLand>,
+    pub dropped_warned: bool,
 }
 
 /// What [`crate::stored_scene::StoredScene::collect_backup`] selected.
@@ -259,18 +328,121 @@ fn time_to_persist(facts: &BackupFacts) -> bool {
     facts.now.saturating_sub(last) > min_ticks || facts.now.saturating_sub(first) > max_ticks
 }
 
+/// The inputs of `ProcessBackup`'s autoreturn block, one root's worth. The
+/// frame's sweep ([`crate::TerrainFrame`]'s backup pass) builds these from the
+/// parcel under the root's position, the root's own fields and the sitter walk,
+/// and the preamble guards it drops before them are the block's own first
+/// four returns: the `Backup` flag (an attachment is never subscribed, so its
+/// `ProcessBackup` never runs), `IsDeleted`, `inTransit` and `UUID.IsZero()`
+/// (`SceneObjectGroup.cs` 3224-3240 at Pin10), then `TemporaryOnRez` (3238).
+/// The three scene gates ahead of the block (3246-3248: `!ShuttingDown`,
+/// `LoginsEnabled`, `!LoadingPrims`) have no Ferroan state here, and two of
+/// them hold structurally: the periodic backup pass runs only in the frame
+/// loop, after the region's prims are admitted (`!LoadingPrims`) and before
+/// the shutdown batch (`!ShuttingDown`, which the shutdown pass never sweeps).
+/// `LoginsEnabled` is the third, and the pin does not hold it on every frame
+/// either: it turns logins on at frame 20 (`Scene.cs` 1896-1909), after the
+/// heartbeat's backup gate at 1880, so a configured backup interval of 1 to 19
+/// frames sweeps a couple of seconds before the pin does. The set is the same
+/// once the region is open — the enable changes nothing this block reads — and
+/// the shipped default interval is 200 frames, whose first pass falls after the
+/// enable (Q707's review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoreturnFacts {
+    /// `parcel.LandData.OtherCleanTime` — the autoreturn number of minutes
+    /// (`LandData.cs` 710-724). Zero turns the block off (3253-3254); the pin
+    /// reads the stored value with no range test, so a negative one is not a
+    /// second off switch.
+    pub other_clean_time: i32,
+    /// `parcel.LandData.OwnerID` (3256).
+    pub parcel_owner: Uuid,
+    /// `parcel.LandData.GroupID` (3257-3258).
+    pub parcel_group: Uuid,
+    /// `SceneObjectGroup.OwnerID`, the root part's (3256).
+    pub owner: Uuid,
+    /// `SceneObjectGroup.GroupID`, the root part's (3257).
+    pub group: Uuid,
+    /// `DateTime.UtcNow` minus `RootPart.Rezzed`, in `DateTime` ticks (3260).
+    /// A future `Rezzed` reads negative, as the pin's `TimeSpan` does.
+    pub age_ticks: i64,
+    /// A live non-NPC avatar sitting on the group: the pin's sitter loop
+    /// (3266-3275) answers true when any of the group's sitting avatars is
+    /// `!IsDeleted && !IsNPC && IsSatOnObject`, and one that answers keeps the
+    /// group. `IsDeleted` is the presence's removal in Ferroan — a logout drops
+    /// the presence and its seat with it — and an NPC sitter does not keep.
+    pub sitter: bool,
+}
+
+/// `ProcessBackup`'s autoreturn decision (`SceneObjectGroup.cs` 3246-3285 at
+/// Pin10, 3186-3224 at Pin9 — the block is byte-identical at both pins), the
+/// eligibility half of the backup pass (P5.8b, Q707).
+///
+/// The object stays when its owner matches the parcel's, when its group matches
+/// a non-zero parcel group, or when the parcel's `OtherCleanTime` is 0 (3253-
+/// 3258). A zero parcel group is the escape the pin's disjunct keeps: with no
+/// group on the land, every stranger's object is eligible whatever group it
+/// carries, its own included. Past the age — `(UtcNow - Rezzed).TotalMinutes`
+/// strictly greater than `OtherCleanTime` (3260-3261) — a live non-NPC sitter
+/// keeps the group and an NPC sitter does not (3266-3275).
+///
+/// The age comparison is the pin's in integers: `TotalMinutes` is the tick
+/// difference over 10^7 as a double, and `age_ticks > other_clean_time *
+/// TICKS_PER_MINUTE` is that comparison's exact form for the minute counts a
+/// parcel carries — the division's rounding cannot move a difference of one
+/// tick (10^-7 minutes) across an integral bound while the bound is an
+/// ordinary minute count. The equal age stays, as `>` does.
+///
+/// It is not exact at the field's extremes (Q707's review, measured over the
+/// first 399 ticks past each bound): at `OtherCleanTime` 2147483647 and
+/// -2147483648 the pin's double rounds back onto the bound one tick past it and
+/// stays, where the integer comparison leaves; `OtherCleanTime` 1073741823, the
+/// third value the review named, agrees at every tick of that range, its
+/// exponent's unit in the last place (2^-23 minutes) still resolving 10^-7.
+/// None of the three is a viewer's ordinary parcel setting, and the unit tests
+/// pin the just-before and just-after cases at ordinary counts.
+pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
+    if facts.other_clean_time == 0 {
+        return false;
+    }
+    if facts.parcel_owner == facts.owner {
+        return false;
+    }
+    if facts.parcel_group == facts.group && !facts.parcel_group.is_nil() {
+        return false;
+    }
+    let bound = i64::from(facts.other_clean_time) * TICKS_PER_MINUTE;
+    if facts.age_ticks <= bound {
+        return false;
+    }
+    !facts.sitter
+}
+
 /// Replace each part's prim, shape and task-inventory rows. `parts[0]` is the
 /// root, and its uuid is the scene group id. Each part is deleted by UUID
 /// before it is inserted, which is how a linked part leaves its old
 /// `SceneGroupID`. A part that left the group stays until [`remove_group`].
+///
+/// On MySQL the same batch runs as [`crate::persist_mysql`]'s `REPLACE INTO`
+/// of `MySQLSimulationData.StoreObject` plus each part's
+/// `StorePrimInventory` replacement, in one transaction (D72's write rule). On
+/// PostgreSQL it runs as [`crate::persist_pgsql`]'s `UPDATE`-then-`INSERT`
+/// pair per part of `PGSQLSimulationData.StoreObject`, in one transaction.
 pub async fn save_groups(
     pool: &Pool,
     region: Uuid,
     groups: &[ObjectGroup],
 ) -> Result<(), ObjectError> {
     check_counts(groups)?;
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::save_groups(pool, region, groups).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::save_groups(pool, region, groups).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
     };
     let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -300,9 +472,24 @@ pub async fn save_groups(
 }
 
 /// `RemoveObject`. The group's prims, shapes and task items are deleted. Land is left in place.
+///
+/// On MySQL the three deletes run as [`crate::persist_mysql`]'s subquery
+/// triple, which reaches the same rows as the pin's collect-then-`IN`
+/// sequence and needs no region predicate, as `MySQLSimulationData.RemoveObject`
+/// itself has none. On PostgreSQL the three deletes are
+/// [`crate::persist_pgsql`]'s, in `PGSQLSimulationData.RemoveObject`'s own
+/// order and with the same absence of a region predicate.
 pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::remove_group(pool, group).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::remove_group(pool, group).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
     };
     let mut tx = sqlite.begin().await.map_err(store)?;
     delete_group(&mut tx, &uuid_text(group), &uuid_text(region)).await?;
@@ -313,13 +500,28 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
 /// `StoreLandObject` for the default whole-region parcel, and only when this
 /// region has no land row. A second call does not write another parcel, and
 /// this path writes no access row. The bitmap is the 256 m square.
+///
+/// On MySQL the row is [`crate::persist_mysql`]'s `REPLACE INTO land` of
+/// `MySQLSimulationData.StoreLandObject` with the same fixture values, and on
+/// PostgreSQL it is [`crate::persist_pgsql`]'s `RemoveLandObject`-then-`INSERT`
+/// of `PGSQLSimulationData.StoreLandObject` with the same values. The
+/// access-list half of `StoreLandObject` stays unwritten here on all three
+/// backends; non-default parcels and their access lists are P2.0e4.w1.
 pub async fn store_default_parcel_if_absent(
     pool: &Pool,
     region: Uuid,
     parcel: &DefaultParcel,
 ) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::store_default_parcel_if_absent(pool, region, parcel).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::store_default_parcel_if_absent(pool, region, parcel).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
     };
     let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -336,7 +538,177 @@ pub async fn store_default_parcel_if_absent(
     Ok(())
 }
 
-fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
+/// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) for one stored parcel,
+/// and the write a default-parcel edit reaches through the pin's event chain:
+/// `LandObject.UpdateLandProperties` ends at `m_scene.LandChannel.UpdateLandObject`
+/// (LandObject.cs 719), `LandManagementModule.UpdateLandObject` (252-275) fires
+/// `TriggerLandObjectUpdated`, which fires `TriggerLandObjectAdded`
+/// (EventManager.cs 2057-2060), and `Scene.cs` 953 wires that to
+/// `simDataService.StoreLandObject`.
+///
+/// The `land` row is one upsert on its `UUID` primary key — the pin's
+/// `Rows.Find(GlobalID)` answers the same row — refilled column for column as
+/// `fillLandRow` (2439-2508) fills it, and the parcel's access rows are deleted
+/// and re-added from the stored list in first-occurrence order, exact
+/// `(agent, flags)` duplicates dropped as the pin's `HashSet` drops them
+/// (1103-1119). One transaction, as the pin's single `Commit()` is. The UUID
+/// match is the primary key's, exact and case-sensitive as the pin's ordinal
+/// `ToString()` comparison is; both servers write lower-case hyphenated UUIDs.
+///
+/// `Dwell` follows the pin's float-into-Int32-column assignment (the schema
+/// column is `INTEGER`, LandData.cs 117 is a float): .NET converts with
+/// banker's rounding, so `round_ties_even` matches. A value that arrives from
+/// the store is always integral, and no parcel edit on this row's paths moves
+/// it (the UDP args carry none; `SetParcelOtherCleanTime` stores the clean
+/// time), so the rounding is only ever exact.
+pub async fn store_land_object(
+    pool: &Pool,
+    region: Uuid,
+    land: &StoredLand,
+) -> Result<(), ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let parcel = &land.parcel;
+    let region_text = uuid_text(region);
+    let bitmap = land
+        .bitmap
+        .clone()
+        .unwrap_or_else(|| vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    sqlx::query(LAND_UPSERT)
+        .bind(uuid_text(parcel.id))
+        .bind(&region_text)
+        .bind(i64::from(parcel.local_id))
+        .bind(&bitmap)
+        .bind(&parcel.name)
+        .bind(&parcel.description)
+        .bind(uuid_text(parcel.owner))
+        .bind(if parcel.group_owned { "True" } else { "False" })
+        .bind(i64::from(parcel.area))
+        .bind(i64::from(parcel.auction))
+        .bind(i64::from(parcel.category))
+        .bind(i64::from(parcel.claim_date))
+        .bind(i64::from(parcel.claim_price))
+        .bind(uuid_text(parcel.group))
+        .bind(i64::from(parcel.sale_price))
+        .bind(i64::from(parcel.status))
+        .bind(i64::from(parcel.flags))
+        .bind(i64::from(parcel.landing_type))
+        .bind(i64::from(parcel.media_auto_scale))
+        .bind(uuid_text(parcel.media_id))
+        .bind(&parcel.media_url)
+        .bind(&*parcel.music_url)
+        .bind(f64::from(parcel.pass_hours))
+        .bind(i64::from(parcel.pass_price))
+        .bind(uuid_text(parcel.snapshot))
+        .bind(f64::from(parcel.location[0]))
+        .bind(f64::from(parcel.location[1]))
+        .bind(f64::from(parcel.location[2]))
+        .bind(f64::from(parcel.look_at[0]))
+        .bind(f64::from(parcel.look_at[1]))
+        .bind(f64::from(parcel.look_at[2]))
+        .bind(uuid_text(parcel.auth_buyer))
+        .bind(i64::from(parcel.other_clean_time))
+        // The rounded float always holds an integral value from the store's
+        // INTEGER column here, so the saturating cast cannot move it.
+        .bind(parcel.dwell.round_ties_even() as i64)
+        .bind(&parcel.media_type)
+        .bind(&parcel.media_description)
+        .bind(format!("{},{}", parcel.media_size[0], parcel.media_size[1]))
+        .bind(bit(parcel.media_loop))
+        .bind(bit(parcel.obscure_music))
+        .bind(bit(parcel.obscure_media))
+        .bind(bit(parcel.see_avs))
+        .bind(bit(parcel.any_av_sounds))
+        .bind(bit(parcel.group_av_sounds))
+        .bind(parcel.environment.as_deref().unwrap_or(""))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM landaccesslist WHERE LandUUID = ?1")
+        .bind(uuid_text(parcel.id))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    let mut stored = std::collections::HashSet::new();
+    for entry in &parcel.access {
+        if !stored.insert((entry.agent, entry.flags)) {
+            continue;
+        }
+        sqlx::query("INSERT INTO landaccesslist (LandUUID, AccessUUID, Flags) VALUES (?1, ?2, ?3)")
+            .bind(uuid_text(parcel.id))
+            .bind(uuid_text(entry.agent))
+            .bind(i64::from(entry.flags))
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?;
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// The `fillLandRow` column list (2439-2508) as one upsert: insert the row when
+/// the file holds none for the parcel's `UUID`, refill every column when it
+/// holds one. The column order is the port of `fillLandRow`'s assignment order.
+const LAND_UPSERT: &str = "INSERT INTO land (
+            UUID, RegionUUID, LocalLandID, Bitmap, Name, Desc, OwnerUUID, IsGroupOwned, Area,
+            AuctionID, Category, ClaimDate, ClaimPrice, GroupUUID, SalePrice, LandStatus, LandFlags,
+            LandingType, MediaAutoScale, MediaTextureUUID, MediaURL, MusicURL, PassHours, PassPrice,
+            SnapshotUUID, UserLocationX, UserLocationY, UserLocationZ, UserLookAtX, UserLookAtY,
+            UserLookAtZ, AuthbuyerID, OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize,
+            MediaLoop, ObscureMusic, ObscureMedia, SeeAVs, AnyAVSounds, GroupAVSounds, environment
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34,
+            ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44
+        )
+        ON CONFLICT(UUID) DO UPDATE SET
+            RegionUUID = excluded.RegionUUID,
+            LocalLandID = excluded.LocalLandID,
+            Bitmap = excluded.Bitmap,
+            Name = excluded.Name,
+            Desc = excluded.Desc,
+            OwnerUUID = excluded.OwnerUUID,
+            IsGroupOwned = excluded.IsGroupOwned,
+            Area = excluded.Area,
+            AuctionID = excluded.AuctionID,
+            Category = excluded.Category,
+            ClaimDate = excluded.ClaimDate,
+            ClaimPrice = excluded.ClaimPrice,
+            GroupUUID = excluded.GroupUUID,
+            SalePrice = excluded.SalePrice,
+            LandStatus = excluded.LandStatus,
+            LandFlags = excluded.LandFlags,
+            LandingType = excluded.LandingType,
+            MediaAutoScale = excluded.MediaAutoScale,
+            MediaTextureUUID = excluded.MediaTextureUUID,
+            MediaURL = excluded.MediaURL,
+            MusicURL = excluded.MusicURL,
+            PassHours = excluded.PassHours,
+            PassPrice = excluded.PassPrice,
+            SnapshotUUID = excluded.SnapshotUUID,
+            UserLocationX = excluded.UserLocationX,
+            UserLocationY = excluded.UserLocationY,
+            UserLocationZ = excluded.UserLocationZ,
+            UserLookAtX = excluded.UserLookAtX,
+            UserLookAtY = excluded.UserLookAtY,
+            UserLookAtZ = excluded.UserLookAtZ,
+            AuthbuyerID = excluded.AuthbuyerID,
+            OtherCleanTime = excluded.OtherCleanTime,
+            Dwell = excluded.Dwell,
+            MediaType = excluded.MediaType,
+            MediaDescription = excluded.MediaDescription,
+            MediaSize = excluded.MediaSize,
+            MediaLoop = excluded.MediaLoop,
+            ObscureMusic = excluded.ObscureMusic,
+            ObscureMedia = excluded.ObscureMedia,
+            SeeAVs = excluded.SeeAVs,
+            AnyAVSounds = excluded.AnyAVSounds,
+            GroupAVSounds = excluded.GroupAVSounds,
+            environment = excluded.environment";
+
+pub(crate) fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
     let mut prims = 0u64;
     for group in groups {
         let count = group.parts.len() as u64;
@@ -748,7 +1120,7 @@ async fn insert_default_parcel(
 
 /// NULL when the stored flag matches the offset and rotation. An active target
 /// at a zero offset is the state those columns do not give, so it is stored.
-fn explicit_sit(part: &ObjectPart) -> Option<i32> {
+pub(crate) fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     let derived = part.sit_target_position.iter().any(|value| *value != 0.0)
         || part.sit_target_rotation[0] != 0.0
         || part.sit_target_rotation[1] != 0.0
@@ -762,16 +1134,30 @@ fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     }
 }
 
-fn bit(value: bool) -> i64 {
+pub(crate) fn bit(value: bool) -> i64 {
     i64::from(u8::from(value))
 }
 
-fn channel(color: u32, shift: u32) -> i64 {
+pub(crate) fn channel(color: u32, shift: u32) -> i64 {
     i64::from(((color >> shift) & 0xff) as u8)
 }
 
-fn uuid_text(id: Uuid) -> String {
+pub(crate) fn uuid_text(id: Uuid) -> String {
     id.as_hyphenated().to_string()
+}
+
+/// `FillPrimCommand`'s `LoopedSound` pair, shared by the MySQL and PostgreSQL
+/// store paths: the stored sound and gain when `SoundFlags & 1` says looped,
+/// the zero UUID and `0.0f` otherwise, whatever the stored id is. The two
+/// backends spell the UUID differently — MySQL's column is `char(36)` and takes
+/// [`uuid_text`], PostgreSQL's is `uuid` and takes the value — so the rule lives
+/// here once and each side formats it.
+pub(crate) fn looped_sound(part: &ObjectPart) -> (Uuid, f64) {
+    if part.sound_flags & 1 != 0 {
+        (part.sound, part.sound_gain)
+    } else {
+        (Uuid::nil(), 0.0)
+    }
 }
 
 fn store(error: sqlx::Error) -> ObjectError {
@@ -1115,6 +1501,31 @@ mod tests {
         assert_eq!(DEFAULT_PARCEL_FLAGS, 671_096_907);
         assert_eq!(DEFAULT_PARCEL_AREA, 65_536);
         assert_eq!(DEFAULT_BITMAP_LEN, 512);
+        assert_eq!(DEFAULT_PARCEL_NAME, "Your Parcel");
+        assert_eq!(DEFAULT_PARCEL_MEDIA_TYPE, "none/none");
+        assert_eq!(DEFAULT_PARCEL_LANDING_TYPE, 2);
+    }
+
+    /// `FillPrimCommand` keys `LoopedSound` on `SoundFlags & 1`, not on the
+    /// stored id: a flagged part keeps its gain even at the zero sound, and an
+    /// unflagged part stores the zero UUID and `0.0` whatever its id is. Both
+    /// the MySQL and the PostgreSQL store path read this one rule.
+    #[test]
+    fn the_looping_sound_follows_the_flag_not_the_id() {
+        let mut part = crate::xml::blank_part();
+        let sound = Uuid::from_u128(0x75);
+        part.sound = sound;
+        part.sound_gain = 0.25;
+
+        part.sound_flags = 0;
+        assert_eq!(looped_sound(&part), (Uuid::nil(), 0.0));
+
+        part.sound_flags = 1;
+        assert_eq!(looped_sound(&part), (sound, 0.25));
+
+        part.sound = Uuid::nil();
+        part.sound_gain = 0.5;
+        assert_eq!(looped_sound(&part), (Uuid::nil(), 0.5));
     }
 
     const REGION: &str = "00000000-0000-0000-0000-000000000074";
@@ -1133,6 +1544,293 @@ mod tests {
                 .await
                 .unwrap();
         (dir, pool)
+    }
+
+    /// The persist fixture's environment text, in the notation the regionstore
+    /// fixture's parcel carries: the loader keeps it when it parses a version.
+    const ENVIRONMENT: &str = "<? llsd/notation ?>{\"env_version\":i7}";
+
+    /// The seeded row loaded the way the region loads it: the 256 m
+    /// whole-region default parcel at local id 1, with its stored bitmap.
+    async fn seeded_land(connection: &str, region: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::open_stored_parcels_at(
+            Some(connection),
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            uuid::uuid!("00000000-0000-0000-0000-000000000210"),
+            1_700_000_000,
+        )
+        .await
+        .expect("the seeded row loads")
+    }
+
+    /// Q648: `store_land_object` is the write a default-parcel edit queues and
+    /// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) answers: one
+    /// upsert on the `UUID` primary key (`createLandTable` sets it, and
+    /// `Rows.Find` answers the same row), the row refilled column for column,
+    /// and the access rows rewritten in first-occurrence order with exact
+    /// `(agent, flags)` duplicates dropped once — the pin's `HashSet`
+    /// behaviour, which its own comment says keeps the next save's delete
+    /// from missing a row.
+    #[tokio::test]
+    async fn the_store_write_refills_the_row_and_rewrites_the_access_list() {
+        let (dir, pool) = open_copy("land-refill").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Renamed by the edit".into();
+            parcel.category = 3;
+            parcel.group_owned = true;
+            parcel.media_size = [1024, 768];
+            parcel.other_clean_time = 99;
+            parcel.dwell = 3.5;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Two bytes the row did not arrive with: the write returns the bytes
+        // it is given, not the writer's 512-byte fallback.
+        let bitmap = vec![0x82u8, 0x01];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let land_id = "00000000-0000-0000-0000-0000000000c1";
+        let name: String =
+            sqlx::query_scalar("SELECT Name FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(name, "Renamed by the edit");
+        let category: i64 =
+            sqlx::query_scalar("SELECT Category FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(category, 3);
+        let group_owned: String =
+            sqlx::query_scalar("SELECT IsGroupOwned FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(group_owned, "True", "the pin writes bool.ToString()");
+        let media_size: String =
+            sqlx::query_scalar("SELECT MediaSize FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            media_size, "1024,768",
+            "the pin's comma-joined width,height"
+        );
+        let environment: String =
+            sqlx::query_scalar("SELECT environment FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(environment, ENVIRONMENT);
+        let clean: i64 =
+            sqlx::query_scalar("SELECT OtherCleanTime FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(clean, 99);
+        let dwell: i64 =
+            sqlx::query_scalar("SELECT Dwell FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            dwell, 4,
+            "the float lands in an Int32 column (createLandTable, line 1518): \
+             banker's rounding as Convert.ToInt32 does, 3.5 to 4"
+        );
+        let stored_bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(stored_bitmap, bitmap);
+        let agents: Vec<String> = sqlx::query_scalar(
+            "SELECT AccessUUID FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            agents,
+            vec![
+                agent_a.to_string(),
+                agent_b.to_string(),
+                agent_a.to_string()
+            ],
+            "first-occurrence order"
+        );
+        let flags: Vec<i64> = sqlx::query_scalar(
+            "SELECT Flags FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(flags, vec![1, 2, 2], "the exact duplicate is dropped once");
+        pool.close().await;
+    }
+
+    /// A row the file never held: the pin's `Rows.Find` answers null and the
+    /// write takes the Add branch. With no stored bytes — what the generated
+    /// default parcel of a fresh region carries before Q74's first write —
+    /// the writer supplies the 256 m whole-region bitmap.
+    #[tokio::test]
+    async fn the_store_write_inserts_a_missing_row_with_the_whole_region_bitmap() {
+        let (dir, pool) = open_copy("land-insert").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.id = uuid::uuid!("00000000-0000-0000-0000-0000000000d2");
+            parcel.name = "Written into an empty file".into();
+            parcel
+        };
+        let sqlite = pool.sqlite().unwrap();
+        sqlx::query("DELETE FROM land WHERE UUID = ?1 COLLATE NOCASE")
+            .bind("00000000-0000-0000-0000-0000000000c1")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: None,
+            },
+        )
+        .await
+        .unwrap();
+        let bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind("00000000-0000-0000-0000-0000000000d2")
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(bitmap, vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE RegionUUID = ?1 COLLATE NOCASE")
+                .bind(uuid_text(region))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(count, 1, "the Add branch added one row, not two");
+        pool.close().await;
+    }
+
+    /// The write reads back through the loader the region itself uses: the
+    /// edited fields arrive as the writer stored them, the access list keeps
+    /// its order and deduplication, and the bitmap comes back as stored.
+    #[tokio::test]
+    async fn the_store_write_round_trips_through_the_loader() {
+        let (dir, pool) = open_copy("land-roundtrip").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Round tripped".into();
+            parcel.flags = 12_345_678;
+            parcel.category = 4;
+            parcel.pass_hours = 1.5;
+            parcel.other_clean_time = 321;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Eight bytes, distinct from the 512-byte fallback: what the writer
+        // stores is what the loader reads back.
+        let bitmap = vec![0x42u8; 8];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let map = seeded_land(&connection, region).await;
+        let loaded = map.default_parcel().cloned().expect("the rewritten row");
+        assert_eq!(loaded.name, "Round tripped");
+        assert_eq!(loaded.flags, 12_345_678);
+        assert_eq!(loaded.category, 4);
+        assert_eq!(loaded.pass_hours, 1.5, "the REAL column holds 1.5 exactly");
+        assert_eq!(loaded.other_clean_time, 321);
+        assert_eq!(loaded.environment.as_deref(), Some(ENVIRONMENT));
+        assert_eq!(loaded.environment_version, 7);
+        let agents: Vec<Uuid> = loaded.access.iter().map(|entry| entry.agent).collect();
+        assert_eq!(agents, vec![agent_a, agent_b]);
+        let flags: Vec<u32> = loaded.access.iter().map(|entry| entry.flags).collect();
+        assert_eq!(flags, vec![1, 2]);
+        assert_eq!(map.stored_bitmap(1).map(<[u8]>::to_vec), Some(bitmap));
     }
 
     #[tokio::test]
@@ -1696,5 +2394,372 @@ mod tests {
             Some(""),
             "the writer spells a null column empty"
         );
+    }
+
+    // ---- The autoreturn decision (Q707) ----
+    //
+    // These unit tests pin the decision's own arms — the threshold straddle,
+    // the two match stays, the zero-group escape, the sitter — one at a time,
+    // each mutation-checked against the pin's block. The oracle fixture's
+    // replay of the whole block follows them, and the sweep that reads the
+    // decision frame-side is tested in frame.rs.
+
+    fn autoreturn() -> AutoreturnFacts {
+        AutoreturnFacts {
+            other_clean_time: 30,
+            parcel_owner: Uuid::from_u128(2),
+            parcel_group: Uuid::nil(),
+            owner: Uuid::from_u128(3),
+            group: Uuid::nil(),
+            age_ticks: 31 * TICKS_PER_MINUTE,
+            sitter: false,
+        }
+    }
+
+    #[test]
+    fn the_stranger_s_old_object_leaves() {
+        let facts = autoreturn();
+        assert!(autoreturn_eligible(&facts), "31 minutes over a 30 bound");
+    }
+
+    #[test]
+    fn the_equal_age_stays_and_one_tick_past_leaves() {
+        // The pin compares `TotalMinutes > OtherCleanTime`, strictly: the age
+        // at exactly the bound stays, and a tick past it leaves.
+        let mut facts = autoreturn();
+        facts.age_ticks = 30 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "the equal age stays");
+        facts.age_ticks = 30 * TICKS_PER_MINUTE + 1;
+        assert!(autoreturn_eligible(&facts), "one tick past leaves");
+        facts.age_ticks = 29 * TICKS_PER_MINUTE + TICKS_PER_MINUTE - 1;
+        assert!(!autoreturn_eligible(&facts), "a tick under stays");
+    }
+
+    #[test]
+    fn the_minutes_to_ticks_scale_is_anchored_outside_the_module() {
+        // Every test above builds both sides of the comparison with
+        // `TICKS_PER_MINUTE` — the helper's age, the straddle cases below it,
+        // the fixture replay's `age_minutes` — so a wrong minutes-to-ticks
+        // factor cancels out and leaves all of them green while production ages
+        // objects at the wrong rate. The two literals are what reddens it, for
+        // the reason `a_region_start_reads_back_on_the_utc_ticks_clock` gives
+        // beside `EPOCH_TICKS` and `TICKS_PER_SECOND`: the expected values must
+        // come from the reference, not from the module's own constants.
+        // `TimeSpan.TicksPerMinute` is 600_000_000 — sixty seconds of
+        // `DateTime`'s 10_000_000 ticks.
+        assert_eq!(TICKS_PER_MINUTE, 600_000_000);
+        assert_eq!(TICKS_PER_MINUTE, 60 * TICKS_PER_SECOND);
+
+        // One straddle case in absolute ticks, so the comparison is pinned and
+        // not only the constant: 18_000_000_000 ticks is thirty minutes, the
+        // equal age stays as the pin's `>` does, a tick past it leaves, and
+        // three minutes stays well under.
+        let mut facts = autoreturn();
+        facts.age_ticks = 18_000_000_000;
+        assert!(!autoreturn_eligible(&facts), "30 minutes is not over 30");
+        facts.age_ticks = 18_000_000_001;
+        assert!(autoreturn_eligible(&facts), "a tick past thirty minutes");
+        facts.age_ticks = 1_800_000_000;
+        assert!(!autoreturn_eligible(&facts), "three minutes under thirty");
+    }
+
+    #[test]
+    fn a_future_rezzed_is_a_negative_age_and_stays() {
+        // A clock step back stamps `Rezzed` ahead of `UtcNow`; the pin's
+        // TimeSpan reads negative and the bound refuses it.
+        let mut facts = autoreturn();
+        facts.age_ticks = -TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_owner_match_stays() {
+        let mut facts = autoreturn();
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "3256");
+        // The parcel owner's own object stays whatever its age and group.
+        facts.age_ticks = 10_000 * TICKS_PER_MINUTE;
+        facts.group = facts.parcel_group;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_group_match_on_a_non_zero_parcel_group_stays() {
+        let group = Uuid::from_u128(4);
+        let mut facts = autoreturn();
+        facts.parcel_group = group;
+        facts.group = group;
+        assert!(!autoreturn_eligible(&facts), "3257-3258");
+        // The object's group differing leaves the parcel's group beside it.
+        facts.group = Uuid::from_u128(5);
+        assert!(autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_zero_parcel_group_is_the_escape() {
+        // With no group on the land the disjunct at 3258 answers regardless of
+        // the object's group: a zero-grouped stranger's object leaves, and so
+        // does a group-set one — the pin sends the second home to its owner.
+        let mut facts = autoreturn();
+        facts.group = Uuid::from_u128(4);
+        assert!(autoreturn_eligible(&facts), "parcel group zero, object set");
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "the owner still stays");
+    }
+
+    #[test]
+    fn the_zero_clean_time_turns_the_block_off() {
+        let mut facts = autoreturn();
+        facts.other_clean_time = 0;
+        assert!(!autoreturn_eligible(&facts), "3253-3254");
+        // The gate is `!= 0`, not a positivity test: the pin compares the age
+        // against the stored value as it stands, negative bound included.
+        facts.other_clean_time = -5;
+        facts.age_ticks = TICKS_PER_MINUTE;
+        assert!(autoreturn_eligible(&facts), "1 > -5 minutes");
+        facts.age_ticks = 0;
+        assert!(autoreturn_eligible(&facts), "0 > -5 minutes");
+        // A negative age under the bound stays, as the pin's comparison reads:
+        // -10 minutes is not greater than -5.
+        facts.age_ticks = -10 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "-10 > -5 is false");
+    }
+
+    #[test]
+    fn the_sitter_keeps_and_the_boundary_of_the_gate_holds() {
+        let mut facts = autoreturn();
+        facts.sitter = true;
+        assert!(!autoreturn_eligible(&facts), "3266-3275");
+        // The sitter is read inside the age gate at the pin; an unaged object
+        // with a sitter stays for the age alone, and the two answers agree.
+        facts.age_ticks = 0;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    // ---- The autoreturn fixture replay (Q707) ----
+    //
+    // [tools/autoreturn-oracle](../../../../tools/autoreturn-oracle/README.md)
+    // runs the pin's own `Backup(false)` over a real scene per case and
+    // records the `DeRezObjects` call the autoreturn block makes (3281-3282)
+    // plus the `AddReturn` entries it leaves in `m_returns` (2255-2275, read
+    // out before the module-less drain clears them). The replay runs every
+    // case through the guards the block reads ahead of the decision and
+    // [`autoreturn_eligible`], and each leaving box's return target through
+    // [`crate::take::plan_bundles`]'s `Return` arms — the same code the
+    // frame's take queue runs — so the guards, the decision and the target
+    // are all Ferroan's own code, each compared against the pin's recording.
+
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        input: Input,
+        expected: Expected,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        name: String,
+        other_clean_time: i32,
+        land_owner: String,
+        land_has_group: bool,
+        objects: Vec<ObjectSpec>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ObjectSpec {
+        tag: String,
+        owner: String,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        last_owner: Option<String>,
+        age_minutes: f64,
+        #[serde(default)]
+        temporary: bool,
+        #[serde(default)]
+        attachment: bool,
+        #[serde(default)]
+        off_parcel: bool,
+        #[serde(default)]
+        sitter: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        derez: Vec<RecordedCall>,
+        returns: Vec<RecordedReturn>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedCall {
+        client_null: bool,
+        tags: Vec<String>,
+        group_id: String,
+        action: String,
+        destination_id: String,
+        add_to_returns: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedReturn {
+        agent: String,
+        count: i32,
+        object_name: String,
+        location: String,
+        reason: String,
+    }
+
+    /// The fixture's identity uuids, the same constants the oracle writes.
+    fn fixture_identity(tag: &str) -> Uuid {
+        match tag {
+            "agent" => fixture_uuid(1),
+            "landOwner" => fixture_uuid(2),
+            "stranger" => fixture_uuid(3),
+            "group" => fixture_uuid(4),
+            "other" => fixture_uuid(5),
+            "zero" => Uuid::nil(),
+            other => panic!("the fixture names an unknown identity {other}"),
+        }
+    }
+
+    /// One of the fixture's uuids in its `00000000-0000-4000-8000-…` block.
+    fn fixture_uuid(low: u128) -> Uuid {
+        Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000 | low)
+    }
+
+    #[test]
+    fn the_autoreturn_fixture_replays_the_pins_block() {
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../fixtures/autoreturn/observations.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture.cases.len(), 18);
+        let zero = Uuid::nil().to_string();
+        for case in &fixture.cases {
+            let name = &case.input.name;
+            let input = &case.input;
+            // The guards the block reads before the parcel: a temporary
+            // object stays (3238), an attachment never subscribes at all
+            // (2360-2362), and a box over no land finds no parcel
+            // (3250-3255). The fixture's attachment case records the
+            // refusal's result, which is the same leave set.
+            let mut leaving: Vec<&ObjectSpec> = Vec::new();
+            for object in &input.objects {
+                if object.temporary || object.attachment || object.off_parcel {
+                    continue;
+                }
+                let facts = AutoreturnFacts {
+                    other_clean_time: input.other_clean_time,
+                    parcel_owner: fixture_identity(&input.land_owner),
+                    parcel_group: if input.land_has_group {
+                        fixture_identity("group")
+                    } else {
+                        Uuid::nil()
+                    },
+                    owner: fixture_identity(&object.owner),
+                    group: fixture_identity(object.group.as_deref().unwrap_or("zero")),
+                    // The age in the tick clock the `Rezzed` stamps read.
+                    // The half-minute straddle values are exact: a `.5`
+                    // minute is 3e8 ticks, well under the f64 integer range.
+                    age_ticks: (object.age_minutes * TICKS_PER_MINUTE as f64) as i64,
+                    // The sitter loop's three kinds: a live user keeps the
+                    // object, an NPC ("do not respect npcs", 3268) and a
+                    // deleted presence (3270) do not.
+                    sitter: object.sitter.as_deref() == Some("user"),
+                };
+                if autoreturn_eligible(&facts) {
+                    leaving.push(object);
+                }
+            }
+            // The leave set and the call shape: one call per leaving box,
+            // nobody as the agent, the two zero uuids, `Return`, and the
+            // returns flag false (3281-3282). The recording canonicalizes the
+            // tags sorted, so both sides sort before comparing.
+            let mut recorded_tags: Vec<String> = case
+                .expected
+                .derez
+                .iter()
+                .flat_map(|call| call.tags.iter().cloned())
+                .collect();
+            let mut ferroan_tags: Vec<String> =
+                leaving.iter().map(|object| object.tag.clone()).collect();
+            recorded_tags.sort();
+            ferroan_tags.sort();
+            assert_eq!(
+                recorded_tags, ferroan_tags,
+                "case {name}: the leaving set must be the recorded calls"
+            );
+            for call in &case.expected.derez {
+                assert!(call.client_null, "case {name}: the null-client route");
+                assert_eq!(call.tags.len(), 1, "case {name}: one box per call");
+                assert_eq!(call.action, "Return", "case {name}: the action");
+                assert_eq!(call.group_id, zero, "case {name}: the zero group");
+                assert_eq!(
+                    call.destination_id, zero,
+                    "case {name}: the zero destination"
+                );
+                assert!(!call.add_to_returns, "case {name}: the returns flag");
+            }
+            // Each leaving box's target through the real planner: the
+            // `Return` arms carry the block's ternary (3280) — the owner,
+            // or the last owner of a group-deeded object — and the merged
+            // record entries the pin's `AddReturn` leaves (2255-2275): one
+            // per agent, `count` the boxes, the first box's name in input
+            // order, the parcel position every on-parcel box carries, and
+            // the block's reason.
+            let mut entries: Vec<(String, i32, String)> = Vec::new();
+            for object in &leaving {
+                let mut part = crate::xml::blank_part();
+                part.name = object.tag.clone();
+                part.owner_id = fixture_identity(&object.owner);
+                part.group_id = fixture_identity(object.group.as_deref().unwrap_or("zero"));
+                part.last_owner_id =
+                    fixture_identity(object.last_owner.as_deref().unwrap_or("zero"));
+                let bundles = crate::take::plan_bundles(
+                    Uuid::nil(),
+                    crate::take::DerezAction::Return,
+                    Uuid::nil(),
+                    vec![crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![part],
+                    }],
+                    false,
+                );
+                assert_eq!(bundles.len(), 1, "case {name}: box {}", object.tag);
+                let target = bundles[0].item_owner.to_string();
+                match entries.iter_mut().find(|(agent, _, _)| *agent == target) {
+                    Some((_, count, _)) => *count += 1,
+                    None => entries.push((target, 1, object.tag.clone())),
+                }
+            }
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                case.expected.returns.len(),
+                entries.len(),
+                "case {name}: one record entry per agent"
+            );
+            for (entry, recorded) in entries.iter().zip(&case.expected.returns) {
+                assert_eq!(&recorded.agent, &entry.0, "case {name}: the agent");
+                assert_eq!(recorded.count, entry.1, "case {name}: the count");
+                assert_eq!(
+                    recorded.object_name, entry.2,
+                    "case {name}: the first box's name"
+                );
+                // Every on-parcel box stands at the fixture's one position.
+                assert_eq!(recorded.location, "32, 40, 22", "case {name}: the position");
+                assert_eq!(recorded.reason, "parcel autoreturn", "case {name}");
+            }
+        }
     }
 }

@@ -261,7 +261,7 @@ impl LaneMode {
 
 /// One argument on the request wire the host function packed
 /// (`executor.cpp` `LaneArgKind`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LaneArg {
     /// An LSL string.
     String(Vec<u8>),
@@ -269,6 +269,10 @@ pub enum LaneArg {
     Key(Vec<u8>),
     /// An LSL integer.
     Int(i64),
+    /// An LSL float (Q474), the f32 the engine's `LST_FLOATINGPOINT` value
+    /// narrows to — the same widening the VM stores, so the bits crossing are
+    /// the VM's own. NaN and the infinities cross as their bit patterns.
+    Float(f32),
 }
 
 /// The value a lane call answers with, which the host function's continuation
@@ -317,8 +321,8 @@ pub struct LaneEvent {
 }
 
 /// What a lane call's body produced: the value to push, the sleep the answer
-/// carries (the pin's return `Delay`, `ProcessSyscallReturns` 3068-3077), and
-/// an optional dataserver event.
+/// carries (the pin's return `Delay`, `ProcessSyscallReturns` 3068-3077), an
+/// optional dataserver event, and an optional mail to post.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneOutcome {
     /// The value the script receives.
@@ -327,6 +331,13 @@ pub struct LaneOutcome {
     pub delay_ms: u32,
     /// The dataserver event the body posted, if any.
     pub event: Option<LaneEvent>,
+    /// The mail the body answered with, if any: the `email` object event the
+    /// pin posts to every script of the prim from inside the call
+    /// (`LSLSystemAPI.cs` 15461-15477). The script thread posts it, before it
+    /// resumes the caller, as the pin's post is enqueued before its async
+    /// return; a mail past `service::EMAIL_POST_BYTES` is dropped and reported
+    /// on `script.email-post-bytes` rather than cut.
+    pub email: Option<crate::service::ServiceMail>,
 }
 
 /// A body's failure. The pin re-raises a deferred call's exception inside the
@@ -355,6 +366,12 @@ pub struct LaneFault {
 /// 1382-1384), so an abandoned body is the reference's own treatment; what the
 /// reference does not have is a bound, and what a body must not do is outlive
 /// the region by holding it.
+///
+/// A production body's own context is one per script — the pin's `LSLSystemAPI`
+/// is a per-script object and reads `m_host` and `m_itemID` off it
+/// (`LSLSystemAPI.cs` 15440, 15458) — so a body that reaches the region is
+/// registered under the item whose script parked, through [`Lane::register_for`],
+/// and not in the thread-level map [`Lane::register`] fills.
 pub type LaneBody = Arc<dyn Fn(&[LaneArg]) -> Result<LaneOutcome, LaneFault> + Send + Sync>;
 
 /// Which lane runs a call, as the pin's shim chooses per function: `Defer` for
@@ -436,6 +453,8 @@ pub(crate) struct LaneReturn {
     pub(crate) delay_ms: u32,
     /// The dataserver event the body posted.
     pub(crate) event: Option<LaneEvent>,
+    /// The mail the body answered with, for the prim-wide `email` post.
+    pub(crate) email: Option<crate::service::ServiceMail>,
     /// The body's fault, when it threw.
     pub(crate) fault: Option<LaneFault>,
 }
@@ -703,6 +722,7 @@ impl LaneCore {
                 value: outcome.value,
                 delay_ms: outcome.delay_ms,
                 event: outcome.event,
+                email: outcome.email,
                 fault: None,
             },
             Err(fault) => LaneReturn {
@@ -711,6 +731,7 @@ impl LaneCore {
                 value: LaneAnswer::Void,
                 delay_ms: 0,
                 event: None,
+                email: None,
                 fault: Some(fault),
             },
         });
@@ -728,6 +749,7 @@ impl LaneCore {
                 value: outcome.value,
                 delay_ms: outcome.delay_ms,
                 event: outcome.event,
+                email: outcome.email,
                 fault: None,
             },
             Err(fault) => LaneReturn {
@@ -736,6 +758,7 @@ impl LaneCore {
                 value: LaneAnswer::Void,
                 delay_ms: 0,
                 event: None,
+                email: None,
                 fault: Some(fault),
             },
         });
@@ -1096,10 +1119,12 @@ const MAX_LANE_FUNCTION_BYTES: usize = 128;
 const WIRE_ARG_STRING: u8 = 0;
 const WIRE_ARG_KEY: u8 = 1;
 const WIRE_ARG_INT: u8 = 2;
+const WIRE_ARG_FLOAT: u8 = 3;
 
 /// Parses the request wire the host function packed
 /// (`[u32 fn_len][fn bytes][u32 count][args...]`, each argument
-/// `[u8 kind][u32 len][bytes]` or `[u8 kind][i64 value]`, little endian).
+/// `[u8 kind][u32 len][bytes]`, `[u8 kind][i64 value]` or
+/// `[u8 kind][u32 float bits]`, little endian).
 /// Every length is checked against the wire before it is copied, so a wire the
 /// shim could not have produced is a clean fault, not an out-of-bounds read.
 /// The wire is the script's own strings and keys, bounded by the engine's
@@ -1169,6 +1194,14 @@ pub(crate) fn parse_request(wire: &[u8]) -> Result<(String, Vec<LaneArg>), LaneF
                 at += 8;
                 args.push(LaneArg::Int(value));
             }
+            WIRE_ARG_FLOAT => {
+                if wire.len().saturating_sub(at) < 4 {
+                    return Err(truncated());
+                }
+                let bits = u32::from_le_bytes([wire[at], wire[at + 1], wire[at + 2], wire[at + 3]]);
+                at += 4;
+                args.push(LaneArg::Float(f32::from_bits(bits)));
+            }
             _ => {
                 return Err(LaneFault {
                     message: "lane request has an unknown argument kind".to_owned(),
@@ -1207,6 +1240,14 @@ pub(crate) struct Lane {
     parked: HashMap<Uuid, u64>,
     /// The registered bodies, keyed by the LSL function name.
     registration: HashMap<String, LaneRegistration>,
+    /// The bodies registered under one session, keyed by the item whose script
+    /// parked and then by the LSL function name (Q273a). A production body's
+    /// context is one per script — the pin's `LSLSystemAPI` is a per-script
+    /// object and reads `m_host` and `m_itemID` off it
+    /// (`LSLSystemAPI.cs` 15440, 15458) — so the service wiring registers each
+    /// session's door under its own item, and [`Lane::defer`] reads this map
+    /// before the thread-level one. [`Lane::forget`] clears it with the session.
+    per_item: HashMap<Uuid, HashMap<String, LaneRegistration>>,
     /// The deferral mode.
     mode: LaneMode,
     /// The lane's clock.
@@ -1221,6 +1262,7 @@ impl Lane {
             outstanding: Vec::new(),
             parked: HashMap::new(),
             registration: HashMap::new(),
+            per_item: HashMap::new(),
             mode,
             clock,
         }
@@ -1230,6 +1272,23 @@ impl Lane {
     /// wiring's seat).
     pub(crate) fn register(&mut self, function: String, registration: LaneRegistration) {
         self.registration.insert(function, registration);
+    }
+
+    /// Registers the body one LSL function runs for one session (Q273a), the
+    /// seat the service wiring's per-session door sits behind. The thread-level
+    /// [`Lane::register`] is the fallback for a function this session did not
+    /// register, so a test stub keeps working unchanged beside a production
+    /// body.
+    pub(crate) fn register_for(
+        &mut self,
+        item: Uuid,
+        function: String,
+        registration: LaneRegistration,
+    ) {
+        self.per_item
+            .entry(item)
+            .or_default()
+            .insert(function, registration);
     }
 
     /// The current lane time in milliseconds.
@@ -1255,7 +1314,16 @@ impl Lane {
         function: &str,
         args: Vec<LaneArg>,
     ) -> Result<LanePark, LaneFault> {
-        let Some(registration) = self.registration.get(function).cloned() else {
+        // This session's registration first, then the thread's (Q273a): a
+        // production body is registered under the item whose script parked, so
+        // two sessions in one prim each answer from their own door.
+        let Some(registration) = self
+            .per_item
+            .get(&item)
+            .and_then(|bodies| bodies.get(function))
+            .or_else(|| self.registration.get(function))
+            .cloned()
+        else {
             return Err(LaneFault {
                 message: format!("no service body is registered for {function}"),
             });
@@ -1335,6 +1403,7 @@ impl Lane {
                     value: call.failure.clone(),
                     delay_ms: 0,
                     event: None,
+                    email: None,
                     fault: None,
                 });
             }
@@ -1385,6 +1454,11 @@ impl Lane {
     pub(crate) fn forget(&mut self, item: Uuid) {
         self.parked.remove(&item);
         self.outstanding.retain(|call| call.item != item);
+        // The session's bodies go with it (Q273a): a door is the region's state
+        // for as long as its session is held, and a lane that kept one would
+        // keep the region's service state alive past the session, and past the
+        // region, for as long as the item id was reused.
+        self.per_item.remove(&item);
     }
 
     /// The lane's readout.
@@ -1490,6 +1564,65 @@ mod tests {
         assert_eq!(fault.message, "the body is broken");
     }
 
+    /// `forget` retires a closing session's per-item body registrations
+    /// (Q273a): the door is the region's state for as long as its session is
+    /// held, so a lane that kept one would keep the region's service state
+    /// alive past the session — and past the region — for as long as the item
+    /// id was reused. The registration here sits only in the per-item map (the
+    /// thread-level map stays empty, as it does for a function only this
+    /// session's door answers), so a lane that kept the registration would
+    /// answer a later call for the same item from the retired door instead of
+    /// faulting with its own message.
+    #[test]
+    fn forget_retires_the_per_item_body_registrations() {
+        let core = LaneCore::new(Arc::new(|| true));
+        let mut lane = Lane::new(
+            Arc::clone(&core),
+            LaneMode::Never,
+            LaneClock::Injected {
+                cell: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        let item = Uuid::from_u128(7);
+        lane.register_for(
+            item,
+            "llGetNextEmail".to_owned(),
+            LaneRegistration {
+                kind: LaneKind::Service,
+                failure: LaneAnswer::Void,
+                body: Arc::new(|_args| {
+                    Ok(LaneOutcome {
+                        value: LaneAnswer::Void,
+                        delay_ms: 0,
+                        event: None,
+                        email: None,
+                    })
+                }),
+            },
+        );
+        // While the session is held the registered body answers inline.
+        match lane.defer(item, "llGetNextEmail", Vec::new()) {
+            Ok(LanePark::Inline(Ok(_))) => {}
+            _ => panic!("the registered body should answer inline while the session is held"),
+        }
+        lane.forget(item);
+        // The retirement is the point: a later call for the same item — a
+        // reused id — finds no registration and faults with the lane's own
+        // message instead of reaching the retired door.
+        match lane.defer(item, "llGetNextEmail", Vec::new()) {
+            Err(fault) => {
+                assert_eq!(
+                    fault.message,
+                    "no service body is registered for llGetNextEmail"
+                );
+            }
+            Ok(LanePark::Inline(Ok(_))) => {
+                panic!("the retired registration answered instead of faulting");
+            }
+            _ => panic!("the retired registration went to the lane instead of faulting"),
+        }
+    }
+
     /// A return for the rouse tests. The value never reaches the guarded apply
     /// here; only the queue, the counter and the wake are under test.
     fn rouse_return() -> LaneReturn {
@@ -1499,6 +1632,7 @@ mod tests {
             value: LaneAnswer::Void,
             delay_ms: 0,
             event: None,
+            email: None,
             fault: None,
         }
     }

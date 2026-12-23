@@ -637,6 +637,7 @@ mod tests {
             sound_gain: 0.0,
             sound_radius: 0.0,
             sound_flags: 0,
+            sound_queueing: false,
             texture_animation: Vec::new(),
             particles: Vec::new(),
             camera_eye: [0.0; 3],
@@ -649,6 +650,7 @@ mod tests {
             sale_type: 0,
             material: 0,
             collision_sound: Uuid::nil(),
+            collision_sound_type: 0,
             collision_sound_volume: 0.0,
             volume_detect: false,
             media_url: String::new(),
@@ -661,6 +663,11 @@ mod tests {
             pass_collisions: false,
             pass_touches: false,
             rotation_axis_locks: 0,
+            block_grab: false,
+            return_at_edge: false,
+            status_sandbox: false,
+            collision_filter_type: 0,
+            collision_filter_name: String::new(),
             pseudo_crc: None,
             shape: blank.shape,
             raw: blank.raw,
@@ -676,6 +683,8 @@ mod tests {
             scripted_sit_only: false,
             sit_flags_stored: 0,
             from_user_inventory_item_id: Uuid::nil(),
+            // Runtime-only, as the pin's `m_damage` is (Q474).
+            damage: -1.0,
         }
     }
 

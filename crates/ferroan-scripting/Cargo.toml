@@ -43,6 +43,16 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 # own zone tables, no native code.
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 getrandom = "0.4"
+# The operator log line the pin's `Stub` writes for the four-argument
+# `llTargetedEmail`'s types 0 and 1 (Q370): `LSLSystemAPI.cs` 238-239 warns
+# `[PhloxAPI]: STUB {0} called from {1}`, and the plan records that it "logs and
+# does not shout" (`docs/plans/PHASE4-FUNCTIONS-COMMS.md` 197), so the line is
+# the call's only observable outside a script. `ferroan-scene` already carries
+# the same dependency (`crates/ferroan-scene/Cargo.toml` 32) and `log` 0.4.35 is
+# already a `[[package]]` entry of `Cargo.lock`, so this adds one line to this
+# crate's own dependency list and no package to the build graph (AGENTS.md
+# section 2). MIT OR Apache-2.0.
+log = "0.4"
 md-5 = "0.10.6"
 # The two RSA functions of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`
 # (LSLSystemAPI.cs 20749-20800 at the pin). The pin signs and verifies with
@@ -65,6 +75,10 @@ sha1 = { version = "0.10", features = ["oid"] }
 sha2 = { version = "0.10.9", features = ["oid"] }
 tracing = "0.1"
 uuid = "1.27.0"
+# The reader for the <Variables> state documents (Q247): the same event
+# reader the services' parsers use, walked into the node tree
+# `processXstate` reads. MIT OR Apache-2.0, no native code.
+xml = "1.4.0"
 
 [dev-dependencies]
 ferroan-physics = { path = "../ferroan-physics" }

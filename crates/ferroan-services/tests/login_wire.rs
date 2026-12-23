@@ -32,8 +32,8 @@ use ferroan_config::Config;
 use ferroan_http::{ReplyBody, XmlValue, parse_call, serialize_reply};
 use ferroan_llsd::{from_xml, to_xml};
 use ferroan_services::login::{
-    Appended, CONNECTOR, FailedLoginResponse, LLLoginHandlers, LoginHttp, LoginReply, LoginRequest,
-    LoginService, LoginSetup, PIN_MODULE, SECTION,
+    Appended, CONNECTOR, FailedLoginResponse, LLLoginHandlers, LoginFuture, LoginHttp, LoginReply,
+    LoginRequest, LoginService, LoginSetup, PIN_MODULE, SECTION,
 };
 use tower::ServiceExt;
 
@@ -117,19 +117,21 @@ struct LevelCall {
 }
 
 impl LoginService for Recorder {
-    fn login(&self, request: &LoginRequest) -> LoginReply {
+    fn login<'a>(&'a self, request: &'a LoginRequest) -> LoginFuture<'a, LoginReply> {
         self.logins.lock().expect("lock").push(request.clone());
-        LoginReply::Failed(FailedLoginResponse::user_problem())
+        Box::pin(std::future::ready(LoginReply::Failed(
+            FailedLoginResponse::user_problem(),
+        )))
     }
 
-    fn set_level(
-        &self,
-        first: &str,
-        last: &str,
-        passwd: &str,
+    fn set_level<'a>(
+        &'a self,
+        first: &'a str,
+        last: &'a str,
+        passwd: &'a str,
         level: i32,
         client_ip: SocketAddr,
-    ) -> XmlValue {
+    ) -> LoginFuture<'a, XmlValue> {
         self.levels.lock().expect("lock").push(LevelCall {
             first: first.to_string(),
             last: last.to_string(),
@@ -139,7 +141,10 @@ impl LoginService for Recorder {
         });
         // The pin's successful SetLevel reply: the bool `true` under
         // "success" (LLLoginService.cs 350; Q580's third finding).
-        XmlValue::struct_of(vec![("success".to_string(), XmlValue::Bool(true))])
+        Box::pin(std::future::ready(XmlValue::struct_of(vec![(
+            "success".to_string(),
+            XmlValue::Bool(true),
+        )])))
     }
 }
 
@@ -249,8 +254,8 @@ fn the_blocked_reply_matches_the_static_it_shares_text_with() {
 /// The two handler failures: `FailedXMLRPCResponse` from a request without
 /// `first`, and `FailedOSDResponse` from the real LLSD handler on a map
 /// without `first`.
-#[test]
-fn the_handler_failures_are_the_recorded_bytes() {
+#[tokio::test]
+async fn the_handler_failures_are_the_recorded_bytes() {
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
 
@@ -258,6 +263,7 @@ fn the_handler_failures_are_the_recorded_bytes() {
     let parsed = decoded(&body);
     let reply = handlers
         .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect("the failure is a reply, not a throw");
     assert!(recorder.logins().is_empty());
     assert_eq!(
@@ -273,6 +279,7 @@ fn the_handler_failures_are_the_recorded_bytes() {
     assert!(recorder.logins().is_empty());
     let reply = handlers
         .handle_llsd_login(&llsd, peer())
+        .await
         .expect("the failure is a reply, not a throw");
     assert_eq!(to_xml(&reply), fixture("failed-credentials-llsd.llsd"));
 }
@@ -280,8 +287,8 @@ fn the_handler_failures_are_the_recorded_bytes() {
 /// The parse, cast and parameter faults and the not-found fault, each built
 /// the way the dispatch builds it: the handler's `Err` text into the
 /// `-32603` envelope, the missing method into `-32601`.
-#[test]
-fn the_faults_are_the_recorded_bytes() {
+#[tokio::test]
+async fn the_faults_are_the_recorded_bytes() {
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
 
@@ -293,6 +300,7 @@ fn the_faults_are_the_recorded_bytes() {
     let parsed = decoded(&body);
     let error = handlers
         .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect_err("the cast throws");
     assert_eq!(
         error,
@@ -315,6 +323,7 @@ fn the_faults_are_the_recorded_bytes() {
     assert!(parsed.params.is_empty());
     let error = handlers
         .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect_err("the cast throws");
     assert_eq!(
         error,
@@ -354,8 +363,8 @@ fn the_faults_are_the_recorded_bytes() {
 /// credential rules as the control. Every row is the serialized reply the real
 /// handler gave, so the cast's own message text and the `-32603` envelope
 /// beside it are pinned rather than paraphrased.
-#[test]
-fn the_first_param_shapes_match_the_recording() {
+#[tokio::test]
+async fn the_first_param_shapes_match_the_recording() {
     let recorded = recording("request-first-params.json");
     let cases = recorded["cases"].as_array().expect("cases");
     assert_eq!(cases.len(), 18, "the recording's own case count");
@@ -387,9 +396,13 @@ fn the_first_param_shapes_match_the_recording() {
         });
         let parsed = decoded(case["xml"].as_str().expect("xml").as_bytes());
         let answer = if method == "set_login_level" {
-            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+            handlers
+                .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+                .await
         } else {
-            handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended())
+            handlers
+                .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+                .await
         };
         let built = match answer {
             Ok(value) => serialize_reply(&ReplyBody::Param(value)),
@@ -431,8 +444,8 @@ fn the_first_param_shapes_match_the_recording() {
 /// null-checks the request data before it reads `Params[3]` differs on
 /// `two-params-nil-first`, which faults on the URL where that order answers
 /// the failure.
-#[test]
-fn the_appended_param_shift_matches_the_recording() {
+#[tokio::test]
+async fn the_appended_param_shift_matches_the_recording() {
     let recorded = recording("request-appended-params.json");
     let cases = recorded["cases"].as_array().expect("cases");
     assert_eq!(
@@ -461,9 +474,13 @@ fn the_appended_param_shift_matches_the_recording() {
         let recorder = Recorder::default();
         let handlers = LLLoginHandlers::new(&recorder, case["proxy"].as_bool().expect("proxy"));
         let answer = if method == "set_login_level" {
-            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended)
+            handlers
+                .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended)
+                .await
         } else {
-            handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended)
+            handlers
+                .handle_xmlrpc_login(&parsed.params, peer(), &appended)
+                .await
         };
         let built = match answer {
             Ok(value) => serialize_reply(&ReplyBody::Param(value)),
@@ -573,8 +590,8 @@ fn the_appended_param_shift_matches_the_recording() {
 /// deserializer answers with null. A parser that
 /// trims differently, accepts separators, trims Unicode white or quotes the
 /// trimmed text differs by a byte from these files.
-#[test]
-fn set_login_level_parsing_is_the_recorded_behaviour() {
+#[tokio::test]
+async fn set_login_level_parsing_is_the_recorded_behaviour() {
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
 
@@ -605,6 +622,7 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
         let parsed = decoded(&body);
         let error = handlers
             .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+            .await
             .expect_err("the parse throws");
         assert_eq!(
             serialize_reply(&ReplyBody::handler_fault(
@@ -632,6 +650,7 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
     let parsed = decoded(&body);
     let reply = handlers
         .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+        .await
         .expect("the failure hash is a reply");
     assert_eq!(
         serialize_reply(&ReplyBody::Param(reply)),
@@ -643,8 +662,8 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
 /// A parsed level reaches the service with the pin's own arguments and the
 /// connection's address — `set_login_level` never reads the forwarded
 /// header.
-#[test]
-fn a_parsed_level_reaches_the_service() {
+#[tokio::test]
+async fn a_parsed_level_reaches_the_service() {
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
     let body = call(
@@ -659,6 +678,7 @@ fn a_parsed_level_reaches_the_service() {
     let parsed = decoded(&body);
     let reply = handlers
         .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+        .await
         .expect("the reply");
     assert_eq!(
         reply.member("success"),
@@ -962,8 +982,8 @@ fn the_type_probe_matches_member_for_member() {
 /// The address rule, every recorded case: `request-addresses.json`. The
 /// forwarded address carries port 0; the classified address follows
 /// `HasProxy`; garbage and empty headers keep the connection's own.
-#[test]
-fn the_address_rule_matches_every_recorded_case() {
+#[tokio::test]
+async fn the_address_rule_matches_every_recorded_case() {
     let recorded = recording("request-addresses.json");
     for case in recorded["cases"].as_array().expect("cases") {
         let name = case["case"].as_str().expect("case name");
@@ -985,6 +1005,7 @@ fn the_address_rule_matches_every_recorded_case() {
                     xff: if xff == "null" { None } else { Some(xff) },
                 },
             )
+            .await
             .expect("the reply");
         let request = recorder
             .logins()
@@ -1014,8 +1035,8 @@ fn the_address_rule_matches_every_recorded_case() {
 /// classification mirrors the oracle's: the service was called with the
 /// recorded arguments, the handler answered the recorded failure, or the
 /// handler threw into the recorded fault.
-#[test]
-fn the_credential_rule_matches_every_recorded_case() {
+#[tokio::test]
+async fn the_credential_rule_matches_every_recorded_case() {
     let recorded = recording("request-credentials.json");
     let zero = "00000000-0000-0000-0000-000000000000";
     let cases: &[(&str, String)] = &[
@@ -1115,7 +1136,9 @@ fn the_credential_rule_matches_every_recorded_case() {
         let handlers = LLLoginHandlers::new(&recorder, false);
         let body = call("login_to_simulator", &param(members));
         let parsed = decoded(&body);
-        let result = handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended());
+        let result = handlers
+            .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+            .await;
         let logins = recorder.logins();
         match case["result"].as_str().expect("result") {
             "service" => {
@@ -1161,8 +1184,8 @@ fn the_credential_rule_matches_every_recorded_case() {
 /// `request-llsd.json` and `reply-llsd.xml`, the missing-key map against
 /// the lenient indexer's recording, and the non-map request against the
 /// failure the recording notes.
-#[test]
-fn the_llsd_form_matches_the_recording() {
+#[tokio::test]
+async fn the_llsd_form_matches_the_recording() {
     let recorded = recording("request-llsd.json");
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
@@ -1170,6 +1193,7 @@ fn the_llsd_form_matches_the_recording() {
     let llsd = from_xml(&fixture("request-llsd.xml")).expect("the form decodes");
     let reply = handlers
         .handle_llsd_login(&llsd, peer())
+        .await
         .expect("the reply");
     let logins = recorder.logins();
     assert_eq!(logins.len(), 1, "the ten-argument Login was called once");
@@ -1199,6 +1223,7 @@ fn the_llsd_form_matches_the_recording() {
     let missing_handlers = LLLoginHandlers::new(&missing_recorder, false);
     let reply = missing_handlers
         .handle_llsd_login(&missing, peer())
+        .await
         .expect("the lenient indexer throws nothing");
     let logins = missing_recorder.logins();
     assert_eq!(logins.len(), 1);
@@ -1227,6 +1252,7 @@ fn the_llsd_form_matches_the_recording() {
     let undef_handlers = LLLoginHandlers::new(&undef_recorder, false);
     let reply = undef_handlers
         .handle_llsd_login(&undef, peer())
+        .await
         .expect("the reply");
     let logins = undef_recorder.logins();
     assert_eq!(logins.len(), 1, "the present-null members still call Login");
@@ -1245,14 +1271,15 @@ fn the_llsd_form_matches_the_recording() {
     let not_a_map = from_xml(b"<llsd><string>x</string></llsd>").expect("it decodes");
     let reply = handlers
         .handle_llsd_login(&not_a_map, peer())
+        .await
         .expect("the reply");
     assert_eq!(to_xml(&reply), fixture("failed-credentials-llsd.llsd"));
 }
 
 /// A bad scope over LLSD throws into BaseHttpServer's catch, which answers
 /// the 400 with no body.
-#[test]
-fn an_llsd_bad_scope_is_a_handler_error() {
+#[tokio::test]
+async fn an_llsd_bad_scope_is_a_handler_error() {
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
     let llsd = from_xml(
@@ -1260,7 +1287,7 @@ fn an_llsd_bad_scope_is_a_handler_error() {
     )
     .expect("it decodes");
     assert_eq!(
-        handlers.handle_llsd_login(&llsd, peer()),
+        handlers.handle_llsd_login(&llsd, peer()).await,
         Err("Invalid UUID".to_string())
     );
 }
@@ -1269,8 +1296,8 @@ fn an_llsd_bad_scope_is_a_handler_error() {
 // handler against `request.json`, whose members map is the deserializer's
 // own record of the same body.
 
-#[test]
-fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
+#[tokio::test]
+async fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
     let recorded = recording("request.json");
     let parsed = decoded(&fixture("request.xml"));
     assert_eq!(parsed.method, "login_to_simulator");
@@ -1321,6 +1348,7 @@ fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
     let handlers = LLLoginHandlers::new(&recorder, false);
     handlers
         .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect("the reply");
     let logins = recorder.logins();
     assert_eq!(logins.len(), 1);
@@ -2004,11 +2032,11 @@ fn the_gating_modes_select_the_same_section() {
 #[test]
 fn the_refusal_names_the_module_and_the_reads_keep_the_pin_texts() {
     let mut config = Config::default();
-    config.set(SECTION, "LocalServiceModule", PIN_MODULE);
+    config.set(SECTION, "LocalServiceModule", "Some.Other.dll:OtherService");
     let setup = LoginSetup::open(&config).expect("opened");
     assert_eq!(
         setup.refusal(),
-        "the login section names OpenSim.Services.LLLoginService.dll:LLLoginService; this build does not serve a login service yet"
+        "the login section names Some.Other.dll:OtherService; this build serves only OpenSim.Services.LLLoginService.dll:LLLoginService"
     );
 
     config.set(SECTION, "LocalServiceModule", "");
