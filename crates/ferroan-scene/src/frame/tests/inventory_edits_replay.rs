@@ -521,7 +521,7 @@ fn a_missing_name_removes_nothing() {
 }
 
 /// The removal's scene half steps the part's inventory serial
-/// (`SceneObjectPartInventory.cs` 1500, `m_inventorySerial++`) and leaves the
+/// (`SceneObjectPartInventory.cs` 1490, `m_inventorySerial++`) and leaves the
 /// `Scripted` bit and the group's changed flag to Ferroan's own store, which
 /// `docs/found/Q452.md` records. The serial is the one of the three a caller can
 /// read back, and it is what the object update's inventory CRC folds.
@@ -1641,7 +1641,9 @@ fn the_drop_offers_the_whole_group_on_both_branches() {
 /// slots 0 and 4 (`MASK_BASE`, `MASK_NEXT`) write words the fold reads nothing
 /// of and the pin leaves unscheduled. Ferroan caches no effective permissions
 /// to compare against and offers nothing on any of the five;
-/// `docs/found/Q448.md` records the difference and the two ways to close it.
+/// `docs/decisions/D-Q448-inventory-perm-mask-schedule.md` is that record and carries
+/// the two ways to close it, and `docs/found/Q448.md` carries the measurement beside
+/// it.
 ///
 /// The case is worth holding for that reason and not for the write it repeats:
 /// the two above pass whether or not a handler offers, and this is the one that
@@ -1670,5 +1672,144 @@ fn the_mask_write_offers_nothing_which_is_the_recorded_divergence() {
     assert!(
         edits_drain_fulls(&feed).is_empty(),
         "the mask write offers nothing, and slot 1 is the slot the pin schedules: docs/found/Q448.md records the divergence"
+    );
+}
+
+// ── The changed event the removal posts ─────────────────────────────────────
+
+/// The two sources the post's cases run: each removes one item by name in
+/// `state_entry` and says the channel of every `changed` it hears —
+/// `fixtures/script-oracle/changed.lsl`'s handler shape, with its scale write
+/// replaced by the removal this row is about. `Q448Card` is a notecard the part
+/// holds beside the script's own item; `script1` **is** the running script's own
+/// item, so the two runs differ in one string and in nothing else.
+const REMOVES_A_NOTECARD: &[u8] = br#"default {
+    state_entry() { llRemoveInventory("Q448Card"); }
+    changed(integer c) { llSay(0, "changed " + (string)(c)); }
+}
+"#;
+
+const REMOVES_ITS_OWN_ITEM: &[u8] = br#"default {
+    state_entry() { llRemoveInventory("script1"); }
+    changed(integer c) { llSay(0, "changed " + (string)(c)); }
+}
+"#;
+
+/// Every note the sink has already handed over, as `changed_replay.rs`'s
+/// `drain_ready_notes` does: a synchronous drive leaves its notes in the channel
+/// before its reply, so a drain after one is complete needs no wait, and a
+/// `Ran` note carries no say to compare. A fault or a kill is the run failing
+/// and not a claim about the post.
+fn edits_drain_ready(rx: &mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(batch) => says.extend(batch),
+            RegionNote::Ran(_) => {}
+            other => panic!("the sink got {other:?}"),
+        }
+    }
+    says
+}
+
+/// One region start of `source` on the row's prim, and the whole say stream the
+/// session handed over: the first drive's notes, then the pump for whatever the
+/// start left queued, so the compare does not rest on which drive delivered the
+/// removal's change. The pump is `changed_replay.rs`'s — `set_region_clock`
+/// drives the queue to its end and reports whether it capped — and not a wall
+/// clock, which is what makes the negative half below a claim rather than a
+/// quiet period.
+///
+/// The start's own arrival change rides the session and is `changed(0x400)` —
+/// 1024, `REGION_RESTART` in the pin's `Changed` enum (`SceneObjectPart.cs`
+/// 48-65, the member at 60) — so it is in both runs and is not what the two
+/// differ on.
+fn edits_changed_says(source: &[u8]) -> Vec<String> {
+    let frame = edits_frame(false, false);
+    let item = crate::region_start::RegionScriptItem {
+        item_id: Uuid::from_u128(EDITS_SCRIPT_ITEM),
+        part_id: part_uuid(),
+        asset_id: Uuid::from_u128(EDITS_SCRIPT_ASSET),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source, true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the region start answered");
+    let RegionScriptOutcome::Started {
+        ran_state_entry, ..
+    } = &outcome
+    else {
+        panic!("the script did not start: {outcome:?}");
+    };
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the handle answered")
+        .expect("the frame's worker started no script thread");
+
+    let mut all = edits_drain_ready(&rx);
+    let report = thread.set_region_clock(None).expect("the pump runs");
+    assert!(
+        !report.capped,
+        "the pump hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    all.extend(edits_drain_ready(&rx));
+
+    assert!(
+        *ran_state_entry || !all.is_empty(),
+        "state_entry did not run and the run said nothing"
+    );
+    all.iter()
+        .map(|say| format!("{}:{}", say.channel, String::from_utf8_lossy(&say.message)))
+        .collect()
+}
+
+/// `Changed.INVENTORY` is 1 (`SceneObjectPart.cs` 50, the enum at 48-65), the
+/// flag `RemoveInventoryItem` fires through `TriggerScriptChangedEvent`
+/// (`SceneObjectPartInventory.cs` 1499) when scripts remain, and
+/// `post_part_changed` walks the part's items **after** the removal — so the
+/// script that removed its own item is no longer among them and does not hear
+/// its own removal, which is what the pin's `m_scripts.Remove` (1482) leaves,
+/// while a script whose item survived does.
+///
+/// The two runs are the whole claim and neither half works alone. The control
+/// removes a notecard, so the script's own item is still in the walk and the
+/// post reaches it: deleting `post_part_changed`'s line takes this half away.
+/// The second removes the script's own item, so the walk skips it and nothing
+/// is posted: moving the line ahead of the removal puts `changed 1` back here.
+/// Both directions were measured green against the suite of twenty-seven before
+/// this case existed and are re-measured against it after
+/// (`.scratch/mutate-changed.py`, logs `.scratch/logs/mutate-changed-*.log`).
+///
+/// What this case does **not** carry is the pin's `ScriptEvents` gate:
+/// `TriggerScriptChangedEvent` posts only when `(ScriptEvents & changed) != 0`
+/// (`SceneObjectPart.cs` 4751-4756) and Ferroan posts to every LSL item's
+/// script whatever the state declared. Both scripts here declare the handler, so
+/// the gate passes on both sides and the claim holds either way; a script
+/// without one would hear nothing under the pin and be posted to under
+/// Ferroan's, with no observable difference. `docs/found/Q448.md` records it.
+#[test]
+fn the_removal_posts_changed_inventory_and_not_to_the_script_that_removed_it() {
+    let control = edits_changed_says(REMOVES_A_NOTECARD);
+    assert!(
+        control.iter().any(|line| line == "0:changed 1"),
+        "a removal that leaves the script's own item must post Changed.INVENTORY (1) to the prim's scripts, beside the start's own arrival change: {control:?}"
+    );
+
+    let own = edits_changed_says(REMOVES_ITS_OWN_ITEM);
+    assert!(
+        !own.iter().any(|line| line == "0:changed 1"),
+        "the script that removed its own item must not hear its own removal: post_part_changed walks the items after the removal, as the pin's m_scripts.Remove (1482) leaves it: {own:?}"
+    );
+    assert!(
+        own.iter().any(|line| line == "0:changed 1024"),
+        "the start's own arrival change still rides, so the second run is not merely silent: {own:?}"
     );
 }
