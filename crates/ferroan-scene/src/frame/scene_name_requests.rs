@@ -604,3 +604,88 @@ fn name_split(name: &str) -> Option<(String, String)> {
 fn is_name_separator(byte: u8) -> bool {
     byte == b' ' || byte == b'.'
 }
+
+#[cfg(test)]
+mod tests {
+    //! The split's own rules, and TB408.
+    //!
+    //! These two are the whole of the row's coverage of `name_split`, and the
+    //! gap beside them is deliberate: the `SceneAnswer::Failed` arm at 347-355
+    //! is three lines of straight mapping from the `None` these tests pin, but
+    //! asserting its text needs a `Scene`, and there is no cheap constructor for
+    //! one — the frame's tests build a whole rig. That test is the recording's
+    //! replay, which `docs/found/Q484b.md` raises as the round's open question
+    //! 1 and does not write here, because the brief scoped the replay work to
+    //! Q273's `async-cap` section. What is asserted below is therefore the
+    //! function's output and not the answer the call returns.
+
+    use super::*;
+
+    /// The pair the pin's `parts[0]` and `parts[1]` answer for each name, the
+    /// second `"Resident"` where 5175 supplies it. The rules are the three the
+    /// module doc records and the .NET 10 probe at the pin's own runtime behind
+    /// them: a leading separator produces no empty first part, the first
+    /// separator ends the first part and `count: 2` leaves the remainder
+    /// verbatim, and the separators between the two parts are dropped.
+    #[test]
+    fn the_split_is_the_one_the_pin_measured() {
+        let cases: [(&str, &str, &str); 10] = [
+            // One part, so 5175's default answers the last.
+            ("Nora", "Nora", "Resident"),
+            (".Nora", "Nora", "Resident"),
+            // The first separator ends the first part; the remainder is verbatim.
+            ("Nora.Present", "Nora", "Present"),
+            ("Nora A Present", "Nora", "A Present"),
+            ("Nora Present Extra", "Nora", "Present Extra"),
+            ("a.b.c", "a", "b.c"),
+            // The separators between the two parts are dropped too.
+            ("Nora  Present", "Nora", "Present"),
+            ("Nora..Present", "Nora", "Present"),
+            // The trim is the pin's `Trim()`.
+            ("  Nora Present  ", "Nora", "Present"),
+            // A tab is not one of the two separators at 5173, so it stays inside
+            // the part it falls in and the name has no second part.
+            ("Nora\tPresent", "Nora\tPresent", "Resident"),
+        ];
+        for (input, first, last) in cases {
+            assert_eq!(
+                name_split(input),
+                Some((first.to_owned(), last.to_owned())),
+                "`{input:?}` does not split the way the pin's 5173 splits it"
+            );
+        }
+    }
+
+    /// TB408, recorded at
+    /// `docs/tranquillity-bugs/tb408-llname2key-separator-only-name.md`: a name
+    /// made only of separators splits to **no parts at all**, so 5174's
+    /// `parts[0]` raises `IndexOutOfRangeException` at the pin before the body's
+    /// own scan and before `NeedsService`'s copy of the same split can answer,
+    /// and the script stops there. `name_split` answers `None` for it and
+    /// `name_name2key` refuses the call, which stops the script here instead.
+    ///
+    /// The empty and whitespace-only names are not in the list and the reason is
+    /// 5172's `string.IsNullOrWhiteSpace` guard at 344-346, which answers the
+    /// zero key before the split is reached: `name_split` would answer `None`
+    /// for them too, and a reader of the refusal arm needs to know which of the
+    /// two routes an empty name takes. The pin's recording cannot carry the
+    /// separator-only case either — the harness's run helper requires every
+    /// script to reach `Waiting` and to say every case, and a script the pin
+    /// faults does neither — so this is the only test either side has of it.
+    #[test]
+    fn a_separator_only_name_has_no_first_part() {
+        for input in [".", " . ", "..", ". . .", " . . "] {
+            assert_eq!(
+                name_split(input),
+                None,
+                "`{input:?}` is separator-only, and the pin's 5173 split answers \
+                 no parts for it"
+            );
+            assert!(
+                !input.trim().is_empty(),
+                "`{input:?}` is whitespace-only, so 5172's guard answers it and \
+                 not the refusal"
+            );
+        }
+    }
+}
