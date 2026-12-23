@@ -111,12 +111,13 @@ use ferroan_protocol::msgs::{
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
     PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass,
     ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
-    ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
-    packet_ack, start_ping_check,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer, RezObject,
+    SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -596,6 +597,14 @@ pub enum SceneCall {
     /// frame sees it, because the account service and the groups connector are
     /// not the frame's to call.
     ParcelGodMark { local_id: i32 },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. One post, no
+    /// answer on the circuit — the reply is the requester's own avatar packet,
+    /// and a refused caller gets nothing. The pin registers this handler
+    /// `doasync` (`LLClientView.cs` 8630), so a post off the packet thread is
+    /// the same shape; the general id check already covered the agent and the
+    /// session, which the packet's `AgentData` carries at the two offsets the
+    /// template marks.
+    ParcelObjectOwners { local_id: i32 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -1980,6 +1989,14 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload
                 }
+                // `SendLandObjectOwners` (Q655) ends with
+                // `OutPacket(pack, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 7006) after setting
+                // `pack.Header.Zerocoded = true` (7005), and the template marks
+                // 57 `Trusted Zerocoded`, so `encode_payload`'s two rules both
+                // apply as written. The packet carries no AgentData, so there
+                // is no session for this side to stamp.
+                AvatarPacket::ParcelObjectOwners(packet) => encode_payload(packet)?,
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -3243,6 +3260,20 @@ impl State {
                 self.post_scene(
                     expect.agent_id,
                     SceneCall::ParcelGodMark {
+                        local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelObjectOwnersRequest::ID {
+            // `HandleParcelObjectOwnersRequest` (LLClientView.cs 10951-10955)
+            // reads only `ParcelData.LocalID` and passes the client itself, so
+            // the general id check above is the whole of the session gate — as
+            // the pin's own table entry marks this handler `doasync` (8630),
+            // the post below is the queue.
+            if let Ok(request) = packet.decode::<ParcelObjectOwnersRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelObjectOwners {
                         local_id: request.parcel_data.local_id,
                     },
                 );
@@ -7393,6 +7424,7 @@ mod tests {
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ParcelGodForceOwner { .. }
                 | SceneCall::ParcelGodMark { .. }
+                | SceneCall::ParcelObjectOwners { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)

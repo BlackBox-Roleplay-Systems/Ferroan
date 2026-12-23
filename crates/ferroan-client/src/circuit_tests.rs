@@ -1035,6 +1035,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ParcelGodForceOwner { .. }
             | SceneCall::ParcelGodMark { .. }
+            | SceneCall::ParcelObjectOwners { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -11936,6 +11937,190 @@ fn the_force_object_select_header_is_reliable_like_the_pins() {
             "{name}: the pin's runtime zero coding reaches the wire"
         );
     }
+}
+
+/// Q655's owners request: the packet's only field beyond the two ids is the
+/// parcel's local id, and `HandleParcelObjectOwnersRequest`
+/// (`LLClientView.cs` 10951-10955) reads nothing else from it, so the arm
+/// posts that id and no reply. A mismatched session drops at the generic id
+/// check, as the pin's registration table does before the handler runs (8630).
+/// An arm that posted a different local id, posted for the wrong agent or
+/// answered on its own fails here.
+#[tokio::test]
+async fn the_object_owners_request_posts_the_local_id_and_nothing_else() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut request = ferroan_protocol::msgs::ParcelObjectOwnersRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.parcel_data.local_id = 3;
+    let bytes = wire(&request, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelObjectOwners { local_id } => {
+                assert_eq!(*local_id, 3, "the parcel's local id");
+            }
+            other => panic!("expected an owners post, got {other:?}"),
+        }
+    }
+
+    // A foreign session drops at the generic check before the arm runs.
+    let mut foreign = ferroan_protocol::msgs::ParcelObjectOwnersRequest::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.parcel_data.local_id = 4;
+    let bytes = wire(&foreign, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+    }
+}
+
+/// Q655's owners reply on the wire. `SendLandObjectOwners`
+/// (`LLClientView.cs` 6975-7007) sets `Header.Zerocoded` at 7005 and writes
+/// the packet with `OutPacket(pack, ThrottleOutPacketType.Task)` at 7006, and
+/// the template marks 57 `Trusted Zerocoded`, so the payload is reliable,
+/// zero-coded and on the task outbox. Every block goes out as the scene
+/// stored it — owner, `IsGroupOwned`, `Count`, `OnlineStatus` — in order, and
+/// an empty parcel still sends the packet with no blocks (7001-7003), which
+/// encodes as the one zero count byte. An arm that dropped or reordered a
+/// block, flipped a bit, lost the count, or queued the reply on the land
+/// outbox fails here.
+#[tokio::test]
+async fn the_object_owners_reply_leaves_the_task_outbox_whole() {
+    use ferroan_protocol::Msg;
+
+    let mut full = ferroan_protocol::msgs::ParcelObjectOwnersReply::default();
+    full.data
+        .push(ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+            owner_id: Uuid::from_u128(0xa11ce),
+            is_group_owned: false,
+            count: 3,
+            online_status: true,
+        });
+    full.data
+        .push(ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+            owner_id: Uuid::from_u128(0xb11ce),
+            is_group_owned: true,
+            count: -1,
+            online_status: true,
+        });
+    // The empty parcel: the pin sends `Array.Empty<DataBlock>()` at 7003.
+    let empty = ferroan_protocol::msgs::ParcelObjectOwnersReply::default();
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ParcelObjectOwners(full));
+        packets.push(crate::AvatarPacket::ParcelObjectOwners(empty));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // Exhaust the task bucket so both replies stay in the outbox for
+    // inspection, the way the overlay test holds its two chunks.
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ferroan_protocol::msgs::ParcelObjectOwnersReply::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both replies left the outbox");
+    for payload in &queued {
+        assert!(payload.reliable, "OutPacket writes it reliable");
+        assert!(
+            payload.coding == Coding::Zero,
+            "SendLandObjectOwners sets Header.Zerocoded"
+        );
+        let wire = ferroan_protocol::packet::raw_len(&payload.bytes, true);
+        assert!(
+            wire <= ferroan_protocol::packet::MAX_DATAGRAM,
+            "the reply's datagram is {wire} bytes"
+        );
+    }
+
+    let (id, id_len) = ferroan_protocol::MsgId::decode(&queued[0].bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::ParcelObjectOwnersReply::ID);
+    assert_eq!(
+        id,
+        ferroan_protocol::MsgId::Low(57),
+        "the template's number"
+    );
+    let message =
+        ferroan_protocol::msgs::ParcelObjectOwnersReply::decode(&queued[0].bytes[id_len..])
+            .unwrap();
+    assert_eq!(message.data.len(), 2, "both blocks, in order");
+    assert_eq!(
+        message.data,
+        vec![
+            ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+                owner_id: Uuid::from_u128(0xa11ce),
+                is_group_owned: false,
+                count: 3,
+                online_status: true,
+            },
+            ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+                owner_id: Uuid::from_u128(0xb11ce),
+                is_group_owned: true,
+                count: -1,
+                online_status: true,
+            },
+        ],
+        "every field the pin stores, in the order it stored them"
+    );
+
+    // The empty parcel's reply: one zero count byte after the header and no
+    // blocks, the shape the pin's `Array.Empty` branch writes.
+    let (id, id_len) = ferroan_protocol::MsgId::decode(&queued[1].bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::ParcelObjectOwnersReply::ID);
+    let message =
+        ferroan_protocol::msgs::ParcelObjectOwnersReply::decode(&queued[1].bytes[id_len..])
+            .unwrap();
+    assert!(message.data.is_empty(), "no blocks");
+    assert_eq!(
+        &queued[1].bytes[id_len..id_len + 1],
+        &[0u8],
+        "the count byte the empty array encodes as"
+    );
 }
 
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
