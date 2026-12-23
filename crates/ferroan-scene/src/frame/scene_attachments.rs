@@ -515,6 +515,19 @@ impl Scene {
         else {
             return;
         };
+        // 1973–1975 inside `CanTakeObject`, ahead of the owner arm at 1977: a
+        // group that is already worn is not takeable, so this refusal lands
+        // before 684's duplicate test ever runs and the viewer is told. It is
+        // read here rather than through [`Self::can_take`] because that door
+        // answers `attachment: false` on purpose — `with_target`
+        // (`frame.rs`'s `ActionTarget`) carries the false because a derez never
+        // reaches the check, TB184 and `DeRezObjects` 2915–2921's tautology —
+        // and an attach request can name a worn group, which is the one case
+        // the derez path's tautology was written without.
+        if self.objects.is_attachment(local_id) {
+            self.send(&agent, AvatarPacket::AgentAlert(TAKE_REFUSAL.to_owned()));
+            return;
+        }
         if !self.can_take(agent, local_id, &rights, false) {
             self.send(&agent, AvatarPacket::AgentAlert(TAKE_REFUSAL.to_owned()));
             return;
@@ -680,7 +693,16 @@ impl Scene {
         // have rezzed it on the ground and moved its inventory row; that gap is
         // recorded and not silently narrowed.
         for worn in &to_remove {
-            self.remove_attachment(agent, *worn);
+            // 720: the pin lifts only a group that came out of an inventory,
+            // and a temp attachment's item id is zero, so a temp group at the
+            // point stays worn and the list grows past the bound. Ferroan
+            // mirrors the guard rather than the outcome: the lift is the list
+            // and registry half of `DetachSingleAttachmentToInv`, and the rest
+            // of that method — the script snapshot, the appearance detach, the
+            // ground rez and the inventory row — is Q571d's second part.
+            if !self.objects.group_meta(*worn).0.is_nil() {
+                self.remove_attachment(agent, *worn);
+            }
         }
 
         // 725–726: the inventory add, skipped for an NPC presence.

@@ -78,6 +78,8 @@ static class AttachmentsOracle
     const string CommandsDigestFile = "commands-digest.txt";
     const string DetachFile = "detach.txt";
     const string DetachDigestFile = "detach-digest.txt";
+    const string AttachFile = "attach.txt";
+    const string AttachDigestFile = "attach-digest.txt";
 
     static int Main(string[] args)
     {
@@ -115,6 +117,7 @@ static class AttachmentsOracle
         string report = RenderReport(revision);
         string commands = RenderCommands(revision);
         string detach = RenderDetach(revision);
+        string attach = RenderAttach(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
@@ -127,13 +130,16 @@ static class AttachmentsOracle
         File.WriteAllText(Path.Combine(scratch, CommandsDigestFile), Sha256Line(commands));
         File.WriteAllText(Path.Combine(scratch, DetachFile), detach);
         File.WriteAllText(Path.Combine(scratch, DetachDigestFile), Sha256Line(detach));
+        File.WriteAllText(Path.Combine(scratch, AttachFile), attach);
+        File.WriteAllText(Path.Combine(scratch, AttachDigestFile), Sha256Line(attach));
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
             "generate: " + ConfigVariants.Length + " config variants, "
             + ReportCases().Count + " report cases, "
             + CommandCases().Count + " command cases and "
-            + DetachCases().Count + " detach cases over the pinned stack");
+            + DetachCases().Count + " detach cases, "
+            + AttachCases().Count + " attach cases over the pinned stack");
     }
 
     static void Verify(string directory, string revision)
@@ -142,11 +148,13 @@ static class AttachmentsOracle
         Compare(directory, ReportFile, ReportDigestFile, RenderReport(revision));
         Compare(directory, CommandsFile, CommandsDigestFile, RenderCommands(revision));
         Compare(directory, DetachFile, DetachDigestFile, RenderDetach(revision));
+        Compare(directory, AttachFile, AttachDigestFile, RenderAttach(revision));
         Console.WriteLine(
             "verify: " + ConfigVariants.Length + " config variants, "
             + ReportCases().Count + " report cases, "
             + CommandCases().Count + " command cases and "
-            + DetachCases().Count + " detach cases match the pin");
+            + DetachCases().Count + " detach cases and "
+            + AttachCases().Count + " attach cases match the pin");
     }
 
     static void Compare(string directory, string file, string digestFile, string expected)
@@ -185,6 +193,8 @@ static class AttachmentsOracle
                 CommandsDigestFile,
                 DetachFile,
                 DetachDigestFile,
+                AttachFile,
+                AttachDigestFile,
             }
         )
         {
@@ -2091,7 +2101,6 @@ static class AttachmentsOracle
             // what the call itself recorded.
             AvatarWrites.Agents.Clear();
             DetachState before = Snapshot(DateTime.Now.Ticks);
-            long referenceTicks = DateTime.Now.Ticks;
             ScenePresence actor = Case.Actor == "other" ? Other : Wearer;
             uint localId = Group.LocalId + (Case.LocalIdMiss ? DetachLocalIdMiss : 0);
             switch (Case.Call)
@@ -2260,7 +2269,7 @@ static class AttachmentsOracle
             return field;
         }
 
-        static MethodInfo PrivateMethod(Type owner, string name)
+        internal static MethodInfo PrivateMethod(Type owner, string name)
         {
             MethodInfo method = owner.GetMethod(
                 name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
@@ -2478,6 +2487,401 @@ static class AttachmentsOracle
         + value.Y.ToString("R", CultureInfo.InvariantCulture) + " "
         + value.Z.ToString("R", CultureInfo.InvariantCulture) + " "
         + value.W.ToString("R", CultureInfo.InvariantCulture);
+
+    // --- the attach round (Q571c) --------------------------------------------
+
+    /// <summary>
+    /// The attach outcomes (P2.13c, Q571c): what the pin's
+    /// `Client_OnObjectAttach` (1454–1503) leaves behind when a viewer asks to
+    /// wear an object — the point-resolution chain (632–675), the refusals and
+    /// the one alert a refusal sends, wear against add, the kill a private HUD
+    /// makes to every other client, the inventory add and the appearance write,
+    /// and the shape of the `Constants.MaxAgentAttachments` bound (703) at the
+    /// three counts the row names.
+    ///
+    /// Every case runs the pin's own module over a real test scene on the
+    /// detach round's stack, one fresh `SceneHelpers` and `Scene` per case, and
+    /// reads every line back off the pin's own objects after the call. The
+    /// call under test is the pin's own private `Client_OnObjectAttach`, reached
+    /// by reflection, so the append split (1485–1486), the take refusal and its
+    /// alert (1479–1483) and the save queue (1496) are the pin's and not a
+    /// transcription of them; the wear a case sets up is `AttachObject`
+    /// (594–601), the same entry the detach round's rig uses.
+    ///
+    /// The bound's fourth case — a second attach arriving while the first is
+    /// still in flight — is not here. What the pin does in that window is a
+    /// race between the count it reads at 677 and the lock it takes at 714, and
+    /// it has no reference value to match; Ferroan's in-lock re-test refuses it
+    /// and the row says so, so the case is asserted against Ferroan's bound in
+    /// `crates/ferroan-scene/src/frame/tests/attach.rs` and not recorded.
+    /// </summary>
+
+    /// The fixed ids and the uuid tail the extra groups take. The detach round's
+    /// tail is `0x10`; the pre-worn groups count up from `0x20` so no case's
+    /// group collides with another's, and every other value is the detach
+    /// round's own.
+    const int AttachUuidTail = 0x20;
+    const int AttachLocalIdMiss = 1000;
+
+    /// <summary>
+    /// One attach case: the state it sets up, the call it makes and the point
+    /// the packet asks for. `Wear` is the group under test's own setup — `worn`
+    /// (the pin's recipe with `addToInventory: true`, which is the shape that
+    /// carries a `FromItemID`), `temp` (the same with `addToInventory: false`,
+    /// the nil-item shape 720's guard skips) or `unworn`. `Pre` is what runs
+    /// after that setup and before the call: `none`, or `detach-ground`, which
+    /// leaves the group at its stored point with `LastAttachPoint` saved and
+    /// `Shape.State` zeroed — the shape 657–661's fallback reads. `PreWorn`
+    /// groups are worn at `PrePoint` before the call, `append: true` so nothing
+    /// replaces anything, and `PreFromInventory` decides whether they carry an
+    /// item id, which is what 720 tests.
+    /// </summary>
+    sealed record AttachCase(
+        string Id,
+        string Wear,
+        string Actor,
+        string Enabled,
+        string Pre,
+        uint AskedPoint,
+        int PreWorn,
+        uint PrePoint,
+        bool PreFromInventory,
+        bool Miss,
+        string WearReplacesAll);
+
+    static List<AttachCase> AttachCases() => new()
+    {
+        // The plain wear: an unworn group the wearer owns, asked at Chest.
+        new AttachCase("attach-chest", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 0, 0, false, false, "on"),
+        // 664–669: a group with no stored point and no last point lands on the
+        // left hand with a zero offset.
+        new AttachCase("attach-zero-left-hand", "unworn", "wearer", "on", "none",
+            0, 0, 0, false, false, "on"),
+        // 657–661: the ground detach saved the worn point as `LastAttachPoint`
+        // and zeroed `Shape.State`, so asking 0 falls back to the saved point
+        // and restores its `AttachedPos`.
+        new AttachCase("attach-zero-restores-last-point", "worn", "wearer", "on", "detach-ground",
+            0, 0, 0, false, false, "on"),
+        // 637–640: a different point zeroes the offset, so the object appears on
+        // the point and not at the position it wore before.
+        new AttachCase("attach-different-point-zeroes-offset", "worn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Skull, 0, 0, false, false, "on"),
+        // 644–647: the same point as the saved one restores the stored position.
+        new AttachCase("attach-same-point-restores-offset", "worn", "wearer", "on", "detach-ground",
+            (uint)AttachmentPoint.Chest, 0, 0, false, false, "on"),
+        // 1485–1486 and 679: the append bit splits off and `doRemCheck` goes
+        // false, so the group already at the point stays and both are worn.
+        new AttachCase("attach-append-two-at-one-point", "worn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest | 0x80, 0, 0, false, false, "on"),
+        // 692–700 with the option on: both groups at the point leave.
+        new AttachCase("attach-wear-replaces-all-on", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 2, (uint)AttachmentPoint.Chest, false, false, "on"),
+        // 697–698 with the option off: the check stops at the first, so one
+        // group at the point leaves and the other stays.
+        new AttachCase("attach-wear-replaces-all-off", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 2, (uint)AttachmentPoint.Chest, false, false, "off"),
+        // 1456–1457: the module's gate, before anything else runs.
+        new AttachCase("attach-refusal-disabled", "unworn", "wearer", "off", "none",
+            (uint)AttachmentPoint.Chest, 0, 0, false, false, "on"),
+        // 1479–1483: the one refusal that sends a packet. The other presence
+        // holds no grant on the wearer's box, so `CanTakeObject` refuses and
+        // the viewer is told.
+        new AttachCase("attach-refusal-not-takeable", "unworn", "other", "on", "none",
+            (uint)AttachmentPoint.Chest, 0, 0, false, false, "on"),
+        // 1973–1975 inside `CanTakeObject`: a group that is already worn is not
+        // takeable, so the refusal lands before 684's duplicate test and sends
+        // nothing. This is why 684 has no caller on the client path at all.
+        new AttachCase("attach-refusal-already-worn", "worn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 0, 0, false, false, "on"),
+        // 1473–1475: an id the scene holds no part for, which logs nothing.
+        new AttachCase("attach-refusal-missing-object", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 0, 0, false, true, "on"),
+        // 703 at the count the row names: 37 worn at another point, so the
+        // wear-replace set is empty and 37 - 0 is under the bound. The 38th is
+        // admitted.
+        new AttachCase("attach-bound-37-admits-38", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 37, (uint)AttachmentPoint.Skull, false, false, "on"),
+        // 703 at 38: what would remain already reaches the count, so the 39th
+        // is refused and nothing lands.
+        new AttachCase("attach-bound-38-refuses-39", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 38, (uint)AttachmentPoint.Skull, false, false, "on"),
+        // 703 with the wear-replace set emptying it: 38 worn at the asked point,
+        // all of them carrying an item id, so 38 - 38 is under the bound and
+        // every one of them leaves. The slot is freed and the new group is the
+        // only one left.
+        new AttachCase("attach-bound-wear-replace-frees-a-slot", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.Chest, 38, (uint)AttachmentPoint.Chest, true, false, "on"),
+        // 1156–1169: a private HUD leaves the awareness of every other client.
+        // The second presence is the one that is told, and the wearer is not.
+        new AttachCase("attach-private-hud-kills-for-others", "unworn", "wearer", "on", "none",
+            (uint)AttachmentPoint.HUDCenter2, 0, 0, false, false, "on"),
+    };
+
+    /// <summary>
+    /// One side of an attach case, read off the pin's own objects: the group's
+    /// attachment state and its four writes, the wearer's list count, the
+    /// appearance record, and the three things the round sends or queues.
+    /// </summary>
+    sealed record AttachSide(
+        bool IsAttachment,
+        int ShapeState,
+        int LastAttachPoint,
+        Vector3 AttachedPos,
+        uint ParentId,
+        Vector3 GroupPosition,
+        int AttachmentCount,
+        List<AppearanceEntry> Appearance,
+        bool FromItemSet,
+        bool SaveQueued);
+
+    /// <summary>
+    /// The attach round's rig. It holds a [`DetachRig`] for the scene, the
+    /// modules, the two presences, the recording proxies and the disarmed
+    /// update timer — the whole setup the detach round needs and the attach
+    /// round needs unchanged — and adds the pre-worn groups, the call and the
+    /// attach side's own reads.
+    /// </summary>
+    sealed class AttachRig
+    {
+        public readonly AttachCase Case;
+        public readonly DetachRig Rig;
+        public readonly Scene Scene;
+        public readonly ScenePresence Wearer;
+        public readonly ScenePresence Other;
+        public readonly AttachmentsModule Module;
+        public readonly SceneObjectGroup Group;
+        public readonly ClientSendLog Sends;
+        public readonly List<string> Alerts = new();
+        public readonly List<uint> Kills = new();
+
+        public AttachRig(AttachCase c)
+        {
+            Case = c;
+            // `Actor == "other"` is what makes the rig create the second
+            // presence, which the private-HUD case needs while still acting as
+            // the wearer; the attach round picks the actor itself.
+            Rig = new DetachRig(
+                new DetachCase(
+                    c.Id,
+                    c.Wear,
+                    "detach-ground",
+                    c.Miss,
+                    c.Actor,
+                    false,
+                    c.Enabled,
+                    null,
+                    null));
+            Scene = Rig.Scene;
+            Wearer = Rig.Wearer;
+            Other = Rig.Other;
+            Module = Rig.Module;
+            Group = Rig.Group;
+            Sends = Rig.Sends;
+
+            if (c.WearReplacesAll == "off")
+            {
+                // 54's field initial is true and 70 reads the section, so the
+                // option off is a config the module was built with, and the rig
+                // builds it. Flipping the field afterwards would not be the
+                // same read.
+                typeof(AttachmentsModule)
+                    .GetField("m_wearReplacesAllOption", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(Module, false);
+            }
+
+            // The pre-worn groups, each worn at its own point with `append:
+            // true` so nothing replaces anything, and each a linkset the scene
+            // admits the way the group under test is.
+            for (int index = 0; index < c.PreWorn; index++)
+            {
+                SceneObjectGroup extra = SceneHelpers.AddSceneObject(
+                    Scene, 2, Wearer.UUID, "pre", AttachUuidTail + index);
+                bool attached = Module.AttachObject(
+                    Wearer, extra, c.PrePoint, true, c.PreFromInventory, true, UUID.Zero);
+                if (!attached)
+                    throw new InvalidOperationException(
+                        $"the pin refused pre-worn group {index} at point {c.PrePoint}");
+            }
+
+            // The recording proxies the attach round needs carry three sends the
+            // detach round's do not: the kill a private HUD makes (1164–1168)
+            // and the alert a take refusal sends (1481).
+            Wearer.ControllingClient = AttachClientProxy.For(Wearer.ControllingClient, Sends, Alerts, Kills);
+            if (Other is not null)
+                Other.ControllingClient = AttachClientProxy.For(Other.ControllingClient, Sends, Alerts, Kills);
+
+            if (c.Pre == "detach-ground")
+            {
+                // The ground detach the 657–661 fallback reads: it saves the
+                // worn point as `LastAttachPoint` (863), zeroes the state byte
+                // and rezzes the group on the ground.
+                Module.DetachSingleAttachmentToGround(Wearer, Group.LocalId);
+            }
+        }
+
+        /// <summary>
+        /// Runs the case and reads both sides. The call is the pin's own
+        /// `Client_OnObjectAttach` (1454–1503), reached by reflection because
+        /// the module keeps it private; `Miss` asks for an id the scene holds no
+        /// part for, which is what 1473–1475 refuses.
+        /// </summary>
+        public (AttachSide Before, AttachSide After) Run()
+        {
+            Rig.AvatarWrites.Agents.Clear();
+            AttachSide before = Snapshot();
+            long referenceTicks = DateTime.Now.Ticks;
+            ScenePresence actor = Case.Actor == "other" ? Other : Wearer;
+            uint localId = Group.LocalId + (Case.Miss ? AttachLocalIdMiss : 0);
+            // The handler takes the `IClientAPI`, not the presence, and reads
+            // its `SceneAgent` back off it (1465), so the actor's own recording
+            // client is the argument and the alert lands in the proxy's log.
+            DetachRig.PrivateMethod(typeof(AttachmentsModule), "Client_OnObjectAttach").Invoke(
+                Module,
+                new object[] { actor.ControllingClient, localId, Case.AskedPoint, false });
+            return (before, Snapshot());
+        }
+
+        /// <summary>
+        /// Reads one side off the pin's own objects. The group under test is
+        /// named by its uuid, because a pre-worn case leaves several groups in
+        /// the scene and the list order is the pin's own.
+        /// </summary>
+        public AttachSide Snapshot()
+        {
+            var appearance = new List<AppearanceEntry>();
+            foreach (OpenSim.Framework.AvatarAttachment entry in Wearer.Appearance.GetAttachments())
+                appearance.Add(
+                    new AppearanceEntry(
+                        entry.AttachPoint,
+                        entry.ItemID.Equals(Group.FromItemID) && !entry.ItemID.Equals(UUID.Zero),
+                        entry.AssetID.IsZero()));
+            appearance.Sort((left, right) => left.Point.CompareTo(right.Point));
+            return new AttachSide(
+                Group.IsAttachment,
+                Group.RootPart.Shape.State,
+                Group.RootPart.Shape.LastAttachPoint,
+                Group.RootPart.AttachedPos,
+                Group.RootPart.ParentID,
+                Group.RootPart.GroupPosition,
+                Wearer.GetAttachmentsCount(),
+                appearance,
+                !Group.FromItemID.IsZero(),
+                Rig.SaveQueue.ContainsKey(Wearer.UUID));
+        }
+    }
+
+    /// <summary>
+    /// A recording proxy over the attach round's three sends. The base class
+    /// records the two the detach tail makes and forwards everything else; this
+    /// adds the kill (1164–1168, whose argument is the local id list) and the
+    /// alert (1481, whose argument is the text) beside them, and still forwards
+    /// everything to the pin's own client.
+    /// </summary>
+    public sealed class AttachClientProxy : ClientProxy
+    {
+        public List<string> Alerts = new();
+        public List<uint> Kills = new();
+
+        public new static OpenSim.Framework.IClientAPI For(
+            OpenSim.Framework.IClientAPI target,
+            ClientSendLog log,
+            List<string> alerts,
+            List<uint> kills)
+        {
+            AttachClientProxy proxy =
+                (AttachClientProxy)(object)Create<OpenSim.Framework.IClientAPI, AttachClientProxy>();
+            proxy.Target = target;
+            proxy.Log = log;
+            proxy.Alerts = alerts;
+            proxy.Kills = kills;
+            return (OpenSim.Framework.IClientAPI)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            if (method.Name == "SendKillObject" && args[0] is System.Collections.IEnumerable ids)
+                foreach (uint id in ids)
+                    Kills.Add(id);
+            else if (method.Name == "SendAgentAlertMessage" && args[0] is string text)
+                Alerts.Add(text);
+            return base.Invoke(method, args);
+        }
+    }
+
+    static string RenderAttach(string revision)
+    {
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("openmetaverse ").Append(OpenMetaverseVersion()).Append('\n');
+        text.Append("env culture=").Append(CultureInfo.CurrentCulture.Name).Append('\n');
+        text.Append("source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (Client_OnObjectAttach 1454-1503, AttachObject 594-601, AttachObjectInternal 613-746, UpdateUserInventoryWithAttachment 748-756, AttachToAgent 1122-1181, AddSceneObjectAsNewAttachmentInInv 1189-1208, ShowAttachInUserInventory 1391-1423, DetachSingleAttachmentToInv 916-977)\n");
+        text.Append("source Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (HandleObjectAttach 9414-9422, SendAgentAlertMessage 3232-3243)\n");
+        text.Append("source Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs (CanTakeObject 1964-2003), Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs (CanTakeObject 323-340)\n");
+        text.Append("source Source/OpenSim.Framework/Constants.cs (MaxAgentAttachments 33), Source/OpenSim.Framework/AvatarAppearance.cs (SetAttachment 634-690, GetAttachments 568-580)\n");
+        text.Append("source Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs (AttachmentPoint 445-458, HasPrivateAttachmentPoint 467-473, GetSittingAvatarsCount 6777-6781), ScenePresence.cs (AddAttachment 5858-5871, GetAttachmentsCount 5873-5876, GetAttachments 5882-5886)\n");
+        text.Append("sender the pin's own methods run over a real test scene: AttachmentsModule.Client_OnObjectAttach by reflection, AttachObject, DetachSingleAttachmentToGround, Scene, ScenePresence, SceneObjectGroup, AvatarAppearance, LocalInventoryServicesConnector and TestClient\n");
+        text.Append("harness one fresh SceneHelpers and Scene per case on the detach round's stack; the modules are the pin's own AttachmentsModule, BasicInventoryAccessModule and AvatarFactoryModule set up by SceneHelpers.SetupSceneModules the way AttachmentCameraTests 60-61 does\n");
+        text.Append("harness the call under test is Client_OnObjectAttach (1454-1503), the module's own private handler, so the append split (1485-1486), the take refusal and its alert (1479-1483) and the save queue (1496) are the pin's and not a transcription of them\n");
+        text.Append("harness the pre-worn groups are worn by AttachObject (594-601) with append true so nothing replaces anything, at the point the case names, and with or without an inventory item, which is what 720's IsNotZero guard tests\n");
+        text.Append("harness the kill and the alert are recorded by a proxy over each presence's TestClient, so the kill's audience is the scene's own client walk (1164-1168) and not a list the harness built\n");
+        text.Append("harness the group's local id is not a fixture value: the scene seeds its allocation counter from Random.Shared (Scene.cs 870), so the missing-object case records whether the id asked for is the group's own or an offset past it (asked-local-id own|miss)\n");
+        text.Append("harness no absolute time, no UUID.Random and no dictionary order reaches the file: the ids and the region are the detach round's fixed ones, the extra groups' uuid tails count up from 0x20, appearance entries are sorted by point and floats are invariant R\n");
+        foreach (AttachCase c in AttachCases())
+            text.Append(RenderAttachCase(c));
+        return text.ToString();
+    }
+
+    static string RenderAttachCase(AttachCase c)
+    {
+        AttachRig rig = new(c);
+        var text = new StringBuilder();
+        text.Append("case ").Append(c.Id).Append('\n');
+        text.Append("wear ").Append(c.Wear).Append('\n');
+        text.Append("call attach\n");
+        text.Append("enabled ").Append(rig.Module.Enabled ? "true" : "false").Append('\n');
+        text.Append("actor ").Append((c.Actor == "other" ? DetachOtherAgent : DetachAgent).ToString()).Append('\n');
+        text.Append("pre ").Append(c.Pre).Append('\n');
+        text.Append("asked-point ").Append(c.AskedPoint).Append('\n');
+        text.Append("append ").Append((c.AskedPoint & 0x80) != 0 ? "true" : "false").Append('\n');
+        text.Append("pre-worn ").Append(c.PreWorn).Append(" at ").Append(c.PrePoint)
+            .Append(c.PreFromInventory ? " from-inventory" : " temp").Append('\n');
+        text.Append("wear-replaces-all ").Append(c.WearReplacesAll).Append('\n');
+        text.Append("asked-local-id ").Append(c.Miss ? "miss" : "own").Append('\n');
+        text.Append("group ").Append(rig.Group.UUID.ToString()).Append('\n');
+        text.Append("prim-count ").Append(rig.Group.PrimCount).Append('\n');
+
+        (AttachSide before, AttachSide after) = rig.Run();
+        AppendAttachSide(text, "before", before);
+        AppendAttachSide(text, "after", after);
+        text.Append("alerts ").Append(rig.Alerts.Count).Append('\n');
+        foreach (string alert in rig.Alerts)
+            text.Append("alert ").Append(Escape(alert)).Append('\n');
+        text.Append("kills ").Append(rig.Kills.Count).Append('\n');
+        foreach (uint kill in rig.Kills)
+            text.Append("kill ").Append(kill).Append('\n');
+        text.Append("deletes ").Append(rig.Rig.Deletes.Entries.Count).Append('\n');
+        text.Append("save-queue ").Append(rig.Rig.SaveQueue.ContainsKey(AttachAgent) ? "present" : "absent").Append('\n');
+        return text.ToString();
+    }
+
+    static void AppendAttachSide(StringBuilder text, string side, AttachSide state)
+    {
+        text.Append(side).Append(" is-attachment ").Append(state.IsAttachment ? "true" : "false").Append('\n');
+        text.Append(side).Append(" shape-state ").Append(state.ShapeState).Append('\n');
+        text.Append(side).Append(" last-attach-point ").Append(state.LastAttachPoint).Append('\n');
+        text.Append(side).Append(" attached-pos ").Append(Vector(state.AttachedPos)).Append('\n');
+        text.Append(side).Append(" parent-id ").Append(state.ParentId).Append('\n');
+        text.Append(side).Append(" group-position ").Append(Vector(state.GroupPosition)).Append('\n');
+        text.Append(side).Append(" attachment-count ").Append(state.AttachmentCount).Append('\n');
+        text.Append(side).Append(" from-item-id ").Append(state.FromItemSet ? "set" : "zero").Append('\n');
+        text.Append(side).Append(" appearance ").Append(state.Appearance.Count).Append('\n');
+        foreach (AppearanceEntry entry in state.Appearance)
+            text.Append(side).Append(" appearance-entry ").Append(entry.Point)
+                .Append(' ').Append(entry.FromItem ? "from-item" : "other")
+                .Append(' ').Append(entry.ZeroAsset ? "asset-zero" : "asset-set").Append('\n');
+    }
 
     // --- the shared helpers --------------------------------------------------
 
