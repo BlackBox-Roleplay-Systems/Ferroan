@@ -56351,18 +56351,27 @@ mod tests {
             "distance after the release",
         );
         // The end position is held to the row's own band and not to a percentage
-        // of the absolute world coordinate. This run starts at (165, 85) and ends
-        // at (137.778, 35.570, 25.233), so 3 percent of the coordinate is a
-        // 5.13 m band on X and a 2.07 m band on Y - wider than the per-sample
-        // band the same figure sits inside further down, and a scale that grows
-        // with wherever the channel happened to put the actor rather than with
-        // anything the run measures. The recording's own path length is the
-        // scale the per-sample band reads, so this reads it too: 99.825 m of
-        // path over 264 samples, 3.24 m of room. It cannot be tighter than that
-        // band and put a new failure where none was, because the recording's own
-        // `end=` is its last sample's position to the word - both
-        // `4309C745 420E4792 41C9DCBF` - and the two figures compared here are
-        // the replay's last position and that one.
+        // of the absolute world coordinate alone. This run starts at (165, 85)
+        // and ends at (137.778, 35.570, 25.233), so 3 percent of that coordinate
+        // is a 5.133 m band on X, a 2.067 m band on Y and a 1.757 m band on Z -
+        // a scale that grows with wherever the channel happened to put the actor
+        // rather than with anything the run measures, and on X wider than the
+        // per-sample band the same figure sits inside further down. The
+        // recording's own path length is the scale the per-sample band reads, so
+        // this reads it too: 99.825 m of path over 264 samples, `0.03 * path +
+        // 0.25`, 3.245 m of room, which is the per-sample band's own width at
+        // index 263, because the recording's `end=` is its last sample's position
+        // to the word - both `4309C745 420E4792 41C9DCBF` - and the two figures
+        // compared here are the replay's last position and that one.
+        //
+        // The path room is the row's scale and the coordinate figure is kept as a
+        // cap on it, the tighter of the two per axis, so that no axis ends up
+        // wider than the band this one replaced. X moves in, 5.133 m to 3.245 m,
+        // and that is what catches a 4.0 m error in the recording's own `end=` on
+        // a host that is not linux-x64. Y and Z do not move, staying at 2.067 m
+        // and 1.757 m: the uniform 3.245 m would have been looser on both, and a
+        // 2.5 m error on Y or a 2.0 m error on Z would have passed where the band
+        // before this one caught them. Both runs are in docs/found/Q171.md.
         let mut path = 0.0f32;
         for pair in run.samples.windows(2) {
             path += crate::vehicle_math::len(crate::vehicle_math::sub(
@@ -56370,8 +56379,10 @@ mod tests {
                 pair[1].position,
             ));
         }
-        let end_room = 0.03 * path + 0.25;
+        let path_room = 0.03 * path + 0.25;
         for axis in 0..3 {
+            let coordinate_room = 0.03 * run.end[axis].abs() + 1.0;
+            let end_room = path_room.min(coordinate_room);
             assert!(
                 (trace.end[axis] - run.end[axis]).abs() <= end_room,
                 "the end position: got {:?} recorded {:?} (the band allows {end_room:.3})",
