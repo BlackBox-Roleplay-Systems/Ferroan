@@ -1689,15 +1689,24 @@ async fn the_agents_and_the_teleport_answer_the_recording() {
 /// cases are driven through, the frame the agent list reads and the teleport
 /// hands to, and every spec the frame's sink took since the last drain.
 ///
-/// The recording's `handle` is deliberately not carried. The frame is built by
-/// `TerrainFrame::start_region`, whose two parameters are a heightmap and a
-/// parcel map (`crates/ferroan-scene/src/frame/scene_open.rs` 32–34), so the
-/// frame holds no region handle to compare one against, and neither spec does:
-/// `ServerTeleport::WithinRegion` carries no handle because the circuit answers
-/// the one its arrival carries (`crates/ferroan-scene/src/server_teleport.rs`
-/// 47–50). The recorded handle is therefore a fixture value with nothing on the
-/// other side of the comparison, and `parse_transfer` reads the token for its
-/// shape and not for a match.
+/// The recording's `handle` is deliberately not carried, because the
+/// comparison it would feed has no second operand. The spec the transfer half
+/// matches is `ServerTeleport::WithinRegion`, which carries no handle field:
+/// the circuit answers with the one its arrival carries, so the caller never
+/// names one (`crates/ferroan-scene/src/server_teleport.rs` 47–50, 51–64). The
+/// frame does hold a handle of its own — `set_region_handle` installs one and
+/// `region_handle` reads it back
+/// (`crates/ferroan-scene/src/frame.rs` 7719, 7730) — but `start_region` takes
+/// neither a handle nor a location
+/// (`crates/ferroan-scene/src/frame/scene_open.rs` 32–34), this rig never
+/// installs one, and a fresh frame answers 0 (7729), so reading it back here
+/// would measure the fixture against this test's own omission. The scene
+/// crate's teleport replay does read it back and holds it against the
+/// recording's own (`crates/ferroan-scene/src/frame/tests/teleports_replay.rs`
+/// 783–787, 805–809); that witnesses the install and not the spec. The
+/// recorded handle is therefore a fixture value with nothing on the other side
+/// of this comparison, and `parse_transfer` reads the token for its shape and
+/// not for a match.
 struct AgentsHost {
     admin: RemoteAdmin,
     frame: Arc<TerrainFrame>,
@@ -2028,7 +2037,8 @@ fn assert_sixteen_members(label: &str, case: &Value) -> usize {
 /// region's own at `Scene.cs` 5404 when the name is this region's, and the
 /// recording carries that same value in `regions[].handle`, so comparing them
 /// would read the fixture against itself and could not redden on anything
-/// Ferroan did; `AgentsHost` carries why neither side has a handle to compare.
+/// Ferroan did; `AgentsHost` carries why the spec on the other side has no
+/// handle to be compared with.
 fn assert_transfers(label: &str, case: &Value, teleports: &Mutex<Vec<(Uuid, ServerTeleport)>>) {
     let recorded: Vec<String> = case["transfers"]
         .as_array()
@@ -2096,13 +2106,16 @@ fn assert_transfers(label: &str, case: &Value, teleports: &Mutex<Vec<(Uuid, Serv
 fn parse_transfer(label: &str, line: &str) -> Transfer {
     // The ten fields are counted before any of them is read, because the second
     // one is not read at all: `ServerTeleport::WithinRegion` carries no handle,
-    // so the recorded handle has no counterpart here and is consumed below. The
-    // count is what keeps that safe. `RecordingTransfer.Invoke`
-    // (`tools/remote-admin-oracle/Program.cs` 5544–5547) writes the ten fields
-    // with single spaces and no trailing one, so a line that lost the handle
-    // would put a position component where the agent's uuid is read and fail
-    // with a message about an agent, and one that gained a field would read the
-    // first ten and pass; both are caught here instead.
+    // so the recorded handle has no counterpart here and is consumed below.
+    // `RecordingTransfer.Invoke` (`tools/remote-admin-oracle/Program.cs`
+    // 5544–5547) writes the ten fields with single spaces and no trailing one.
+    // A line that gained a field would read the first ten and pass, and the
+    // count is the only thing that catches it. A line that lost the handle
+    // would fail either way, but only at the end: the six components read one
+    // slot early, `lookat_z` reading the flags' text, which a uint spells and
+    // so parses as a float, and the read after them finds no token and reports
+    // a missing `flags` on a line whose flags are there. The count reports the
+    // shape instead.
     let tokens: Vec<&str> = line.split(' ').collect();
     assert_eq!(
         tokens.len(),
