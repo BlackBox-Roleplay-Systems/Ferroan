@@ -214,6 +214,10 @@ use crate::KeyframeMotion;
 // The status state the Q469 replay reads back (Request::PartStatusState).
 #[cfg(test)]
 use crate::stored_scene::PartStatusState;
+// The three part-camera fields the Q480d replay reads back
+// (Request::PartCameraState).
+#[cfg(test)]
+use crate::stored_scene::PartCameraState;
 // The detect records the Q469 collision seam carries. The production door
 // that posts the events from a physics update is P5.47b's and P4.G26.8's, so
 // this row's frame holds the filter walk and the routing alone and the test
@@ -320,6 +324,15 @@ mod scene_ground_textures_modify_land;
 // Q569d: the capability word and the light-share push's frame half, in its
 // own file per the row's busy-file rule, as Q618's is.
 mod scene_capability_light_share;
+// Q803: the environment module's door and the script-driven settings save's
+// frame half, in its own file per the same rule, beside Q569d's — the two
+// halves of one ownership, the region's `SimulationState::environment` and
+// this. `frame.rs` carries the `mod` line, the `settings_save_rx` field, the
+// three `Request` variants and the three dispatch arms, and adds no import:
+// the door's types are reached from here by full path, and the `SCENE_*` names
+// this file already imports are `ferroan_scripting::scene_ids`'s, which the
+// door does not use.
+mod scene_environment_door;
 // Q549's bot create, remove and identity handlers, one `impl Scene` block in
 // its own file beside the Q795c modules rather than inside this file's: the
 // nine bodies the row binds (P4.G26.1) and the two helpers they share. Not a
@@ -385,6 +398,12 @@ mod scene_name_facts;
 // carries only the declaration, the two `scene_ids` names the dispatch below
 // matches on and the two arms themselves.
 mod scene_agent_rot;
+// Q480d's (P4.G9.6d) own module, not a Q795 move: the row adds no banner group
+// to this file, so the four part-camera write handlers live in their own
+// `impl Scene` from the start, and this file carries only the declaration, the
+// `mod tests` line beside it and the four dispatch arms. The four `scene_ids`
+// names the arms match on arrive by the glob above, as every row's do.
+mod scene_part_camera;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -399,6 +418,11 @@ mod scene_agent_rot;
 mod scene_animation;
 mod scene_bot_nav;
 mod scene_camera_getters;
+// Q480c's follow-cam row: the two scene calls, the parameter walk with the
+// pin's code-9 mix-up kept and the one-viewer send. New methods of this row
+// land in `scene_camera_params.rs` and not in this file; the declaration and
+// the dispatch arms below are the only edits it carries.
+mod scene_camera_params;
 // Q474's damage and health row: the two scene calls, the two lane calls' frame
 // half and the per-call delivery. New methods of this row land there and not in
 // this file, which is busy; the declarations, the import names and the dispatch
@@ -406,6 +430,7 @@ mod scene_camera_getters;
 mod scene_damage_health;
 mod scene_detected_pose;
 mod scene_engine_identity;
+mod scene_inventory_edits;
 mod scene_inventory_getters;
 mod scene_link_inventory;
 mod scene_object_animation;
@@ -2517,6 +2542,27 @@ pub(crate) enum Request {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
     },
+    /// The region's environment module, installed before logins (Q803): the
+    /// same `Arc` the region's `SimulationState::environment` holds, so the
+    /// frame thread reads the module the cap handlers, the stores and the
+    /// light-share push write and one region has one `m_DefaultEnv` and not one
+    /// per half of it. The pin's LSL code reaches it through
+    /// `World?.RequestModuleInterface<IEnvironmentModule>()` once
+    /// `EnvironmentModule.AddRegion` (108-116) has registered it; Ferroan's
+    /// scripts have no module registry, so the install is the door.
+    EnvironmentModule {
+        module: crate::environment_door::SharedEnvironment,
+        reply: oneshot::Sender<()>,
+    },
+    /// One getter read through the installed module (Q803):
+    /// `GetRegionDayLength` (`EnvironmentModule.cs` 1063-1066), the one of the
+    /// twelve the row names with no clock in it — `GetDayFractionTime`
+    /// (1013-1018) reads `Util.UnixTimeSinceEpochSecs` inside the method and
+    /// has no seam. `None` before the module's `RegionLoaded` ran, or before
+    /// the region installed the module at all.
+    EnvironmentRegionDayLength {
+        reply: oneshot::Sender<Option<i32>>,
+    },
     /// One estate access delta's frame half (Q617): the alert the pin sends
     /// at once and the `setaccess` manager list reply, queued on the
     /// requesting viewer's feed in that order, and the parcel map's estate
@@ -2754,6 +2800,14 @@ pub(crate) enum Request {
         object: Uuid,
         item: Uuid,
         reply: oneshot::Sender<Option<Uuid>>,
+    },
+    /// One landmark fetch's answer, posted by the region's landmark worker
+    /// with the job it took (Q448). The frame parses the landmark's text and
+    /// answers the asker's prim through the dataserver fan-out; the worker does
+    /// not wait. A stopped frame refuses the post.
+    LandmarkFetched {
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
     },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
@@ -2996,6 +3050,14 @@ pub(crate) enum Request {
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
+    },
+    /// The three part-camera fields one part carries, for the Q480d
+    /// recording's replay. Test-only: no LSL function reads them back, so the
+    /// recording cannot carry a value and the replay compares these.
+    #[cfg(test)]
+    PartCameraState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartCameraState>>,
     },
     /// The prim facts the email family's lane bodies read (Q370), on the same
     /// pattern and for the same reason as [`Request::SimulatorFacts`](#variant.SimulatorFacts)
@@ -3287,6 +3349,17 @@ pub(crate) enum Request {
     #[cfg(test)]
     SamplePhysics {
         reply: oneshot::Sender<Result<Pose, Refusal>>,
+    },
+    /// One script-driven `RegionSettings.Save()` admitted on the frame thread
+    /// (Q803). The job rides the frame's own bounded queue to the region's
+    /// write worker, which runs the read-modify-write the five viewer-driven
+    /// paths run; the frame thread does not wait for it. `done` is the
+    /// caller's answer — `Ok(())` once the row is stored, `Err` with the
+    /// store's own words when the read or the write failed, and `Err` when the
+    /// queue refused the job — and `None` admits it with nobody waiting.
+    SaveRegionSettings {
+        use_estate_sun: bool,
+        done: Option<oneshot::Sender<Result<(), String>>>,
     },
     /// The height the worker's retained field reads at region XY. Tests only:
     /// the startup map is checked through the scene-owned field, as
@@ -4203,6 +4276,9 @@ pub struct TerrainFrame {
     /// Notecard assets the frame has accepted and the region's asset worker
     /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
     notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
+    /// Landmark assets the frame has accepted and the region's landmark worker
+    /// has not taken (Q448). Handed out once by [`Self::landmark_inbox`].
+    landmark_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -4226,6 +4302,13 @@ pub struct TerrainFrame {
     /// job run on the frame thread; the handle keeps only the receiver, to
     /// hand the worker once (Q450d).
     script_rez_rx: Mutex<Option<ScriptRezQueue>>,
+    /// Script-driven `RegionSettings.Save()` jobs [`Scene`] has admitted and
+    /// the region's write worker has not taken yet, bounded by
+    /// [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS)
+    /// (Q803). The sender lives on [`Scene`], because the admit runs on the
+    /// frame thread; the handle keeps only the receiver, to hand the worker
+    /// once through [`Self::settings_save_inbox`], as Q450d's script rez does.
+    settings_save_rx: Mutex<Option<crate::environment_door::SettingsSaveInbox>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -6156,6 +6239,18 @@ impl TerrainFrame {
         fetch: NotecardFetch,
     ) -> Result<(), TerrainError> {
         self.request(Request::NotecardFetched { job, fetch })
+    }
+
+    /// One landmark fetch's answer, posted by the region's landmark worker with
+    /// the job it took (Q448). The frame parses the landmark's text and posts
+    /// the answer through the dataserver fan-out; the worker does not wait. A
+    /// stopped frame refuses the post.
+    pub fn landmark_fetched(
+        &self,
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::LandmarkFetched { job, fetch })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -8403,6 +8498,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The three part-camera fields one part carries, read the way Q480d's
+    /// replay compares them: the eye and at offsets and the mouselook flag the
+    /// stored part holds after the script's writes landed. Tests only, as
+    /// [`Self::part_status_state`] is — the recording carries no value for
+    /// them, because no LSL function reads them back.
+    #[cfg(test)]
+    pub(crate) fn part_camera_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<PartCameraState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartCameraState { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// Drive the Q469 collision door for one destination prim: the filter
     /// consult and the `SendCollisionEvent` routing
     /// (`SceneObjectPart.cs` 2903-2960) over the detect records the caller
@@ -9335,6 +9445,13 @@ fn answer(
             }
             let _ = reply.send(scene.permission_mode);
         }
+        Request::EnvironmentModule { module, reply } => {
+            scene.environment = Some(module);
+            let _ = reply.send(());
+        }
+        Request::EnvironmentRegionDayLength { reply } => {
+            let _ = reply.send(scene.environment_region_day_length());
+        }
         Request::EstateAccessDelta { agent, send, reply } => {
             // The pin's worker sends the ban branch's alerts inline (1067
             // onward, Q618) and the owner-only gate's (1208) before it
@@ -9561,6 +9678,9 @@ fn answer(
         Request::ItemExperience { reply, .. } => {
             let _ = reply.send(item_experience);
         }
+        Request::LandmarkFetched { job, fetch } => {
+            scene.landmark_fetched(job, fetch);
+        }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
         }
@@ -9783,6 +9903,11 @@ fn answer(
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
             let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::PartCameraState { local_id, reply } => {
+            let state = scene.objects.part_camera_state(local_id);
+            let _ = reply.send(state);
         }
         Request::PartFacts { prim, item, reply } => {
             // Q370: the prim facts the email family's lane bodies read, on the
@@ -10176,6 +10301,15 @@ fn answer(
             // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(Refusal::Stopped));
+        }
+        Request::SaveRegionSettings {
+            use_estate_sun,
+            done,
+        } => {
+            // The admit, on the frame thread: the job goes to the region's
+            // write worker and the answer goes back with it, so the frame never
+            // waits on the row (Q803).
+            scene.admit_settings_save(use_estate_sun, done);
         }
         #[cfg(test)]
         Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
@@ -19949,6 +20083,14 @@ impl Scene {
             // frame's own kept camera state (`motion.rs`'s `handle_camera`).
             SCENE_GET_CAMERA_POS => self.scene_get_camera_pos(call),
             SCENE_GET_CAMERA_ROT => self.scene_get_camera_rot(call),
+            // Q480c's two follow-cam calls (P4.G9.6c): the granting viewer
+            // gets one packet per granted call. The bodies are the Phlox
+            // faces in `LSLSystemAPI.cs` 3637-3667 and 3669-3679, ported in
+            // `scene_camera_params.rs`, and neither refused leg shouts — the
+            // pin returns silently on every one of them (3641-3644 for the
+            // setter's three, 3672-3677 for the clearer's three).
+            SCENE_SET_CAMERA_PARAMS => self.scene_set_camera_params(call),
+            SCENE_CLEAR_CAMERA_PARAMS => self.scene_clear_camera_params(call),
             SCENE_SET_POS => self.scene_set_pos(call),
             SCENE_SET_ROT => self.scene_set_rot(call),
             SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
@@ -20038,6 +20180,15 @@ impl Scene {
             SCENE_GET_INVENTORY_DESC => self.scene_get_inventory_desc(call),
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
+            // The three inventory writes (Q448): each lands on the part the
+            // call addresses through `StoredScene`'s own change path, and the
+            // fourth of the row — `llRequestInventoryData` — reads the scene
+            // too and hands its asset fetch to the region's worker. The four
+            // handlers live in `scene_inventory_edits.rs`, as the split asks.
+            SCENE_REMOVE_INVENTORY => self.scene_remove_inventory(call),
+            SCENE_ALLOW_INVENTORY_DROP => self.scene_allow_inventory_drop(call),
+            SCENE_SET_INVENTORY_PERM_MASK => self.scene_set_inventory_perm_mask(call),
+            SCENE_REQUEST_INVENTORY_DATA => self.scene_request_inventory_data(call),
             SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
             SCENE_GET_AGENT_INFO => self.scene_get_agent_info(call),
             SCENE_GET_AGENT_SIZE => self.scene_get_agent_size(call),
@@ -20199,6 +20350,21 @@ impl Scene {
             SCENE_LINKSETDATA_READ => self.scene_linksetdata_read(call),
             SCENE_LINKSETDATA_WRITE => self.scene_linksetdata_write(call),
             SCENE_LINKSETDATA_RESET => self.scene_linksetdata_reset(call),
+            // Q480d's four part-camera write calls (P4.G9.6d): the eye and at
+            // offsets on the script's own part, the pair on every part a link
+            // number selects, and the mouselook flag. The bodies are
+            // `LSLSystemAPI.cs` 3627-3635, 3681-3689 and 3691-3694 at Pin10,
+            // each a bare `SceneObjectPart` setter (5504-5517) that assigns its
+            // field and nothing else — no group mark, no schedule, no changed
+            // event and no packet — over `GetLinkParts` (7050-7079) for the
+            // link form; the handlers are this row's own module,
+            // `frame/scene_part_camera.rs`, and no body of one lives here. The
+            // row's edit to this file is this comment, the four arms, the
+            // `mod` line above and the `mod tests` line beside it.
+            SCENE_SET_CAMERA_EYE_OFFSET => self.scene_set_camera_eye_offset(call),
+            SCENE_SET_CAMERA_AT_OFFSET => self.scene_set_camera_at_offset(call),
+            SCENE_SET_LINK_CAMERA => self.scene_set_link_camera(call),
+            SCENE_FORCE_MOUSELOOK => self.scene_force_mouselook(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -33808,6 +33974,7 @@ mod tests {
     mod buy_parcel_pass_replay;
     mod cache_states;
     mod camera_getters_replay;
+    mod camera_params_replay;
     mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
@@ -33847,6 +34014,7 @@ mod tests {
     mod incoming_create;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_edits_replay;
     mod inventory_names_replay;
     mod inventory_replay;
     mod iw_inventory_replay;
@@ -33879,6 +34047,7 @@ mod tests {
     mod parcel_join;
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;
+    mod part_camera_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
@@ -33958,6 +34127,8 @@ mod tests {
         // receiver is held for its drop, as the backup one is, so the channel
         // stays open rather than closing under the sender.
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
+        let (settings_save_tx, _settings_save_hold) =
+            crate::environment_door::settings_save_channel();
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
             None,
@@ -33971,6 +34142,8 @@ mod tests {
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -33997,6 +34170,7 @@ mod tests {
             dwell_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
+            environment: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -34072,6 +34246,7 @@ mod tests {
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
+            settings_save_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
@@ -34112,6 +34287,8 @@ mod tests {
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
+            landmark_tx,
+            _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             chat_throttle: true,
@@ -55891,13 +56068,19 @@ mod tests {
                 // id: 270's DataBlock names the item that left the inventory
                 // and 160's names the object whose scripted camera was
                 // cleared, which the detach tests read straight off the feed.
+                // 160 is the packet Q480c's `llClearCameraParams` sends too,
+                // and 159 is the setter beside it: both fall on the granting
+                // viewer's own granted call, never on an arrival, and report
+                // no agent id — the setter's blocks name the camera parameter
+                // codes and the clearer names the object's root UUID.
                 // The light-share push (Q569d) falls on an environment
                 // refresh and names the method, not an agent id, in the
                 // packet's own `MethodData`.
                 | AvatarPacket::ScriptControlChange(_)
                 | AvatarPacket::GenericMessage(_)
                 | AvatarPacket::RemoveInventoryItem(_)
-                | AvatarPacket::ClearFollowCamProperties(_) => None,
+                | AvatarPacket::ClearFollowCamProperties(_)
+                | AvatarPacket::SetFollowCamProperties(_) => None,
             })
             .collect()
     }
@@ -57763,11 +57946,15 @@ mod tests {
     /// is exact.
     fn bare_scene() -> Scene {
         let (script_rez_tx, _script_rez_hold) = script_rez_channel();
+        let (settings_save_tx, _settings_save_hold) =
+            crate::environment_door::settings_save_channel();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -57794,6 +57981,7 @@ mod tests {
             dwell_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
+            environment: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -57876,6 +58064,7 @@ mod tests {
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             script_rez_tx,
+            settings_save_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
@@ -57916,6 +58105,8 @@ mod tests {
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
+            landmark_tx,
+            _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             chat_throttle: true,
