@@ -2187,6 +2187,22 @@ mod tests {
         "\"BytesFree\":130971,\"BytesUsed\":101}",
     );
 
+    /// A second linkset cell, distinct from [`PIN_LINKSET_COLUMN`], for the
+    /// child part of the group the chain test drives. It is
+    /// `cases/0/log/5/document` in
+    /// [fixtures/linkset-data/cases.json](../../../fixtures/linkset-data/cases.json),
+    /// a column the linkset oracle recorded from the pin at Q667, and its
+    /// account is the pin's own: key `k` and value `v` are one UTF-8 byte each,
+    /// so `GetCost` charges 2 of the 131072 maximum.
+    ///
+    /// Provenance is not what the child's assertion claims. What it claims is
+    /// pass-through — a part that is not the root keeps the cell the load read —
+    /// and any distinct non-empty text witnesses that. The recorded document is
+    /// used so the cell is one `LinksetStore::from_column` could load, which
+    /// is the state the stamp must leave alone, and so a reader can check the
+    /// bytes rather than take them on trust.
+    const CHILD_COLUMN: &str = "{\"Data\":{\"k\":{\"Password\":\"\",\"Value\":\"v\"}},\"BytesFree\":131070,\"BytesUsed\":2}";
+
     /// Q668: the column bridge in both directions, on the cell the C# store
     /// wrote, through the production backup enumeration, the real writer and
     /// the real loader (Q440's requirement: a script's write reaches the column
@@ -2264,6 +2280,17 @@ mod tests {
             .get(1)
             .and_then(|part| part.raw.linkset_data.clone());
         group.parts[0].raw.linkset_data = Some(PIN_LINKSET_COLUMN.to_owned());
+        // Measured, not assumed: the persist fixture's child carries no cell —
+        // `fixtures/persist/seeded.db` holds two prims and neither has a
+        // `linksetdata` — so an assertion against the loaded child would compare
+        // `None` with `None`. Giving the child a cell of its own is what makes
+        // the preserved case testable at all.
+        assert!(
+            child_cell.is_none(),
+            "the fixture's child grew a cell of its own, so this test no longer \
+             distinguishes a preserved cell from an absent one"
+        );
+        group.parts[1].raw.linkset_data = Some(CHILD_COLUMN.to_owned());
         let scene = admit_loaded(vec![group]);
         let root = scene.groups[0].parts[0].local_id;
 
@@ -2307,14 +2334,19 @@ mod tests {
             saved.contains("\\u65E5"),
             "the escaped value did not survive the re-serialisation: {saved}"
         );
-        // The child's cell is the load's own: the overlay is keyed by the root,
-        // as the pin's `SceneObjectGroup.LinksetData` re-reads off the root.
+        // The child's cell is the load's own, byte for byte: the overlay is
+        // keyed by the root, as the pin's `SceneObjectGroup.LinksetData`
+        // re-reads off the root, so the stamp touches the root's cell and
+        // nothing else. Comparing against the bytes planted above rather than
+        // against the loaded cell is what tells a preserved cell apart from an
+        // absent one, and what reddens a stamp that wrote every part.
         assert_eq!(
             prepared.batch.save[0]
                 .parts
                 .get(1)
                 .and_then(|p| p.raw.linkset_data.as_deref()),
-            child_cell.as_deref()
+            Some(CHILD_COLUMN),
+            "the backup did not carry the child's own cell through unchanged"
         );
 
         // Undo the write through the production delete, and the cell must come
