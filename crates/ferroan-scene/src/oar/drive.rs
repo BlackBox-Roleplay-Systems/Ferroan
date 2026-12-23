@@ -273,8 +273,21 @@ fn abandoned() {
     );
 }
 
+// Every `#[tokio::test]` body in this module holds `crate::parcels::limits_lock`
+// for its whole length, so the guard spans the `.await` points below it and
+// `clippy::await_holding_lock` fires on each. The hazard that lint names - an
+// executor thread blocked on a mutex another thread holds - cannot occur here:
+// the lock is a test-only serializer over the process-global counter, each
+// `#[tokio::test]` runs on its own current-thread runtime, no other task on that
+// thread asks for this lock, and nothing the code under test takes it. The
+// workspace's other nine sites carry the same allow per function (`objects.rs`
+// five, `settings.rs` two, `estate_store.rs` two); it is stated once for the
+// module because the reason is identical four times over and a reader who lands
+// on any one of them finds it here.
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::await_holding_lock)]
+
     use super::*;
 
     /// The two ids this module's reads name, taken from the catalog so a renamed
