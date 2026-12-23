@@ -193,6 +193,9 @@ async fn run_backup_writer(
 /// what the first started. A skipped store loses the message's removals, since
 /// the writer consumes the message either way (`objects.rs` 141-153): the error
 /// goes to the ack where one was sent, to the log at 151-152 where none was.
+/// What that error quotes is bounded and the rest counted, because the removal
+/// list is bounded at `region.land-removals`'s 65,536 and an outage refuses
+/// every one of them twice.
 ///
 /// `LandManagementModule.Clear` (874-897) gives the **opposite** order — the
 /// default parcel is stored at 888 and `TriggerLandObjectRemoved` fires for every
@@ -217,14 +220,28 @@ async fn write_land(
         // The pin's order: every slave goes before the master is stored, so a
         // crash between the two leaves the join undone rather than an older slave
         // covering the master's cells.
-        let mut refused: Vec<(Uuid, String)> = Vec::new();
+        //
+        // Every removal is attempted, but only a bounded prefix of the refusals is
+        // kept: the list is bounded at `region.land-removals`'s 65,536 and an
+        // outage refuses every one of them twice, so a detail quoting each would
+        // cost one allocation per parcel and put a multi-megabyte string in the
+        // single `tracing::error!` record at 151-152. The cap is on the text and
+        // not on the work, and is the rule `object_in.rs`'s unknown-action log
+        // carries.
+        const REFUSED_QUOTED: usize = 8;
+        let mut refused = 0usize;
+        let mut detail: Vec<String> = Vec::new();
         for parcel in removals {
             match remove_land_object(&pool, *parcel).await {
                 Ok(()) => {}
                 Err(first) => match remove_land_object(&pool, *parcel).await {
                     Ok(()) => {}
                     Err(second) => {
-                        refused.push((*parcel, format!("{first}; the retry answered {second}")));
+                        refused += 1;
+                        if detail.len() < REFUSED_QUOTED {
+                            let why = format!("{first}; the retry answered {second}");
+                            detail.push(format!("{parcel}: {why}"));
+                        }
                     }
                 },
             }
@@ -232,13 +249,14 @@ async fn write_land(
         // A removal that did not take leaves its row standing, and storing the
         // master's union over that row is the state the next load reads back as
         // the slave. Skip the store and say so instead.
-        if !refused.is_empty() {
-            let detail: Vec<String> = refused
-                .iter()
-                .map(|(parcel, error)| format!("{parcel}: {error}"))
-                .collect();
+        if refused > 0 {
+            let tail = if refused > detail.len() {
+                format!("; and {} more", refused - detail.len())
+            } else {
+                String::new()
+            };
             return Err(format!(
-                "a land removal failed and the parcel's store was skipped: {}",
+                "a land removal failed and the parcel's store was skipped: {}{tail}",
                 detail.join("; ")
             ));
         }
@@ -600,6 +618,58 @@ mod tests {
             parcel.name, before,
             "the store did not run, so the row still carries the bytes it arrived with"
         );
+    }
+
+    /// The refusal detail is bounded and the rest counted. An outage refuses every
+    /// removal twice and the list is bounded at `region.land-removals`'s 65,536,
+    /// so without the cap the ack and the log record scale with that bound and one
+    /// string is allocated per parcel.
+    ///
+    /// The parcels are stored first because the refusal trigger is a `BEFORE
+    /// DELETE` on a row: a removal of a parcel the store does not hold deletes
+    /// nothing, fires no trigger and succeeds, which is what
+    /// `a_removal_of_a_parcel_nothing_stored_is_not_an_error` witnesses. Twelve
+    /// stored rows make twelve refusals, enough to pass the cap of eight.
+    #[tokio::test]
+    async fn a_refused_removal_list_quotes_a_bounded_detail_and_counts_the_rest() {
+        let writer = land_writer();
+        let seeded = seeded_land(&writer).await;
+        let ids: Vec<Uuid> = (0..12u128)
+            .map(|index| Uuid::from_u128(0xC0FF_EE00 + index))
+            .collect();
+        for id in &ids {
+            let mut land = seeded.clone();
+            land.parcel.id = *id;
+            writer
+                .send(Some(land), Vec::new())
+                .await
+                .expect("the row is stored so its removal has something to fail on");
+        }
+        refuse_land_deletes(&writer).await;
+        let error = writer
+            .send(None, ids.clone())
+            .await
+            .expect_err("every removal fails twice under the trigger");
+        assert!(
+            error.contains("store was skipped"),
+            "the ack still names the skip: {error}"
+        );
+        assert!(
+            error.contains("; and 4 more"),
+            "the four refusals past the cap are counted, not quoted: {error}"
+        );
+        for id in ids.iter().take(8) {
+            assert!(
+                error.contains(&id.to_string()),
+                "the first eight are quoted: {error}"
+            );
+        }
+        for id in ids.iter().skip(8) {
+            assert!(
+                !error.contains(&id.to_string()),
+                "the ninth and after are counted, not quoted: {error}"
+            );
+        }
     }
 
     /// The removals run in the order the message names, and a removal of a parcel
