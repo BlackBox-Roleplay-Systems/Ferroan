@@ -170,9 +170,9 @@ const PARTNER_REGION_NAME: &str = "Ferroan HG Partner";
 /// harness second grid's.
 const PARTNER_REGION_UUID: &str = "b7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5";
 const PARTNER_ESTATE_OWNER: &str = "5f3a9c21-8d74-4b0e-a6c8-1e97b4d2f830";
-/// One tile east of the harness second grid's location: the two pair grids
-/// keep the template's coordinates clear of each other, as
-/// [`super::grid_hg`] keeps the second grid's clear of the first's.
+/// Two tiles east of the harness second grid's location, 1004 against 1002:
+/// the two pair grids keep the template's coordinates clear of each other, as
+/// [`super::grid_hg`] keeps the second grid's clear of the first's neighbour.
 const PARTNER_X: u32 = 1004;
 const PARTNER_Y: u32 = 1000;
 
