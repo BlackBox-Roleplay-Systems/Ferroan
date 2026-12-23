@@ -27,6 +27,7 @@
 use super::*;
 use crate::objects::InventoryItem;
 use crate::region_start::INV_TYPE_LSL;
+use crate::terse::{ViewerFeed, ViewerUpdate};
 use ferroan_diag::{REGION_LANDMARK_FETCH_JOBS, REGION_LANDMARK_TEXT_BYTES};
 use ferroan_scripting::scene_ids::{
     SCENE_ALLOW_INVENTORY_DROP, SCENE_GET_INVENTORY_PERM_MASK, SCENE_REMOVE_INVENTORY,
@@ -1501,5 +1502,160 @@ fn a_landmark_body_past_the_ceiling_answers_the_empty_text_and_reports() {
         crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse"),
         before + 1,
         "a body at the ceiling must not report"
+    );
+}
+
+// ── The offers the two scheduled writes hand the viewers ────────────────────
+
+/// The agent the three offer cases log a viewer in as.
+const EDITS_VIEWER: u128 = 0x3333;
+
+/// The local ids the full updates a viewer's feed is holding name, sorted: the
+/// entity queue dequeues in priority order and not in insertion order, so a pair
+/// is compared as a set and the claim is which parts were offered and not the
+/// order they came out in.
+///
+/// This is the one observable in this file no stored-part read-back shows.
+/// `StoredScene`'s write lands whether or not the offer follows it, so a handler
+/// that lost its `offer_edit` line left every case above green: the three
+/// mutations in `.scratch/mutate-offers.py` — deleting the removal's line,
+/// deleting the drop's, and moving the removal's onto the group's root — were
+/// each green against the whole suite, and `.scratch/logs/mutate-offers-*.log`
+/// carries the three runs. The shape is `colour_replay.rs`'s `offered_fulls`,
+/// which the same gap forced there.
+fn edits_drain_fulls(feed: &ViewerFeed) -> Vec<u32> {
+    let mut ids: Vec<u32> = Vec::new();
+    while let Some(update) = feed.take_update() {
+        match update {
+            ViewerUpdate::Full { part, .. } => ids.push(part.local_id),
+            // `ViewerUpdate` implements no `Debug`, so the kind is named rather
+            // than printed, as `colour_replay.rs`'s helper does.
+            ViewerUpdate::Probe { .. } => panic!("a write left the viewer holding a probe"),
+            ViewerUpdate::Kill { .. } => panic!("a write left the viewer holding a kill"),
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse { .. } => {
+                panic!("a write left the viewer holding a terse block")
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids
+}
+
+/// One viewer attached to the frame and its feed, the two `frame.rs`'s own
+/// rez-and-full-update case runs, and whatever the attach and the login queued
+/// drained. `offer_edit` walks the frame's viewer order and skips every agent
+/// whose circuit is not open, so a frame with no viewer offers to nobody — which
+/// is every frame the cases above build, and why none of them can see an offer.
+fn edits_viewer(frame: &TerrainFrame) -> Arc<ViewerFeed> {
+    let agent = Uuid::from_u128(EDITS_VIEWER);
+    let (_avatar, feed, _seeds) = attach(frame, agent);
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    wait_frames(frame, 2);
+    let _ = edits_drain_fulls(&feed);
+    feed
+}
+
+/// `llRemoveInventory`'s update. `RemoveInventoryItem` ends at
+/// `m_part.ScheduleFullUpdate()` (`SceneObjectPartInventory.cs` 1494) — the part
+/// whose `TaskInventory` the walk read, so the **calling** part and not the
+/// group's root. The case holds the two-prim group and addresses the call at the
+/// child, so the offer it requires names the child and not the root: in a
+/// one-prim frame the two are the same prim, which is why deleting the line or
+/// re-aiming it at the root both left the suite green before this case.
+///
+/// A miss offers nothing either. `itemId` stays `UUID.Zero` (5689), so
+/// `RemoveInventoryItem` never runs, nothing steps the serial (the case above
+/// holds that) and nothing is scheduled.
+#[test]
+fn the_removal_offers_the_calling_part_and_not_the_root() {
+    let child = Uuid::from_u128(EDITS_CHILD);
+    let frame = edits_group_frame(vec![edits_part(), edits_child_part()], false, false);
+    let child_local = frame
+        .local_id_of_uuid(child)
+        .expect("the group holds the child");
+    let feed = edits_viewer(&frame);
+
+    let answer = edits_call_from(
+        &frame,
+        SCENE_REMOVE_INVENTORY,
+        child,
+        text_args("Q448ChildCard"),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        edits_drain_fulls(&feed),
+        vec![child_local],
+        "the removal must offer the calling part: ScheduleFullUpdate rides m_part, whose inventory the name walk read"
+    );
+
+    edits_call_from(&frame, SCENE_REMOVE_INVENTORY, child, text_args("Q448Nope"));
+    assert!(
+        edits_drain_fulls(&feed).is_empty(),
+        "a missing name must offer nothing: the pin schedules no update on the miss"
+    );
+}
+
+/// `llAllowInventoryDrop`'s update, and why it names the group and not the root
+/// alone: the body calls `RootPart.aggregateScriptEvents()` (5698), which on the
+/// root takes the `ParentGroup.RootPart == this` branch (`SceneObjectPart.cs`
+/// 5491-5493) into the group's own aggregation, and that ends at
+/// `ScheduleGroupForFullUpdate()` (`SceneObjectGroup.cs` 3128, 4047-4063) — the
+/// root's full update **and every child's**. `(add != 0)` picks the bit and the
+/// aggregation runs whatever it picked, so both branches schedule.
+///
+/// The call is addressed at the child, so a handler that offered the part it was
+/// called on would name the child alone and fail here as the removal case fails
+/// on a handler that offers the root.
+#[test]
+fn the_drop_offers_the_whole_group_on_both_branches() {
+    let child = Uuid::from_u128(EDITS_CHILD);
+    let frame = edits_group_frame(vec![edits_part(), edits_child_part()], false, false);
+    let root = edits_local(&frame);
+    let child_local = frame
+        .local_id_of_uuid(child)
+        .expect("the group holds the child");
+    let mut both = vec![root, child_local];
+    both.sort_unstable();
+    let feed = edits_viewer(&frame);
+
+    for add in [1, 0] {
+        let answer = edits_call_from(&frame, SCENE_ALLOW_INVENTORY_DROP, child, int_args(&[add]));
+        assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+        assert_eq!(
+            edits_drain_fulls(&feed),
+            both,
+            "llAllowInventoryDrop({add}) must carry ScheduleGroupForFullUpdate: the root and every child, whatever (add != 0) picked"
+        );
+    }
+}
+
+/// The negative half of the pair, and the one place the row's offer and the
+/// pin's part company. The pin's `AggregatePerms` ends at
+/// `if (needUpdate) RootPart.ScheduleFullUpdate()`
+/// (`SceneObjectGroup.Inventory.cs` 346, 442-443), so a mask write moves the
+/// group's cached effective permissions and the pin schedules the root's full
+/// update for it; Ferroan caches no effective permissions to compare against and
+/// offers nothing. `docs/found/Q448.md` records the difference and the two ways
+/// to close it, and the handler's own doc names it as a divergence.
+///
+/// The case is worth holding for that reason and not for the write it repeats:
+/// the two above pass whether or not a handler offers, and this is the one that
+/// reddens if an implementation starts offering on every write.
+#[test]
+fn the_mask_write_offers_nothing_which_is_the_recorded_divergence() {
+    let child = Uuid::from_u128(EDITS_CHILD);
+    let frame = edits_group_frame(vec![edits_part(), edits_child_part()], true, true);
+    let feed = edits_viewer(&frame);
+
+    let answer = edits_call_from(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        child,
+        text_two_ints("Q448ChildMask", &[0, ferroan_types::PERM_MODIFY as i32]),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert!(
+        edits_drain_fulls(&feed).is_empty(),
+        "the mask write offers nothing: the pin schedules it conditionally on a cache Ferroan carries none of, and docs/found/Q448.md records that"
     );
 }

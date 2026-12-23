@@ -123,7 +123,14 @@ impl Scene {
     /// the stored `AllowedDrop` field and the `PrimFlags.AllowInventoryDrop`
     /// bit the object update carries, because the pin writes both and
     /// persists both. The body's own comment (5696-5697) records that the
-    /// aggregation is what sends the update, so the offer follows it.
+    /// aggregation is what sends the update, so the offer follows it — and
+    /// because the aggregation is called **on the root** (5698), it takes the
+    /// `ParentGroup.RootPart == this` branch (`SceneObjectPart.cs` 5491-5493)
+    /// into the group's own aggregation, which ends at
+    /// `ScheduleGroupForFullUpdate()` (`SceneObjectGroup.cs` 3128, 4047-4063):
+    /// the root's full update **and every child's**, so the offer names the
+    /// group's parts and not the root alone. `(add != 0)` picks the bit and the
+    /// aggregation runs whatever it picked, so both branches schedule.
     pub(super) fn scene_allow_inventory_drop(&self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -138,20 +145,43 @@ impl Scene {
             return nothing;
         };
         self.objects.set_allowed_drop(root, add != 0);
-        self.offer_edit(&[Offer::Full(root)]);
+        // `ScheduleGroupForFullUpdate` (`SceneObjectGroup.cs` 4047-4063), which
+        // the root's aggregation ends at: the root's full update and every
+        // child's, root first as the stored group keeps them.
+        let offers: Vec<Offer> = self
+            .objects
+            .group_local_ids(root)
+            .unwrap_or_else(|| vec![root])
+            .iter()
+            .map(|id| Offer::Full(*id))
+            .collect();
+        self.offer_edit(&offers);
         nothing
     }
 
     /// `llSetInventoryPermMask` (Q448): `LSLSystemAPI.cs` 5525-5556. The gate
-    /// in the pin's order, then `GetInventoryItem(itemName)` (5530) — a miss
-    /// returns silently — and the `mask` argument picking the item's category,
-    /// any other index writing nothing and invalidating nothing (5553-5554).
+    /// in the pin's order (5527-5528), then `GetInventoryItem(itemName)` (5530)
+    /// — a miss returns silently — and the `mask` argument picking the item's
+    /// category, any other index writing nothing and invalidating nothing
+    /// (5550-5551, the `default` arm).
     /// [`StoredScene::set_item_perm_mask`] runs the two converters
     /// (`crate::inventory_edits`) and the write; the pin's closing
-    /// `InvalidateDeepEffectivePerms()` and `AggregatePerms()` (5555-5556) flip
+    /// `InvalidateDeepEffectivePerms()` and `AggregatePerms()` (5554-5555) flip
     /// two cached aggregates Ferroan caches none of, its linkset fold running
-    /// on read off the very rows this writes, and it schedules no update, so
-    /// the frame offers nothing here as it does for `llSetObjectPermMask`.
+    /// on read off the very rows this writes.
+    ///
+    /// The frame offers nothing here, and **that is a recorded divergence and
+    /// not a match**: `AggregatePerms` (`SceneObjectGroup.Inventory.cs` 346)
+    /// recomputes each part's `AggregatedInner*Perms` from the inventory
+    /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2700, folding
+    /// `Inventory.AggregateInnerPerms`) and ends at
+    /// `if (needUpdate) RootPart.ScheduleFullUpdate()` (442-443), so the pin
+    /// schedules the root's full update whenever the item's words move the
+    /// group's cached effective permissions — which a write to an item's mask
+    /// does. Ferroan caches no effective permissions to compare against, so it
+    /// cannot see that the aggregate moved, and offering unconditionally would
+    /// send the update the pin withholds when the aggregate does not move.
+    /// `docs/found/Q448.md` records the difference and the two ways to close it.
     pub(super) fn scene_set_inventory_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
