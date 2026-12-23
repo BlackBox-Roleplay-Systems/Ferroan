@@ -22,25 +22,31 @@
 //! open-question cap, which the pin reaches nowhere and bounds nowhere, and
 //! the sweep of a departed granter's question before that cap bites.
 //!
-//! The last case is not a branch case at all. It composes the region-start
+//! Four cases are not branch cases at all. Each composes the region-start
 //! harness `controls_state.rs` already drives (682-724 to start one and 954
 //! factored out) with this file's viewer and answer, starts a real script on
 //! the frame's real thread, and observes the granted mask coming out of that
 //! script's own `run_time_permissions` handler as a say — the delivery the
-//! twelve cases above cannot see, a frame with no script thread answering
-//! `post_run_time_permissions` at its `script_clock` guard.
+//! twelve branch cases above cannot see, a frame with no script thread
+//! answering `post_run_time_permissions` at its `script_clock` guard. They
+//! are the granted answer, the sitter's implicit grant, the attachment
+//! wearer's implicit grant, and a sitter's refusal of a bit its implicit
+//! mask does not carry.
 //!
 //! The pin's bodies are `LSLSystemAPI.cs` 3324-3404 (`llRequestPermissions`),
-//! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`) and
-//! 3472-3503 (`EndPermissions`) at Pin10 `7dbaf74dd6`, with
+//! 3301-3322 (`handleScriptAnswer`), 3413-3419 (`llGetPermissions`),
+//! 3472-3503 (`EndPermissions`), 3238-3264 (`GetImplicitPermissions`) and
+//! 3266-3285 (`RequestImplicitPermissions`) at Pin10 `7dbaf74dd6`, with
 //! `LLClientView.SendScriptQuestion` 12481-12499.
 //!
-//! Two of the pin's implicit-grant legs — an attachment's wearer and a sitter
-//! anywhere on the linkset — are carried by `scene_permissions.rs` and have no
-//! case here: seating an avatar and admitting an attachment each need a
-//! presence state this file's frame does not build, and the legs are recorded
-//! as pending in [docs/found/Q809.md](../../../../../docs/found/Q809.md)
-//! beside the row's oracle recording and its live scenario.
+//! The pin's two implicit-grant legs — an attachment's wearer and a sitter
+//! anywhere on the linkset — have cases here: the sitter through the viewer
+//! pipeline's own `sit_request` door (Q198a), and the wearer through the
+//! frame's test-only `admit_attachment` door onto `Scene::add_attachment`,
+//! the one place Ferroan writes both halves of the attach and whose
+//! production handlers are P2.13c/d/e. What stays pending is the row's
+//! oracle recording and its live scenario, Q809b's, in
+//! [docs/found/Q809.md](../../../../../docs/found/Q809.md).
 
 use super::*;
 use ferroan_scripting::{RegionNote, SceneArgs, SceneOwner, ScriptThread};
@@ -76,6 +82,10 @@ const PERM_CAP: usize = 64;
 const PERM_TAKE: i32 = 4;
 /// `SlConst.PERMISSION_TRIGGER_ANIMATION` (SlConst.cs 221 at Pin10).
 const PERM_TRIGGER: i32 = 16;
+/// `SlConst.PERMISSION_ATTACH` (SlConst.cs 211 at Pin10): the bit only the
+/// attachment wearer's implicit mask carries, so a sitter asking it is put
+/// to the question like any other avatar.
+const PERM_ATTACH: i32 = 32;
 
 fn part_uuid() -> Uuid {
     Uuid::from_u128(PERM_PART)
@@ -772,9 +782,9 @@ fn drain_notes(rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
 }
 
 /// Start one region script over the test's item whose `state_entry` asks the
-/// owner for `PERMISSION_TAKE_CONTROLS` and whose `run_time_permissions`
-/// handler says the mask it was handed, then return the note channel and the
-/// frame's script thread.
+/// owner for `perm_word` — an LSL permission constant's name — and whose
+/// `run_time_permissions` handler says the mask it was handed, then return
+/// the note channel and the frame's script thread.
 ///
 /// This is the shape `controls_state.rs`'s end-to-end control case runs (682-724
 /// to start it, 726-739 to pump and read it) on the same region-start entry the
@@ -786,19 +796,10 @@ fn drain_notes(rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
 /// region's half and not the engine's.
 fn asked_script(
     frame: &TerrainFrame,
+    perm_word: &str,
 ) -> (std::sync::mpsc::Receiver<RegionNote>, Arc<ScriptThread>) {
-    let source = concat!(
-        "default\n",
-        "{\n",
-        "    state_entry()\n",
-        "    {\n",
-        "        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);\n",
-        "    }\n",
-        "    run_time_permissions(integer perm)\n",
-        "    {\n",
-        "        llSay(0, \"perm \" + (string)perm);\n",
-        "    }\n",
-        "}\n",
+    let source = format!(
+        "default\n{{\n    state_entry()\n    {{\n        llRequestPermissions(llGetOwner(), {perm_word});\n    }}\n    run_time_permissions(integer perm)\n    {{\n        llSay(0, \"perm \" + (string)perm);\n    }}\n}}\n"
     );
     let item = RegionScriptItem {
         item_id: item_uuid(),
@@ -866,7 +867,7 @@ fn a_granted_answer_reaches_the_scripts_run_time_permissions_handler() {
     // mask that stays zero (3498-3502).
     let frame = perm_frame_owned(Uuid::nil(), 0, granter_uuid());
     let feed = rooted(&frame, granter_uuid());
-    let (rx, thread) = asked_script(&frame);
+    let (rx, thread) = asked_script(&frame, "PERMISSION_TAKE_CONTROLS");
 
     // The script's own ask reached the viewer, and nothing is granted yet.
     let questions = questions_of(&feed);
@@ -894,5 +895,165 @@ fn a_granted_answer_reaches_the_scripts_run_time_permissions_handler() {
         perm_grant(&frame),
         (granter_uuid(), PERM_TAKE),
         "the answer wrote the granter and the mask the reader answers from"
+    );
+}
+
+/// The sitter cases' frame: the same stored part carrying an explicit sit
+/// target one metre above its centre, identity orientation and no range
+/// limit — the shape `a_sit_request_seats_the_avatar_and_answers_the_viewer`
+/// seats on. The explicit branch (`HandleAgentSit` 3819-3911) writes the
+/// seat without the engine branch's 10 m bound (3513), which the frame's
+/// physics would fail: the logged-in avatar's actor falls while `rooted`
+/// waits, and the seat the pin's sitter leg reads is the same `avatar.seat`
+/// field either branch writes.
+fn sitter_frame(owner: Uuid) -> TerrainFrame {
+    let mut part = perm_part_owned(Uuid::nil(), 0, owner);
+    part.group_position = [128.0, 128.0, 25.0];
+    part.sit_target_position = [0.0, 0.0, 1.0];
+    part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+    part.sit_target_active = true;
+    part.sit_active_range = 0.0;
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// The sitter's implicit grant, end to end: the owner sits on the test part
+/// through the viewer pipeline's own `sit_request` door (Q198a), its script
+/// asks for `PERMISSION_TAKE_CONTROLS`, and the request is granted without a
+/// question — `GetImplicitPermissions`' sitter leg (3248-3250) answers
+/// `HasSittingAvatar`, `RequestImplicitPermissions` (3266-3285) writes the
+/// grant and posts the mask, and the pin returns before the question
+/// (3359-3360). The seat is the same one `sitters_of_group` reads, and the
+/// grant comes out of the script's own `run_time_permissions` handler, so a
+/// frame that dropped the leg, granted a mask the implicit words do not
+/// carry, or posted no event leaves this red.
+#[test]
+fn a_sitter_on_the_part_is_granted_without_a_question_and_hears_the_mask() {
+    let frame = sitter_frame(granter_uuid());
+    let feed = rooted(&frame, granter_uuid());
+    frame
+        .sit_request(granter_uuid(), part_uuid(), [0.0, 0.0, 0.0])
+        .expect("the sit posts");
+    wait_frames(&frame, 2);
+    let (rx, thread) = asked_script(&frame, "PERMISSION_TAKE_CONTROLS");
+
+    let questions = questions_of(&feed);
+    assert!(
+        questions.is_empty(),
+        "the sitter's implicit grant sent no question, got {}",
+        questions.len()
+    );
+    let says = perm_says(&thread, &rx);
+    assert_eq!(
+        says,
+        vec![format!("perm {}", PERM_TAKE)],
+        "run_time_permissions reached the script with the implicitly granted mask"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the implicit grant wrote the granter and the mask the reader answers from"
+    );
+}
+
+/// The attachment wearer's implicit grant, end to end: the owner wears the
+/// test part through the frame's test-only `admit_attachment` door onto
+/// `Scene::add_attachment` — the one place Ferroan writes both halves of the
+/// attach, the group-side registry `is_attachment` reads and the presence's
+/// list `wearer_of` reads — and the request is granted without a question,
+/// `GetImplicitPermissions`' attachment leg (3244-3247) answering
+/// `IsAttachment && AttachedAvatar`. The production handlers that drive the
+/// attach are P2.13c/d/e, so this is the state a worn group carries once
+/// they land.
+#[test]
+fn an_attachments_wearer_is_granted_without_a_question_and_hears_the_mask() {
+    let frame = perm_frame_owned(Uuid::nil(), 0, granter_uuid());
+    let feed = rooted(&frame, granter_uuid());
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    frame
+        .admit_attachment(granter_uuid(), local, 4)
+        .expect("the admit posts")
+        .blocking_wait()
+        .expect("the frame answered")
+        .expect("the wearer holds a presence and the part a stored group");
+    let (rx, thread) = asked_script(&frame, "PERMISSION_TAKE_CONTROLS");
+
+    let questions = questions_of(&feed);
+    assert!(
+        questions.is_empty(),
+        "the wearer's implicit grant sent no question, got {}",
+        questions.len()
+    );
+    let says = perm_says(&thread, &rx);
+    assert_eq!(
+        says,
+        vec![format!("perm {}", PERM_TAKE)],
+        "run_time_permissions reached the script with the implicitly granted mask"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (granter_uuid(), PERM_TAKE),
+        "the implicit grant wrote the granter and the mask the reader answers from"
+    );
+}
+
+/// The sitter's refusal, read off the pin rather than granted: a request
+/// carrying a bit the sitter's implicit mask does not hold is refused by
+/// `RequestImplicitPermissions`' second test (3270) and `llRequestPermissions`
+/// proceeds on the false (3359-3360), so the sitter is put to the question
+/// like any other avatar. The sitter's mask (3248-3250) carries no
+/// `PERMISSION_ATTACH`, so the script asks for that bit and the question goes
+/// out with it. This is the case that reddens a wrong implementation dropping
+/// the `perm & !implicit == 0` conjunct: without it the sitter would be
+/// granted the bit it cannot hold, and no question would go out.
+#[test]
+fn a_sitter_asking_a_bit_outside_its_implicit_mask_is_put_to_the_question() {
+    let frame = sitter_frame(granter_uuid());
+    let feed = rooted(&frame, granter_uuid());
+    frame
+        .sit_request(granter_uuid(), part_uuid(), [0.0, 0.0, 0.0])
+        .expect("the sit posts");
+    wait_frames(&frame, 2);
+    let (rx, thread) = asked_script(&frame, "PERMISSION_ATTACH");
+
+    let says = perm_says(&thread, &rx);
+    assert!(
+        says.is_empty(),
+        "the refused request posts nothing until an answer, got {says:?}"
+    );
+    let questions = questions_of(&feed);
+    assert_eq!(
+        questions.len(),
+        1,
+        "the sitter asking a bit outside its mask is put to the question"
+    );
+    assert_eq!(
+        questions[0].questions, PERM_ATTACH,
+        "the question carries the mask the script asked for"
+    );
+    assert_eq!(
+        questions[0].task_id,
+        part_uuid(),
+        "the question's task is the asking part's UUID"
+    );
+    assert_eq!(
+        questions[0].item_id,
+        item_uuid(),
+        "the question's item is the asking item"
+    );
+    assert_eq!(
+        perm_grant(&frame),
+        (Uuid::nil(), 0),
+        "nothing is granted while the question is open"
     );
 }

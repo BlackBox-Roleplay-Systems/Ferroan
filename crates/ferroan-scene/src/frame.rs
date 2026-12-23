@@ -1954,6 +1954,22 @@ pub(crate) enum Request {
         message: String,
         reply: oneshot::Sender<usize>,
     },
+    /// Tests only: admit `agent` as the wearer of the group whose member is
+    /// `local_id`, at `point` — `Scene::add_attachment`'s two halves (the
+    /// group-side registry `is_attachment` reads and the presence's list
+    /// `wearer_of` reads) in the one call, the way the pin's attach writers
+    /// do. The client handlers that drive the attach in production are
+    /// P2.13c/d/e; Q809's implicit-grant case reads the worn state through
+    /// this door because no production path writes it yet. The answer is
+    /// `add_attachment`'s own: the seated root's uuid, or `None` when the
+    /// presence or the group is absent.
+    #[cfg(test)]
+    AdmitAttachment {
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
     /// Rewind the region-start stamp so the autoreturn sweep sees a region
     /// that started `seconds` ago (Q707). Test-only: a box the region
     /// admitted at startup carries no `Rezzed` entry, and the sweep measures
@@ -7895,6 +7911,30 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Tests only: admit one worn attachment on the frame thread, through
+    /// the request channel every scene mutation rides (D39), on the frame
+    /// thread's own `Scene::add_attachment` — the one place Ferroan writes
+    /// both halves of the attach. The answer is that call's own: the seated
+    /// root's uuid, or `None` when the presence or the group is absent. The
+    /// production handlers that drive the attach are P2.13c/d/e; Q809's
+    /// implicit-grant case reads the worn state through this door.
+    #[cfg(test)]
+    pub(crate) fn admit_attachment(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdmitAttachment {
+            agent,
+            local_id,
+            point,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// The scale one part reports, read the way a scene call reads it
     /// (Q432c's `llGetScale`, `m_host.Scale`). Tests only: the scene-call
     /// replay drives the script through the real path and reads the part's
@@ -8513,6 +8553,21 @@ fn answer(
         }
         Request::AdminDialog { message, reply } => {
             let _ = reply.send(scene.admin_dialog(&message));
+        }
+        #[cfg(test)]
+        Request::AdmitAttachment {
+            agent,
+            local_id,
+            point,
+            reply,
+        } => {
+            // `Scene::add_attachment` is the one place Ferroan writes both
+            // halves of the attach (Q571a); the production handlers that
+            // drive it are P2.13c/d/e, and Q809's implicit-grant case reads
+            // the worn state through this door. The answer is the call's
+            // own: the seated root's uuid, or `None` for an absent presence
+            // or group.
+            let _ = reply.send(scene.add_attachment(agent, local_id, point));
         }
         #[cfg(test)]
         Request::AgeRegionStart { seconds, reply } => {
