@@ -4376,6 +4376,17 @@ pub struct TerrainFrame {
     /// show because the log is not a script-visible answer.
     #[cfg(test)]
     cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+    /// [`Scene::pose_owner`]: the owner Q153c's one decision picked for this
+    /// frame when it opened. `open_scene` resolves it once from the door's
+    /// `region_ini` and its config and hands the one value to the scene and to
+    /// this copy, so a test that opens a frame through [`Self::with_region_ini`]
+    /// or [`Self::with_object_settings`] reads the door's answer and not a
+    /// second opinion about it. The scene moves to the frame thread and D39
+    /// keeps it there, which is why the handle holds a copy at all. The frame
+    /// never writes it and the production code never reads it from this side, as
+    /// [`Self::wall_override`] is.
+    #[cfg(test)]
+    pose_owner: character::PoseOwner,
 }
 
 impl TerrainFrame {
@@ -11546,9 +11557,11 @@ fn refuse_held(scene: &Scene) {
 /// Post one heartbeat with the rays and bodies the frame is holding, and with
 /// the character work the pose owner decided (Q153c).
 ///
-/// Success forwards each reply and, in tests, clears the stand-in counter.
-/// A post that does not reach the worker puts the list back. A worker that
-/// already took the list answers whatever it sent and closes the rest.
+/// Success forwards each reply, lets go of the character seats the removes
+/// named, and in tests clears the stand-in counter. A post that does not reach
+/// the worker puts the list back and keeps those seats, so the next frame asks
+/// for the removes again. A worker that already took the list answers whatever
+/// it sent and closes the rest.
 ///
 /// A region the stand-in owns posts through [`Physics::frame_tick_held`], the
 /// door it posts through today, because its character work is empty. A region
@@ -11586,6 +11599,11 @@ fn take_physics_heartbeat(
     match posted {
         Ok((pose, answer)) => {
             character::apply(scene, &answer);
+            // The worker took the job, so the seats its removes named are the
+            // worker's no longer and the frame lets them go. A refused post
+            // takes the other arm and keeps them, which is what makes the next
+            // frame ask again.
+            character::acknowledge(scene);
             #[cfg(test)]
             {
                 if !ray_wait.is_empty() || !body_wait.is_empty() {

@@ -335,6 +335,11 @@ impl TerrainFrame {
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
+        // Resolved once, so the scene and the handle's `#[cfg(test)]` copy hold
+        // one value and not two answers to one question. The scene moves to the
+        // frame thread below and D39 keeps it there, so the handle's copy is the
+        // only way a test can read what this door decided.
+        let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -501,11 +506,11 @@ impl TerrainFrame {
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
             return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
-            // Q153c's one decision, made here and never again: the operator's ini
-            // is the only config whose `[Startup] physics` selects a pose owner,
-            // so a rig that hands this door a config it built keeps D38's
-            // stand-in whatever that config says.
-            pose_owner: character::PoseOwner::resolve(region_ini, &frame_physics.config),
+            // Q153c's one decision, resolved once above and never again: the
+            // operator's ini is the only config whose `[Startup] physics`
+            // selects a pose owner, so a rig that hands this door a config it
+            // built keeps D38's stand-in whatever that config says.
+            pose_owner,
             characters: HashMap::new(),
             character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
         };
@@ -583,6 +588,8 @@ impl TerrainFrame {
             stats,
             #[cfg(test)]
             cast_refused_logs,
+            #[cfg(test)]
+            pose_owner,
         })
     }
 

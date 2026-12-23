@@ -291,6 +291,39 @@ pub(crate) fn forget_unplaced(scene: &mut Scene) {
     scene.characters.retain(|_, seat| seat.placed());
 }
 
+/// Let go of the seats the worker has been told to free, on the post that was
+/// answered.
+///
+/// [`work_for`] asks for a remove and leaves the seat in place, so a post the
+/// worker refused asks again next frame instead of losing the remove. This is
+/// the other half: an answered post is the frame's acknowledgment that the
+/// worker took the job, and the seat's presence no longer means anything to the
+/// worker after that. It drops every seat whose presence does not
+/// [`super::Body::steps`], which is the one predicate [`work_for`] reads, so the
+/// four seams the row names — the leave, the crossing, the sit and the object
+/// seat — are the four this answers, and no seam needs its own call.
+///
+/// A seat whose presence still steps is kept whether or not it is placed: the
+/// unplaced ones are creates the worker answered with a refusal, and
+/// [`forget_unplaced`] is the refusal arm's own recovery for a post that never
+/// reached it.
+pub(crate) fn acknowledge(scene: &mut Scene) {
+    let gone: Vec<Uuid> = scene
+        .characters
+        .iter()
+        .filter(|(agent, _)| {
+            !scene
+                .presences
+                .get(agent)
+                .is_some_and(|avatar| avatar.body.steps())
+        })
+        .map(|(agent, _)| *agent)
+        .collect();
+    for agent in gone {
+        scene.characters.remove(&agent);
+    }
+}
+
 /// One heartbeat's character work for a region the character leg owns, with the
 /// tuning [`ferroan_physics::Physics::start`] already loaded.
 ///
@@ -328,22 +361,23 @@ pub(crate) fn work_for(
     // The removes first. `JoltScene.RemoveAvatar` (1223-1231) frees the handle
     // before `CreateAvatar` (1157-1204) can take another, and a create that
     // reused a live handle would answer the wrong presence. A seat the worker
-    // never placed has no handle to free, so it leaves without a remove.
-    let mut gone = Vec::new();
+    // never placed has no handle to free, so [`acknowledge`] drops it without
+    // asking.
+    //
+    // A placed seat stays in the map until [`acknowledge`] runs on the post that
+    // carries its remove. A post the worker refused answers nothing, so the
+    // remove went nowhere, and a seat the reconcile had already dropped would
+    // leave the worker stepping a `CharacterVirtual` for an avatar that left,
+    // sat or crossed for the life of the region with no record left to free it
+    // with. Keeping the seat is what makes the next frame ask again.
     for (agent, seat) in &scene.characters {
         let stepping = scene
             .presences
             .get(agent)
             .is_some_and(|avatar| avatar.body.steps());
-        if !stepping {
-            if seat.placed() {
-                work.remove.push(seat.handle);
-            }
-            gone.push(*agent);
+        if !stepping && seat.placed() {
+            work.remove.push(seat.handle);
         }
-    }
-    for agent in gone {
-        scene.characters.remove(&agent);
     }
     // The creates, in the presence map's order, each with a local id from the
     // region's one id space. The pin takes it from `ScenePresence.LocalId`;
@@ -379,12 +413,15 @@ pub(crate) fn work_for(
             .characters
             .insert(agent, CharacterSeat::asked(local_id));
     }
-    // The pushes last, and they carry every placed seat including one created on
-    // this same post: `ScenePresence.Update` runs before `Simulate`, so by the
-    // time the worker steps, the character it just made already holds this
-    // frame's intent. An unplaced seat is skipped — there is no handle to push
-    // to, and a create the worker refused is refused again only when it is asked
-    // again, which the reconcile does not do.
+    // The pushes last, and they carry every placed seat of a presence that
+    // steps, including one created on this same post: `ScenePresence.Update`
+    // runs before `Simulate`, so by the time the worker steps, the character it
+    // just made already holds this frame's intent. An unplaced seat is skipped —
+    // there is no handle to push to, and a create the worker refused is refused
+    // again only when it is asked again, which the reconcile does not do. A seat
+    // this same post asked to remove is skipped with it: the worker frees the
+    // handle before it applies the post's movements, so a push for one would
+    // answer a refusal for a character that is already gone.
     for (agent, seat) in &scene.characters {
         if !seat.placed() {
             continue;
@@ -392,6 +429,9 @@ pub(crate) fn work_for(
         let Some(avatar) = scene.presences.get(agent) else {
             continue;
         };
+        if !avatar.body.steps() {
+            continue;
+        }
         let flying = avatar.body.flying();
         work.movement.push(CharacterMovement {
             handle: seat.handle,

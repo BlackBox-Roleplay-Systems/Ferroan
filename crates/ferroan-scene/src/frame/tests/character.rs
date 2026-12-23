@@ -18,7 +18,7 @@ use super::{
     hand_to_physics, object_scene, step_avatars, sync_prim_bodies, take_physics_heartbeat, tick,
 };
 use crate::frame::character::{
-    CharacterSeat, PoseOwner, apply, arrival_centre, forget_unplaced, heartbeat_work,
+    CharacterSeat, PoseOwner, acknowledge, apply, arrival_centre, forget_unplaced, heartbeat_work,
     region_extent, state_is_usable, work_for, work_is_idle,
 };
 use ferroan_config::Config;
@@ -400,8 +400,14 @@ fn a_leaving_presence_loses_its_character() {
     assert!(work.create.is_empty());
     assert!(work.movement.is_empty());
     assert!(
+        scene.characters.contains_key(&agent),
+        "the reconcile asks and keeps the seat: a post the worker refuses \
+         carries the remove nowhere, and the next frame has to ask again"
+    );
+    acknowledge(&mut scene);
+    assert!(
         scene.characters.is_empty(),
-        "the seat leaves with the presence"
+        "the seat leaves with the presence once the post is answered"
     );
 }
 
@@ -419,6 +425,7 @@ fn a_crossing_presence_loses_its_character() {
         .set_child(true);
     let work = work_for(tuning(), &mut scene, None);
     assert_eq!(work.remove, vec![7]);
+    acknowledge(&mut scene);
     assert!(scene.characters.is_empty());
     // And back: a root that arrives again is created again, with a new handle.
     scene
@@ -427,7 +434,6 @@ fn a_crossing_presence_loses_its_character() {
         .unwrap()
         .body
         .set_child(false);
-    scene.characters.clear();
     let work = work_for(tuning(), &mut scene, None);
     assert_eq!(work.create.len(), 1, "the return is created again");
 }
@@ -446,6 +452,7 @@ fn a_seated_presence_loses_its_character() {
         .set_object_seat(true);
     let work = work_for(tuning(), &mut scene, None);
     assert_eq!(work.remove, vec![7]);
+    acknowledge(&mut scene);
     assert!(scene.characters.is_empty());
     // A stand gives the actor back, as `Body::stand_up` does.
     scene
@@ -490,6 +497,12 @@ fn a_sit_pose_loses_its_character() {
     );
     let work = work_for(tuning(), &mut scene, None);
     assert_eq!(work.remove, vec![7], "the sit removes the character");
+    assert!(
+        work.movement.is_empty(),
+        "and does not push the handle it is freeing on the same post: the \
+         worker frees the handle before it applies the movements"
+    );
+    acknowledge(&mut scene);
     assert!(scene.characters.is_empty(), "and the seat goes with it");
     // `StandUp` gives the sitter back, so the seam is not permanent.
     scene
@@ -750,6 +763,70 @@ fn a_refused_post_forgets_the_seats_it_never_placed() {
     assert_eq!(again.create.len(), 1, "the next frame does ask again");
 }
 
+/// The remove's half of the same rule, reached the same way: the remove rides
+/// the post, so a post the worker refused carries it nowhere. The seat has to
+/// stay for the next frame to ask again, or the worker steps a
+/// `CharacterVirtual` for a sitter for the life of the region with no record
+/// left on this side to free it with. The queue is the door, as in the test
+/// above; the remove alone makes the post non-idle, so it reaches the character
+/// door and not the idle one.
+#[test]
+fn a_refused_post_keeps_the_remove_to_ask_again() {
+    let agent = Uuid::from_u128(23);
+    let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
+    place(&mut scene, agent, 9);
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(630),
+            group_local_id: 118,
+            offset: [0.0, 0.0, 0.0],
+        });
+
+    let asked = work_for(tuning(), &mut scene, None);
+    assert_eq!(
+        asked.remove,
+        vec![9],
+        "the sit asks for the character's handle"
+    );
+    assert!(
+        scene.characters.contains_key(&agent),
+        "and keeps the seat until the post carrying the remove is answered"
+    );
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    for _ in 0..REQUEST_QUEUE.saturating_add(1) {
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        scene.held_rays.push(sender);
+    }
+    let refused = take_physics_heartbeat(&physics, &mut scene, None);
+    assert!(
+        matches!(refused, Err(Refusal::Full)),
+        "the post was refused and answered nothing: {refused:?}"
+    );
+    assert!(
+        scene.characters.contains_key(&agent),
+        "the refused post carried the remove nowhere, so the seat stays and \
+         the worker's character is not orphaned"
+    );
+    let again = work_for(tuning(), &mut scene, None);
+    assert_eq!(again.remove, vec![9], "the next frame asks again");
+    assert!(
+        again.movement.is_empty(),
+        "and still does not push the handle it is freeing"
+    );
+    acknowledge(&mut scene);
+    assert!(
+        scene.characters.is_empty(),
+        "an answered post is what lets the seat go"
+    );
+}
+
 /// The extent one source feeds: `KeepInRegion`'s clamp, the stand-in's border
 /// fail and the arrival's terrain read all read it.
 #[test]
@@ -886,5 +963,94 @@ fn a_frame_walks_its_avatar_on_jolt_terrain_and_onto_a_prim() {
     assert_eq!(
         scene.presences[&agent].pose.position, before,
         "the stand-in wrote over the character"
+    );
+
+    // The removal's half of the same real path, and the reason the reconcile
+    // keeps the seat: the remove rides the post, so the frame may only let the
+    // seat go on the answer. A reconcile that dropped it before posting would
+    // leave the worker stepping a character for a sitter for the life of the
+    // region with no record left on this side to free it with.
+    use crate::motion::SitSeat;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .body
+        .set_sit(SitSeat {
+            part: Uuid::from_u128(0x153c_0002),
+            group_local_id: 120,
+            offset: [0.0, 0.0, 0.0],
+        });
+    let held = scene.characters[&agent].handle;
+    take_physics_heartbeat(&physics, &mut scene, map.as_ref())
+        .expect("the remove post reaches the worker");
+    assert!(
+        scene.characters.is_empty(),
+        "the answered post is the frame's acknowledgment, so the seat for \
+         handle {held} goes"
+    );
+    let again = work_for(tuning(), &mut scene, map.as_ref());
+    assert!(
+        again.remove.is_empty() && again.create.is_empty(),
+        "and the next frame asks for nothing: {:?} and {:?}",
+        again.remove,
+        again.create
+    );
+}
+
+/// The door's own answer, read back off the handle. Every other test in this
+/// module sets `pose_owner` by hand or calls [`PoseOwner::resolve`] with a bool
+/// of its own, so none of them can see the two doors that hand `open_scene` its
+/// `region_ini`: the region binary calls [`TerrainFrame::with_region_ini`]
+/// (`crates/ferroan-region/src/main.rs` 971), and every other door — including
+/// the region's own test helpers and [`TerrainFrame::start`] — hands
+/// [`TerrainFrame::with_object_settings`] a config a test built. Swapping the two
+/// literals at those calls would leave all of them green, either moving every
+/// frame in the workspace onto characters or putting the region binary back on
+/// the stand-in.
+///
+/// Both doors get the same config and [`default_jolt_config`] already carries
+/// `physics = Jolt`, because that is the production default, so the only thing
+/// that separates the two answers is which door was called.
+#[tokio::test]
+async fn the_door_hands_open_scene_the_ini_it_was_given() {
+    use std::sync::Arc;
+
+    use crate::{PhysicsScaleLimits, TerrainFrame};
+
+    let opened = TerrainFrame::with_region_ini(
+        None,
+        None,
+        Arc::default(),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().expect("the rig's config"),
+    )
+    .expect("the region's own ini door opens");
+    assert_eq!(
+        opened.pose_owner,
+        PoseOwner::Characters,
+        "the region's ini carries `physics = Jolt`, so this frame's characters \
+         write the pose"
+    );
+    let rig = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::default(),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().expect("the rig's config"),
+    )
+    .expect("a rig's door opens");
+    assert_eq!(
+        rig.pose_owner,
+        PoseOwner::StandIn,
+        "the same config through the door every rig uses keeps D38's stand-in"
     );
 }
