@@ -4406,13 +4406,13 @@ static class Program
     /// sixteen members 2179 adds — would differ between two runs of this
     /// program and <c>agents.json</c> could never verify. Fixing it was the
     /// parent row's business and not a test of it: Q693 recorded that the row
-    /// shows the member carries the presence's current parcel as a uuid text,
-    /// and Q693a's replay compares that member byte for byte against a Ferroan
-    /// frame whose parcel map holds this same constant, so the constant is now
-    /// load bearing on both sides and the replay fails if the two drift. A child
-    /// reports the nil uuid instead, for the reason <c>SeatChild</c> carries, so
-    /// the constant is a root's alone and the block carries it per presence.
-    /// See <c>SeatRoot</c> for the two legs and what they leave alone.
+    /// shows the member carries the presence's current parcel as a uuid text.
+    /// Q693a's replay is not what guards that value: its frame's parcel map
+    /// comes out of the recorded block's own <c>parcel</c>, so both operands
+    /// are one fixture and a drifted constant reddens nothing here. The
+    /// replay guards Ferroan's stamping wiring; <c>verify</c> guards the
+    /// value, and <c>SeatRoot</c>'s two legs throw rather than record a parcel
+    /// no land object holds. A child reports nil, per <c>SeatChild</c>.
     /// </summary>
     static readonly UUID ParcelFixed = UUID.Parse("00000693-0000-4000-8000-000000000b00");
 
