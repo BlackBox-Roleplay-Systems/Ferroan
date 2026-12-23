@@ -146,13 +146,18 @@ this file does not do.
 
 The record: the bytes the recipe must produce, and the two numbers
 build-deterministic.sh holds and checks against its own output at the end.
-Re-produced on 22 December 2026 from ten clean builds, each in its own
-scratch directory with its own depth-1 checkout of both pinned commits; the
-ten outputs are byte-identical, so the scratch directory and the build tree's
-spelling stay out of the bytes. The symver header's absolute path is measured
-by a pair of those builds that differ in it, in their scratch directory, and in
-nothing the compiler can see. One of the pair ran the script from this
-repository's working tree; the other ran the same script - byte-identical by
+Re-produced from clean builds on 22 and 23 December 2026, each in its own
+scratch directory with its own depth-1 checkout of both pinned commits; every
+output is byte-identical, so the scratch directory and the build tree's
+spelling stay out of the bytes. No count of those builds is held here: the
+last one this file named went stale on the twenty-third, when an eleventh run
+followed the recipe's and its forced-include header's MPL-2.0 notices, and
+every rebuild is one more. docs/found/Q153.md owns the count, bullet by
+bullet with the rule each was taken under, and this file points there. The
+symver header's absolute path is measured by a pair of those builds that
+differ in it, in their scratch directory, and in nothing the compiler can
+see. One of the pair ran the script from this repository's working tree;
+the other ran the same script - byte-identical by
 SHA-256, as is the header - from a second copy of the same commit unpacked
 outside the repository at /srv/netboot/ferroan-build/q153-symver-copy, which is
 on a different mount, so the two -include arguments name glibc-fmodf-symver.h
