@@ -749,6 +749,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
+       cargo xtask physics-sit generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -1058,6 +1059,11 @@ fn main() -> ExitCode {
         ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
         ["sit-pose", "generate"] => access_oracle::run("sit-pose", "SitPoseOracle", true),
         ["sit-pose", "verify"] => access_oracle::run("sit-pose", "SitPoseOracle", false),
+        // Q199a (P3.79a): the physics sit host's evidence, the same shape as the
+        // sit-pose recording above — a TestScene presence driven through the
+        // pin's own `PhysicsSit` and `PhysicsSitResponse` at Pin10.
+        ["physics-sit", "generate"] => access_oracle::run("physics-sit", "PhysicsSitOracle", true),
+        ["physics-sit", "verify"] => access_oracle::run("physics-sit", "PhysicsSitOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
