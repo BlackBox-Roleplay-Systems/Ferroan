@@ -27,8 +27,10 @@
 //! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
 //! and 3107–3118). The stock scenario places the drop box and caches the pose
 //! read after the backend step (P3.64). An ordinary region leaves that box
-//! absent. A zero-step reply keeps the cached pose. Avatars stay on the
-//! stand-in until P3.76.
+//! absent. A zero-step reply keeps the cached pose. A frame whose region ini
+//! says `[Startup] physics = Jolt` puts its walking avatars on Jolt characters
+//! and reads the drain off that same heartbeat post; every other frame stays on
+//! the walking stand-in until P3.76 (Q153c, D38).
 
 use std::cell::Cell;
 use std::error::Error;
@@ -295,6 +297,100 @@ pub struct BodyReply {
     pub changed: bool,
 }
 
+/// The movement one character reads on the step it is created or next stepped
+/// on: `SetCharacterMovement`'s four arguments (`JoltPhysicsBackend.cs` 3954),
+/// which `JoltCharacter.PushMovement` (239-248) sends as the desired velocity,
+/// the stored jump latch and the flying flag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterMovement {
+    /// The handle `add_character` returned for this character.
+    pub handle: u32,
+    /// `DesiredVelocity()` (254-265): the request the scene's movement wrote,
+    /// already scaled by the `[Jolt]` speed factor.
+    pub desired: [f32; 3],
+    /// `_jumpLatched`, sent as it stands and not cleared here (245).
+    pub jump: bool,
+    /// `_flying` (245), which the backend reads to scale gravity and the push.
+    pub flying: bool,
+}
+
+/// One heartbeat's character work: what the frame's owner decided this frame,
+/// applied on the physics thread before the step (Q153c).
+///
+/// The three lists are the pin's three entry points and their order is the
+/// frame's, not the pin's: `RemoveAvatar` and `CreateAvatar` run outside
+/// `Simulate` on the login and leave threads (`JoltScene.cs` 1157-1231), and
+/// `PushMovement` runs from `ScenePresence.Update` before it (`JoltCharacter.cs`
+/// 239-248). Ferroan's frame thread owns the scene (D39) and makes one blocking
+/// post per frame, so all three ride that post and the thread applies them in
+/// the order here — removes, then creates, then movement — before anything it
+/// steps. A frame with no characters to change sends empty lists, and the
+/// heartbeat costs what it costs today.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterWork {
+    /// Avatars to create, in the order the frame walked them. Each descriptor's
+    /// `user_data` is that avatar's local id, which the pin's `CreateAvatar`
+    /// puts on the record as `LocalID` (`JoltCharacter.cs` 168) and the drain
+    /// echoes back (`SceneCharacterState::user_data`).
+    pub create: Vec<crate::MarkerDesc>,
+    /// Handles to remove. A handle the scene does not hold is reported, not
+    /// fatal: the frame's owner and the scene can disagree for one frame when
+    /// a create was refused.
+    pub remove: Vec<u32>,
+    /// The movement each live character reads on this heartbeat's step, by
+    /// handle.
+    pub movement: Vec<CharacterMovement>,
+}
+
+/// One character operation the physics thread refused, and the id it names: a
+/// local id for a [`CharacterWork::create`], a handle for a
+/// [`CharacterWork::remove`] or a [`CharacterWork::movement`]. The frame logs
+/// one line per entry; the list is bounded by the work it answers, which is
+/// bounded by the region's presence count and, for a create, by
+/// `physics.scene-characters`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CharacterRefusal {
+    /// The id the operation named.
+    pub id: u32,
+    /// Which of the three it was.
+    pub op: CharacterOp,
+}
+
+/// Which list a [`CharacterRefusal`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterOp {
+    /// `CreateCharacter` refused the descriptor (`JoltPhysicsBackend.cs` 3037).
+    Create,
+    /// `RemoveCharacter` found no such handle (3760).
+    Remove,
+    /// `SetCharacterMovement` refused the desired velocity or the handle (3954).
+    Movement,
+}
+
+/// What one heartbeat's character work answered (Q153c).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterAnswer {
+    /// The handles the creates made, as `(user_data, handle)` pairs in the
+    /// order the frame asked. A create the scene refused is absent and named in
+    /// [`Self::refused`].
+    pub created: Vec<(u32, u32)>,
+    /// The operations that were refused, in the order the work listed them.
+    pub refused: Vec<CharacterRefusal>,
+    /// The states the step produced, drained after the body drain and before
+    /// the pose reply, which is where `JoltScene.ReportStep` runs it
+    /// (`JoltScene.cs` 3203-3215, called from `Simulate` at 3300). Empty when
+    /// the scene refused the drain.
+    pub states: Vec<crate::SceneCharacterState>,
+}
+
+/// The work a heartbeat carries and the channel its answer goes back on.
+/// Private: the frame reaches it only through
+/// [`Physics::frame_tick_held_characters`].
+struct CharacterJob {
+    work: CharacterWork,
+    answer: Sender<CharacterAnswer>,
+}
+
 enum Job {
     Heartbeat {
         frame_seconds: f64,
@@ -302,6 +398,13 @@ enum Job {
         /// The held list, drained before the step, and the reply. Empty for
         /// a heartbeat with nothing held.
         reply: HeldReply,
+        /// `Some` when the frame's avatar owner put its characters on this
+        /// heartbeat (Q153c). The thread applies the work before the step,
+        /// drains the states after the body drain and before the pose reply,
+        /// and answers on the channel — so a frame that owns characters waits
+        /// on this one post and no other. `None` leaves the characters alone,
+        /// and a heartbeat that does not ask for them costs nothing more.
+        characters: Option<CharacterJob>,
     },
     Sample {
         reply: Sender<Result<Pose, Refusal>>,
@@ -523,6 +626,10 @@ struct Share {
     stopping: Arc<AtomicBool>,
     heartbeat_seconds: f32,
     effective_rate: f32,
+    /// The `[Jolt]` avatar knobs the frame's character leg reads (Q153c), taken
+    /// from the load this worker already ran so the frame parses no ini twice
+    /// and logs no warning twice.
+    avatar_tuning: crate::AvatarTuning,
 }
 
 struct Engine {
@@ -685,6 +792,7 @@ impl Physics {
             stopping: Arc::clone(&stopping),
             heartbeat_seconds: loaded.heartbeat_seconds,
             effective_rate: loaded.effective_step_rate,
+            avatar_tuning: loaded.config.avatar_tuning(),
         };
 
         let thread = std::thread::Builder::new()
@@ -733,7 +841,7 @@ impl Physics {
         frame_seconds: f64,
         held: Vec<HeldWork>,
     ) -> Result<Pose, (Refusal, Vec<HeldWork>)> {
-        let step = self.share.heartbeat_held(frame_seconds, None, held)?;
+        let step = self.share.heartbeat_held(frame_seconds, None, held, None)?;
         Ok(Pose {
             ready: true,
             last_count: step.count,
@@ -741,6 +849,60 @@ impl Physics {
             time_dilation_bits: step.time_dilation_bits,
             stock_box: step.stock_box,
         })
+    }
+
+    /// [`Self::frame_tick_held`] with one frame's character work and the
+    /// character drain on the same post (Q153c).
+    ///
+    /// The thread applies `work` before it steps, drains the characters after
+    /// the body drain and before it answers the pose, which is the order
+    /// `JoltScene.ReportStep` runs them in (`JoltScene.cs` 3203-3215, called
+    /// from `Simulate` at 3300). The answer comes back on its own channel and
+    /// is already sent by the time the pose reply arrives, so the caller makes
+    /// the one wait it makes today and posts no second request —
+    /// [`Self::add_scene_character`], [`Self::remove_scene_character`] and
+    /// [`Self::set_scene_character_movement`] are each a blocking post, and one
+    /// per avatar per frame would multiply what the frame thread waits on the
+    /// worker; [`Self::scene_character_drain`] alone would double it.
+    ///
+    /// A post that does not reach the worker returns `held` and answers nothing,
+    /// as [`Self::frame_tick_held`] does.
+    pub fn frame_tick_held_characters(
+        &self,
+        frame_seconds: f64,
+        held: Vec<HeldWork>,
+        work: CharacterWork,
+    ) -> Result<(Pose, CharacterAnswer), (Refusal, Vec<HeldWork>)> {
+        let (tx, rx) = mpsc::channel();
+        let step = self.share.heartbeat_held(
+            frame_seconds,
+            None,
+            held,
+            Some(CharacterJob { work, answer: tx }),
+        )?;
+        // The thread sends the answer before it answers the pose, so this read
+        // is already satisfied and the frame does not wait on the worker twice.
+        let characters = rx.recv().unwrap_or_default();
+        Ok((
+            Pose {
+                ready: true,
+                last_count: step.count,
+                total_steps: step.total_steps,
+                time_dilation_bits: step.time_dilation_bits,
+                stock_box: step.stock_box,
+            },
+            characters,
+        ))
+    }
+
+    /// The `[Jolt]` avatar knobs this worker loaded (Q153c): the four speed
+    /// factors `DesiredVelocity` scales by and the jump speed the character
+    /// descriptor carries. The frame's character owner reads them here rather
+    /// than parsing the region's ini a second time, which would log the same
+    /// warnings [`Self::start`] already logged.
+    #[must_use]
+    pub fn avatar_tuning(&self) -> crate::AvatarTuning {
+        self.share.avatar_tuning
     }
 
     /// Post one heartbeat and wait for its step count.
@@ -1322,12 +1484,16 @@ impl Physics {
     /// is the pass a host runs once per frame, after the heartbeat and before it
     /// reads the state.
     ///
-    /// No frame path calls it yet. Ferroan's region frame has no per-frame
-    /// character pass — every caller of this and of `scene_character_states` is
-    /// inside `mod tests` in `crates/ferroan-physics/src/native.rs` — and a
-    /// running region clamps nothing because it puts no avatar on a Jolt
-    /// character, so avatars stay on the walking stand-in (P3.76). P3.15c
-    /// (Q153c) is the row that wires the character to the production frame.
+    /// A frame's own drain is [`Self::frame_tick_held_characters`], which
+    /// carries this pass on the heartbeat post so the frame thread waits once
+    /// (Q153c). This door is the same pass posted as its own request: a
+    /// blocking round trip, and the one a caller that is not the frame thread
+    /// uses. Every caller of this and of `scene_character_states` inside this
+    /// crate is inside `mod tests` in `crates/ferroan-physics/src/native.rs`;
+    /// the scene side is `crates/ferroan-scene/src/frame/character.rs`, which
+    /// puts a walking avatar on a Jolt character only when the region's ini
+    /// says `[Startup] physics = Jolt` and leaves every other region on the
+    /// walking stand-in (D38, removed by P3.76).
     pub fn scene_character_drain(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
         self.with_scene(|scene| scene.drain_characters())
     }
@@ -1339,9 +1505,11 @@ impl Physics {
     /// velocity is counted and refused, as the pin's non-finite guard counts
     /// it; the stored carry stays.
     ///
-    /// Ferroan has no caller yet: the pin's caller is the actor, which Ferroan
-    /// has not ported. P3.15c (Q153c) is the row that wires the character to
-    /// the production frame.
+    /// Ferroan has no caller yet, and Q153c (P3.15c) left it that way when it
+    /// wired the character to the production frame: the pin's caller is the
+    /// actor's `SetMomentum`, which Ferroan has not ported, and Ferroan's own
+    /// arrival zeroes the pose's velocity (`arrive_at_rest`) before its owner
+    /// creates the character, so an arrival carries no momentum to set.
     pub fn set_scene_character_carry(
         &self,
         handle: u32,
@@ -1357,9 +1525,10 @@ impl Physics {
     /// first. A non-finite change is counted and refused; a zero-length one and
     /// no allowance left are no-ops, as they are there.
     ///
-    /// Ferroan has no caller yet, for the same reason as
-    /// `set_scene_character_carry`: P3.15c (Q153c) wires the character to the
-    /// production frame.
+    /// Ferroan has no caller yet: the pin's caller is `JoltCharacter.AddForce`,
+    /// reached from the push and script paths Ferroan has not ported. Q153c
+    /// (P3.15c) wired the character to the production frame and left this one
+    /// alone.
     pub fn add_scene_character_impulse(
         &self,
         handle: u32,
@@ -1386,8 +1555,10 @@ impl Physics {
     ///
     /// Ferroan has no writer yet, so every character carries the flag's default
     /// `false` — the pin's own constructor default, `allowOutsideRegion = false`
-    /// (`JoltCharacter.cs` 94) — and the drain clamps it. P3.15c (Q153c) is the
-    /// row that wires the writer.
+    /// (`JoltCharacter.cs` 94) — and the drain clamps it. Q153c (P3.15c) wired
+    /// the character to the production frame and left this unwritten: no Ferroan
+    /// path knows an avatar is allowed outside its region, so every character
+    /// its owner creates is clamped to `EDGE_MARGIN` inside one.
     pub fn set_scene_character_allow_outside(
         &self,
         handle: u32,
@@ -2377,7 +2548,7 @@ fn body_budget(max_bodies: i32) -> u32 {
 
 impl Share {
     fn heartbeat(&self, frame_seconds: f64, hold: Option<Hold>) -> Result<Step, Refusal> {
-        self.heartbeat_held(frame_seconds, hold, Vec::new())
+        self.heartbeat_held(frame_seconds, hold, Vec::new(), None)
             .map_err(|(refusal, _held)| refusal)
     }
 
@@ -2386,6 +2557,7 @@ impl Share {
         frame_seconds: f64,
         hold: Option<Hold>,
         held: Vec<HeldWork>,
+        characters: Option<CharacterJob>,
     ) -> Result<Step, (Refusal, Vec<HeldWork>)> {
         if held.len() > REQUEST_QUEUE {
             refuse(
@@ -2402,6 +2574,7 @@ impl Share {
             frame_seconds,
             hold,
             reply: HeldReply::new(held, tx),
+            characters,
         };
         if let Err((refusal, job)) = self.post_heartbeat(job) {
             let held = match job {
@@ -2731,7 +2904,25 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             frame_seconds,
             hold,
             mut reply,
+            characters,
         } => {
+            // The frame's characters first, before anything this heartbeat
+            // steps or casts: `CreateAvatar` and `RemoveAvatar` run outside
+            // `Simulate` on the login and leave threads (`JoltScene.cs`
+            // 1157-1231) and `PushMovement` runs from `ScenePresence.Update`
+            // before it (`JoltCharacter.cs` 239-248), so by the time the pin
+            // steps, every character it steps already holds this frame's
+            // intent. A heartbeat with no characters leaves this alone, and the
+            // answer the frame gets back carries the creates' handles with the
+            // states, so the owner learns both from the one wait (Q153c).
+            let character_job = characters;
+            let mut character_answer = match character_job.as_ref() {
+                Some(job) => match engine.scene.as_mut() {
+                    Some(scene) => scene.apply_character_work(&job.work),
+                    None => CharacterAnswer::default(),
+                },
+                None => CharacterAnswer::default(),
+            };
             // `backend.BeginRayCastBudget()` is the first thing `Simulate` does
             // (`JoltScene.cs` 2794), before the linkset drain and the camera
             // rays, and at every `PhysicsStepRate`: both budgets' spent time and
@@ -2823,6 +3014,23 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             engine.remember_stock_box();
             step.stock_box = engine.stock_cache;
             reply_held_bodies(engine, bodies);
+            // The character drain, after the body drain above and before the
+            // pose reply, which is the order `JoltScene.ReportStep` runs it in
+            // (`JoltScene.cs` 3203-3215, called from `Simulate` at 3300): the
+            // backend stepped every `CharacterVirtual` before `_system.Update`
+            // and filled the character buffer, and the scene reads it here so
+            // the avatar sees the new transform in the same reply as the pose.
+            // Riding this job is what keeps a frame that owns characters on the
+            // one wait it makes today (Q153c). A heartbeat that did not ask for
+            // the characters leaves it alone, so the readouts the crate's own
+            // tests take after a step are untouched.
+            if let Some(job) = character_job {
+                character_answer.states = match engine.scene.as_mut() {
+                    Some(scene) => scene.drain_characters().unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let _ = job.answer.send(character_answer);
+            }
             reply.answer(result.map(|()| step));
         }
         Job::Sample { reply } => {
@@ -3920,7 +4128,7 @@ mod tests {
         let started = Instant::now();
         loop {
             let (tx, _rx) = mpsc::channel();
-            match share.heartbeat_held(0.0, None, vec![HeldWork::Ray(tx)]) {
+            match share.heartbeat_held(0.0, None, vec![HeldWork::Ray(tx)], None) {
                 Err((Refusal::Stopped, returned)) => {
                     assert_eq!(returned.len(), 1);
                     break;
@@ -3946,6 +4154,7 @@ mod tests {
             frame_seconds: 0.0,
             hold: None,
             reply: HeldReply::new(vec![HeldWork::Ray(ray_tx)], reply_tx),
+            characters: None,
         };
         assert!(slot_tx.send(job).is_ok());
         drop(slot_rx);

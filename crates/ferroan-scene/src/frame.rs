@@ -87,8 +87,8 @@ use ferroan_diag::{
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
-    ENGINE_NAME, ENGINE_TYPE, HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply,
-    Refusal, StepView, console_physics, statistics_fps_factor,
+    CharacterAnswer, ENGINE_NAME, ENGINE_TYPE, HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE,
+    RayReply, Refusal, StepView, console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::*;
@@ -443,6 +443,13 @@ mod scene_camera_constants;
 // busy; the declarations and the dispatch arms below are the only edits it
 // carries, as the Q795c split asks and Q490's and Q495's rows did.
 mod scene_agent_information;
+// Q153c's avatar pose owner: the one decision of who writes an avatar's
+// position, the character seat, and the reconcile, feed and answer legs. New
+// code of this row lands there and not in this file, which is busy; the
+// declaration, the two call sites in `take_physics_heartbeat` and
+// `step_avatars`, and the `FramePhysics` door are the only edits it carries, as
+// the Q483 shape above asks.
+mod character;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -11536,12 +11543,23 @@ fn refuse_held(scene: &Scene) {
     );
 }
 
-/// Post one heartbeat with the rays and bodies the frame is holding.
+/// Post one heartbeat with the rays and bodies the frame is holding, and with
+/// the character work the pose owner decided (Q153c).
 ///
 /// Success forwards each reply and, in tests, clears the stand-in counter.
 /// A post that does not reach the worker puts the list back. A worker that
 /// already took the list answers whatever it sent and closes the rest.
-fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, Refusal> {
+///
+/// A region the stand-in owns posts through [`Physics::frame_tick_held`], the
+/// door it posts through today, because its character work is empty. A region
+/// the characters own carries the same work on the same post and answers the
+/// creates' handles and the drain with the pose, which is one wait and not four;
+/// the `character` module's own note carries the pin's order.
+fn take_physics_heartbeat(
+    physics: &Physics,
+    scene: &mut Scene,
+    map: Option<&Heightmap>,
+) -> Result<Pose, Refusal> {
     let rays = std::mem::take(&mut scene.held_rays);
     let bodies = std::mem::take(&mut scene.held_bodies);
     let mut held = Vec::with_capacity(rays.len().saturating_add(bodies.len()));
@@ -11557,8 +11575,17 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
         held.push(HeldWork::Body { placed, reply: tx });
         body_wait.push(HeldSlot { inbox: rx, reply });
     }
-    match physics.frame_tick_held(f64::from(FRAME_TIME), held) {
-        Ok(pose) => {
+    let work = character::heartbeat_work(physics, scene, map);
+    let posted = if character::work_is_idle(&work) {
+        physics
+            .frame_tick_held(f64::from(FRAME_TIME), held)
+            .map(|pose| (pose, CharacterAnswer::default()))
+    } else {
+        physics.frame_tick_held_characters(f64::from(FRAME_TIME), held, work)
+    };
+    match posted {
+        Ok((pose, answer)) => {
+            character::apply(scene, &answer);
             #[cfg(test)]
             {
                 if !ray_wait.is_empty() || !body_wait.is_empty() {
@@ -11571,6 +11598,9 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
             Ok(pose)
         }
         Err((refusal, returned)) => {
+            // Nothing was answered, so every seat still unplaced is a create the
+            // worker never saw and the reconcile would not ask for again.
+            character::forget_unplaced(scene);
             if returned.is_empty() {
                 finish_held(ray_wait);
                 finish_held(body_wait);
@@ -33929,14 +33959,29 @@ fn note_parcel_crossings(scene: &mut Scene) {
     }
 }
 
-fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) {
+/// The stand-in's leg of the tick: one [`Body::step_physics`] for every
+/// presence that holds no character seat.
+///
+/// `seats` is the pose owner's other half (Q153c). A presence that holds one had
+/// its position, its velocity and its ground contact written from the worker's
+/// drain in the heartbeat this frame's post answered, so the stand-in must not
+/// write it again; a presence that holds none is the character leg's to ignore.
+/// That is the whole of the exclusivity: the two writers never meet on one
+/// presence, because the seat is what says which one owns it. A seat the worker
+/// refused is still a seat, and its avatar holds its last pose, as the pin's
+/// `PhysicsActor.Null` avatar does (`JoltScene.cs` 1166-1168).
+fn step_avatars(
+    presences: &mut HashMap<Uuid, Avatar>,
+    map: Option<&Heightmap>,
+    seats: &HashMap<Uuid, character::CharacterSeat>,
+) {
     // The same monotonic clock the circuit stamps each AgentUpdate with.
     let now = clock_ms(Instant::now());
-    let (extent_x, extent_y) = match map {
-        Some(map) => (map.width() as f32, map.height() as f32),
-        None => (walk::DEFAULT_EXTENT, walk::DEFAULT_EXTENT),
-    };
-    for avatar in presences.values_mut() {
+    let (extent_x, extent_y) = character::region_extent(map);
+    for (agent, avatar) in presences.iter_mut() {
+        if seats.contains_key(agent) {
+            continue;
+        }
         let terrain = walk::terrain_height(map, avatar.pose.position, extent_x, extent_y);
         avatar.body.step_physics(
             &mut avatar.pose,
@@ -33965,6 +34010,7 @@ mod tests {
     mod capability_light_share;
     mod cast_ray_replay;
     mod changed_replay;
+    mod character;
     mod collision_sound_behaviors;
     mod collision_sound_replay;
     mod colour_replay;
@@ -34296,6 +34342,12 @@ mod tests {
             sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
             return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
+            // Q153c: a rig's scene owns no characters. D38's stand-in is the
+            // default and a test door does not throw the switch; a test that
+            // wants the character leg sets `pose_owner` on the scene it holds.
+            pose_owner: crate::frame::character::PoseOwner::StandIn,
+            characters: HashMap::new(),
+            character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
         }
     }
 
@@ -58108,6 +58160,12 @@ mod tests {
             sound_enabled: true,
             cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
             return_throttle: Mutex::new(scene_return_objects::ReturnThrottle::new()),
+            // Q153c: a rig's scene owns no characters. D38's stand-in is the
+            // default and a test door does not throw the switch; a test that
+            // wants the character leg sets `pose_owner` on the scene it holds.
+            pose_owner: crate::frame::character::PoseOwner::StandIn,
+            characters: HashMap::new(),
+            character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
         }
     }
 
@@ -66575,7 +66633,7 @@ mod tests {
         );
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None);
+            step_avatars(&mut scene.presences, None, &scene.characters);
         }
         let avatar = scene.presences.get(&child).unwrap();
         assert_eq!(avatar.pose.position, start);
@@ -66702,7 +66760,7 @@ mod tests {
         let (_child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         for _ in 0..4 {
             update_presences(&mut scene);
-            step_avatars(&mut scene.presences, None);
+            step_avatars(&mut scene.presences, None, &scene.characters);
         }
         assert!(
             packet_kinds(&staying_feed)

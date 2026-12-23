@@ -869,6 +869,67 @@ pub(crate) struct CharacterEntry {
 }
 
 impl RegionScene {
+    /// One heartbeat's character work, applied in the order
+    /// [`crate::CharacterWork`] names and answered with the creates' handles
+    /// and every refusal (Q153c).
+    ///
+    /// This is the frame thread's one post carrying the three pin entry points
+    /// that run outside `Simulate`: `RemoveAvatar` (`JoltScene.cs` 1223-1231),
+    /// `CreateAvatar` (1157-1204) and the `PushMovement` a
+    /// `ScenePresence.Update` makes (`JoltCharacter.cs` 239-248). The pin runs
+    /// them on the login, leave and script threads against a lock the step
+    /// thread also takes; Ferroan's frame thread owns the scene (D39) and the
+    /// physics thread owns Jolt, so the frame hands the work over and this runs
+    /// it here, on the physics thread, before the step.
+    ///
+    /// A refusal does not stop the rest of the work. Each operation answers the
+    /// same error its own door would (`add_character`'s `Bounds` for a
+    /// non-finite descriptor or a full character table, `remove_character`'s
+    /// `Body` for a handle the scene does not hold, `set_character_movement`'s
+    /// `Bounds` for a non-finite desired velocity), and the caller logs one line
+    /// per entry rather than the post failing: one avatar whose appearance the
+    /// region cannot build must not cost the region its step.
+    pub(crate) fn apply_character_work(
+        &mut self,
+        work: &crate::CharacterWork,
+    ) -> crate::CharacterAnswer {
+        let mut answer = crate::CharacterAnswer::default();
+        for handle in &work.remove {
+            if self.remove_character(*handle).is_err() {
+                answer.refused.push(crate::CharacterRefusal {
+                    id: *handle,
+                    op: crate::CharacterOp::Remove,
+                });
+            }
+        }
+        for desc in &work.create {
+            match self.add_character(desc) {
+                Ok(handle) => answer.created.push((desc.user_data, handle)),
+                Err(_) => answer.refused.push(crate::CharacterRefusal {
+                    id: desc.user_data,
+                    op: crate::CharacterOp::Create,
+                }),
+            }
+        }
+        for movement in &work.movement {
+            if self
+                .set_character_movement(
+                    movement.handle,
+                    movement.desired,
+                    movement.jump,
+                    movement.flying,
+                )
+                .is_err()
+            {
+                answer.refused.push(crate::CharacterRefusal {
+                    id: movement.handle,
+                    op: crate::CharacterOp::Movement,
+                });
+            }
+        }
+        answer
+    }
+
     /// `CreateCharacter` (3024). The descriptor's position must be finite and
     /// its orientation usable (2033-2041); C# throws there, the thread API
     /// answers `Bounds`. Every other float field must be finite too — the pin

@@ -264,7 +264,40 @@ impl Default for JoltConfig {
     }
 }
 
+/// The `[Jolt]` avatar knobs a frame whose avatars are on Jolt characters reads
+/// every frame (Q153c).
+///
+/// The four speed factors are what `JoltCharacter.DesiredVelocity` scales the
+/// request by (`JoltCharacter.cs` 254-265: walk or run on X and Y only, flight
+/// on all three and a negative Z by the fly-down factor), and the jump speed is
+/// what `CreateCharacterInternal` puts on the descriptor (163,
+/// `_module.AvatarJumpSpeed`). Both come from one [`JoltConfig`], so the frame
+/// reads them from the worker that loaded them rather than parsing the ini a
+/// second time and logging its warnings twice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AvatarTuning {
+    /// `AvatarWalkSpeedFactor`, `AvatarRunSpeedFactor`, `AvatarFlySpeedFactor`
+    /// and `AvatarFlyDownSpeedFactor`.
+    pub factors: crate::character::SpeedFactors,
+    /// `AvatarJumpSpeed`, the descriptor's `JumpSpeed`.
+    pub jump_speed: f32,
+}
+
 impl JoltConfig {
+    /// The five avatar knobs, as one bundle the frame thread holds.
+    #[must_use]
+    pub fn avatar_tuning(&self) -> AvatarTuning {
+        AvatarTuning {
+            factors: crate::character::SpeedFactors {
+                walk: self.avatar_walk_speed_factor,
+                run: self.avatar_run_speed_factor,
+                fly: self.avatar_fly_speed_factor,
+                fly_down: self.avatar_fly_down_speed_factor,
+            },
+            jump_speed: self.avatar_jump_speed,
+        }
+    }
+
     /// `EffectivePresets` (`JoltConfig.cs` 305–308).
     pub fn effective_presets(&self) -> VehiclePresetSet {
         if self.vehicle_presets_set {

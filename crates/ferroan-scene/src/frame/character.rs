@@ -1,0 +1,532 @@
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   (ArrivalCentreZ 1214-1221; the create, remove and drain order this module
+//   follows is CreateAvatar 1164-1204, RemoveAvatar 1223-1231 and
+//   ReportStep's character drain 3203-3215, at Pin10)
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
+//   (ApplyCharacterState 183-213 and KeepInRegion 221-234, which `apply`
+//   follows, at Pin9 and Pin10 alike)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// This port remains available under MPL-2.0 and forms part of Ferroan's
+// MIT-licensed work.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: MPL-2.0
+
+//! Q153c: which of the two writers owns an avatar's position, and the
+//! character leg that feeds, steps and answers a Jolt `CharacterVirtual`.
+//!
+//! Ferroan has two position writers and D38 keeps both until P3.76. The
+//! stand-in is `walk::integrate` through [`super::Body::step_physics`], which
+//! the tick runs for every presence that steps. The character is Jolt's
+//! `CharacterVirtual`, which the worker steps and drains. This module holds the
+//! one decision — [`PoseOwner`] — and the three legs that go with it:
+//!
+//! * [`heartbeat_work`] reconciles the seats against the presences and builds
+//!   the frame's character work, on the frame thread;
+//! * [`apply`] writes the worker's drain back onto the presences, on the frame
+//!   thread, from the one heartbeat reply;
+//! * [`super::step_avatars`] skips every presence that holds a seat, so the
+//!   stand-in writes only what the character leg does not.
+//!
+//! One owner per avatar, decided once at open and never per frame, is what
+//! makes the two writers unable to both write one presence: a presence either
+//! holds a seat and the stand-in skips it, or it holds none and the character
+//! leg never learns of it. There is no per-frame election and no flag either
+//! writer consults.
+//!
+//! ## Why the work rides the heartbeat
+//!
+//! [`ferroan_physics::Physics::add_scene_character`],
+//! [`ferroan_physics::Physics::remove_scene_character`] and
+//! [`ferroan_physics::Physics::set_scene_character_movement`] are each a
+//! blocking post, and [`ferroan_physics::Physics::scene_character_drain`] is a
+//! fourth. One post per avatar per frame would multiply what the frame thread
+//! waits on the worker, and the row's constraint is that it waits no longer than
+//! it does today. So the three operations ride the heartbeat job the frame
+//! already posts, the worker applies them before it steps and answers them with
+//! the creates' handles and the drain after it, and
+//! [`ferroan_physics::Physics::frame_tick_held_characters`] makes the one wait
+//! the frame makes today: the answer is sent before the pose reply, so the
+//! second read is already satisfied.
+//!
+//! That order is the pin's own. `CreateAvatar` and `RemoveAvatar` run outside
+//! `Simulate` on the login and leave threads (`JoltScene.cs` 1157-1231) and
+//! `PushMovement` runs from `ScenePresence.Update` before it
+//! (`JoltCharacter.cs` 239-248), so by the time the pin steps, every character
+//! it steps already holds this frame's intent. The drain is read inside
+//! `JoltScene.ReportStep` (3175), whose character-drain loop is at 3203-3215 and
+//! which `Simulate` (2923) reaches through `SimulateSubsteps` at 3300, after the
+//! backend has stepped every character.
+//!
+//! Every `JoltScene.cs` line here is at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
+//! ([D-Q157](../../../../docs/decisions/D157-pin10-a-split-tranquillity.md)):
+//! that file's line numbers move between the pins, and Pin10 is the reference
+//! for everything but the four physics oracles. The `JoltCharacter.cs` and
+//! `ScenePresence.cs` lines cited here fall on the same numbers at Pin9
+//! `41f18f983bb2bfc82e033fed410d361ba57d5aa4` and at Pin10, which is why they
+//! carry no pin of their own.
+//!
+//! ## What this row does not do
+//!
+//! The collision plane stays [`super::UNIT_W`] and the pose owner does not
+//! change it: the plane comes from the collision pass, which is lane L's new
+//! row Q814, and the open divergence is Q153e. A jump is not wired: nothing in
+//! Ferroan calls the pin's `AvatarJump` (`JoltCharacter.cs` 370-375), so the
+//! latch this module carries is always false and the record exists so a later
+//! row does not re-derive it from a pose. Physics off skips the heartbeat, so no
+//! state arrives and a character avatar holds its last pose; falling back to the
+//! stand-in there would be two writers, which is what this module exists to
+//! prevent. Each of these is recorded in
+//! [docs/found/Q153c.md](../../../../docs/found/Q153c.md).
+
+use super::*;
+
+use ferroan_physics::{
+    AvatarTuning, CharacterAnswer, CharacterMovement, CharacterOp, CharacterWork,
+    DEFAULT_AVATAR_SIZE, Intent, MarkerRequest, SceneCharacterState, desired_velocity,
+    jump_latch_after_drain, keep_in_region, marker_descriptor, movement_sends_latch,
+    stand_half_for, startup_physics_warning, try_compute_unbury,
+};
+
+/// The centimetres `ArrivalCentreZ` lifts an arriving character above its
+/// terrain seat (`JoltScene.cs` 1219), so the character settles from just above
+/// rather than starting in penetration, which would resolve as a shove on its
+/// first step. Ferroan's own constant and not
+/// [`ferroan_physics::EDGE_MARGIN`], which is the region clamp's margin and a
+/// different fact.
+const ARRIVAL_LIFT: f32 = 0.01;
+
+/// The avatar's feet offset, the `feetOffset` `CreateAvatar` carries and adds to
+/// the stand half (`JoltScene.cs` 1164, 1219). The pin reads it off the
+/// avatar's appearance; Ferroan's avatar has none — [`DEFAULT_AVATAR_SIZE`] is
+/// the default capsule and nothing else sizes a character — so this is zero and
+/// the seat is the stand half alone.
+const FEET_OFFSET: f32 = 0.0;
+
+/// `JoltCharacter._subscribedMs` at construction, which `CreateCharacterInternal`
+/// passes to the descriptor (`JoltCharacter.cs` 155-176). Zero means
+/// `wants_contact_events` is false, so a character this row creates is never
+/// sent a contact event; the subscribe is a later row.
+const SUBSCRIBED_MS: i32 = 0;
+
+/// The handle a seat holds before the worker has answered its create.
+///
+/// [`ferroan_physics`]' character ids come from `next_character_id`, which
+/// starts at 1 and skips [`ferroan_physics::INVALID_CHARACTER_ID`], so zero is
+/// not one the worker can hand back and a seat holding it is a create that was
+/// asked for and not placed.
+const UNPLACED: u32 = 0;
+
+/// Who writes an avatar's position on this region's frame thread.
+///
+/// D38 keeps the analytic stand-in until P3.76 removes it, and D110 keeps
+/// `[Startup] physics` an engine key Ferroan logs and ignores, so neither writer
+/// can be chosen by the other today. Q153c gives the key a second meaning on the
+/// region's own ini: it picks the locomotion writer. The stand-in is not a
+/// selectable engine, and the switch goes away with P3.76
+/// (docs/decisions/D-Q153c-avatar-pose-owner.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PoseOwner {
+    /// D38's stand-in: [`super::Body::step_physics`] integrates `walk` and
+    /// writes the pose. The default, and what every frame that did not open
+    /// from the region's ini keeps.
+    #[default]
+    StandIn,
+    /// Q153c's Jolt characters: the worker's `CharacterVirtual` writes the
+    /// pose, the velocity and the ground contact, and [`super::Body::step_physics`]
+    /// does not run for a presence that holds a seat.
+    Characters,
+}
+
+impl PoseOwner {
+    /// The one decision, made once when the scene opens and never per frame.
+    ///
+    /// `region_ini` is whether `config` is the operator's ini and not a test
+    /// rig's synthetic one. The rigs' [`super::default_jolt_config`] already
+    /// carries `physics = Jolt`, because that is the production default, so
+    /// reading the key alone would move every frame in the workspace onto
+    /// characters and change the evidence of every row that stepped the
+    /// stand-in. "The default stays the stand-in" (D38) means a switch only the
+    /// region's own ini can throw.
+    #[must_use]
+    pub(crate) fn resolve(region_ini: bool, config: &Config) -> Self {
+        if !region_ini {
+            return Self::StandIn;
+        }
+        let value = config.get("Startup", "physics").unwrap_or("");
+        match startup_physics_warning(value) {
+            None => Self::Characters,
+            // The same warning `Physics::start` logs through
+            // `ferroan_physics::load`: a value that is not exactly `Jolt`
+            // leaves the region on the stand-in, as D110 says it does today.
+            Some(_) => Self::StandIn,
+        }
+    }
+
+    /// Whether the character leg runs. One reader, so a call site cannot half
+    /// apply the owner: the reconcile and the feed are gated on this and so is
+    /// the tick's skip, through the seats the reconcile leaves.
+    #[must_use]
+    pub(crate) fn uses_characters(self) -> bool {
+        self == Self::Characters
+    }
+}
+
+/// One presence's Jolt character, as `JoltScene._avatars[handle]` holds it
+/// (`JoltScene.cs` 1197). The frame thread keys these by the presence's agent
+/// id; the worker knows only the local id the descriptor carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CharacterSeat {
+    /// The `CharacterVirtual` handle `CreateCharacter` returned, or [`UNPLACED`]
+    /// while the create has not been answered or was refused.
+    pub(crate) handle: u32,
+    /// The descriptor's user data: the region's local id for this avatar, the
+    /// `ScenePresence.LocalId` the pin passes as `CreateAvatar`'s first argument
+    /// (`ScenePresence.cs` 1204, `JoltScene.cs` 1157). The drained state carries
+    /// it back, so it is what keys an answer to this presence.
+    pub(crate) local_id: u32,
+    /// `JoltCharacter._jumpLatched` (`JoltCharacter.cs` 370-375), which
+    /// `PushMovement` forwards (`JoltCharacter.cs` 245) and `ApplyCharacterState`
+    /// clears (`JoltCharacter.cs` 205-209). Ferroan writes no jump yet, so this
+    /// stays false; the field exists so the latch is one fact and a later row
+    /// does not re-derive it from a pose.
+    pub(crate) latched: bool,
+}
+
+impl CharacterSeat {
+    /// A seat asked for and not yet answered.
+    #[must_use]
+    pub(crate) fn asked(local_id: u32) -> Self {
+        Self {
+            handle: UNPLACED,
+            local_id,
+            latched: false,
+        }
+    }
+
+    /// Whether the worker has placed this character.
+    #[must_use]
+    pub(crate) fn placed(&self) -> bool {
+        self.handle != UNPLACED
+    }
+}
+
+/// The region's extent in metres: the heightmap's own, or the stand-in's
+/// default when the region has no terrain. One source, read by the arrival, by
+/// [`super::step_avatars`]' border fail and by `KeepInRegion`
+/// (`JoltCharacter.cs` 221-234, called from the drain at 187) in [`apply`].
+#[must_use]
+pub(crate) fn region_extent(map: Option<&Heightmap>) -> (f32, f32) {
+    match map {
+        Some(map) => (map.width() as f32, map.height() as f32),
+        None => (walk::DEFAULT_EXTENT, walk::DEFAULT_EXTENT),
+    }
+}
+
+/// The capsule centre Z an arriving avatar is spawned at: `ArrivalCentreZ`
+/// (`JoltScene.cs` 1214-1221) over the terrain `CreateAvatar` reads at
+/// 1170-1188. The asked Z unless it is not finite or would put the body below
+/// its terrain seat, and then the seat plus [`ARRIVAL_LIFT`], so the character
+/// settles from just above. Never lower than asked, and a non-finite terrain
+/// leaves the asked Z as it is.
+///
+/// Two divergences from the pin, both recorded in docs/found/Q153c.md. The pin
+/// reads `TerrainHeightAt`, a bilinear sample of a managed `float[]` that is
+/// safe on the login thread because it makes no native call — the THREAD SAFETY
+/// comment at `JoltScene.cs` 1180-1188 forbids a native raycast there. Ferroan
+/// reads [`walk::terrain_height`], the cell height the stand-in already steps
+/// against, so the region has one terrain source and the character's seat and
+/// the stand-in's ground answer the same number. And the pin's feet offset comes
+/// from the appearance, which Ferroan's avatar does not carry, so it is
+/// [`FEET_OFFSET`].
+#[must_use]
+pub(crate) fn arrival_centre(
+    asked: [f32; 3],
+    terrain_z: f32,
+    stand_half: f32,
+    feet_offset: f32,
+) -> [f32; 3] {
+    let centre_z = if !terrain_z.is_finite() {
+        asked[2]
+    } else if !asked[2].is_finite()
+        || try_compute_unbury(asked[2], terrain_z, stand_half, feet_offset, 0.0).is_some()
+    {
+        terrain_z + stand_half + feet_offset + ARRIVAL_LIFT
+    } else {
+        asked[2]
+    };
+    [asked[0], asked[1], centre_z]
+}
+
+/// Whether one heartbeat's character work is empty, which it is on every frame
+/// of a region the stand-in owns.
+///
+/// An empty post goes through [`ferroan_physics::Physics::frame_tick_held`],
+/// the door the frame uses today, so the default path posts, waits on and
+/// answers exactly what it does now and no row's evidence moves under Q153c.
+/// The character door is reached only when there is work to carry.
+#[must_use]
+pub(crate) fn work_is_idle(work: &CharacterWork) -> bool {
+    work.create.is_empty() && work.remove.is_empty() && work.movement.is_empty()
+}
+
+/// Drop the seats a post that never reached the worker asked for.
+///
+/// A refused post answers nothing, so every seat still unplaced is a create the
+/// worker never saw, and leaving it would freeze the avatar: the reconcile does
+/// not ask again for a presence that already holds a seat. Dropping them asks
+/// again on the next frame. A seat the worker refused after seeing the create is
+/// dropped here too when a later post fails, which asks again; that is the
+/// self-healing side of the same rule, and what it costs is one retry per frame
+/// while the worker is stopped.
+pub(crate) fn forget_unplaced(scene: &mut Scene) {
+    scene.characters.retain(|_, seat| seat.placed());
+}
+
+/// One heartbeat's character work for a region the character leg owns, with the
+/// tuning [`ferroan_physics::Physics::start`] already loaded.
+///
+/// The tuning comes off the worker and not off a second [`ferroan_physics::load`]:
+/// `Physics::start` parses the region's ini and logs its warnings, and a second
+/// parse here would log the same lines twice.
+pub(crate) fn heartbeat_work(
+    physics: &Physics,
+    scene: &mut Scene,
+    map: Option<&Heightmap>,
+) -> CharacterWork {
+    if !scene.pose_owner.uses_characters() {
+        return CharacterWork::default();
+    }
+    work_for(physics.avatar_tuning(), scene, map)
+}
+
+/// The reconcile and the feed, split from [`heartbeat_work`] so a test can hand
+/// it a tuning of its own and read the work back without a worker.
+///
+/// A presence has a character exactly when [`super::Body::steps`] says it
+/// steps, which is the one predicate the stand-in's tick guards on and the
+/// animator's `Actor` reads. That one answer covers every seam the row names, so
+/// no seam needs its own call and a later row cannot add one and miss another:
+/// `Request::Arrive`'s [`super::hold_for_arrival`] holds the actor until the
+/// arrival packet samples it and [`super::arrive_at_rest`] makes it one, a leave
+/// drops the presence, a region crossing is `set_child`, and a sit is `seated`
+/// or an object seat.
+pub(crate) fn work_for(
+    tuning: AvatarTuning,
+    scene: &mut Scene,
+    map: Option<&Heightmap>,
+) -> CharacterWork {
+    let mut work = CharacterWork::default();
+    // The removes first. `JoltScene.RemoveAvatar` (1223-1231) frees the handle
+    // before `CreateAvatar` (1157-1204) can take another, and a create that
+    // reused a live handle would answer the wrong presence. A seat the worker
+    // never placed has no handle to free, so it leaves without a remove.
+    let mut gone = Vec::new();
+    for (agent, seat) in &scene.characters {
+        let stepping = scene
+            .presences
+            .get(agent)
+            .is_some_and(|avatar| avatar.body.steps());
+        if !stepping {
+            if seat.placed() {
+                work.remove.push(seat.handle);
+            }
+            gone.push(*agent);
+        }
+    }
+    for agent in gone {
+        scene.characters.remove(&agent);
+    }
+    // The creates, in the presence map's order, each with a local id from the
+    // region's one id space. The pin takes it from `ScenePresence.LocalId`;
+    // Ferroan's local id lives on the `Viewer`, which an avatar that has not
+    // attached a client does not have, so the character allocates its own from
+    // the same space objects do (`SceneBase.AllocateLocalId`). The divergence is
+    // in docs/found/Q153c.md.
+    let (extent_x, extent_y) = region_extent(map);
+    let mut fresh = Vec::new();
+    for (agent, avatar) in &scene.presences {
+        if !avatar.body.steps() || scene.characters.contains_key(agent) {
+            continue;
+        }
+        fresh.push((*agent, avatar.pose.position, avatar.pose.rotation));
+    }
+    for (agent, position, rotation) in fresh {
+        let local_id = scene.local_ids.allocate();
+        let terrain = walk::terrain_height(map, position, extent_x, extent_y);
+        work.create.push(marker_descriptor(MarkerRequest {
+            position: arrival_centre(
+                position,
+                terrain,
+                stand_half_for(DEFAULT_AVATAR_SIZE),
+                FEET_OFFSET,
+            ),
+            orientation: rotation,
+            size: DEFAULT_AVATAR_SIZE,
+            jump_speed: tuning.jump_speed,
+            subscribed_ms: SUBSCRIBED_MS,
+            user_data: local_id,
+        }));
+        scene
+            .characters
+            .insert(agent, CharacterSeat::asked(local_id));
+    }
+    // The pushes last, and they carry every placed seat including one created on
+    // this same post: `ScenePresence.Update` runs before `Simulate`, so by the
+    // time the worker steps, the character it just made already holds this
+    // frame's intent. An unplaced seat is skipped — there is no handle to push
+    // to, and a create the worker refused is refused again only when it is asked
+    // again, which the reconcile does not do.
+    for (agent, seat) in &scene.characters {
+        if !seat.placed() {
+            continue;
+        }
+        let Some(avatar) = scene.presences.get(agent) else {
+            continue;
+        };
+        let flying = avatar.body.flying();
+        work.movement.push(CharacterMovement {
+            handle: seat.handle,
+            desired: desired_velocity(Intent {
+                target: avatar.body.request_velocity(),
+                flying,
+                always_run: avatar.body.always_run(),
+                factors: tuning.factors,
+            }),
+            jump: movement_sends_latch(seat.latched),
+            flying,
+        });
+    }
+    work
+}
+
+/// The answer to one heartbeat's character work, written back onto the
+/// presences.
+///
+/// Every write comes from the one [`SceneCharacterState`] the worker drained:
+/// the position through `KeepInRegion` (`JoltCharacter.cs` 221-234, called from
+/// the drain at 187), the
+/// velocity into both the pose and the body's own copy, and the ground contact
+/// into the body's `colliding`, which is what the animator's `Actor` reads. So
+/// "on ground" for an animation and the pose the terse update carries are one
+/// fact from one source, which is what the row asks for. The delayed stop runs
+/// here as it runs at the tail of [`super::Body::step_physics`], so the two legs
+/// stop an avatar the same way.
+///
+/// A create the worker refused leaves its seat unplaced and is not asked again:
+/// the pin's `CreateAvatar` answers `PhysicsActor.Null` when the backend cannot
+/// make one (`JoltScene.cs` 1166-1168) and that avatar does not move either.
+pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer) {
+    if answer.created.is_empty() && answer.refused.is_empty() && answer.states.is_empty() {
+        return;
+    }
+    // The local id the descriptor carried keys an answer back to a presence:
+    // the frame thread holds the seats by agent id and the worker knows nothing
+    // but the user data. The map is bounded by the seats, which are bounded by
+    // the presences.
+    let mut by_local: HashMap<u32, Uuid> = HashMap::with_capacity(scene.characters.len());
+    for (agent, seat) in &scene.characters {
+        by_local.insert(seat.local_id, *agent);
+    }
+    for (local_id, handle) in &answer.created {
+        let Some(agent) = by_local.get(local_id) else {
+            // A create the frame did not ask for. The worker answers only what
+            // it was given, so this is a bug on this side; the handle is
+            // dropped rather than stored against no presence.
+            log::warn!(
+                "ferroan-scene: the worker created a character the frame did not ask for (local id {local_id})"
+            );
+            continue;
+        };
+        if let Some(seat) = scene.characters.get_mut(agent) {
+            seat.handle = *handle;
+        }
+    }
+    for refusal in &answer.refused {
+        // A create refusal names the local id the descriptor carried, which is
+        // the one id the frame can name a presence by. A removal and a movement
+        // refusal name a handle, and a removal's seat is already dropped, so
+        // those two lines carry the id the worker answered and no agent.
+        let named = if refusal.op == CharacterOp::Create {
+            by_local
+                .get(&refusal.id)
+                .map_or_else(String::new, |agent| format!(" for {agent}"))
+        } else {
+            String::new()
+        };
+        match refusal.op {
+            CharacterOp::Create => log::warn!(
+                "ferroan-scene: the worker refused to create a character{named} ({refusal:?}); \
+                 the avatar keeps its seat, unplaced, and is not asked again"
+            ),
+            CharacterOp::Remove => log::warn!(
+                "ferroan-scene: the worker refused to remove a character{named} ({refusal:?})"
+            ),
+            CharacterOp::Movement => log::warn!(
+                "ferroan-scene: the worker refused a movement push ({refusal:?}); \
+                 the next frame pushes again"
+            ),
+        }
+    }
+    let (extent_x, extent_y) = scene.character_extent;
+    let now = clock_ms(Instant::now());
+    // Two disjoint fields of one scene, borrowed at once so the loop below can
+    // read a seat and write its presence. `character_extent` is copied out
+    // before either.
+    let presences = &mut scene.presences;
+    let seats = &mut scene.characters;
+    for state in &answer.states {
+        let Some(agent) = by_local.get(&state.user_data).copied() else {
+            // A state for a seat the reconcile dropped between the post and the
+            // answer: a leave or a crossing. Nothing to write it onto.
+            continue;
+        };
+        let Some(seat) = seats.get_mut(&agent) else {
+            continue;
+        };
+        if !seat.placed() {
+            // Refused, so the worker reports no state for it.
+            continue;
+        }
+        let Some(avatar) = presences.get_mut(&agent) else {
+            continue;
+        };
+        // A state the worker could not step is not written. Jolt's controller
+        // should not produce one, and a NaN position or velocity would reach the
+        // terse block and the wire, which assume a finite pose.
+        if !state_is_usable(state) {
+            log::warn!(
+                "ferroan-scene: the worker drained a character whose state is not finite \
+                 (local id {}); the avatar keeps the pose it had",
+                state.user_data
+            );
+            continue;
+        }
+        avatar.pose.position =
+            keep_in_region(state.position, extent_x, extent_y, false, true).position;
+        avatar.pose.velocity = state.linear_velocity;
+        avatar.body.set_step_velocity(state.linear_velocity);
+        avatar.body.set_colliding(state.supported);
+        seat.latched =
+            jump_latch_after_drain(seat.latched, state.linear_velocity[2], state.supported);
+        avatar.body.finish_step(&mut avatar.pose, now);
+    }
+}
+
+/// Whether one drained state is usable, which the apply leg's guard asks. A
+/// state whose position or velocity is not finite cannot be written onto a
+/// presence: the terse block and [`super::Body::step_physics`]' border fail both
+/// assume a finite pose, and a NaN there reaches the wire.
+#[must_use]
+pub(crate) fn state_is_usable(state: &SceneCharacterState) -> bool {
+    state.position.iter().all(|value| value.is_finite())
+        && state.linear_velocity.iter().all(|value| value.is_finite())
+}
