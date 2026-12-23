@@ -704,7 +704,7 @@ fn a_parked_call_whose_waiter_is_gone_still_leaves_the_fallback_working() {
 
     let rx = nr_call_parked(&frame, SCENE_NAME2KEY, vec![b"Ade Account".to_vec()]);
     // The session is killed while the call is parked: nobody reads the reply and
-    // the frame's parked `send` at 553 fails on it.
+    // the frame's parked `send` at 552 fails on it.
     drop(rx);
 
     let job = nr_run_worker(&frame, &reach, &mut inbox, "the call whose waiter is gone");
