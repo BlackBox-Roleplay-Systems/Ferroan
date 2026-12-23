@@ -443,10 +443,10 @@ pub enum TargetHit {
     NotAtRot { script: Uuid },
 }
 
-/// The squared distance `Vector3.DistanceSquared` (6401) compares. Written at
-/// the library's own shape: the three differences squared and summed left to
-/// right, the order the pinned `OpenMetaverse` builds it in and the order a
-/// reordered sum can differ from by an ulp.
+/// The squared distance `Vector3.DistanceSquared` (6401) compares, at the
+/// library's own grouping: three differences squared and summed left to right,
+/// the shape `Vector3.cs` 723-729 writes and `sound.rs` 160-167 already ports
+/// over 21 recorded cases. A reordering can differ by an ulp.
 pub fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
@@ -455,11 +455,11 @@ pub fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// The quaternion dot `Quaternion.Dot` (6443) feeds to `Math.Acos`, summed
-/// pairwise as the pinned library builds it: `x*x + y*y` against `z*z + w*w`.
-/// A dot product past one in magnitude makes `acos` NaN and the pin clamps
-/// nothing (6443-6448), so an exactly aligned pair can answer
-/// `not_at_rot_target` there; [docs/found/Q466.md](../../../docs/found/Q466.md)
-/// carries it.
+/// pairwise — `x*x + y*y` against `z*z + w*w` — in Ferroan's own order, not a
+/// proved one: `Quaternion` is OpenMetaverse's, its body not in the pinned
+/// source, so TB410 records that no recorded case may rest on a last bit. A dot
+/// past one makes `acos` NaN, the pin clamps nothing (6443-6448), and an aligned
+/// pair can answer `not_at_rot_target` ([Q466.md](../../../docs/found/Q466.md)).
 pub fn quaternion_dot(a: [f32; 4], b: [f32; 4]) -> f32 {
     (a[0] * b[0] + a[1] * b[1]) + (a[2] * b[2] + a[3] * b[3])
 }
@@ -1171,9 +1171,14 @@ mod tests {
 
     #[test]
     fn the_squared_distance_is_summed_left_to_right() {
-        // 6401's `Vector3.DistanceSquared`, written at the library's own shape:
-        // the three differences squared and summed left to right. A reordered
-        // sum can differ by an ulp, and the recording carries the bits.
+        // 6401's `Vector3.DistanceSquared`, at the library's own grouping: three
+        // differences squared and summed left to right, the shape `Vector3.cs`
+        // 723-729 writes and `sound.rs` 160-167 ports over 21 recorded cases in
+        // `distance_squared_matches_the_pinned_vector3` (506-521). The three
+        // assertions below pin this file's own copy of that shape and not a second
+        // capture. The dot below them is the unproved one: TB410 records that
+        // `Quaternion.Dot`'s body is not in the pinned source, and its inputs here
+        // are exact in binary, so no grouping can move it either way.
         let a = [1.0_f32, 2.0, 3.0];
         let b = [4.0_f32, 6.0, 9.0];
         assert_eq!(distance_squared(a, b), 9.0 + 16.0 + 36.0);
@@ -1182,7 +1187,7 @@ mod tests {
         assert_eq!(
             dot,
             (0.5 + 0.5) + (0.375 + 0.25),
-            "the pairwise sum the library builds"
+            "the pairwise sum, this file's own grouping and not a capture"
         );
     }
 
