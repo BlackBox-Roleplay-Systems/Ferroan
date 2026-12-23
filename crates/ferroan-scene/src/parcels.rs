@@ -1303,6 +1303,49 @@ impl ParcelMap {
         map.set_estate(Some(owner), Vec::new(), false);
         map
     }
+
+    /// Three x bands across the 256 m region — west below 100, middle below
+    /// 200, east to the edge — each with the `(id, owner)` pair the caller
+    /// passes, so a fixture and a pin-side land channel agree by construction.
+    /// Q483's `llGetAgentList` recording needs a parcel whose owner differs
+    /// from its neighbour's and a pair sharing an owner, so the parcel and
+    /// parcel-owner scopes answer different lists; `simwide_area` sums the
+    /// areas per owner as [`Self::insert`] does.
+    pub(crate) fn test_three_bands(bands: [(Uuid, Uuid); 3]) -> Self {
+        let mut map = Self::empty([256, 256]).expect("region");
+        let extents = [(0, 100), (100, 200), (200, 256)];
+        for (index, ((id, owner), (from, to))) in bands.iter().zip(extents).enumerate() {
+            let mut parcel = Parcel::estate_land(*owner, 1);
+            parcel.id = *id;
+            parcel.local_id = index as i32 + 1;
+            parcel.area = (to - from) * 256;
+            map.parcels.push(parcel);
+        }
+        let mut owned_area = HashMap::new();
+        for parcel in &map.parcels {
+            *owned_area.entry(parcel.owner).or_insert(0) += parcel.area;
+        }
+        for parcel in &mut map.parcels {
+            parcel.simwide_area = owned_area[&parcel.owner];
+        }
+        let width = map.width;
+        let height = map.cells.len() / width;
+        let cells = Arc::make_mut(&mut map.cells);
+        for y in 0..height {
+            for x in 0..width {
+                let metres = x as i32 * 4;
+                cells[y * width + x] = if metres < 100 {
+                    1
+                } else if metres < 200 {
+                    2
+                } else {
+                    3
+                };
+            }
+        }
+        map.set_estate(None, Vec::new(), false);
+        map
+    }
 }
 
 #[cfg(test)]

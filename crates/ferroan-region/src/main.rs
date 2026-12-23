@@ -2386,6 +2386,18 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptControlChange(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptControlChange(packet));
                 }
+                // Q571d: the ground detach's two viewer replies, already
+                // built by the frame. The session stamp and the coding
+                // override are the circuit's, as they are for `RegionInfo`
+                // and `PreloadSound` above.
+                ferroan_scene::AvatarPacket::RemoveInventoryItem(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RemoveInventoryItem(packet));
+                }
+                ferroan_scene::AvatarPacket::ClearFollowCamProperties(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ClearFollowCamProperties(
+                        packet,
+                    ));
+                }
                 // Q569d: the light-share push's `GenericMessage` rides the
                 // task outbox with the same payload the scene built; the
                 // circuit stamps the viewer's ids and forces plain coding.
