@@ -5538,25 +5538,26 @@ mod step_oracle {
 
     impl MovingDriverCamera {
         fn new(at: Vec3, in_mouselook: bool) -> Self {
-            Self(Arc::new(Mutex::new(DriverView {
-                at,
-                in_mouselook,
-            })))
+            Self(Arc::new(Mutex::new(DriverView { at, in_mouselook })))
         }
 
         fn hook(&self) -> Box<dyn Fn() -> Option<DriverView> + Send + Sync> {
             let camera = Arc::clone(&self.0);
             Box::new(move || {
-                Some(*camera.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+                Some(
+                    *camera
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
             })
         }
 
         fn set(&self, at: Vec3, in_mouselook: bool) {
-            *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                DriverView {
-                    at,
-                    in_mouselook,
-                };
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                DriverView { at, in_mouselook };
         }
     }
 
@@ -5768,7 +5769,10 @@ mod step_oracle {
                     "inside_direction_in_effect".to_string(),
                     fx3(rig.car.dynamics.angular_direction),
                 ),
-                ("inside_decay_index".to_string(), fx(rig.car.dynamics.angular_decay_index)),
+                (
+                    "inside_decay_index".to_string(),
+                    fx(rig.car.dynamics.angular_decay_index),
+                ),
                 ("final_angular_z".to_string(), fx(rig.body.angular[2])),
             ],
         )
@@ -5801,10 +5805,7 @@ mod step_oracle {
         logging_result(
             &rig.body,
             vec![
-                (
-                    "set_direction_in_effect".to_string(),
-                    fx3(set_direction),
-                ),
+                ("set_direction_in_effect".to_string(), fx3(set_direction)),
                 ("set_decay_index".to_string(), fx(set_decay)),
                 ("set_target_z".to_string(), fx(set_target_z)),
                 (
@@ -5908,7 +5909,8 @@ mod step_oracle {
         let mut gated = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
         gated.car.process_vehicle_flags(FLAG_MOUSELOOK_STEER, false);
         gated.car.driver_camera = Some(cam.hook());
-        gated.car
+        gated
+            .car
             .process_vector_param(P_ANGULAR_MOTOR, [0.6, 0.4, 0.2], &mut gated.body);
         gated.body.log_on = true;
         for _ in 0..8 {
@@ -5916,7 +5918,8 @@ mod step_oracle {
         }
         gated.body.log_on = false;
         let mut plain = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
-        plain.car
+        plain
+            .car
             .process_vector_param(P_ANGULAR_MOTOR, [0.6, 0.4, 0.2], &mut plain.body);
         plain.body.log_on = true;
         for _ in 0..8 {
@@ -5934,14 +5937,8 @@ mod step_oracle {
                     "plain_direction_in_effect".to_string(),
                     fx3(plain.car.dynamics.angular_direction),
                 ),
-                (
-                    "gated_angular_z".to_string(),
-                    fx(gated.body.angular[2]),
-                ),
-                (
-                    "plain_angular_z".to_string(),
-                    fx(plain.body.angular[2]),
-                ),
+                ("gated_angular_z".to_string(), fx(gated.body.angular[2])),
+                ("plain_angular_z".to_string(), fx(plain.body.angular[2])),
             ],
         )
     }
@@ -5973,9 +5970,7 @@ mod step_oracle {
 
         let mut banked = Rig::new(inworldz_legacy(), TYPE_CAR, true);
         banked.body.contact_mu = 0.8;
-        banked
-            .car
-            .process_vehicle_flags(FLAG_MOUSELOOK_BANK, false);
+        banked.car.process_vehicle_flags(FLAG_MOUSELOOK_BANK, false);
         let banked_idle = banked.car.is_idle(&mut banked.body);
 
         logging_result(
@@ -5997,10 +5992,7 @@ mod step_oracle {
                     "inworldz_flagged_is_idle".to_string(),
                     bit1(inworldz_flagged_idle),
                 ),
-                (
-                    "inworldz_banked_is_idle".to_string(),
-                    bit1(banked_idle),
-                ),
+                ("inworldz_banked_is_idle".to_string(), bit1(banked_idle)),
             ],
         )
     }

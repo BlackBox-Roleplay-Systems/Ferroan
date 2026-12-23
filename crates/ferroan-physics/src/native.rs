@@ -55092,7 +55092,12 @@ mod tests {
     /// panics where the hold never arrives: at rate 11 a 1000 s hold is beat 11000,
     /// past its bound. The bound here is the recording's own frame count, which the
     /// caller passes, so the two agree on every beat either of them reaches.
-    fn mouselook_schedule(rate_hz: i32, hold: f32, key_repeat: f32, frames: usize) -> (Vec<u32>, i64) {
+    fn mouselook_schedule(
+        rate_hz: i32,
+        hold: f32,
+        key_repeat: f32,
+        frames: usize,
+    ) -> (Vec<u32>, i64) {
         let beat = 1.0 / f64::from(rate_hz);
         let hold = f64::from(hold);
         let repeat = f64::from(key_repeat);
@@ -55112,7 +55117,10 @@ mod tests {
     }
 
     fn mouselook_words(text: &str, key: &str) -> Vec<f32> {
-        fixture_word(text, key).split_whitespace().map(hex_f32).collect()
+        fixture_word(text, key)
+            .split_whitespace()
+            .map(hex_f32)
+            .collect()
     }
 
     fn parse_mouselook(text: &str) -> MouselookRun {
@@ -55129,11 +55137,19 @@ mod tests {
             words.remove(0),
         ];
         let mut camera_at = mouselook_words(text, "camera_at");
-        let camera_at = [camera_at.remove(0), camera_at.remove(0), camera_at.remove(0)];
+        let camera_at = [
+            camera_at.remove(0),
+            camera_at.remove(0),
+            camera_at.remove(0),
+        ];
         let mut motor = mouselook_words(text, "motor");
         let motor = [motor.remove(0), motor.remove(0), motor.remove(0)];
         let mut angular_motor = mouselook_words(text, "angular_motor");
-        let angular_motor = [angular_motor.remove(0), angular_motor.remove(0), angular_motor.remove(0)];
+        let angular_motor = [
+            angular_motor.remove(0),
+            angular_motor.remove(0),
+            angular_motor.remove(0),
+        ];
         let mut motor_in_effect = mouselook_words(text, "angular_motor_in_effect");
         let motor_in_effect = [
             motor_in_effect.remove(0),
@@ -55220,7 +55236,9 @@ mod tests {
         MouselookRun {
             channel: fixture_word(text, "scenario").to_owned(),
             harness_scenario: fixture_word(text, "harness_scenario").to_owned(),
-            vehicle_type: fixture_word(text, "vehicle_type").parse().expect("the type"),
+            vehicle_type: fixture_word(text, "vehicle_type")
+                .parse()
+                .expect("the type"),
             behaviour: fixture_word(text, "behaviour").to_owned(),
             presets: fixture_word(text, "presets").to_owned(),
             driver_in_mouselook: fixture_word(text, "driver_in_mouselook") == "1",
@@ -55288,7 +55306,9 @@ mod tests {
                 .parse()
                 .expect("the sleep time"),
             active_at_end: mouselook_figure(&summary, "active_at_end") == "1",
-            steps: mouselook_figure(&summary, "steps").parse().expect("the steps"),
+            steps: mouselook_figure(&summary, "steps")
+                .parse()
+                .expect("the steps"),
             non_finite: mouselook_figure(&summary, "non_finite")
                 .parse()
                 .expect("non-finite"),
@@ -55338,17 +55358,11 @@ mod tests {
             "VerticalAttractionTimescale",
             crate::vehicle_params::F_ATTR_TS,
         ),
-        (
-            "InvertedBankingModifier",
-            crate::vehicle_params::F_INV_BANK,
-        ),
+        ("InvertedBankingModifier", crate::vehicle_params::F_INV_BANK),
         ("MouselookAltitude", crate::vehicle_params::F_MOUSE_ALT),
         ("MouselookAzimuth", crate::vehicle_params::F_MOUSE_AZ),
         ("BankingAzimuth", crate::vehicle_params::F_BANK_AZ),
-        (
-            "DisableMotorsAbove",
-            crate::vehicle_params::F_DISABLE_ABOVE,
-        ),
+        ("DisableMotorsAbove", crate::vehicle_params::F_DISABLE_ABOVE),
         ("DisableMotorsAfter", crate::vehicle_params::F_DISABLE_AFTER),
     ];
 
@@ -55501,9 +55515,9 @@ mod tests {
             run.camera_noise_degrees, 0.0,
             "the recording's camera is held, not shaken"
         );
-        for axis in 0..3 {
+        for (axis, value) in run.camera_at.iter().enumerate() {
             assert!(
-                run.camera_at[axis].is_finite(),
+                value.is_finite(),
                 "the recording's camera axis {axis} is not finite"
             );
         }
@@ -55970,7 +55984,11 @@ mod tests {
             steady_speed,
             steady_horizontal,
             steady_samples: steady_n,
-            release_speed: if have_release { speeds[split] } else { f32::NAN },
+            release_speed: if have_release {
+                speeds[split]
+            } else {
+                f32::NAN
+            },
             distance_before_release: if have_release {
                 horizontal(samples[split].position, samples[0].position)
             } else {
@@ -56031,7 +56049,10 @@ mod tests {
         let text = std::fs::read_to_string(fixture(&format!("jolt-record/{channel}.txt")))
             .unwrap_or_else(|error| panic!("the {channel} recording: {error}"));
         let run = parse_mouselook(&text);
-        assert_eq!(run.channel, channel, "the recording is the channel under test");
+        assert_eq!(
+            run.channel, channel,
+            "the recording is the channel under test"
+        );
         // The stop rule the harness gives the scenario: the three car runs set one
         // and can be put to rest at the end of their window, and the bank run is
         // the airplane scenario and sets none, as Q167's airplane recording sets
@@ -56135,8 +56156,7 @@ mod tests {
             // shares are 0 and nothing is set on any step
             // (`VehicleController.cs` 3509-3512, 3523-3532).
             assert_eq!(
-                run.motor_in_effect,
-                [0.0; 3],
+                run.motor_in_effect, [0.0; 3],
                 "the hold run's camera is inside the dead zone, so the motor works on nothing"
             );
             assert_eq!(
@@ -56399,12 +56419,7 @@ mod tests {
             );
         };
         within(trace.top_speed, run.top_speed, 0.02, "top speed");
-        within(
-            trace.steady_speed,
-            run.steady_speed,
-            0.02,
-            "steady speed",
-        );
+        within(trace.steady_speed, run.steady_speed, 0.02, "steady speed");
         within(
             trace.steady_horizontal,
             run.steady_horizontal,
@@ -56606,11 +56621,7 @@ mod tests {
             // band.
             let mut figures = vec![
                 ("the top speed", trace.top_speed, run.top_speed),
-                (
-                    "the steady speed",
-                    trace.steady_speed,
-                    run.steady_speed,
-                ),
+                ("the steady speed", trace.steady_speed, run.steady_speed),
                 (
                     "the steady horizontal speed",
                     trace.steady_horizontal,
@@ -56707,12 +56718,12 @@ mod tests {
             out.camera_at.map(f32::to_bits),
             "the same fixed camera vector"
         );
-        assert_eq!(
-            held.driver_in_mouselook, true,
+        assert!(
+            held.driver_in_mouselook,
             "mouselook-hold drives in mouselook"
         );
-        assert_eq!(
-            out.driver_in_mouselook, false,
+        assert!(
+            !out.driver_in_mouselook,
             "mouselook-hold-out drives out of mouselook"
         );
         assert_eq!(
@@ -56735,8 +56746,7 @@ mod tests {
         // setting anything while `ScriptMotorIgnored` (3538-3540) lets the
         // script's own set move the motor.
         assert_eq!(
-            held.motor_in_effect,
-            [0.0; 3],
+            held.motor_in_effect, [0.0; 3],
             "inside the dead zone the motor works on nothing"
         );
         assert_ne!(
