@@ -387,6 +387,32 @@ pub trait SceneBridge: Send + Sync {
     /// the call was made in; the implementation may block as long as the
     /// thread it answers from does.
     fn call(&self, call: SceneCall) -> SceneAnswer;
+
+    /// Releases one script item's listen registrations at an end the pin
+    /// releases on, and answers when they have gone.
+    ///
+    /// The pin's four ends all reach the engine's listen manager from
+    /// `LSLSystemAPI`: `OnScriptReset` (691–697), `OnFreshStart` (703) and
+    /// `OnStateChange` (704) through `ReleaseScriptResources` (807–811), which
+    /// calls `PhloxListenManager.Remove(UUID)` (415–423), and `OnScriptUnloaded`
+    /// (705–712) through the same arm with `Forget` (429–439), which also frees
+    /// the item's listen-rate record. `forget` is that second end. A stop is not
+    /// one of them (`OnScriptStopped` 720–725 releases nothing), and neither is
+    /// a kill or a fault.
+    ///
+    /// It is a method of its own and not a scene call because no LSL function
+    /// reaches it: the drive makes it at the point the session's own listen
+    /// count goes back, before the drive's next slice arms the fresh state's
+    /// registrations, and a release that landed after the drive would drop
+    /// those with the old ones.
+    ///
+    /// The region frame answers this on the thread that owns the registrations
+    /// (D39) and the script thread waits for it, as it waits for [`Self::call`],
+    /// so a test that drives an end and then reads the store reads the released
+    /// one. The default is the no-op: a bridge with no listen store has nothing
+    /// there to release, which is the honest answer for one. `None` is the pin's
+    /// null item and releases nothing, as `Remove(UUID)`'s empty-map guard is.
+    fn release_listens(&self, _item: Option<Uuid>, _forget: bool) {}
 }
 
 /// Decodes one list argument's flat array into the value tree. `tops` is the
