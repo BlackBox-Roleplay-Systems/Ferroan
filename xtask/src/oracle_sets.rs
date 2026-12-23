@@ -635,10 +635,7 @@ fn classify(decl: &str, file: &str, line: usize, owner: &str) -> Option<Declarat
         while named < words.len() && TYPE_KEYWORDS.contains(&words[named]) {
             named += 1;
         }
-        let name = words
-            .get(named)?
-            .split(|ch: char| matches!(ch, '(' | '<' | ':' | ','))
-            .next()?;
+        let name = words.get(named)?.split(['(', '<', ':', ',']).next()?;
         return Some(Declaration {
             file: file.to_owned(),
             line,
@@ -688,8 +685,7 @@ pub(crate) struct Scanned {
 /// not scanned: a brace count that does not balance after the literals were
 /// blanked, which means this reader lost the file.
 pub(crate) fn scan(file: &str, text: &str, only: Option<&str>) -> Result<Scanned, String> {
-    let code = structural(text);
-    let chars: Vec<char> = code.chars().collect();
+    let chars: Vec<char> = structural(text).chars().collect();
     let opens = chars.iter().filter(|&&ch| ch == '{').count();
     let closes = chars.iter().filter(|&&ch| ch == '}').count();
     if opens != closes {
@@ -701,7 +697,7 @@ pub(crate) fn scan(file: &str, text: &str, only: Option<&str>) -> Result<Scanned
     let bodies = partial_bodies(&chars, only);
     let mut members = Vec::new();
     for (owner, body) in &bodies {
-        members.extend(members_of(&chars, *body, &code, file, owner));
+        members.extend(members_of(&chars, *body, file, owner));
     }
     Ok(Scanned {
         declares: !bodies.is_empty(),
@@ -719,17 +715,14 @@ pub(crate) fn declarations(
 }
 
 /// The members declared directly inside the partial type whose body opens at
-/// `body`, which is one brace depth deeper than the file's.
-fn members_of(
-    chars: &[char],
-    body: usize,
-    code: &str,
-    file: &str,
-    owner: &str,
-) -> Vec<Declaration> {
+/// `body`, which is one brace depth deeper than the file's. `body` is an index
+/// into `chars`, the blanked code's char view, so the line count runs over that
+/// view too: a `&str` slice indexed by a char position lands mid-character as
+/// soon as the file carries one multi-byte character before the body.
+fn members_of(chars: &[char], body: usize, file: &str, owner: &str) -> Vec<Declaration> {
     let mut out = Vec::new();
     let mut statement: Vec<char> = Vec::new();
-    let mut line = 1 + code[..body].matches('\n').count();
+    let mut line = 1 + chars[..body].iter().filter(|&&ch| ch == '\n').count();
     let mut statement_line = line;
     let mut at_line_start = true;
     let mut index = body;
@@ -1517,6 +1510,35 @@ internal static partial class Program
             .expect_err("an unbalanced file must be refused");
         assert!(error.contains("test.cs"), "{error}");
         assert!(error.contains("scanner counted"), "{error}");
+    }
+
+    #[test]
+    fn a_multibyte_character_before_the_body_does_not_move_a_line() {
+        // A body offset is an index into the blanked code's char view, and the
+        // line a declaration reports is a count of the newlines before it. A
+        // `&str` sliced with that char index lands one character short as soon
+        // as the file carries a multi-byte character before the body — and the
+        // character dropped is always the newline the `{` sits behind, so every
+        // line number in that file would read one low. That number is what a
+        // collision message tells a merge round to open, so it has to survive a
+        // file this reader has to count in characters, not bytes. `Café` is a
+        // legal C# identifier.
+        let text = "\
+internal static class Café
+{
+}
+
+internal static partial class Program
+{
+    private static int Alpha => 1;
+    private static int Beta => 2;
+}
+";
+        let found = declarations("test.cs", text, Some("Program")).expect("scan");
+        let names: Vec<&str> = found.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Beta"], "{found:#?}");
+        assert_eq!(found[0].line, 7, "Alpha sits on line 7, not one line low");
+        assert_eq!(found[1].line, 8, "Beta sits on line 8, not one line low");
     }
 
     #[test]
