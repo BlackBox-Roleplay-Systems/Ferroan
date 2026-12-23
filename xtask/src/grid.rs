@@ -5731,10 +5731,11 @@ mod tests {
 
     /// Q28g: `--rust inventory` drops Robust's `XInventoryInConnector`, so the
     /// `CREATEUSERINVENTORY` the harness posts while provisioning an account
-    /// has to go to the Rust service instead. Nothing else on this branch
-    /// exercises that redirect — `--rust inventory` alone leaves `account_uri`
-    /// unset, so `provision_remote_account` is never called — and a revert
-    /// would surface only as a live failure.
+    /// has to go to the Rust service instead. This test pins the address
+    /// helper alone — `--rust inventory` alone leaves `account_uri` unset, so
+    /// no live run with that flag reaches `provision_remote_account` at all.
+    /// The call site's redirect is witnessed by the drive test below, which
+    /// reddens on a revert this test cannot see.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_provisioning_post_goes_to_the_rust_service_or_to_robust() {
