@@ -4577,7 +4577,11 @@ mod p576_rules {
             ),
             "{reply}"
         );
-        assert_eq!(seen.lock().expect("the sink").len(), 0, "the ligature face queued");
+        assert_eq!(
+            seen.lock().expect("the sink").len(),
+            0,
+            "the ligature face queued"
+        );
 
         // Face two, measured under tr-TR, where the pin refuses `ADMIN` for a
         // presence named `admin` because Turkish does not pair U+0049 with
