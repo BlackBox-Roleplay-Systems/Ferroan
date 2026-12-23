@@ -13,16 +13,16 @@
 // and invalidating nothing (5550-5551, the switch's `default` arm). BASE,
 // OWNER and NEXT run the value through `FixedCopyTransfer` (5573-5574: an item
 // must stay copyable or transferable, so a value carrying neither bit takes
-// TRANSFER) and then `LSLPermToPermissionMask` (5560-5570), which ANDs the LSL
+// TRANSFER) and then `LSLPermToPermissionMask` (5560-5571), which ANDs the LSL
 // value against the pin's `PERM_ALL` (2147483647, `SlConst.cs` 204 — not the
 // object mask of the same name), answers the old word OR'd with
 // `PermissionMask.All` (0x8e000, `Util.cs` 86) for that whole value, and
 // otherwise clears those four bits from the old word and sets the four the LSL
 // value names. GROUP and EVERYONE take the value with no `FixedCopyTransfer`.
-// The body ends with `InvalidateDeepEffectivePerms()` **and** `AggregatePerms()`
-// (5554-5555), and unlike `llSetObjectPermMask`'s, which ends at the first
-// alone (11650), that second call is what schedules: `AggregatePerms` ends at
-// `if (needUpdate) RootPart.ScheduleFullUpdate()`
+// The body ends with `InvalidateDeepEffectivePerms()` **and**
+// `AggregatePerms()` (5554-5555), and unlike `llSetObjectPermMask`'s, which
+// ends at the first alone (11650), that second call is what schedules:
+// `AggregatePerms` ends at `if (needUpdate) RootPart.ScheduleFullUpdate()`
 // (`SceneObjectGroup.Inventory.cs` 346, 442-443). The fold that comparison
 // reads is `CurrentPermissions`, `GroupPermissions` and `EveryonePermissions`
 // of every non-landmark item (`SceneObjectPartInventory.cs` 1773-1783), so

@@ -6341,7 +6341,7 @@ impl StoredScene {
     /// `llSetInventoryPermMask`'s write (Q448): one task-inventory item's
     /// permission word, found by name under the pin's
     /// `m_host.Inventory.GetInventoryItem(itemName)` (`LSLSystemAPI.cs` 5530
-    /// at Pin10), written through `LSLPermToPermissionMask` (5560-5570) and
+    /// at Pin10), written through `LSLPermToPermissionMask` (5560-5571) and
     /// `FixedCopyTransfer` (5573-5574). `field` is the `mask` argument and
     /// picks the item's category — 0 base, 1 owner (the pin's
     /// `CurrentPermissions`), 2 group, 3 everyone, 4 next — and a value
@@ -6359,7 +6359,7 @@ impl StoredScene {
     /// `InvalidateDeepEffectivePerms()` **and** `AggregatePerms()` (5554-5555),
     /// and `AggregatePerms` (`SceneObjectGroup.Inventory.cs` 346) recomputes
     /// each part's `AggregatedInner*Perms` from the inventory
-    /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2700, folding
+    /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2701, folding
     /// `Inventory.AggregateInnerPerms`) and ends at
     /// `if (needUpdate) RootPart.ScheduleFullUpdate()` (442-443). The fold
     /// reads `CurrentPermissions`, `GroupPermissions` and `EveryonePermissions`

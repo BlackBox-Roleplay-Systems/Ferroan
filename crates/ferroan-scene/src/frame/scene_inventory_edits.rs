@@ -173,7 +173,7 @@ impl Scene {
     /// The frame offers nothing here, and **that is a recorded divergence and
     /// not a match**: `AggregatePerms` (`SceneObjectGroup.Inventory.cs` 346)
     /// recomputes each part's `AggregatedInner*Perms` from the inventory
-    /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2700, folding
+    /// (`AggregatedInnerPermsForGroup`, `SceneObjectPart.cs` 2683-2701, folding
     /// `Inventory.AggregateInnerPerms`) and ends at
     /// `if (needUpdate) RootPart.ScheduleFullUpdate()` (442-443). The fold
     /// reads `CurrentPermissions`, `GroupPermissions` and `EveryonePermissions`
