@@ -1265,18 +1265,31 @@ mod tests {
         assert!(!mysql.contains("SQLite has no IRegionData. Null keeps"));
         // Everything else is the Null render's: the pair changes the store
         // and nothing around it. Both renders go through the same strip of
-        // the store's own lines — its comment, its provider and the MySQL
-        // render's connection string — and must come out equal.
+        // the store's own lines — its comment, its provider line and the
+        // MySQL render's connection string — and must come out equal line
+        // for line. The strip is scoped to the section that carries them,
+        // because `[PresenceService]` has a `StorageProvider` line of its own
+        // that stays Null in both renders: stripping every provider line in
+        // the file would let a provider changed outside `[GridService]` pass
+        // as "everything else is the Null render's", which is the one
+        // regression this comparison exists to catch.
         let null = rendered();
         let strip_store = |text: &str| -> String {
+            let mut section = String::new();
             text.lines()
                 .filter(|line| {
-                    !line.starts_with("    ;; SQLite has no IRegionData")
-                        && !line.starts_with("    ;; The pair's grids write")
-                        && !line.contains("StorageProvider = \"OpenSim.Data.")
-                        && !line.starts_with(
+                    if line.starts_with('[') && line.trim_end().ends_with(']') {
+                        section.clear();
+                        section.push_str(line.trim_end());
+                    }
+                    let store_line = line.starts_with("    ;; SQLite has no IRegionData")
+                        || line.starts_with("    ;; The pair's grids write")
+                        || line.starts_with(
                             "    ConnectionString = \"Server=127.0.0.1;Port=13306;Database=q37a1b",
-                        )
+                        );
+                    let region_provider = section == "[GridService]"
+                        && line.contains("StorageProvider = \"OpenSim.Data.");
+                    !(store_line || region_provider)
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
