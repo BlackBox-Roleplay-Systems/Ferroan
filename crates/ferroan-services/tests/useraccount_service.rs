@@ -465,6 +465,10 @@ struct Run {
     /// The account file, which every attempt's service opens its own connection
     /// to: neither `Pool` nor `AccountStore` is `Clone`.
     account_path: PathBuf,
+    /// One handle to each account pool [`Self::service`] opened, so [`Self::close`]
+    /// can close them all. A pool that is dropped instead of closed can leave the
+    /// file open, and the folder is removed while it is (`docs/TESTING.md`).
+    attempt_closers: std::sync::Mutex<Vec<sqlx::sqlite::SqlitePool>>,
     inventory: InventoryHttp,
     avatar: AvatarHttp,
     inventory_dump: Pool,
@@ -608,6 +612,7 @@ impl Run {
             avatar,
             inventory_dump,
             avatar_dump,
+            attempt_closers: std::sync::Mutex::new(Vec::new()),
             throwing,
             throwing_dir: Some(throwing_dir),
         }
@@ -659,6 +664,7 @@ impl Run {
             avatar,
             inventory_dump,
             avatar_dump,
+            attempt_closers: std::sync::Mutex::new(Vec::new()),
             throwing,
             throwing_dir: None,
         }
@@ -682,6 +688,12 @@ impl Run {
         let pool = Pool::connect(ferroan_db::Backend::Sqlite, &connection(&self.account_path))
             .await
             .unwrap();
+        // The handle outlives the pool the store takes: `close` closes every one
+        // of them before it removes the folder holding the file.
+        self.attempt_closers
+            .lock()
+            .unwrap()
+            .push(pool.sqlite().expect("a SQLite pool").clone());
         let store = AccountStore::new(pool, "UserAccounts").unwrap();
         AccountService::open(
             store,
@@ -701,7 +713,25 @@ impl Run {
     /// its pools is what `TempDir`'s own drop warning is for, and this is the
     /// point where both are known to be idle. The SQL leg has the first and not
     /// the second, which is why the throw's directory is an `Option`.
+    ///
+    /// The account pools close first, the run's own and then one per attempt:
+    /// the account file sits in the folder the guard removes, and a pool closed
+    /// after that removal would be closed over a directory that is already gone.
+    /// A panic before this call skips it and the guard warns, which is the state
+    /// `docs/TESTING.md` records for the database tests that keep an inline body
+    /// rather than running under `ferroan_testkit::caught`.
     async fn close(self) {
+        close_dump(&self.account).await;
+        let attempts: Vec<sqlx::sqlite::SqlitePool> = self
+            .attempt_closers
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect();
+        for closer in &attempts {
+            ferroan_db::close_sqlx_pool(closer).await;
+        }
         self.inventory.closer().close().await;
         self.avatar.closer().close().await;
         close_dump(&self.inventory_dump).await;
