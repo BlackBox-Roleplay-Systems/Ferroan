@@ -276,6 +276,48 @@ static class VehicleStepOracle
                 new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
         }
 
+        // ---- 5a. Q170 (P3.23d): the wind law on two identical body states, and a
+        // sample that is not finite refused where it enters ----
+        // The unflagged counterpart of section 4's rig: the same injected 5 m/s wind
+        // and the same 0.5 efficiency, but without VEHICLE_FLAG_REACT_TO_WIND. The
+        // first gate of SimulateWind (VehicleController.cs 3014) returns before
+        // TryGetWind, so nothing is read (wind_reads stays 0) and nothing pushes.
+        foreach (int n in new[] { 1, 3 })
+        {
+            var rig = WindRigUnflagged();
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, n);
+            rig.Body.Log = false;
+            Case(
+                "wind-unflagged-n" + n.ToString(CultureInfo.InvariantCulture),
+                "wind rig inworldz car without the wind flag; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+        }
+        // The flagged rig with a sample that is not finite: the second gate of
+        // SimulateWind (VehicleController.cs 3021) refuses it, so the wind sample is
+        // zero and nothing pushes, but TryGetWind is still called in every collision
+        // step (wind_reads counts them). The sample is +infinity: float.IsFinite
+        // refuses it, and unlike NaN its canonical bits are the same in .NET and in
+        // Rust (7F800000), so the access log matches on both sides.
+        foreach (int n in new[] { 1, 3 })
+        {
+            var rig = WindRig();
+            rig.Body.WindAt = _ => new Vector3(float.PositiveInfinity, 0f, 0f);
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, n);
+            rig.Body.Log = false;
+            Case(
+                "wind-nonfinite-n" + n.ToString(CultureInfo.InvariantCulture),
+                "wind rig inworldz car; wind sample +Inf; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+        }
+
         // ---- 6. A torque is handed to the body as the change of angular velocity ----
         foreach (int n in new[] { 1, 2, 4 })
         {

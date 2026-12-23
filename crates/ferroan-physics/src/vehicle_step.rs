@@ -4807,6 +4807,36 @@ mod step_oracle {
         wind_result(&rig)
     }
 
+    /// Q170 (P3.23d): the unflagged counterpart of `wind_sampled`. The same injected
+    /// 5 m/s wind and the same 0.5 efficiency, but without `REACT_TO_WIND`, so
+    /// `simulate_wind`'s first gate returns before `try_get_wind`: nothing is read
+    /// (`wind_reads` stays 0) and nothing pushes.
+    fn wind_unflagged(n: i32) -> CaseResult {
+        let mut rig = wind_rig_unflagged();
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), n);
+        }
+        rig.body.log_on = false;
+        wind_result(&rig)
+    }
+
+    /// Q170 (P3.23d): the flagged rig with a sample that is not finite. The second
+    /// gate of `simulate_wind` refuses it, so the wind sample is zero and nothing
+    /// pushes, but `try_get_wind` is still called in every collision step. The sample
+    /// is +infinity: `is_finite` refuses it, and unlike NaN its canonical bits are the
+    /// same in Rust and in the pin's .NET (0x7F800000), so the access log matches.
+    fn wind_nonfinite(n: i32) -> CaseResult {
+        let mut rig = wind_rig();
+        rig.body.wind_at = Some(Rc::new(|_| [f32::INFINITY, 0.0, 0.0]));
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), n);
+        }
+        rig.body.log_on = false;
+        wind_result(&rig)
+    }
+
     fn torque_as_av(n: i32) -> CaseResult {
         let mut body = CountingBody::new();
         let now = Arc::new(Mutex::new(0.0f64));
@@ -7490,6 +7520,14 @@ mod step_oracle {
         }
         for n in [1, 3] {
             results.push(steady_wind(n));
+        }
+        // Q170 (P3.23d): the unflagged counterpart of the sampled wind, then the
+        // flagged rig whose sample is not finite and is refused where it enters.
+        for n in [1, 3] {
+            results.push(wind_unflagged(n));
+        }
+        for n in [1, 3] {
+            results.push(wind_nonfinite(n));
         }
         for n in [1, 2, 4] {
             results.push(torque_as_av(n));
