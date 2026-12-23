@@ -1657,6 +1657,11 @@ mod tests {
         );
     }
 
+    /// The swap's root part: the uuid `tools/regionstore-oracle/Program.cs`
+    /// names `SwapRoot` and seeds, and the fixture's `# linksetdata` section
+    /// keys its row by.
+    const SWAP_ROOT_UUID: &str = "00000000-0000-0000-0000-00000000075a";
+
     /// The `prims.linksetdata` cell the pin's own MySQL store path wrote for
     /// the Q668 swap region, at Pin10 `7dbaf74dd6`: 237 bytes, read out of the
     /// container `cargo xtask regionstore mysql-writes` starts and committed as
@@ -1697,6 +1702,50 @@ mod tests {
     /// animation list.
     #[tokio::test]
     async fn the_linkset_column_carries_a_script_write_past_the_stored_cell() {
+        // The seed is tied to the capture in code and not by reading alone. The
+        // fixture's `# linksetdata` section records the swap root's cell as a
+        // length and a digest over the bytes the MySQL server stored, and a
+        // literal regenerated from Ferroan's own `to_column` would pass every
+        // other assertion in this test and fail here. `sha2` is already a
+        // dependency of this crate.
+        let dump = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/object-writes-mysql.txt"),
+        )
+        .unwrap();
+        let section = dump
+            .split("# linksetdata rows: ")
+            .nth(1)
+            .expect("the MySQL fixture carries no linksetdata section");
+        let row = section
+            .lines()
+            .map(|line| line.split('|').collect::<Vec<&str>>())
+            .find(|fields| fields.first().is_some_and(|uuid| *uuid == SWAP_ROOT_UUID));
+        let fields = row
+            .unwrap_or_else(|| panic!("the linksetdata section holds no row for {SWAP_ROOT_UUID}"));
+        assert_eq!(
+            fields.len(),
+            3,
+            "the section's row is not uuid, bytes and sha256"
+        );
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(PIN_LINKSET_COLUMN.as_bytes());
+        let seed_digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            fields[1],
+            PIN_LINKSET_COLUMN.len().to_string(),
+            "the seed literal is not the length the server stored"
+        );
+        assert_eq!(
+            fields[2], seed_digest,
+            "the seed literal is not the cell the MySQL server stored"
+        );
+
         let (dir, pool) = open_copy("linkset-column").await;
         let region = Uuid::parse_str(REGION).unwrap();
         let groups = crate::objects::load_objects(&pool, region).await.unwrap();
@@ -1880,6 +1929,91 @@ mod tests {
         // the round trip, which is the figure a restart shows.
         let stored = reopen_batch(dir.path(), &prepared.batch).await;
         assert!(stored[0].parts[0].raw.linkset_data.is_none());
+    }
+
+    /// Q668: what the backup writes for a cell the overlay did not load. The
+    /// pin answers no store for four figures: a `NULL` cell, a whitespace cell,
+    /// a document `DeserializeLinksetData` 69–115 catches, and — alone of the
+    /// four — a cell past `region.linkset-column-bytes`, which the pin bounds
+    /// nothing on and would have read and re-serialised. Three are exercised
+    /// here. The whitespace and unparseable cells the pin writes as nothing and
+    /// so the backup writes as nothing. The cell past the bound is the one
+    /// figure where the two cannot be equal: Ferroan refuses it and reports,
+    /// and a refusal bounds a read and not a keep, so the text the load read
+    /// stays rather than being deleted by a bound the pin does not have. The
+    /// `NULL` cell is not a case here: it arrives as `None`, has nothing to
+    /// keep, and takes the same branch as the two refusals.
+    ///
+    /// Each case is dirtied by a plain text edit rather than by a linkset write,
+    /// because a write creates the store and takes the other branch: the state
+    /// this holds is a group whose cell Ferroan cannot read and whose scripts
+    /// never touched, backed up because something else edited it.
+    #[tokio::test]
+    async fn a_cell_ferroan_cannot_load_is_not_deleted_by_the_backup() {
+        let (_dir, pool) = open_copy("linkset-unloadable").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+
+        // 8 MiB plus one byte, the bound `from_column` measures on the text
+        // before it parses.
+        let over_bound = "x".repeat(8 * 1024 * 1024 + 1);
+        assert!(
+            crate::linkset_store::LinksetStore::column_past_bound(&over_bound),
+            "the test's cell is not past the bound"
+        );
+
+        for (cell, keeps_the_text) in [
+            (over_bound.clone(), true),
+            ("   ".to_owned(), false),
+            ("not a document".to_owned(), false),
+        ] {
+            let mut group = groups[0].clone();
+            group.parts[0].raw.linkset_data = Some(cell.clone());
+            let scene = admit_loaded(vec![group]);
+            let root = scene.groups[0].parts[0].local_id;
+            assert_eq!(
+                scene.linkset_account_for_test(root),
+                None,
+                "the cell loaded as a store, so the case tests nothing"
+            );
+            assert!(
+                scene.set_text(root, Some("renamed".to_owned()), None),
+                "the edit did not take, so the group is not in the backup"
+            );
+            let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+            assert_eq!(prepared.batch.save.len(), 1);
+            let saved = prepared.batch.save[0].parts[0].raw.linkset_data.clone();
+            if keeps_the_text {
+                // The kept cell is the 8 MiB-plus-one string above, so an
+                // equality failure would print the whole thing; compare the
+                // length and the digest instead.
+                assert_eq!(
+                    cell_fingerprint(saved.as_deref()),
+                    cell_fingerprint(Some(&cell)),
+                    "a cell past the bound was deleted by the backup"
+                );
+            } else {
+                assert_eq!(saved, None, "a cell the pin answers null for wrote a cell");
+            }
+        }
+    }
+
+    /// A cell's byte length and SHA-256, so a comparison on a cell at the size
+    /// bound reports two short figures rather than the cell.
+    fn cell_fingerprint(text: Option<&str>) -> Option<(usize, String)> {
+        let text = text?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        Some((
+            text.len(),
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        ))
     }
 
     fn forced_policy() -> BackupPolicy {

@@ -9300,7 +9300,11 @@ impl StoredScene {
     /// carried alongside it — the pin re-serialises what it loaded rather than
     /// echoing the cell, and a cell this bridge did not read into a store
     /// (NULL, whitespace, or one `DeserializeLinksetData` answers no store for)
-    /// is a cell the pin writes as NULL too.
+    /// is a cell the pin writes as NULL too. A cell past
+    /// [`LinksetStore::column_past_bound`] is the one exception the match below
+    /// makes: the pin bounds nothing, so it would load that cell and
+    /// re-serialise it, Ferroan cannot, and the text the load read stays rather
+    /// than being deleted by a bound on a read (Q668).
     ///
     /// Only the root is stamped. The overlay is keyed by the root's local id,
     /// as the pin's `SceneObjectGroup.LinksetData` re-reads off the root part,
@@ -9308,11 +9312,27 @@ impl StoredScene {
     /// it keeps the text the load read, which is byte-exact against the cell
     /// the store holds.
     fn stamp_linkset_column(&self, root: u32, group: &mut crate::ObjectGroup) {
-        let column = self
-            .runtime()
-            .linkset
-            .get(&root)
-            .and_then(LinksetStore::to_column);
+        let column = {
+            let Some(root_part) = group.parts.first() else {
+                return;
+            };
+            let loaded = root_part.raw.linkset_data.as_deref();
+            match self.runtime().linkset.get(&root) {
+                Some(store) => store.to_column(),
+                // No entry, so the cell is the pin's null store and nothing is
+                // written for it — unless the load refused the cell on the bound
+                // rather than on the document. A NULL cell, a whitespace cell and
+                // a document `DeserializeLinksetData` 69–115 catches are all
+                // null at the pin, which writes nothing for them and so does
+                // this. A cell past [`LinksetStore::column_past_bound`] is the
+                // one figure where the two cannot be equal, because the pin bounds
+                // nothing and would load it and re-serialise it; Ferroan cannot
+                // load it, and deleting it would turn a bound on a read into a
+                // loss of the cell, so the text the load read stays (Q668).
+                None if loaded.is_some_and(LinksetStore::column_past_bound) => return,
+                None => None,
+            }
+        };
         if let Some(part) = group.parts.first_mut() {
             part.raw.linkset_data = column;
         }

@@ -167,7 +167,17 @@ is written back as nothing, which is what the pin writes for a null or empty
 store (`SerializeLinksetData` 60–67) and what MySQL's
 `AddWithValue("linksetdata", null)` records; the two backends keep their own
 spelling of that absence, PostgreSQL's `CreateParameter` turning a null
-argument into empty text (`PGSQLManager.cs` 269). Only the root is stamped, the
+argument into empty text (`PGSQLManager.cs` 269). One further figure is where the
+two sides cannot be equal: a cell past the bound above is *kept* rather than
+written back as nothing, because `from_column` refuses it before it parses and
+deleting a cell Ferroan cannot read is not parity with a pin whose deserialiser
+carries no size limit and would have read it. `stamp_linkset_column` tells the
+bound apart from the three refusals with `LinksetStore::column_past_bound`, and
+a script's write on such a group still takes the pin's `??=` path and stamps a
+fresh store over the text; the divergence is recorded in
+[docs/found/Q668.md](../../../docs/found/Q668.md) and the API cannot reach it,
+`GetCost` 440–461 capping the account at 131072 and this entry sizing a cell at
+that account at most forty times it. Only the root is stamped, the
 overlay being keyed by the root's local id and a child's own cell being
 addressable by no `llLinksetData*` call, so a child keeps the text the load
 read and writes it back byte for byte. And the pin re-serialises the store it
