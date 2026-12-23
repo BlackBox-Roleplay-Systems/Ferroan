@@ -32,6 +32,7 @@ camera-tip
 camera-unlink
 hull-cells
 scene-contacts
+avatar-contacts
 linkset
 linkset-cyl
 prim-cells

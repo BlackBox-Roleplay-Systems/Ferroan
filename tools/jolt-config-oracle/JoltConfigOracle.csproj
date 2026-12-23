@@ -46,6 +46,11 @@
     <Compile Remove="TerrainSwapOracle.cs" />
     <Compile Remove="TerrainLiftOracle.cs" />
     <Compile Remove="ContactsOracle.cs" />
+    <!-- The character contact-report recorder (Q814). Same reason as the one
+         above: it drives JoltPhysicsBackend's characters directly and drains
+         the ContactReport ring, and only the record project references the
+         harness. -->
+    <Compile Remove="AvatarContactsOracle.cs" />
     <Compile Remove="LinksetOracle.cs" />
     <Compile Remove="LinksetCylOracle.cs" />
     <Compile Remove="PrimCellsOracle.cs" />

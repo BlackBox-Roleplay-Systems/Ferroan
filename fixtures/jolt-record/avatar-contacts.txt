@@ -1,0 +1,94 @@
+format 1
+channel backend
+scenario avatar-contacts
+baseline det-886e0886-linux-x64
+source JoltPhysicsBackend.cs 3195-3216
+source_char_vs_char JoltPhysicsBackend.cs 3718-3739
+source_gate JoltPhysicsBackend.cs 3198-3200
+source_removed JoltPhysicsBackend.cs 3152-3153
+source_finish JoltPhysicsBackend.cs 3410
+source_registry JoltPhysicsBackend.cs 3157-3161
+source_rewrite JoltPhysicsBackend.cs 3927-3931
+source_reader JoltScene.cs 3351-3362
+native_file libjoltc.so
+native_size 2701768
+native_sha256 27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B
+native_rid linux-x64
+native_origin Rebuilt
+heartbeat 3DBA2E8C
+collision_steps 6
+gravity_z C11CE80A
+velocity_iterations 20
+position_iterations 2
+speculative_contact 3CA3D70A
+sleep_velocity 3CF5C28F
+min_velocity_for_restitution 3F800000
+platform_half 3FC00000 3FC00000 3E800000
+platform_pos 43000000 43000000 41DE0000
+capsule_half 3F533333
+capsule_radius 3E666666
+rest_z 41E86667
+beats 12
+case standing
+wants 0
+user_data 7
+beat 0 n 1
+report i=0 phase=begin a=00000000 b=01000000 ua=00000007 ub=00000000 ca=00000007 cb=00000000 px=43000000 py=43000000 pz=41E00000 nx=80000000 ny=34CD0924 nz=BF800000 speed=BEE43A3E impulse=00000000
+beat 1 n 0
+beat 2 n 0
+beat 3 n 0
+beat 4 n 0
+beat 5 n 0
+beat 6 n 0
+beat 7 n 0
+beat 8 n 0
+beat 9 n 0
+beat 10 n 0
+beat 11 n 0
+case stepping
+wants 1
+user_data 11
+walk_speed 3F800000
+lift_z 42000000
+walk_beats 4
+beat 0 n 1
+report i=0 phase=begin a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE0000 py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=BEE43A3E impulse=00000000
+beat 1 n 1
+report i=0 phase=persist a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE0000 py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=00000000 impulse=00000000
+beat 2 n 1
+report i=0 phase=persist a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE0000 py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=00000000 impulse=00000000
+beat 3 n 1
+report i=0 phase=persist a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE0000 py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=00000000 impulse=00000000
+beat 4 n 1
+report i=0 phase=persist a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE0000 py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=00000000 impulse=00000000
+beat 5 n 1
+report i=0 phase=persist a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE2E8C py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=00000000 impulse=00000000
+beat 6 n 1
+report i=0 phase=persist a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE5D18 py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=00000000 impulse=00000000
+beat 7 n 1
+report i=0 phase=persist a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=42FE8BA4 py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A0 nz=BF800000 speed=00000000 impulse=00000000
+beat 8 n 1
+report i=0 phase=end a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=00000000 py=00000000 pz=00000000 nx=00000000 ny=00000000 nz=00000000 speed=00000000 impulse=00000000
+beat 9 n 0
+beat 10 n 0
+beat 11 n 0
+case pair
+wants 0
+first_user_data 7
+second_user_data 11
+separation 3E99999A
+beat 0 n 3
+report i=0 phase=begin a=00000000 b=00000000 ua=00000007 ub=0000000B ca=00000007 cb=0000000B px=43001333 py=43000000 pz=41E1F5C3 nx=3F800000 ny=28D554C7 nz=34D554C6 speed=343E3009 impulse=00000000
+report i=1 phase=begin a=00000000 b=01000000 ua=00000007 ub=00000000 ca=00000007 cb=00000000 px=43000000 py=43000000 pz=41E00000 nx=80000000 ny=34CD0924 nz=BF800000 speed=BEE43A3E impulse=00000000
+report i=2 phase=begin a=00000000 b=01000000 ua=0000000B ub=00000000 ca=0000000B cb=00000000 px=43004CCD py=43000000 pz=41E00000 nx=80000000 ny=B2A4E1A4 nz=BF800000 speed=BEE43A3E impulse=00000000
+beat 1 n 0
+beat 2 n 0
+beat 3 n 0
+beat 4 n 0
+beat 5 n 0
+beat 6 n 0
+beat 7 n 0
+beat 8 n 0
+beat 9 n 0
+beat 10 n 0
+beat 11 n 0
