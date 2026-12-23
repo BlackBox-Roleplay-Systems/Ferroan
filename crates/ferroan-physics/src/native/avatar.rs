@@ -4506,6 +4506,146 @@ mod tests {
         }
     }
 
+    /// One case of [`strikes_is_the_pins_rule`]: the avatar's and the object's
+    /// speeds along the contact normal from the avatar into the object, whether
+    /// the avatar holds the object up, and what the pin's line answers.
+    struct StrikeCase {
+        name: &'static str,
+        a: f32,
+        b: f32,
+        held: bool,
+        wants: bool,
+    }
+
+    /// `Strikes` (3418): `(b < -StrikeSpeed && a > b) || (held && b < 0f)`, over
+    /// `StrikeSpeed = 0.1f` (3322). The port is the same expression over the same
+    /// constant, and both of its callers gate on it — `finish_character_contacts`
+    /// (2694) and `strike_avatar_in_the_way` (3167) — while no recording this row
+    /// ships places a loose body an avatar meets, so the gate has no coverage
+    /// through the native path. This closes it the way
+    /// [`relax_arrival_carry_is_the_pins_law`] closes the carry's fade: the
+    /// verdicts are read off the pin's line and not off the port, and the pin's
+    /// own constant is pinned to its literal first, so neither a moved comparison
+    /// nor a changed threshold passes.
+    ///
+    /// Each case is there for one term of 3418. The first arm on its own (1, 5);
+    /// the `a > b` comparison against it and at equality (2, 3); the threshold at
+    /// exactly `-StrikeSpeed`, which the strict comparison does not take (4); an
+    /// object inside the threshold but above zero, reaching the rule only through
+    /// the second arm (6, 7); `b < 0f` at exactly `+0.0` and at `-0.0`, which
+    /// IEEE compares equal, so a held object already moving away does not strike
+    /// (8, 9); a pair neither arm reaches (10, 11); and a non-finite lane on
+    /// either side, which no comparison here accepts (12, 13).
+    #[test]
+    fn strikes_is_the_pins_rule() {
+        // The pin's constant, 3322: `private const float StrikeSpeed = 0.1f;`
+        assert_same_bits("StrikeSpeed", STRIKE_SPEED, 0.1_f32);
+        let cases = [
+            StrikeCase {
+                name: "the object comes at a standing avatar",
+                a: 0.0,
+                b: -1.0,
+                held: false,
+                wants: true,
+            },
+            StrikeCase {
+                name: "the avatar moves along the normal faster than the object comes",
+                a: -2.0,
+                b: -1.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "the avatar and the object move along the normal at the same speed",
+                a: -1.0,
+                b: -1.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "the object is exactly at the threshold",
+                a: 0.0,
+                b: -0.1,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "the object is below the threshold and the avatar stands",
+                a: 0.0,
+                b: -0.15,
+                held: false,
+                wants: true,
+            },
+            StrikeCase {
+                name: "an object inside the threshold, not held, is only touching",
+                a: 0.0,
+                b: -0.05,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "an object inside the threshold, held, comes down on the avatar",
+                a: 0.0,
+                b: -0.05,
+                held: true,
+                wants: true,
+            },
+            StrikeCase {
+                name: "a held object at exactly zero speed does not strike",
+                a: 0.0,
+                b: 0.0,
+                held: true,
+                wants: false,
+            },
+            StrikeCase {
+                name: "a held object at negative zero does not strike",
+                a: 5.0,
+                b: -0.0,
+                held: true,
+                wants: false,
+            },
+            StrikeCase {
+                name: "an object moving away, not held",
+                a: 0.0,
+                b: 2.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "an object moving away, held",
+                a: 0.0,
+                b: 2.0,
+                held: true,
+                wants: false,
+            },
+            StrikeCase {
+                name: "a non-finite avatar speed strikes nothing",
+                a: f32::NAN,
+                b: -1.0,
+                held: false,
+                wants: false,
+            },
+            StrikeCase {
+                name: "a non-finite object speed strikes nothing, held or not",
+                a: 0.0,
+                b: f32::NAN,
+                held: true,
+                wants: false,
+            },
+        ];
+        for case in cases {
+            assert_eq!(
+                strikes(case.a, case.b, case.held),
+                case.wants,
+                "{}: a {} b {} held {}",
+                case.name,
+                case.a,
+                case.b,
+                case.held
+            );
+        }
+    }
+
     fn assert_same_bits(what: &str, a: f32, b: f32) {
         assert_eq!(a.to_bits(), b.to_bits(), "{what}");
     }
