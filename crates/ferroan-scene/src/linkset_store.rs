@@ -715,6 +715,24 @@ impl LinksetStore {
         crate::xml::linkset_json(&self.to_payload())
     }
 
+    /// Whether `text` is past [`COLUMN_MAX_BYTES`], the bound
+    /// [`LinksetStore::from_column`] measures before it parses.
+    ///
+    /// A caller holding a cell it could not load needs to tell that bound apart
+    /// from the three refusals [`LinksetStore::from_column`] answers [`None`]
+    /// for and the pin answers the same way: a NULL cell, a whitespace cell, and
+    /// a document the pin's own `DeserializeLinksetData` 69–115 catches and
+    /// answers null for. All three the pin writes as nothing, so a caller that
+    /// re-binds the cell writes nothing for them too and loses no figure. A cell
+    /// past the bound is the one that is not so: the pin bounds nothing, so it
+    /// would load that cell and re-serialise it, and Ferroan cannot. Deleting it
+    /// would then be a loss the bound does not ask for — the bound refuses a
+    /// *read*, not a *keep* — so a caller that cannot load the cell keeps the
+    /// text the load read (Q668).
+    pub fn column_past_bound(text: &str) -> bool {
+        text.len() > COLUMN_MAX_BYTES
+    }
+
     /// `SQLiteSimulationData.cs` 1952–1958: the store a column's text loads
     /// into, or [`None`] where the cell is NULL, whitespace, or a document the
     /// pin's own `DeserializeLinksetData` 69–115 would have answered null for.

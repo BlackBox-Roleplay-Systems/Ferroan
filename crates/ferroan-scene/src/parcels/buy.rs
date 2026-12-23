@@ -1115,6 +1115,7 @@ mod tests {
                     expires: entry.expires,
                 })
                 .collect(),
+            stored_bitmap: None,
         }
     }
 

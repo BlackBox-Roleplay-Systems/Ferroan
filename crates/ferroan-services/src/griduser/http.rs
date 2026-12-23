@@ -79,6 +79,12 @@ impl GridUserHttp {
         self.inner.service.pool_occupancy()
     }
 
+    /// In-process login and the HTTP handler use the same configured service
+    /// (Q36g1): the login adapter reads and writes the record through this.
+    pub(crate) fn service(&self) -> &GridUserService<GridUserStore, SystemClock> {
+        &self.inner.service
+    }
+
     /// A handle that closes the service's pool after the service has moved
     /// into its router.
     pub fn closer(&self) -> ferroan_db::PoolCloser {

@@ -1037,6 +1037,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelGodMark { .. }
             | SceneCall::ParcelObjectOwners { .. }
             | SceneCall::ObjectDeselect(_)
+            | SceneCall::ObjectDrop(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
             | SceneCall::PrimFlags(_)
@@ -16583,4 +16584,201 @@ async fn the_script_question_leaves_the_outbox_as_the_captured_packet() {
     let decoded = ScriptQuestion::decode(&queued[1].bytes[id_len..]).unwrap();
     assert_eq!(decoded.data.item_id, Uuid::from_u128(0x8090_0011));
     assert_ne!(queued[1].bytes, queued[0].bytes);
+}
+
+/// `ObjectDrop` (114, Q571d) posts one `SceneCall::ObjectDrop` per block, the
+/// way `HandleObjectDrop` (LLClientView.cs 9437–9448) invokes `OnObjectDrop`
+/// once per block with the client itself. Two blocks are the point: a post that
+/// collapsed them into one would still pass a single-block packet.
+#[tokio::test]
+async fn the_object_drop_packet_posts_one_call_per_block() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut drop = ferroan_protocol::msgs::ObjectDrop::default();
+    drop.agent_data.agent_id = expect.agent_id;
+    drop.agent_data.session_id = expect.session_id;
+    for local_id in [5u32, 6] {
+        drop.object_data
+            .push(ferroan_protocol::msgs::object_drop::ObjectData {
+                object_local_id: local_id,
+            });
+    }
+    let bytes = wire(&drop, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "one post per block");
+    let posted: Vec<u32> = calls
+        .iter()
+        .map(|call| match call {
+            SceneCall::ObjectDrop(local_id) => *local_id,
+            other => panic!("expected a drop post, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(posted, vec![5, 6], "the blocks travel in packet order");
+}
+
+/// `SendRemoveInventoryItem` (270, Q571d) writes `Header.Zerocoded` on a packet
+/// class whose constructor leaves it off, and `LLClientView.cs` 6639–6640's
+/// `AgentData.SessionID = SessionId` is what the frame leaves nil because
+/// `ViewerLink` holds no session. The circuit's arm is what puts it back and
+/// codes the packet, as the `RegionInfo` arm does for 142.
+#[tokio::test]
+async fn the_remove_inventory_item_packet_is_zero_coded_and_carries_the_session() {
+    use ferroan_protocol::msgs::{RemoveInventoryItem, remove_inventory_item};
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x71));
+    let session = expect.session_id;
+    assert_ne!(session, Uuid::nil(), "the fixture's session is not nil");
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    let mut message = RemoveInventoryItem::default();
+    // Two nested writes rather than one whole-field assignment: the frame
+    // builds the message the same way, and a direct field assignment on a
+    // `Default` instance is the shape `field_reassign_with_default` refuses.
+    message.agent_data.agent_id = Uuid::from_u128(0x71);
+    // What the frame leaves: the scene holds no session.
+    message.agent_data.session_id = Uuid::nil();
+    message.inventory_data = vec![remove_inventory_item::InventoryData {
+        item_id: Uuid::from_u128(0x72),
+    }];
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::RemoveInventoryItem(Box::new(message)));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == RemoveInventoryItem::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one 270 on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(270));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the pin's sender sets Header.Zerocoded"
+    );
+    let decoded = RemoveInventoryItem::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.agent_data.session_id, session,
+        "the seated session, not the nil the frame stamped"
+    );
+    assert_eq!(
+        decoded.inventory_data[0].item_id,
+        Uuid::from_u128(0x72),
+        "the item the detach dropped survives the trip"
+    );
+}
+
+/// `SendClearFollowCamProperties` (160, Q571d) carries no `AgentData`, so there
+/// is no session to stamp, and the packet class sets no header field: the
+/// template's `Trusted Unencoded` and the circuit's reliable default are the
+/// wire's. Asserted against 270 above, which is zero-coded, so the two arms are
+/// not merely both present.
+#[tokio::test]
+async fn the_clear_follow_cam_properties_packet_leaves_the_template_defaults() {
+    use ferroan_protocol::msgs::ClearFollowCamProperties;
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x81));
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    io.sent.lock().unwrap().clear();
+    let mut message = ClearFollowCamProperties::default();
+    message.object_data.object_id = Uuid::from_u128(0x82);
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::ClearFollowCamProperties(Box::new(
+            message,
+        )));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == ClearFollowCamProperties::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one 160 on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(160));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "the pin sends it on a reliable channel"
+    );
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 160 Unencoded and the packet class sets no header field"
+    );
+    let decoded = ClearFollowCamProperties::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.object_data.object_id,
+        Uuid::from_u128(0x82),
+        "the object whose scripted camera was cleared"
+    );
 }

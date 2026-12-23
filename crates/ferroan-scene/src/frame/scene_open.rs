@@ -15,6 +15,8 @@
 
 use super::*;
 
+use ferroan_scripting::{ListenLimits, ListenManager};
+
 impl TerrainFrame {
     /// Precomputes land packets on the frame thread, then returns.
     pub fn start(map: Heightmap) -> Result<Self, TerrainError> {
@@ -281,6 +283,7 @@ impl TerrainFrame {
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
+        let (delete_tx, delete_rx) = item_delete_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
@@ -362,6 +365,11 @@ impl TerrainFrame {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290), and the manager takes them in its
+            // constructor (`PhloxListenManager.cs` 201-215).
+            listens: ListenManager::new(ListenLimits::from_config(&frame_physics.config)),
             http_request: None,
             http_shard,
             http_in_flight_throttle,
@@ -393,6 +401,7 @@ impl TerrainFrame {
             backup_tx: backup_tx.clone(),
             _backup_hold: None,
             backup_stopped: false,
+            land_queue: crate::persist::LandQueue::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
@@ -419,6 +428,7 @@ impl TerrainFrame {
             _notecard_asset_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
+            delete_tx: Some(delete_tx),
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
@@ -492,6 +502,7 @@ impl TerrainFrame {
             notecard_rx: Mutex::new(Some(notecard_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
+            item_delete_rx: Mutex::new(Some(delete_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
@@ -598,6 +609,17 @@ impl TerrainFrame {
             .take()
     }
 
+    /// The region's delete worker takes this once and drains the inventory
+    /// item deletes a ground detach posted (`InventoryService.DeleteItems`,
+    /// `AttachmentsModule.cs` 891 at Pin10, Q571d). `None` when it was
+    /// already taken.
+    pub fn item_delete_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<ItemDelete>> {
+        self.item_delete_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
     /// The region's store worker takes this once and drains the heightmaps
     /// the frame hands off: the tainted live map of each due tick, writing
     /// its `terrain` row (`EventManager_OnTerrainTick`, `TerrainModule.cs`
@@ -648,10 +670,15 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `Backup(true)` after circuits have drained. The returned batch is what
-    /// the region task writes. Dirty groups are cleared as C# clears
+    /// `Backup(true)` after circuits have drained. The returned answer is what
+    /// the region task writes: the collected batch, plus the pending
+    /// default-parcel store write when the shutdown flush found the writer's
+    /// channel full (Q648 — the region's blocking sends put it on the channel
+    /// before the finish message). Dirty groups are cleared as C# clears
     /// `HasGroupChanged` before `StoreObject`.
-    pub fn force_backup(&self) -> Result<Pending<crate::persist::BackupBatch>, TerrainError> {
+    pub fn force_backup(
+        &self,
+    ) -> Result<Pending<crate::persist::ForcedBackupAnswer>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ForcedBackup { reply })?;
         Ok(answer)
