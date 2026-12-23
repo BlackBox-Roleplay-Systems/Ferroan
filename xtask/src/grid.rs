@@ -106,6 +106,11 @@ mod edit_transform;
 /// account and one region of its own up beside the first grid.
 #[path = "grid_hg.rs"]
 mod grid_hg;
+/// The hypergrid pair's recording run (Q37a1b): `cargo xtask live hg-pair`
+/// starts the two HG grids from the `grid_hg.rs` template, probes them,
+/// links them both ways and records `fixtures/hg-baseline/baselines.json`.
+#[path = "hg_pair.rs"]
+pub(crate) mod hg_pair;
 #[path = "grid_capture.rs"]
 mod login_capture;
 #[path = "grid_probe.rs"]
