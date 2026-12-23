@@ -610,7 +610,7 @@ fn empty_forms() -> TreeForms {
 // ---------------------------------------------------------------------------
 
 /// One side's answer to one form.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 struct Answer {
     status: u16,
     content_type: String,
@@ -703,6 +703,7 @@ fn run_pass(
 /// answer, the largest answer of each class, and the bytes an item row costs in a
 /// batched answer, measured over the whole tree rather than from one sample.
 #[cfg(any(target_os = "linux", test))]
+#[derive(Debug)]
 struct ContentCheck {
     forms: usize,
     largest_reply: usize,
@@ -711,7 +712,7 @@ struct ContentCheck {
     batch_items: usize,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn count_of(body: &str, marker: &str) -> usize {
     body.matches(marker).count()
 }
@@ -751,7 +752,7 @@ fn first_difference(left: &str, right: &str) -> String {
 
 /// The content comparison: the two sides equal on all three fields, byte for
 /// byte, and the three classes accounting for the whole tree between them.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn compare_content(
     forms: &TreeForms,
     csharp: &[Answer],
@@ -852,7 +853,7 @@ fn compare_content(
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn label_of(index: usize, forms: &TreeForms) -> String {
     if index == 0 {
         return forms.skeleton.label.clone();
@@ -1685,6 +1686,211 @@ mod tests {
         assert_eq!(
             class_of(forms.contents.len() + forms.batch.len(), &forms),
             2
+        );
+    }
+
+    /// A synthetic answer carrying `folders` folder rows and `items` item rows,
+    /// marked with the same two substrings `compare_content` counts. The body is
+    /// not XML either server would send; it is the shape the accounting reads, and
+    /// a test that needed a real body would need a server.
+    fn answer_with(folders: usize, items: usize) -> Answer {
+        let mut body = String::from("<inventory>");
+        for index in 0..folders {
+            body.push_str(&format!("<folder_{index:08}/>"));
+        }
+        for index in 0..items {
+            body.push_str(&format!("<item_{index:08}/>"));
+        }
+        body.push_str("</inventory>");
+        Answer {
+            status: 200,
+            content_type: "text/xml".to_string(),
+            body,
+        }
+    }
+
+    fn leaf_items(forms: &TreeForms) -> usize {
+        TREE_ITEMS / (forms.batch.len() * TREE_BATCH_LEAVES)
+    }
+
+    fn batched_items(forms: &TreeForms) -> usize {
+        TREE_ITEMS / forms.batch.len()
+    }
+
+    /// The answers one side gives when it answers correctly: the skeleton carrying
+    /// every folder in the tree and no item, one folder-content answer per folder
+    /// carrying the folders under the root and all the items between them, and the
+    /// batched answers carrying the same items and no folder. Every count is
+    /// derived from the tree rather than typed, so the helper moves with it.
+    fn whole_tree_answers(forms: &TreeForms) -> Vec<Answer> {
+        let children = tree_folder_count() - 1;
+        let leaves = forms.batch.len() * TREE_BATCH_LEAVES;
+        let plain = children - leaves;
+        assert_eq!(
+            TREE_ITEMS % leaves,
+            0,
+            "the items do not divide over the leaves"
+        );
+        assert_eq!(
+            TREE_ITEMS % forms.batch.len(),
+            0,
+            "the items do not divide over the batched answers"
+        );
+        let mut answers = vec![answer_with(tree_folder_count(), 0)];
+        for _ in 0..leaves {
+            answers.push(answer_with(1, leaf_items(forms)));
+        }
+        for _ in 0..plain {
+            answers.push(answer_with(1, 0));
+        }
+        answers.push(answer_with(0, 0));
+        assert_eq!(
+            answers.len(),
+            1 + forms.contents.len(),
+            "one folder-content answer per folder"
+        );
+        for _ in 0..forms.batch.len() {
+            answers.push(answer_with(0, batched_items(forms)));
+        }
+        answers
+    }
+
+    /// The accounting passes when the two sides agree and the three classes
+    /// account for the whole tree between them, and the figures it returns are the
+    /// ones the report prints.
+    #[test]
+    fn the_accounting_passes_when_the_two_sides_carry_the_whole_tree() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let answers = whole_tree_answers(&forms);
+        let none = ContentCheck {
+            forms: 0,
+            largest_reply: 0,
+            largest_by_class: [0; 3],
+            batch_bytes: 0,
+            batch_items: 0,
+        };
+        let check = read(compare_content(&forms, &answers, &answers), none);
+        assert_eq!(check.forms, answers.len());
+        assert_eq!(check.batch_items, TREE_ITEMS);
+        assert_eq!(
+            check.largest_by_class[0],
+            answer_with(tree_folder_count(), 0).body.len(),
+            "the skeleton is the only answer in its class"
+        );
+        let batched: usize = answers[1 + forms.contents.len()..]
+            .iter()
+            .map(|answer| answer.body.len())
+            .sum();
+        assert_eq!(check.batch_bytes, batched);
+        assert!(check.largest_reply >= check.largest_by_class[0]);
+    }
+
+    /// Every refusal below drives **both** sides with the same wrong answer,
+    /// because that is the case the accounting exists for: two sides that agree
+    /// with each other and are both short of the tree must not pass. A difference
+    /// *between* the sides is caught earlier by the equality guard, and has its own
+    /// test at the end.
+    #[test]
+    fn a_skeleton_short_by_one_folder_row_is_refused() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let mut answers = whole_tree_answers(&forms);
+        answers[0] = answer_with(tree_folder_count() - 1, 0);
+        let error = compare_content(&forms, &answers, &answers)
+            .expect_err("a skeleton missing a folder row must not pass");
+        assert!(error.contains("folder rows"), "{error}");
+    }
+
+    #[test]
+    fn a_skeleton_carrying_an_item_row_is_refused() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let mut answers = whole_tree_answers(&forms);
+        answers[0] = answer_with(tree_folder_count(), 1);
+        let error = compare_content(&forms, &answers, &answers)
+            .expect_err("a skeleton answering with an item must not pass");
+        assert!(error.contains("item rows"), "{error}");
+    }
+
+    #[test]
+    fn a_folder_content_answer_missing_a_folder_row_is_refused() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let mut answers = whole_tree_answers(&forms);
+        answers[1] = answer_with(0, leaf_items(&forms));
+        let error = compare_content(&forms, &answers, &answers)
+            .expect_err("a folder row missing from the content answers must not pass");
+        assert!(error.contains("folders under its root"), "{error}");
+    }
+
+    #[test]
+    fn a_batched_answer_carrying_a_folder_row_is_refused() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let mut answers = whole_tree_answers(&forms);
+        let first_batched = 1 + forms.contents.len();
+        answers[first_batched] = answer_with(1, batched_items(&forms));
+        let error = compare_content(&forms, &answers, &answers)
+            .expect_err("a batched answer carrying a folder must not pass");
+        assert!(error.contains("hold none"), "{error}");
+    }
+
+    #[test]
+    fn the_folder_content_items_are_refused_when_they_are_short() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let mut answers = whole_tree_answers(&forms);
+        answers[1] = answer_with(1, leaf_items(&forms) - 1);
+        let error = compare_content(&forms, &answers, &answers)
+            .expect_err("content answers carrying one item fewer must not pass");
+        assert!(error.contains("item rows and the tree has"), "{error}");
+    }
+
+    #[test]
+    fn the_batched_items_are_refused_when_they_are_short() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let mut answers = whole_tree_answers(&forms);
+        let last = answers.len() - 1;
+        answers[last] = answer_with(0, batched_items(&forms) - 1);
+        let error = compare_content(&forms, &answers, &answers)
+            .expect_err("batched answers carrying one item fewer must not pass");
+        assert!(error.contains("batched answers carry"), "{error}");
+    }
+
+    #[test]
+    fn the_two_sides_must_answer_every_form_the_run_posted() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let answers = whole_tree_answers(&forms);
+        let short = &answers[..answers.len() - 1];
+        let error = compare_content(&forms, &answers, short)
+            .expect_err("one side answering one form fewer must not pass");
+        assert!(error.contains("the run posted"), "{error}");
+    }
+
+    #[test]
+    fn two_sides_that_differ_name_the_form_and_the_byte_they_reach() {
+        let tree = tree();
+        let forms = read(tree_forms(&tree), empty_forms());
+        let left = whole_tree_answers(&forms);
+        let mut right = whole_tree_answers(&forms);
+        let target = 1 + forms.contents.len() + 3;
+        right[target].body.push('x');
+        let error = compare_content(&forms, &left, &right)
+            .expect_err("two sides that differ must not pass");
+        assert!(
+            error.contains(&format!("form {}", target + 1)),
+            "the error does not name the form: {error}"
+        );
+        assert!(
+            error.contains("first differ at byte"),
+            "the error does not carry the first difference: {error}"
+        );
+        assert!(
+            error.contains(&label_of(target, &forms)),
+            "the error does not name the form's label: {error}"
         );
     }
 }
