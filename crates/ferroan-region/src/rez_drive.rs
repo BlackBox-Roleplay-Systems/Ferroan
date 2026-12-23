@@ -2145,11 +2145,12 @@ mod tests {
             "the source item's id survived"
         );
         let (tx, ack) = tokio::sync::oneshot::channel();
+        assert!(answer.land.is_empty(), "a rez queues no parcel store write");
         frame
             .backup_sender()
             .send(QueuedBackup {
                 batch,
-                land: answer.land,
+                land: None,
                 removals: answer.removals,
                 done: Some(tx),
                 finish: false,

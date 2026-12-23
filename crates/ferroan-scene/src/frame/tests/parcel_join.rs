@@ -496,8 +496,8 @@ async fn a_full_channel_hands_a_join_s_removals_back_once() {
     let pending = scene
         .land_queue
         .pending
-        .as_ref()
-        .expect("the master's store came back into the one slot");
+        .first()
+        .expect("the master's store came back into the pending list");
     assert_eq!(
         pending.parcel.area, 65536,
         "and it is the union the join produced, not the half the master arrived as"
@@ -523,7 +523,7 @@ async fn a_full_channel_hands_a_join_s_removals_back_once() {
         "the same removals, once each, in the order 916 ran them"
     );
     assert!(
-        scene.land_queue.removals.is_empty() && scene.land_queue.pending.is_none(),
+        scene.land_queue.removals.is_empty() && scene.land_queue.pending.is_empty(),
         "and the queue is empty again: nothing left behind, nothing duplicated"
     );
     assert!(take_queued(&mut scene).is_none(), "one message, not two");

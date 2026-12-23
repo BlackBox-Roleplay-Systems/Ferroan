@@ -318,10 +318,10 @@ pub use payloads::{
 pub use persist::{
     BACKUP_COPY_TICKS, BackupBatch, BackupFacts, BackupPolicy, DEFAULT_BACKUP_FRAMES,
     DEFAULT_MAX_SECONDS, DEFAULT_MIN_SECONDS, DefaultParcel, ForcedBackupAnswer, LandQueue,
-    MAX_BACKUP_FRAMES, MAX_LAND_REMOVALS, QueuedBackup, StoredLand, TICKS_PER_SECOND,
-    backup_copy_crc, backup_interval, column_dump, land_removals_accepted, periodic_due,
-    persist_window, persists, remove_group, remove_land_object, save_groups, stamp_backup_copy,
-    store_default_parcel_if_absent, store_land_object,
+    MAX_BACKUP_FRAMES, MAX_LAND_REMOVALS, MAX_PENDING_LAND_STORES, QueuedBackup, StoredLand,
+    TICKS_PER_SECOND, backup_copy_crc, backup_interval, column_dump, land_removals_accepted,
+    land_stores_accepted, periodic_due, persist_window, persists, remove_group, remove_land_object,
+    save_groups, stamp_backup_copy, store_default_parcel_if_absent, store_land_object,
 };
 pub use prim_appearance::{AppearanceEdit, ShapeFields};
 pub use prim_flags::{ExtraPhysics, PrimFlagEdit};

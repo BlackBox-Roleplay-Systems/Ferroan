@@ -175,7 +175,10 @@ async fn run_backup_writer(
 /// orders are two messages and not one. The parcels a mutation stores and the
 /// ones it removes are disjoint, which is what makes the order inside a single
 /// message unobservable. docs/found/Q224.md records the two tests that hold the
-/// split, and that the phase's own glue has no row-level test on this crate.
+/// split; the phase's own glue is row-tested here, by the three tests over
+/// `LandWriter` at the foot of this file, which run the pool open, the
+/// store-before-remove order, the error join and the `done` ack over a temp copy
+/// of the persist fixture and a live writer task.
 async fn write_land(
     store: &ObjectStore,
     region: Uuid,

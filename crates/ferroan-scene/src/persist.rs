@@ -62,8 +62,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ferroan_db::Pool;
 use ferroan_diag::{
-    Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LAND_REMOVALS, REGION_LINKSET_PRIMS,
-    REGION_OBJECTS, refuse,
+    Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LAND_REMOVALS, REGION_LAND_STORES,
+    REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
 };
 use uuid::Uuid;
 
@@ -134,6 +134,9 @@ pub struct BackupBatch {
 /// after this batch, while the circuit may still hold a sender. `land` is a
 /// parcel store write (Q648, opened to every parcel by Q224) riding the same
 /// channel: the writer runs it before the batch, and an edit queues it alone.
+/// It stays **one store per message** though [`LandQueue::pending`] became a
+/// list (Q224): the frame drains that list a store at a time, so a mutation that
+/// stores two parcels still leaves the pin's two events as two messages.
 /// `removals` are the `RemoveLandObject` calls (Q224) for parcels that left the
 /// region's map in the same pass; the writer runs the store first and then the
 /// removals, the order `LandManagementModule.Clear` gives (874-897:
@@ -166,39 +169,52 @@ pub struct StoredLand {
 }
 
 /// The `Backup(true)` answer (Q648): the batch the frame collected and the
-/// default-parcel store write that was still pending when the shutdown flush
-/// found the writer's channel full. The region task writes the batch and
-/// carries `land` on that same message: its blocking send puts the write on
-/// the channel before the finish message, and the writer exits on finish
-/// without ever seeing the frame's pending slot. When the flush had room, the
-/// write is already on the channel ahead of the batch and `land` is `None`.
+/// parcel store writes that were still pending when the shutdown flush found
+/// the writer's channel full. The region task puts each one on its own message
+/// ahead of the batch: its blocking sends put the writes on the channel before
+/// the finish message, and the writer exits on finish without ever seeing the
+/// frame's pending list. When the flush had room the writes are already on the
+/// channel ahead of the batch and `land` is empty. It is a list and not Q648's
+/// one slot because a divide leaves two stores pending at once (Q224), and an
+/// answer that carried one would drop the other on the one path whose whole
+/// purpose is to lose nothing.
 #[derive(Debug)]
 pub struct ForcedBackupAnswer {
     pub batch: BackupBatch,
-    pub land: Option<StoredLand>,
+    pub land: Vec<StoredLand>,
     /// The removals still pending when the shutdown flush found the channel
     /// full (Q224), carried on that same message ahead of the finish message.
     pub removals: Vec<Uuid>,
 }
 
-/// The frame's pending land writes (Q648, extended by Q224). The frame holds at
-/// most one store and a bounded removal list: while the writer's channel is
-/// full the latest edit replaces the pending store — a row upsert is idempotent
-/// and the newer parcel already carries the older edit's fields — and a closed
-/// channel drops it once, with the warning [`dropped_warned`] records, because
-/// no writer is left to take it. The removal list is not coalesced: a removal
-/// the writer never runs leaves a `land` row the next load reads back as a
-/// parcel the region no longer holds, so [`queue_land_removals`] refuses past
-/// [`MAX_LAND_REMOVALS`] and reports it through `region.land-removals` instead
-/// of growing without bound. C#'s `StoreLandObject` and `RemoveLandObject` are
-/// synchronous calls on the edit's own thread; the frame runs no SQL (D39, Q74),
-/// so the writes trail the edit by however long the writer takes. At shutdown
-/// the flush either puts the writes on the channel ahead of the region's
-/// messages, or — channel full — hands them back in the [`ForcedBackupAnswer`]
-/// the region carries before the finish message.
+/// The frame's pending land writes (Q648, extended by Q224). The frame holds a
+/// bounded list of stores and a bounded removal list. The store list is **not**
+/// a coalescing slot. Q648's single slot let the latest edit replace the pending
+/// store, which is right for two edits of **one** parcel — a row upsert is
+/// idempotent and the newer parcel already carries the older edit's fields — and
+/// wrong for the two parcels one mutation stores. A divide stores the parent and
+/// then the cut (`LandManagementModule.cs` 1313 then 1316), and under a full
+/// channel the slot kept the cut's and dropped the parent's, so the parent's
+/// whole-region row went on overlapping the cut's until the next load's
+/// `ParcelMap::insert` dropped one of the two. `queue_land_write` now appends,
+/// [`MAX_PENDING_LAND_STORES`] bounds the list and `land_stores_accepted`
+/// refuses the excess through `region.land-stores`, and `flush_pending_land`
+/// drains it a store at a time, front first, so the two leave as the pin's two
+/// events do and in their order. A closed channel drops them once, with the
+/// warning [`dropped_warned`] records, because no writer is left to take them.
+/// The removal list is not coalesced either: a removal the writer never runs
+/// leaves a `land` row the next load reads back as a parcel the region no longer
+/// holds, so `queue_land_removals` refuses past [`MAX_LAND_REMOVALS`] and
+/// reports it through `region.land-removals` instead of growing without bound.
+/// C#'s `StoreLandObject` and `RemoveLandObject` are synchronous calls on the
+/// edit's own thread; the frame runs no SQL (D39, Q74), so the writes trail the
+/// edit by however long the writer takes. At shutdown the flush either puts the
+/// writes on the channel ahead of the region's messages, or — channel full —
+/// hands them back in the [`ForcedBackupAnswer`] the region carries before the
+/// finish message.
 #[derive(Debug, Default)]
 pub struct LandQueue {
-    pub pending: Option<StoredLand>,
+    pub pending: Vec<StoredLand>,
     pub removals: Vec<Uuid>,
     pub dropped_warned: bool,
 }
@@ -228,6 +244,43 @@ pub fn land_removals_accepted(pending: usize, count: usize) -> usize {
         MAX_LAND_REMOVALS,
         observed,
         "land removal",
+    );
+    usize::try_from(room).unwrap_or(0)
+}
+
+/// [`LandQueue::pending`]'s depth (Q224). One entry is one parcel's store write
+/// waiting for the region task to run the pin's `StoreLandObject`. The pin holds
+/// no such queue — its store is a synchronous call on the edit's own thread
+/// (`Scene.cs` 952 wiring `OnLandObjectAdded` to `simDataService.StoreLandObject`)
+/// — so the bound is Ferroan's, and it is small because the list only grows
+/// while the writer's channel is full: that channel is four deep
+/// (`backup_channel`), so 64 pending stores means 60 land edits queued behind a
+/// writer that has taken no message. A divide is the only mutation that stores
+/// two parcels at once, so the bound is 32 divides' worth, and each entry holds
+/// one `Parcel` plus at most the 512-byte whole-region `Bitmap`. The excess is
+/// refused through `region.land-stores` with the observed count and dropped, as
+/// a refused removal is: the parcel's `land` row keeps the bytes it arrived
+/// with, and a divide whose cut is refused leaves the region coming back
+/// undivided rather than overlapping.
+pub const MAX_PENDING_LAND_STORES: u64 = 64;
+
+/// How many of `count` stores a queue already holding `pending` accepts (Q224),
+/// the same shape as [`land_removals_accepted`] and for the same reason: the
+/// excess is refused through `region.land-stores` with the observed count and
+/// the caller drops it rather than growing the list without bound.
+pub fn land_stores_accepted(pending: usize, count: usize) -> usize {
+    let pending = u64::try_from(pending).unwrap_or(u64::MAX);
+    let observed = u64::try_from(count).unwrap_or(u64::MAX);
+    let room = MAX_PENDING_LAND_STORES.saturating_sub(pending);
+    if observed <= room {
+        return count;
+    }
+    refuse(
+        REGION_LAND_STORES,
+        Kind::Hard,
+        MAX_PENDING_LAND_STORES,
+        observed,
+        "land store",
     );
     usize::try_from(room).unwrap_or(0)
 }
@@ -1984,7 +2037,7 @@ mod tests {
         pool.close().await;
     }
 
-    /// Q224's one new bound. The pin's list is unbounded
+    /// Q224's removal bound. The pin's list is unbounded
     /// (`LandManagementModule.cs` 876-895); Ferroan refuses past
     /// [`MAX_LAND_REMOVALS`] and keeps what fits, reporting the observed count
     /// through `region.land-removals`.
@@ -1999,6 +2052,27 @@ mod tests {
             land_removals_accepted(crate::persist::MAX_LAND_REMOVALS as usize, 1),
             0,
             "a full queue refuses everything it is offered"
+        );
+    }
+
+    /// Q224's store bound, the same shape and for the same reason. The pin holds
+    /// no queue here at all — its `StoreLandObject` is a synchronous call on the
+    /// edit's own thread (`Scene.cs` 952) — so [`MAX_PENDING_LAND_STORES`] is
+    /// Ferroan's, and the excess is refused through `region.land-stores` with the
+    /// observed count rather than growing the list without bound.
+    /// `the_store_list_refuses_past_its_bound_and_keeps_what_fits` drives the
+    /// door the frame uses and holds the readout with it.
+    #[test]
+    fn the_store_queue_keeps_what_fits_and_refuses_the_rest() {
+        assert_eq!(
+            land_stores_accepted(0, crate::persist::MAX_PENDING_LAND_STORES as usize),
+            crate::persist::MAX_PENDING_LAND_STORES as usize
+        );
+        assert_eq!(land_stores_accepted(3, 2), 2);
+        assert_eq!(
+            land_stores_accepted(crate::persist::MAX_PENDING_LAND_STORES as usize, 1),
+            0,
+            "a full list refuses everything it is offered"
         );
     }
 

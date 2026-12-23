@@ -735,15 +735,19 @@ async fn finish_object_backup(
     }
 }
 
-/// The shutdown's two sends to the writer, in order (Q648): the `Backup(true)`
-/// answer's batch — carrying the pending default-parcel store write the frame's
-/// flush could not put on a full channel — and then the finish message the
-/// writer exits on. Both are blocking sends on the writer's channel, so the
-/// land write is on the channel ahead of the finish message and the writer
-/// stores it before it exits. `answer` is `None` when the frame produced no
-/// answer, and the finish message still goes out. A first failure does not stop
-/// the second: the pin's `StoreLandObject` and the object backup are separate
-/// calls and one failing never stops the other, so both errors are remembered.
+/// The shutdown's sends to the writer, in order (Q648): every parcel store write
+/// the `Backup(true)` answer carries — each on its own message, in the order the
+/// frame queued them — then the answer's batch, then the finish message the
+/// writer exits on. All are blocking sends on the writer's channel, so the land
+/// writes are on the channel ahead of the finish message and the writer stores
+/// them before it exits. `answer` is `None` when the frame produced no answer,
+/// and the finish message still goes out. A first failure does not stop the
+/// next: the pin's `StoreLandObject` and the object backup are separate calls
+/// and one failing never stops the other, so every error is remembered.
+///
+/// The stores are a list and not Q648's one write because a divide leaves two
+/// parcels pending at once (Q224): an answer that carried one would drop the
+/// other on the one path whose purpose is to lose nothing.
 ///
 /// [`finish_object_backup`] and the full-channel shutdown test both call this,
 /// so the send that reads `answer.land` is the one the test drives rather than
@@ -754,12 +758,25 @@ async fn send_shutdown_backup(
     answer: Option<ferroan_scene::ForcedBackupAnswer>,
 ) -> Result<(), String> {
     let mut failure = None;
-    if let Some(answer) = answer
-        && let Err(error) =
-            send_backup(live, answer.batch, answer.land, answer.removals, false).await
-    {
-        tracing::error!("ferroan-region: shutdown backup failed: {error}");
-        remember(&mut failure, error);
+    if let Some(answer) = answer {
+        for land in answer.land {
+            if let Err(error) = send_backup(
+                live,
+                ferroan_scene::BackupBatch::default(),
+                Some(land),
+                Vec::new(),
+                false,
+            )
+            .await
+            {
+                tracing::error!("ferroan-region: shutdown parcel store failed: {error}");
+                remember(&mut failure, error);
+            }
+        }
+        if let Err(error) = send_backup(live, answer.batch, None, answer.removals, false).await {
+            tracing::error!("ferroan-region: shutdown backup failed: {error}");
+            remember(&mut failure, error);
+        }
     }
     if let Err(error) = send_backup(
         live,
@@ -6513,12 +6530,13 @@ mod tests {
             .expect("the frame answers the backup");
         let pending = answer
             .land
-            .as_ref()
+            .first()
             .expect("the full channel left the write for the answer to carry");
         assert_eq!(pending.parcel.other_clean_time, 4242);
 
-        // The writer starts now: the fillers, then the batch message carrying
-        // the answer's land write, then the finish message it exits on.
+        // The writer starts now: the fillers, then the answer's land write on
+        // its own message (Q224: a list, and a divide can leave two), then the
+        // batch message, then the finish message it exits on.
         let live = LiveBackup {
             tx: frame.backup_sender(),
             task: ferroan_region::objects::spawn_backup_writer(
@@ -6567,11 +6585,14 @@ mod tests {
 
     /// A failed land write must not take the object batch with it (Q648
     /// review round): the pin's `StoreLandObject` and the object backup are
-    /// separate calls, and the shutdown batch message now carries both. With
-    /// the land table gone the land write fails; the batch's delete still
-    /// runs, and the reopened store holds the consequence. The ack carrying
-    /// the land error alone does not tell the two implementations apart —
-    /// the deleted group does.
+    /// separate calls, and one `QueuedBackup` can carry both, which is what
+    /// `write_land` and `write_batch` run off the same message. Since Q224 the
+    /// shutdown sequence puts each store on a message of its own ahead of the
+    /// batch, so this drives the writer's contract directly rather than through
+    /// `send_shutdown_backup`. With the land table gone the land write fails;
+    /// the batch's delete still runs, and the reopened store holds the
+    /// consequence. The ack carrying the land error alone does not tell the two
+    /// implementations apart — the deleted group does.
     #[tokio::test]
     async fn a_failed_land_write_still_lets_the_batch_run() {
         let dir = ferroan_testkit::TempDir::new("ferroan-region-land-failure");

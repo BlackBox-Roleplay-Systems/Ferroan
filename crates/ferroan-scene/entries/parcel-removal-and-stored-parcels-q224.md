@@ -52,24 +52,30 @@ than reproduced. The frame's pending removal list is bounded at
 [`region.land-removals`](../../../docs/limits/region.land-removals.md) and the
 excess is refused with the observed count; the pin's list
 (`LandManagementModule.cs` 876-895) is unbounded, so that bound is Ferroan's own.
-Neither the divide nor the join needs Q648's single pending store slot widened
-in the ordinary case: `queue_land_write` flushes on its own, so two parcels'
-stores leave as two messages and the slot carries one at a time, which is all
-either needs. A full writer channel is the exception, and it is recorded rather
-than fixed. The slot hands the first store back and the second replaces it, under
-the coalescing rule Q648's entry file already states — the latest edit wins, the
-row upsert being idempotent — and that rule holds for two edits of **one**
-parcel, where the newer row already carries the older edit's fields. A divide's
-two parcels are not one parcel. `a_full_channel_lets_the_divide_keep_only_the_latest_store`
-pins what happens: with the channel full the parent's shrunken row does **not**
-reach the database in that window and only the cut's does, so the parent's `land`
-row keeps the whole-region claim it arrived with while the cut's row is written
-with the selection's cells. The two overlap, and the next load's
-`ParcelMap::insert` keeps the first and drops the second with `ignoring
-overlapping parcel` — the region comes back either undivided or as the cut alone.
-That is Q648's coalescing, not this row's; the fix is a bounded pending list
-rather than one slot, which is Q648's mechanism and its entry file states it, and
-the test says what it observes rather than asserting a stronger guarantee.
+The frame's pending **store** list is bounded too, at
+[`region.land-stores`](../../../docs/limits/region.land-stores.md), and the pin
+holds no queue of either: its `StoreLandObject` is a synchronous call on the
+edit's own thread (`Scene.cs` 952). Q648 held one store in `LandQueue::pending`,
+which is right for two edits of a single parcel — the newer row already carries
+the older edit's fields and the upsert is idempotent — and wrong for the two
+parcels one mutation stores. A divide's two parcels are not one parcel, so behind
+a full writer channel the cut's store replaced the parent's: the parent's `land`
+row kept the whole-region claim it arrived with while the cut's row was written
+with the selection's cells, the two overlapped, and the next load's
+`ParcelMap::insert` dropped one with `ignoring overlapping parcel` — the region
+came back either undivided or as the cut alone. The slot is now a bounded list:
+`queue_land_write` drains, appends what the bound admits and flushes, and
+`flush_pending_land` drains front first one store per message, so a mutation's
+two stores leave as the pin's two events whether or not the channel has room, and
+`ForcedBackupAnswer.land` carries the whole list so the shutdown path cannot drop
+one either, and `the_shutdown_answer_carries_a_divide_s_both_stores` holds that
+half of it. `QueuedBackup.land` stays one store per message and the wire is
+unchanged. [D-Q224](../../../docs/decisions/D-Q224-the-pending-land-store-list-is-bounded.md)
+records the choice and the bound's value,
+`a_full_channel_keeps_a_divide_s_both_stores_in_the_pin_s_order` holds the two
+stores and their order behind a full channel, and
+`the_store_list_refuses_past_its_bound_and_keeps_what_fits` drives the door and
+holds the readout with it.
 
 What those stores carry is each parcel's own cells rather than the bytes its row
 arrived with. Q648's rule answers an edit, which moves no cell; a divide and a

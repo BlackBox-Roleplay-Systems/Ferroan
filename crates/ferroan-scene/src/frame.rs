@@ -9227,13 +9227,16 @@ fn answer(
         }
         Request::ForcedBackup { reply } => {
             scene.backup_stopped = true;
-            // Q648: the pending default-parcel write goes on the channel when
-            // there is room. A full channel keeps it, and the answer carries
-            // it: the region's blocking sends then put it on the channel ahead
-            // of the finish message — the writer exits on finish and never
-            // sees the frame's pending slot (docs/found/Q648.md).
+            // Q648: the pending writes go on the channel when there is room. A
+            // full channel keeps them, and the answer carries them: the region's
+            // blocking sends then put them on the channel ahead of the finish
+            // message — the writer exits on finish and never sees the frame's
+            // pending list (docs/found/Q648.md). The answer carries the whole
+            // list and not Q648's one slot, because a divide leaves two stores
+            // pending at once and an answer that carried one would drop the
+            // other on the path that exists to lose nothing (Q224).
             scene.flush_pending_land();
-            let land = scene.land_queue.pending.take();
+            let land = std::mem::take(&mut scene.land_queue.pending);
             let removals = std::mem::take(&mut scene.land_queue.removals);
             scene.note_occupancy();
             let mut clock = crate::viewer_cache::utc_ticks;
@@ -16600,13 +16603,15 @@ impl Scene {
         // the cut at 1316, and each fires an event `Scene.cs` 952 wires to
         // `StoreLandObject` — `UpdateLandObject` reaching
         // `TriggerLandObjectAdded` (`EventManager.cs` 2015) exactly as the join's
-        // master does. Both stores go here, parent first: [`Self::queue_land_write`]
-        // flushes on its own (30838-30841), so the two leave as two messages in the
-        // pin's order and Q648's single pending slot carries one at a time, which
-        // is all either needs. A writer channel that is full hands the first back
-        // under the rule at 30884-30892 — the latest edit replaces the pending
-        // store, the row upsert being idempotent — and that rule is Q648's and not
-        // widened here.
+        // master does. Both stores go here, parent first, and the order is the
+        // point: [`Self::queue_land_write`] appends to the pending list and
+        // [`Self::flush_pending_land`] drains it front first, so the two leave as
+        // two messages in the pin's order whether or not the writer's channel has
+        // room. Q648's single slot could not say that — behind a full channel the
+        // second store replaced the first, so the parent's whole-region row went
+        // on overlapping the cut's until a reload dropped one — which is what the
+        // list and [`crate::persist::MAX_PENDING_LAND_STORES`] are for
+        // (D-Q224).
         for local_id in [parent, created] {
             if let Some(land) = Self::stored_land_write(&next, local_id) {
                 self.queue_land_write(land);
@@ -31665,9 +31670,27 @@ impl Scene {
     /// `AddLandObject`'s `TriggerLandObjectAdded` (825, 1977) reaches the same
     /// handler through `Scene.cs` 952. The frame posts; the region task writes
     /// (D6, Q74).
+    ///
+    /// The store **appends** to the pending list rather than replacing it
+    /// (Q224). Q648's one slot was right for two edits of a single parcel, where
+    /// the newer row already carries the older edit's fields and the upsert is
+    /// idempotent, and wrong for the two parcels one mutation stores: a divide
+    /// queues the parent's shrunken row and then the cut's, and behind a full
+    /// channel the slot kept the cut's and dropped the parent's, so the parent's
+    /// whole-region row went on overlapping the cut's until the next load's
+    /// `ParcelMap::insert` dropped one of the two.
+    /// [`crate::persist::MAX_PENDING_LAND_STORES`] bounds the list and
+    /// [`crate::persist::land_stores_accepted`] refuses the excess through
+    /// `region.land-stores`; [`Self::flush_pending_land`] drains it a store at a
+    /// time, so the two still leave as the pin's two events. The drain comes
+    /// first: a store the writer can take now is not refused by the bound, and
+    /// the list is only ever full behind a channel that has not moved.
     fn queue_land_write(&mut self, land: crate::persist::StoredLand) {
-        self.land_queue.pending = Some(land);
         self.flush_pending_land();
+        if crate::persist::land_stores_accepted(self.land_queue.pending.len(), 1) > 0 {
+            self.land_queue.pending.push(land);
+            self.flush_pending_land();
+        }
     }
 
     /// Queue the `RemoveLandObject` calls for parcels that left the region's map
@@ -31712,50 +31735,70 @@ impl Scene {
     }
 
     /// Try the pending land writes. A full channel keeps them for the next
-    /// flush — the heartbeat and `ForcedBackup` both flush, the latest edit has
-    /// already replaced the pending store, the row upsert being idempotent, and
-    /// `ForcedBackup` hands back whatever is still pending in its answer (Q648,
-    /// removals included, Q224) so the region's blocking sends deliver them
-    /// before the finish message. A closed channel drops them once with a
-    /// warning: no writer is left to take them, and C#'s synchronous store and
-    /// removal have no window like this one (docs/found/Q648.md records the
-    /// difference).
+    /// flush — the heartbeat and `ForcedBackup` both flush, and `ForcedBackup`
+    /// hands back whatever is still pending in its answer (Q648, removals
+    /// included, and the whole store list since Q224) so the region's blocking
+    /// sends deliver them before the finish message. A closed channel drops them
+    /// once with a warning: no writer is left to take them, and C#'s synchronous
+    /// store and removal have no window like this one (docs/found/Q648.md
+    /// records the difference).
+    ///
+    /// **One message per store, front first** (Q224). Q648's one slot could hold
+    /// a single store, so behind a full channel the second of a divide's two
+    /// replaced the first and the parent's row never reached the database. A list
+    /// drained a store at a time keeps both, in the order the pin fires them
+    /// (1313 then 1316), and the removals ride the first message as they always
+    /// have — the frame queues a mutation's removals and its stores through
+    /// separate flushes, so the pairing `write_land`'s doc rules out cannot
+    /// arise. The loop is bounded by the list, which never grows while it runs,
+    /// and a store the channel refuses goes back to the **front**, not the back:
+    /// the order the pin gives is the order the writer must run them in.
     fn flush_pending_land(&mut self) {
-        if self.land_queue.pending.is_none() && self.land_queue.removals.is_empty() {
+        if self.land_queue.pending.is_empty() && self.land_queue.removals.is_empty() {
             return;
         }
-        let land = self.land_queue.pending.take();
-        let removals = std::mem::take(&mut self.land_queue.removals);
-        match self.backup_tx.try_send(crate::persist::QueuedBackup {
-            batch: crate::persist::BackupBatch::default(),
-            land,
-            removals,
-            done: None,
-            finish: false,
-        }) {
-            Ok(()) => {}
-            Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
-                let crate::persist::QueuedBackup { land, removals, .. } = queued;
-                if self.land_queue.pending.is_none() {
-                    self.land_queue.pending = land;
+        loop {
+            let land = if self.land_queue.pending.is_empty() {
+                None
+            } else {
+                Some(self.land_queue.pending.remove(0))
+            };
+            let removals = std::mem::take(&mut self.land_queue.removals);
+            match self.backup_tx.try_send(crate::persist::QueuedBackup {
+                batch: crate::persist::BackupBatch::default(),
+                land,
+                removals,
+                done: None,
+                finish: false,
+            }) {
+                Ok(()) => {
+                    if self.land_queue.pending.is_empty() && self.land_queue.removals.is_empty() {
+                        return;
+                    }
                 }
-                self.requeue_removals(removals);
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
-                if !self.land_queue.dropped_warned {
-                    self.land_queue.dropped_warned = true;
-                    log::warn!(
-                        "ferroan-scene: dropped the pending land write{} for parcel {}: the backup writer is gone",
-                        if queued.removals.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" and {} removal(s)", queued.removals.len())
-                        },
-                        queued
-                            .land
-                            .as_ref()
-                            .map_or(Uuid::nil(), |land| land.parcel.id)
-                    );
+                Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
+                    let crate::persist::QueuedBackup { land, removals, .. } = queued;
+                    if let Some(land) = land {
+                        self.land_queue.pending.insert(0, land);
+                    }
+                    self.requeue_removals(removals);
+                    return;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
+                    let crate::persist::QueuedBackup { land, removals, .. } = queued;
+                    let stores = self.land_queue.pending.len() + usize::from(land.is_some());
+                    let removals = removals.len();
+                    if !self.land_queue.dropped_warned {
+                        self.land_queue.dropped_warned = true;
+                        log::warn!(
+                            "ferroan-scene: dropped {stores} pending land write(s) and {removals} removal(s): the backup writer is gone"
+                        );
+                    }
+                    // The writer is gone, so nothing left on the list can ever
+                    // reach it: clear the list rather than hand it to a
+                    // `ForcedBackup` answer that would only fail to send it.
+                    self.land_queue.pending.clear();
+                    return;
                 }
             }
         }
@@ -60466,25 +60509,28 @@ mod tests {
     }
 
     /// Q224, the same divide under a **full** writer channel. Both stores are
-    /// handed back, and the frame's one pending slot carries one at a time, so
-    /// the cut's store replaces the parent's: what leaves on the next flush is
-    /// the cut alone.
+    /// handed back, and the frame's pending list holds **both** of them in the
+    /// order the pin fires them, so the next flush delivers the parent's shrunken
+    /// row and then the cut's — two messages, 1313 before 1316 — and neither is
+    /// dropped.
     ///
-    /// That is Q648's coalescing rule — while the channel is full the latest
-    /// edit replaces the pending one, the row upsert being idempotent — and this
-    /// row did not change it. The rule's reason holds for two edits of **one**
-    /// parcel, where the newer row already carries the older edit's fields. A
-    /// divide's two parcels are not one parcel, so in this window the parent's
-    /// shrunken row is not stored: the store keeps the whole-region area and the
-    /// cut's cells, which a reload reads as an overlap and drops. docs/found/Q224.md
-    /// records that, and the report's open question names the fix (a bounded
-    /// pending list rather than one slot) without taking it, because the slot and
-    /// its rule are Q648's and its entry file states them.
+    /// This is the window Q648's one slot could not carry, and the reason the
+    /// list exists (D-Q224). The slot kept the latest store and dropped the
+    /// first, so the parent's `land` row went on holding the whole-region claim
+    /// it arrived with while the cut's row was written with the selection's
+    /// cells: the two overlap, and the next load's `ParcelMap::insert` keeps the
+    /// first and drops the second with `ignoring overlapping parcel`, so the
+    /// region comes back either undivided or as the cut alone. The coalescing
+    /// that rule was right about holds for two edits of **one** parcel, where the
+    /// newer row already carries the older edit's fields; a divide's two parcels
+    /// are not one parcel, and `queue_land_write` appending and
+    /// `flush_pending_land` draining front first is what carries both.
     ///
     /// What the test pins is the mechanism, so a divide that ever queues a third
-    /// parcel, or one that starts refusing a full channel, reddens here.
+    /// parcel, one that reverses the order, a flush that drops a store behind a
+    /// full channel rather than keeping it, or a return to one slot reddens here.
     #[tokio::test]
-    async fn a_full_channel_lets_the_divide_keep_only_the_latest_store() {
+    async fn a_full_channel_keeps_a_divide_s_both_stores_in_the_pin_s_order() {
         // Serialises the cell walk against `parcels::divide`'s readout test, as
         // the test above does.
         let _limits = crate::parcels::limits_lock();
@@ -60556,33 +60602,112 @@ mod tests {
             "a divide removes no parcel, full channel or not"
         );
 
-        // The slot holds the latest store, the cut's, and not the parent's.
-        let pending = scene
-            .land_queue
-            .pending
-            .as_ref()
-            .expect("the full channel kept the latest write pending");
+        // The list holds both stores, the parent's first, each carrying its own
+        // re-encoded cells. A return to one slot reddens the length.
+        let held = scene.land_queue.pending.clone();
         assert_eq!(
-            pending.parcel.id, created,
-            "the cut replaced the parent's store in the one slot"
+            held.len(),
+            2,
+            "the full channel kept both of the divide's stores, not the latest alone"
         );
-        assert_ne!(pending.parcel.id, parent, "and not the parent's");
+        assert_eq!(held[0].parcel.id, parent, "1313 before 1316");
+        assert_eq!(held[1].parcel.id, created, "and the cut second");
         assert_eq!(
-            pending.bitmap.as_deref(),
+            held[0].bitmap.as_deref(),
+            Some(east_half().as_slice()),
+            "the parent's own cells, re-encoded at 1295 — the shrunken row the \
+             one slot used to drop"
+        );
+        assert_eq!(
+            held[1].bitmap.as_deref(),
             Some(west_half().as_slice()),
             "Q224: and the cut's own cells, re-encoded at 1284 rather than the \
              whole-region fallback a `None` payload would have taken"
         );
 
-        // The channel is empty now, so the flush delivers that one store.
+        // The channel is drained, so the flush delivers both, parent first.
         scene.flush_pending_land();
-        let queued = take_queued(&mut scene).expect("the flush delivers the pending write");
-        assert_eq!(queued.land.expect("the cut").parcel.id, created);
+        let first = take_queued(&mut scene).expect("the flush delivers the parent");
+        assert!(first.removals.is_empty(), "a divide removes no parcel");
+        assert_eq!(first.land.expect("the parent is stored").parcel.id, parent);
+        let second = take_queued(&mut scene).expect("and then the cut");
+        assert!(second.removals.is_empty());
+        assert_eq!(second.land.expect("the cut is stored").parcel.id, created);
         assert!(
             take_queued(&mut scene).is_none(),
-            "one slot, one message: the parent's store was replaced, not queued twice"
+            "two stores, two messages, and nothing else"
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
+    }
+
+    /// Q224's store bound at the door the frame actually uses. A full writer
+    /// channel keeps every store the bound admits and refuses the next through
+    /// `region.land-stores` rather than growing the list: the pin holds no queue
+    /// here at all — its `StoreLandObject` is a synchronous call on the edit's
+    /// own thread (`Scene.cs` 952) — so the bound is Ferroan's, and
+    /// `the_store_queue_keeps_what_fits_and_refuses_the_rest` holds the
+    /// arithmetic this drives.
+    ///
+    /// The readout is held as well as the count, because a refusal that kept the
+    /// store and a refusal that kept no count are the two ways this bound can be
+    /// wrong while still looking bounded, and the log ring has no reader.
+    #[tokio::test]
+    async fn the_store_list_refuses_past_its_bound_and_keeps_what_fits() {
+        let parcels = loaded_region_parcels().await;
+        // After the await, not before: a `MutexGuard` held across an await point
+        // is `clippy::await_holding_lock`, and the lock's work is to serialise
+        // the counter delta below against the other readout tests.
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        let seed = crate::persist::StoredLand {
+            parcel: scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(1)
+                .expect("the cover's default parcel")
+                .clone(),
+            bitmap: None,
+        };
+        let before = crate::parcels::limit_hits("region.land-stores", "refuse");
+
+        for _ in 0..crate::persist::MAX_PENDING_LAND_STORES {
+            scene.queue_land_write(seed.clone());
+        }
+        assert_eq!(
+            scene.land_queue.pending.len(),
+            crate::persist::MAX_PENDING_LAND_STORES as usize,
+            "the full channel kept every store the bound admits"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.land-stores", "refuse"),
+            before,
+            "an admitted store reports nothing"
+        );
+
+        scene.queue_land_write(seed);
+        assert_eq!(
+            scene.land_queue.pending.len(),
+            crate::persist::MAX_PENDING_LAND_STORES as usize,
+            "the store past the bound is refused, not kept"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.land-stores", "refuse"),
+            before + 1,
+            "and the refusal is reported once, with the observed count"
+        );
     }
 
     /// Q649: a selection the pin refuses stores nothing and sends nothing, and
@@ -62779,7 +62904,7 @@ mod tests {
             &mut scene,
         );
         assert!(
-            scene.land_queue.pending.is_some(),
+            !scene.land_queue.pending.is_empty(),
             "the full channel kept the write pending"
         );
         let rx = scene
@@ -62797,14 +62922,16 @@ mod tests {
             queued.land.expect("the land write").parcel.other_clean_time,
             77
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(take_queued(&mut scene).is_none());
     }
 
     /// The shutdown answer carries a write the full channel kept pending
     /// (Q648): the region's blocking sends then put it on the channel before
     /// the finish message — the writer exits on finish and never sees the
-    /// frame's pending slot.
+    /// frame's pending list. The answer carries the whole list rather than Q648's
+    /// one write, so a divide's two stores both reach the store on this path
+    /// (Q224, D-Q224); the one store this test queues is what the list holds.
     #[tokio::test]
     async fn the_shutdown_answer_carries_a_pending_land_write() {
         let parcels = loaded_region_parcels().await;
@@ -62831,7 +62958,7 @@ mod tests {
             &mut scene,
         );
         assert!(
-            scene.land_queue.pending.is_some(),
+            !scene.land_queue.pending.is_empty(),
             "the full channel kept the write pending"
         );
 
@@ -62852,13 +62979,14 @@ mod tests {
         assert_eq!(
             answer
                 .land
+                .first()
                 .expect("the answer carries the pending write")
                 .parcel
                 .other_clean_time,
             66
         );
         assert!(
-            scene.land_queue.pending.is_none(),
+            scene.land_queue.pending.is_empty(),
             "the answer took the pending write"
         );
         assert!(
@@ -62875,6 +63003,90 @@ mod tests {
             rx.try_recv().expect("the four fillers leave");
         }
         assert!(rx.try_recv().is_err(), "the land write did not sneak in");
+    }
+
+    /// The conjunction the finding is about: a divide under a full writer
+    /// channel, and then the shutdown. `ForcedBackupAnswer.land` carries
+    /// **both** stores in the order the pin fires them, so
+    /// `send_shutdown_backup`'s blocking sends put both on the channel ahead of
+    /// the finish message and the writer stores the parent's shrunken row as
+    /// well as the cut's. Q648's one slot could not: the answer carried one
+    /// write and the other was already gone, which is the loss that path exists
+    /// to prevent.
+    #[tokio::test]
+    async fn the_shutdown_answer_carries_a_divide_s_both_stores() {
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        // Scoped, because this test awaits below and a `MutexGuard` held across
+        // an await point is `clippy::await_holding_lock`; the walk is the only
+        // part that needs serialising against the readout tests, and this
+        // divide is admissible, so it refuses nothing.
+        {
+            let _limits = crate::parcels::limits_lock();
+            apply(
+                Inbound::ParcelDivide {
+                    agent: owner,
+                    west: 0,
+                    south: 0,
+                    east: 128,
+                    north: 256,
+                },
+                &mut scene,
+            );
+        }
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            (parent.id, created.id)
+        };
+
+        let (reply, answer_rx) = pending();
+        assert!(answer(
+            Request::ForcedBackup { reply },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let answer = answer_rx
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        let held: Vec<Uuid> = answer.land.iter().map(|land| land.parcel.id).collect();
+        assert_eq!(
+            held,
+            vec![parent, created],
+            "the answer carries both stores, 1313 before 1316"
+        );
+        assert!(
+            scene.land_queue.pending.is_empty(),
+            "the answer took the whole list, leaving nothing behind"
+        );
+        assert!(
+            answer.batch.save.is_empty() && answer.batch.delete.is_empty(),
+            "a divide dirties no group"
+        );
     }
 
     /// A closed channel — the writer is gone, as on a store the backup does
@@ -62894,7 +63106,7 @@ mod tests {
             },
             &mut scene,
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(scene.land_queue.dropped_warned);
 
         apply(
@@ -62905,7 +63117,7 @@ mod tests {
             },
             &mut scene,
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(scene.land_queue.dropped_warned);
     }
 

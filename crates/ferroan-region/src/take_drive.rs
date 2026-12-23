@@ -2178,8 +2178,8 @@ mod tests {
             .await
             .expect("the frame answers the backup");
         assert!(
-            answer.land.is_none(),
-            "object edits queue no default-parcel store write"
+            answer.land.is_empty(),
+            "object edits queue no parcel store write"
         );
         let batch = answer.batch;
         assert_eq!(
