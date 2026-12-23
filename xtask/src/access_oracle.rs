@@ -168,7 +168,7 @@ fn run_inner_doc(
 
 /// Build one oracle and stop: no recording run, no fixture written or checked.
 ///
-/// Q810. The script oracle's 133 sets are all pieces of one
+/// Q810. Every recording set of the script oracle is a piece of one
 /// `internal static partial class Program`, so two sets that declare one member
 /// name stop the tool compiling and no merge conflict says so, because the two
 /// files never touched one line. [`run_into`] would notice, but it runs the

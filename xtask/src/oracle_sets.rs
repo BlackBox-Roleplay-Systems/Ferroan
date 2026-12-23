@@ -4,7 +4,7 @@
 //! The class-level member census of the oracle projects that put one `partial`
 //! type over several files (Q810).
 //!
-//! `tools/script-oracle/` makes all 133 of its recording sets pieces of one
+//! `tools/script-oracle/` makes every one of its recording sets a piece of one
 //! `internal static partial class Program`, so two files that declare one
 //! member name are one type with two definitions and the whole tool stops
 //! compiling. Q493's `detected-identity` set collided with Q495's
@@ -31,8 +31,8 @@
 //! declarations of one name in one partial type are a collision unless every
 //! one of them is a method and their parameter lists differ, because that is
 //! the one shape C# accepts in a single partial type. The script oracle carries
-//! seventeen such cross-file overload names today (`Bits(uint)` against
-//! `Bits(float)`, four `RunSection`s, and so on), and refusing them would mean
+//! names of that shape today (`Bits(uint)` against `Bits(float)`, four
+//! `RunSection`s, and so on), and refusing them would mean
 //! renaming private helpers in sets no row names. What the test refuses is the
 //! shape that broke the tool: a name claimed twice where C# would report CS0102
 //! or CS0111.
@@ -46,6 +46,12 @@
 //! that blanking is refused by name rather than mis-scanned, so a construct
 //! this reader does not know fails the test with its own file in the message
 //! instead of silently dropping a member.
+//!
+//! No count in this comment is a figure for the tree: the recording sets and the
+//! cross-file overload names both grow with every merge that adds a set, and a
+//! number written here is staled by the next such merge without reddening
+//! anything. The measured counts, dated and named to a revision, are in
+//! `docs/found/Q810.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1211,9 +1217,9 @@ internal static partial class Program
 
     #[test]
     fn a_pair_of_overloads_is_not_a_clash() {
-        // The script oracle's `Program` carries seventeen names like these, each
-        // claimed by more than one file, and the compiler accepts them in one
-        // partial type: the same name with different parameter lists.
+        // The script oracle's `Program` carries names like these, each claimed by
+        // more than one file, and the compiler accepts them in one partial type:
+        // the same name with different parameter lists.
         let method = |file: &str, line: usize, name: &str, signature: &str| Declaration {
             file: file.to_owned(),
             line,

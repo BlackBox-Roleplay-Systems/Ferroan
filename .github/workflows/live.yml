@@ -812,7 +812,7 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
-  # Q810: the script oracle's 133 recording sets are all pieces of one
+  # Q810: every recording set of the script oracle is a piece of one
   # `internal static partial class Program`, so two sets that declare one member
   # name stop the tool compiling and no merge conflict says so, because the two
   # files never touched one line. Q493's `detected-identity` and Q495's

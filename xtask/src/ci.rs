@@ -180,7 +180,7 @@ pub(crate) fn needs_fold_check(changed: Option<&str>) -> bool {
     })
 }
 
-/// The script oracle's own folder. Q810: its 133 recording sets are all pieces
+/// The script oracle's own folder. Q810: every recording set it holds is a piece
 /// of one `partial class Program`, so two sets that declare one member name stop
 /// the tool compiling without any merge conflict saying so, and the compile step
 /// the live workflow runs for it costs the reference checkout and the .NET SDK
