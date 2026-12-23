@@ -1400,9 +1400,9 @@ impl RemoteAdmin {
             // therefore the answer the lookup fails on, even where a root behind
             // it carries the same name — `agents.json`'s "the child presence is
             // not a root the teleport can take" records it. The comparison is
-            // ASCII-folded here: the fixture's names are ASCII, where the two
-            // agree, and docs/found/Q693.md records the rest of the
-            // current-culture rule.
+            // ASCII-folded here and not with the pin's culture, and the faces the
+            // two rules part on are measured in the decision row
+            // D-Q693-the-agent-name-pair-folds-ascii-where-the-pin-reads-the-culture.
             let found = rows.iter().find(|row| {
                 row.first.eq_ignore_ascii_case(&first) && row.last.eq_ignore_ascii_case(&last)
             });
@@ -4489,6 +4489,135 @@ mod p576_rules {
             1,
             "a child was queued"
         );
+    }
+
+    /// A frame holding one arrived root whose look carries `first`, the shape
+    /// [`seated_frame`] builds and the name-pair test below needs with a name
+    /// the pin's culture and this row's fold do not read alike.
+    async fn root_named(first: &str) -> (Arc<TerrainFrame>, Uuid) {
+        let frame = TerrainFrame::start_without_map().expect("a frame");
+        let agent = Uuid::from_u128(69303);
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look(first),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame
+            .attach(agent, link)
+            .expect("the attach posts")
+            .wait()
+            .await
+            .expect("the attach answers");
+        frame
+            .arrive(agent, pose([128.0, 128.0, 25.0]), [0.0; 3])
+            .expect("the arrive posts")
+            .wait()
+            .await
+            .expect("the arrive answers");
+        (Arc::new(frame), agent)
+    }
+
+    /// The name pair's two rules, pinned where the code is: the pin compares the
+    /// two parts with `StringComparison.CurrentCultureIgnoreCase`
+    /// (`SceneGraph.cs` 1032–1033 at Pin10) and this row folds ASCII
+    /// (`remote_admin.rs` 1407). The divergence and the measurement behind it
+    /// are [D-Q693-the-agent-name-pair-folds-ascii-where-the-pin-reads-the-culture](../../../docs/decisions/D-Q693-the-agent-name-pair-folds-ascii-where-the-pin-reads-the-culture.md);
+    /// this test holds this side of the two faces that measurement names, in the
+    /// shape `the_two_symbol_faces_diverge_and_this_pins_what_ships` uses for the
+    /// symbol words, so a change on either rule's side turns it red.
+    ///
+    /// Both faces run through the body and not through the fold alone: a request
+    /// is dispatched, the lookups are the ones the port reads and the teleport
+    /// sink is the one the destination leg writes through.
+    #[tokio::test]
+    async fn the_name_pair_folds_ascii_where_the_pin_reads_the_culture() {
+        let _capture = sink_guard();
+
+        // Face one, measured under `""` — the invariant culture
+        // `agents.json` names — where the pin answers a presence holding
+        // U+FB01 equal to the ASCII spelling `file` and the fold answers them
+        // unequal. So the pin finds the presence and teleports, and Ferroan
+        // answers the miss text 2226–2229 writes. The request stays ASCII: only
+        // the seated name carries the ligature, so nothing here depends on how
+        // the deserializer reads a non-ASCII `<string>`.
+        let (frame, _agent) = root_named("\u{fb01}le").await;
+        let seen: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        frame
+            .set_server_teleport_sender(Arc::new(move |agent, _spec| {
+                recorder.lock().expect("the sink").push(agent);
+                true
+            }))
+            .expect("the install posts")
+            .wait()
+            .await
+            .expect("the install answers");
+        let admin = listener().with_region(region(Some(frame)));
+        let reply = call(
+            &admin,
+            &admin_request(
+                ADMIN_TELEPORT_AGENT,
+                &format!(
+                    "{}{}{}",
+                    string_member("agent_first_name", "file"),
+                    string_member("agent_last_name", "Resident"),
+                    string_member("region_name", REGION_NAME),
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            reply.contains(
+                "<string>No agent found with agent_first_name file and agent_last_name Resident</string>"
+            ),
+            "{reply}"
+        );
+        assert_eq!(seen.lock().expect("the sink").len(), 0, "the ligature face queued");
+
+        // Face two, measured under tr-TR, where the pin refuses `ADMIN` for a
+        // presence named `admin` because Turkish does not pair U+0049 with
+        // U+0069, and the fold answers them equal. This side of the face is the
+        // one that ships: Ferroan finds the presence, hands the door and
+        // answers `success` true, where a Turkish-culture pin throws.
+        let (frame, agent) = root_named("Admin").await;
+        let seen: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        frame
+            .set_server_teleport_sender(Arc::new(move |agent, _spec| {
+                recorder.lock().expect("the sink").push(agent);
+                true
+            }))
+            .expect("the install posts")
+            .wait()
+            .await
+            .expect("the install answers");
+        let admin = listener().with_region(region(Some(frame)));
+        let reply = call(
+            &admin,
+            &admin_request(
+                ADMIN_TELEPORT_AGENT,
+                &format!(
+                    "{}{}{}{}",
+                    string_member("agent_first_name", "ADMIN"),
+                    string_member("agent_last_name", "rEsIdEnT"),
+                    string_member("region_name", REGION_NAME),
+                    string_member("pos_x", "100"),
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            reply.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        let handed = seen.lock().expect("the sink").clone();
+        assert_eq!(handed.len(), 1, "{handed:?}");
+        assert_eq!(handed[0], agent);
     }
 
     fn members(pairs: &[(&str, Value)]) -> Vec<(String, Value)> {
