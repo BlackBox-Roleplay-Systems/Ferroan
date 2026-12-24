@@ -121,6 +121,7 @@ mod estate_store;
 pub mod features;
 pub mod fixed6;
 mod frame;
+pub mod frame_health;
 mod gltf;
 pub mod grid_info;
 pub mod health;
@@ -292,6 +293,7 @@ pub use frame::{
     Seat, StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob,
     ViewerLink, landed_z, object_chat_packet,
 };
+pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
@@ -301,15 +303,17 @@ pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
     ArchiveCandidate, ArchivePermissions, ArchivedRegion, AssetData, AssetReport, AssetWrite,
-    LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport,
-    OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain,
-    ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
-    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, ScenesGroup, SimulatorRegion,
-    UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming, can_archive_object,
-    create_control_file, gather_region_assets, land_data_path, load_oar, load_oar_settings,
-    load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan, object_body,
-    object_filename, object_path, parse_load_oar, parse_save_oar, request_assets, save_oar,
-    save_oar_to_file, save_object, terrain_body,
+    LoadOarOptions, LoadOarParse, LoadOarRegion, MAX_OAR_OBJECT_XML_BYTES, MAX_OAR_OBJECTS,
+    MemberKind, OarEntry, OarEstateWrite, OarObject, OarReport, OarSceneSettings, OarSettings,
+    OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain, ObjectEvent, ObjectLoad,
+    ObjectOptions, ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember,
+    SaveOarOptions, SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, SceneObjects,
+    ScenesGroup, SimulatorRegion, UuidGatherer, archivable, asset_member_id, asset_member_path,
+    asset_naming, can_archive_object, create_control_file, gather_region_assets, land_data_path,
+    load_oar, load_oar_objects, load_oar_settings, load_oar_terrain, load_oar_terrain_baked,
+    load_oar_with, member_plan, object_body, object_filename, object_path, parse_load_oar,
+    parse_save_oar, request_assets, reset_group_ids, save_oar, save_oar_to_file, save_object,
+    terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -327,6 +331,7 @@ pub use persist::{
     MAX_BACKUP_FRAMES, QueuedBackup, StoredLand, TICKS_PER_SECOND, backup_copy_crc,
     backup_interval, column_dump, periodic_due, persist_window, persists, remove_group,
     save_groups, stamp_backup_copy, store_default_parcel_if_absent, store_land_object,
+    write_backup_batch,
 };
 pub use prim_appearance::{AppearanceEdit, ShapeFields};
 pub use prim_flags::{ExtraPhysics, PrimFlagEdit};

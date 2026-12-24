@@ -132,6 +132,7 @@ mod framework_text;
 mod functions;
 mod halcyon;
 mod json;
+mod key_value;
 mod lane;
 mod link_message;
 mod listens;
@@ -280,9 +281,12 @@ pub mod scene_ids {
 /// seat the frame installs to answer them: `docs/decisions/D-Q370-service-lane-prim-facts-request.md`.
 pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 /// The service door (Q273a): the region's services a lane body reaches, and the
-/// per-session box the thread makes one of at a region start.
+/// per-session box the thread makes one of at a region start. The key-value
+/// reaches Q445's bodies read through ride the same trait, with their
+/// [`KvDoorError`].
 pub use service::{
-    EMAIL_POST_BYTES, EmailSend, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+    EMAIL_POST_BYTES, EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost,
+    ServiceMail,
 };
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};

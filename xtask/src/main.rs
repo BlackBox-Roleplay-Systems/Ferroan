@@ -115,6 +115,15 @@
 //! SQLite. The differences Q28b and Q28c record are stated as rules the run must
 //! cover and every one of which must fire; `docs/found/Q28g1.md` states them.
 //!
+//! `useraccount service-generate` builds `tools/useraccount-oracle` and records
+//! what the pinned `UserAccountService` leaves in the three stores when it
+//! creates one account — the account row, the folders, the items, the links, the
+//! appearance rows and the log lines each case writes — over the pinned
+//! `XInventoryService` and `AvatarService` on SQLite. `service-verify` runs the
+//! pin again and requires the same file. There is no HTTP, no port and no live
+//! harness: Robust reaches the account service in process, so the suite calls
+//! `CreateUser` directly.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -468,6 +477,7 @@ mod groups_mysql;
 mod host_names;
 mod http_oracle;
 mod iar_save_crosscheck;
+mod inventory_compare;
 mod inventory_pg;
 mod inventory_probe;
 mod inventory_replay;
@@ -511,6 +521,7 @@ mod slua_conformance;
 mod terrain_image_bmp;
 mod trailing_fixtures;
 mod twice;
+mod useraccount_oracle;
 mod xasset_live;
 mod yengine_globals;
 mod yengine_tokens;
@@ -606,6 +617,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
        cargo xtask inventory service-replay mysql|postgres
+       cargo xtask useraccount service-generate|service-verify
        cargo xtask offlineim service-generate|service-verify
        cargo xtask offlineim parsers-generate|parsers-verify
        cargo xtask offlineim cross
@@ -706,6 +718,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask give generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
+       cargo xtask oar-objects generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
@@ -736,6 +749,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
+       cargo xtask physics-sit generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -766,6 +780,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live presence [--db sqlite|mysql|pgsql]
        cargo xtask live agentprefs
        cargo xtask live experience [--db mysql]
+       cargo xtask live hg-pair [--write]   (the Pin10-to-Pin10 hypergrid baselines, Q37a1b)
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client
@@ -883,6 +898,8 @@ fn main() -> ExitCode {
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
         ["oar-owners", "verify"] => access_oracle::run("oar-owners", "OarOwnersOracle", false),
+        ["oar-objects", "generate"] => access_oracle::run("oar-objects", "OarObjectsOracle", true),
+        ["oar-objects", "verify"] => access_oracle::run("oar-objects", "OarObjectsOracle", false),
         ["creator-name", "generate"] => {
             access_oracle::run("creator-name", "CreatorNameOracle", true)
         }
@@ -1043,6 +1060,11 @@ fn main() -> ExitCode {
         ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
         ["sit-pose", "generate"] => access_oracle::run("sit-pose", "SitPoseOracle", true),
         ["sit-pose", "verify"] => access_oracle::run("sit-pose", "SitPoseOracle", false),
+        // Q199a (P3.79a): the physics sit host's evidence, the same shape as the
+        // sit-pose recording above — a TestScene presence driven through the
+        // pin's own `PhysicsSit` and `PhysicsSitResponse` at Pin10.
+        ["physics-sit", "generate"] => access_oracle::run("physics-sit", "PhysicsSitOracle", true),
+        ["physics-sit", "verify"] => access_oracle::run("physics-sit", "PhysicsSitOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -1339,6 +1361,8 @@ fn main() -> ExitCode {
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
         ["inventory", "service-replay", backend] => inventory_replay::replay(backend),
+        ["useraccount", "service-generate"] => useraccount_oracle::useraccount_service(true),
+        ["useraccount", "service-verify"] => useraccount_oracle::useraccount_service(false),
         ["offlineim", "service-generate"] => offlineim_oracle::service(true),
         ["offlineim", "service-verify"] => offlineim_oracle::service(false),
         ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),

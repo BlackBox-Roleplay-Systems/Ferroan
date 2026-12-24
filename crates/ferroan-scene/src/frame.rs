@@ -406,12 +406,26 @@ mod scene_name_facts;
 // carries only the declaration, the two `scene_ids` names the dispatch below
 // matches on and the two arms themselves.
 mod scene_agent_rot;
+// Q445: this row's own child module — not a Q795 move. It holds the service
+// source's install pair (`TerrainFrame::set_service_source` for the region and
+// `Scene::install_service_source` for the request arm below), the only scene
+// methods the row's lane bodies need; the bodies themselves are the
+// scripting crate's `key_value` module, registered per session at admission.
+mod scene_key_value;
 // Q480d's (P4.G9.6d) own module, not a Q795 move: the row adds no banner group
 // to this file, so the four part-camera write handlers live in their own
 // `impl Scene` from the start, and this file carries only the declaration, the
 // `mod tests` line beside it and the four dispatch arms. The four `scene_ids`
 // names the arms match on arrive by the glob above, as every row's do.
 mod scene_part_camera;
+
+// Q199a (P3.79a)'s own module, not a Q795 move: the physics sit host — the
+// `[Jolt] PhysicsSit` gate read, the off-thread dispatch behind its bounded
+// in-flight record, and the `PhysicsSitResponse` completion pass — lives in
+// this file's own `impl Scene` block and free function, and this file carries
+// the declaration, the one call in `send_sit_response`'s engine branch, the
+// three fields `scene_state` declares and the loop's hand-off in `run.rs`.
+mod physics_sit;
 
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
@@ -3452,8 +3466,9 @@ pub(crate) enum Request {
     /// the frozen-clock seam (`set_region_clock`) and the posted listen
     /// events (`post_listen`) run on the thread, and the test drives a
     /// session as the pin's harness drives one. `None` while the worker has
-    /// no thread. Test-only.
-    #[cfg(test)]
+    /// no thread. It also carries [`TerrainFrame::script_session_state`],
+    /// whose read-back a frame-level replay in another crate's test makes and
+    /// which cannot reach this variant through a `#[cfg(test)]` gate.
     ScriptThreadHandle {
         reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
     },
@@ -3488,6 +3503,14 @@ pub(crate) enum Request {
     /// [`Request::ParcelOut`] (Q482c).
     ServerTeleportOut {
         send: ServerTeleportSender,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's service source (Q445, Q273a's door supply): the region's
+    /// services behind one door per session, handed to the script thread so
+    /// every start after it boxes its session's key-value bodies from it. The
+    /// arm logs a take the thread refused; the answer carries nothing.
+    ServiceSource {
+        source: Arc<dyn ferroan_scripting::ServiceDoorSource>,
         reply: oneshot::Sender<()>,
     },
     /// `set auto_grant_attach_perms` (Q571b): the words after the two the
@@ -4273,6 +4296,11 @@ pub struct TerrainFrame {
     watch: Arc<ChildWatch>,
     /// Same atomic the frame thread stores after each heartbeat.
     time_dilation: Arc<AtomicU32>,
+    /// The region's frame health (Q805): the same [`Arc`] the frame thread's
+    /// scene holds, so the run loop's tail writes `Scene.m_lastFrameTick` and
+    /// `m_firstHeartbeat` and a query outside the thread reads them without
+    /// waiting on a frame. [`Self::health`] hands it out.
+    health: Arc<crate::frame_health::FrameHealth>,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
@@ -8626,8 +8654,10 @@ impl TerrainFrame {
     /// frozen-clock seam (`set_region_clock`) and the posted listen events
     /// (`post_listen`) run on the thread, and the test drives a session as
     /// the pin's harness drives one. `None` while the worker has no thread.
-    /// Tests only.
-    #[cfg(test)]
+    /// Crate-private: the handle is the thread itself, and the one read a
+    /// replay outside this crate makes goes through
+    /// [`TerrainFrame::script_session_state`], which the row's busy-file rule
+    /// keeps out of this file (`frame/scene_key_value.rs`).
     pub(crate) fn script_thread_handle(
         &self,
     ) -> Result<Pending<Option<Arc<ScriptThread>>>, TerrainError> {
@@ -8827,16 +8857,31 @@ impl TerrainFrame {
     /// arrives are dropped without an answer, whose waits answer that error
     /// too. The frame does not restart, and a second call is harmless.
     ///
-    /// Production shuts a frame down by dropping it — [`Drop`] sends this
-    /// request and then joins the thread, which finds it finished — and a
-    /// region process holds its frame for the life of the listener that
-    /// reads it, so no production state stops a frame under a caller. The
-    /// method exists for the tests that drive a stopped frame's refusal
-    /// arms: the region's admin bodies answer "the region's scene is not
-    /// running" through the pin's catch shape when a door refuses (Q691's
-    /// review round), and no reachable production state answers that throw.
-    /// [`Self::start_without_map`] is the constructor the same tests build
-    /// the frames with.
+    /// A region process stops a frame by dropping it, and [`Drop`] sends this
+    /// request and then joins the thread, which finds it finished. That is the
+    /// only stop reachable from production code today.
+    ///
+    /// The second way the design provides is a runtime stop of one region,
+    /// `ferroan_region::region_stop::RegionStop::stop` (Q805), which sends it
+    /// without joining, as `Scene.Close()` returns while the pin's heartbeat
+    /// thread may still be inside one more frame (`Scene.cs` 455, written only
+    /// at 1685–1687, and the loop's exit condition at 1752). No production code
+    /// constructs a `RegionStop` yet. The attachment is a slot on
+    /// `remote_admin::AdminRegion` (149–162), which carries the region id, the
+    /// name and the frame and nothing else, built in `stage_listeners` before
+    /// the drive workers and the backup writer exist; it belongs to Q690, which
+    /// ports the three method bodies that call it (`RemoteAdminPlugin.cs` 967,
+    /// 1020 and 1934). So `RegionStop::stop` is the first caller in production
+    /// code and not yet a reachable one, and the remote-admin listener does not
+    /// come here until that row lands.
+    ///
+    /// The tests that drive a stopped frame's refusal arms are no longer the
+    /// only callers of the path they drive: the region's admin bodies answer
+    /// "the region's scene is not running" through the pin's catch shape when a
+    /// door refuses (Q691's review round), and a region a runtime stop has
+    /// closed answers it too once Q690 wires those bodies.
+    /// [`Self::start_without_map`] is the constructor the same tests build the
+    /// frames with.
     pub fn stop(&self) {
         let _ = self.tx.send(Request::Stop);
     }
@@ -9140,6 +9185,26 @@ fn answer(
             look_at,
             reply,
         } => {
+            // `Scene.cs` 3476: `m_LastLogin`, written at the tail of
+            // `AddNewAgent` — outside that method's `sp is null` branch, so the
+            // pin stamps on every add, a re-add included — and read by
+            // `GetHealth` at 6109, whose bonus is "a user has logged into the
+            // scene". Ferroan narrows the write to an agent the scene did not
+            // already hold: a re-arrival is the same agent coming back and not a
+            // new login, which is what `TerrainFrame::arrive`'s own doc says an
+            // existing record is. The narrowing is deliberate and
+            // docs/found/Q805.md records it, because no oracle compares it —
+            // `tools/region-health-oracle` records what `GetHealth` answers for
+            // a given set of stamps and not how the stamps get there. The
+            // created-NPC site below needs no such guard: the create refuses an
+            // id a presence already holds, so it cannot arrive here with one.
+            // Read before the insert below, which would otherwise make every
+            // arrival a new presence. Q805.
+            if !presences.contains_key(&agent) {
+                scene
+                    .health
+                    .note_login(crate::frame_health::FrameHealth::now());
+            }
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
@@ -10425,7 +10490,6 @@ fn answer(
                 let _ = reply.send(answer);
             }
         }
-        #[cfg(test)]
         Request::ScriptThreadHandle { reply } => {
             let _ = reply.send(scene.script_clock.thread.clone());
         }
@@ -10449,6 +10513,19 @@ fn answer(
         }
         Request::ServerTeleportOut { send, reply } => {
             scene.server_teleport_out = Some(send);
+            let _ = reply.send(());
+        }
+        Request::ServiceSource { source, reply } => {
+            // Q445: the region installs the source before its script walk
+            // starts an item, while the script thread is idle and the command
+            // it sends runs at once — a thread mid-drive would wait for a
+            // scene call this loop is to answer (`Scene::install_service_source`
+            // documents the window). A take the thread refuses warns as the
+            // run's own installations warn, and the region starts without the
+            // supply: every session boxes the no-services door.
+            if !scene.install_service_source(source) {
+                log::warn!("ferroan-scene: the service source did not reach the script thread");
+            }
             let _ = reply.send(());
         }
         Request::SetAutoGrantAttachPerms { args, reply } => {
@@ -13489,6 +13566,25 @@ impl Scene {
             }),
             local_id,
         });
+        // `Scene.cs` 3476 through `AddNewAgent(npcAvatar, PresenceType.Npc)`
+        // (`NPCModule.cs` 228, Q627): a created NPC is an agent add, so it
+        // stamps `m_LastLogin` the way a viewer login does. The write is at the
+        // tail of `AddNewAgent`, outside its `sp is null` branch, so the pin
+        // stamps on every add and not only on a new one.
+        //
+        // This site carries no `presences.contains_key` guard, the one the
+        // arrival request's arm carries, and the two are not in disagreement:
+        // the create cannot reach here with an id the scene already holds.
+        // Ferroan refuses a caller-chosen id a presence holds in this function's
+        // own agent-id match, where the pin refuses it too (`NPCModule.cs`
+        // 171–176), and a zero or absent one draws a random v4 (`NPCAvatar.cs`
+        // 80), which the pin's own comment at 168–170 says never collides. A
+        // guard here would therefore be dead code, and the arrival arm's is not:
+        // `TerrainFrame::arrive`'s own doc says an existing record keeps its
+        // position and gets an actor, so a re-arrival reaches that site and is
+        // not a new login. Q805.
+        self.health
+            .note_login(crate::frame_health::FrameHealth::now());
         self.presences.insert(agent_id, avatar);
         // `CompleteMovement(npcAvatar, false)` (234): root promotion, the
         // arrival's turn to the look a fresh presence gets, the parcel stamp
@@ -15146,12 +15242,19 @@ impl Scene {
             return;
         }
         // The explicit branch (3503-3507) takes the part's sit target when it is
-        // set and free. Otherwise the engine branch (3508-3517), whose
-        // `PhysicsSit` has no Ferroan host (reserved P3.78/P3.79) and answers
-        // false — as the pin's BasicPhysics run does, the base
-        // `PhysicsScene.SitAvatar` returning 0 (380-383) — leaving the 10 m
-        // check (3513) and the height fallback (3516).
+        // set and free. Otherwise the engine branch (3508-3517) asks the physics
+        // host first. `PhysicsSit` (3673-3701) refuses a part with no actor
+        // whose `PhysicsShapeType` is `none` with the modal alert, and dispatches
+        // one that has an actor when `[Jolt] PhysicsSit` is on — Q199a's host,
+        // whose answer seats the avatar on a later turn through the completion
+        // pass. True ends the sit here; false leaves the 10 m check (3513) and
+        // the height fallback (3516), which is also what the gate off gives, as
+        // the base `PhysicsScene.SitAvatar` returns 0 (380-383) — the answer the
+        // pin's BasicPhysics run gives too.
         let explicit = part.sit_target_active && !self.sit_claim_active(part.uuid);
+        if !explicit && self.physics_sit_seat(agent, part, root, offset) {
+            return;
+        }
         let engine_world = if explicit {
             None
         } else {
@@ -33959,7 +34062,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
     // once and wrote it to `posLastMove` *ahead of* the trigger that may force
     // the avatar, so an enforcement's own move never becomes the anchor. The
-    // ban pass runs before this one (`run.rs` 507, then 510) and the loop above
+    // ban pass runs before this one (`run.rs` 662, then 665) and the loop above
     // wrote the post-force pose in, which would close the next frame's 0.5 m
     // test on an avatar standing still where the pin's opens and re-enters
     // `EnforceBans` — the forced set would stay taken, the next entry's alert
@@ -34081,6 +34184,7 @@ mod tests {
     mod parcel_media_music_replay;
     mod parcel_ownership_replay;
     mod part_camera_replay;
+    mod physics_sit_replay;
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
@@ -34217,6 +34321,7 @@ mod tests {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            health: Arc::new(crate::frame_health::FrameHealth::new()),
             scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),
@@ -34274,6 +34379,9 @@ mod tests {
             camera_supported: false,
             camera_out: Vec::new(),
             camera_waiting: Vec::new(),
+            sit_out: Vec::new(),
+            sit_waiting: Vec::new(),
+            physics_sit_gate: false,
             physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
@@ -45408,6 +45516,106 @@ mod tests {
         );
         assert!(frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
         assert!(!frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
+    }
+
+    /// Q805 first-pass review: a created NPC stamps the login `GetHealth`
+    /// reads, through the frame thread's real door and read back off the `Arc`
+    /// a query outside the thread holds.
+    ///
+    /// `NPCModule.CreateNPC` ends at `scene.AddNewAgent(npcAvatar,
+    /// PresenceType.Npc)` (`NPCModule.cs` 228) and `Scene.AddNewAgent` writes
+    /// `m_LastLogin = Util.EnvironmentTickCount()` at its tail (3476), outside
+    /// that method's `sp is null` branch, so the pin stamps on every add and
+    /// not only on a new one; `GetHealth`'s login bonus reads the stamp at
+    /// 6109. Before this the stamp was carried only by the arrival site's test,
+    /// in `crates/ferroan-region/src/region_stop.rs`, so a create that never
+    /// stamped would have left every test in the workspace green.
+    ///
+    /// The seeded stamp is what makes the claim exact rather than approximate.
+    /// `clock_ms` reads 0 in the first millisecond of the process — its epoch is
+    /// a process-wide `OnceLock<Instant>` initialised at the first call
+    /// (`crates/ferroan-scene/src/motion.rs` 191–200) — so "the stamp is no
+    /// longer zero" would not prove a write on a binary that reached here
+    /// first. A seeded `u64::MAX`, which no monotonic millisecond reading can
+    /// reach, makes the overwrite itself the assertion.
+    #[test]
+    fn a_created_npc_stamps_the_login_the_health_query_reads() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let health = frame.health();
+        let mut seeded = health.stamps();
+        seeded.last_login = u64::MAX;
+        health.set_stamps(seeded);
+
+        let npc = Uuid::from_u128(80501);
+        assert_eq!(
+            frame
+                .create_npc(npc_input(Some(npc), "Stamper", "Npc", [130.0, 168.0, 25.0]))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(npc),
+            "the create was refused, so nothing could have stamped"
+        );
+        assert!(
+            health.stamps().last_login < u64::MAX,
+            "the created NPC never stamped the login `GetHealth` reads at \
+             `Scene.cs` 6109"
+        );
+    }
+
+    /// Q805 first-pass review: a re-arrival does not move the login stamp, and
+    /// the guard that narrows the pin's unconditional write is the only thing
+    /// that makes it so.
+    ///
+    /// `Scene.AddNewAgent` writes `m_LastLogin` at `Scene.cs` 3476 outside that
+    /// method's `sp is null` branch, so the pin stamps a re-add too. Ferroan
+    /// narrows the write to an agent the scene did not already hold, because
+    /// `TerrainFrame::arrive`'s own doc says an existing record keeps its
+    /// position and a re-arrival is the same agent coming back rather than a new
+    /// login. The narrowing was carried by a comment and by
+    /// `the_frame_publishes_its_health_from_live_state` in
+    /// `crates/ferroan-region/src/region_stop.rs`, which arrives one agent once;
+    /// the tests that do arrive an agent twice go through `reuse` and assert on
+    /// the presence and the feed, and `crates/ferroan-client/src/circuit_tests.rs`
+    /// 15250 asserts only that a socket stamps no login. So the guard had no
+    /// witness: nothing in the workspace read the stamp after a second arrival of
+    /// the same agent. Deleting the guard reddens this test and leaves the one
+    /// above it, which witnesses the create's stamp, green.
+    ///
+    /// The three milliseconds between the two arrivals are what makes that
+    /// mutation witness real rather than lucky. `note_login` stores
+    /// `FrameHealth::now()`, a monotonic millisecond reading
+    /// (`crates/ferroan-scene/src/motion.rs` 191–200), so a re-arrival landing
+    /// in the same millisecond as the first would store the same number and a
+    /// deleted guard would pass. `u64::MAX` seeds the stamp so that the first
+    /// arrival's write is the claim and not the process's uptime, for the reason
+    /// the test above gives.
+    #[test]
+    fn a_re_arrival_does_not_move_the_login_stamp() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let health = frame.health();
+        let mut seeded = health.stamps();
+        seeded.last_login = u64::MAX;
+        health.set_stamps(seeded);
+
+        let agent = Uuid::from_u128(80502);
+        reuse(&frame, agent);
+        let first = health.stamps().last_login;
+        assert!(
+            first < u64::MAX,
+            "the first arrival never stamped, so nothing below could tell a \
+             stamp from the seed"
+        );
+
+        std::thread::sleep(Duration::from_millis(3));
+        reuse(&frame, agent);
+        assert_eq!(
+            health.stamps().last_login,
+            first,
+            "a re-arrival moved the login stamp, so the guard at `Request::Arrive` \
+             is gone and an agent coming back reads as a new login at `Scene.cs` \
+             6109"
+        );
     }
 
     /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
@@ -58028,6 +58236,7 @@ mod tests {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            health: Arc::new(crate::frame_health::FrameHealth::new()),
             scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),
@@ -58092,6 +58301,9 @@ mod tests {
             camera_supported: false,
             camera_out: Vec::new(),
             camera_waiting: Vec::new(),
+            sit_out: Vec::new(),
+            sit_waiting: Vec::new(),
+            physics_sit_gate: false,
             physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,

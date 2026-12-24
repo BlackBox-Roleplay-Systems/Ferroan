@@ -463,6 +463,11 @@ pub(crate) fn gate_facts_from(
             creator_id: crate::object_properties::creator_uuid(&item.creator_id),
             group_id: item.group_id,
             current_permissions: item.current_permissions,
+            // The experience the item is compiled into, which Q445's
+            // key-value bodies read at admission instead of the pin's
+            // per-call inventory read (`PhloxExperienceAdapter.cs`
+            // 230-237); the stored row never changes it mid-session.
+            experience_id: item.experience_id,
         }),
     }
 }
