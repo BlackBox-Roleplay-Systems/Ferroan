@@ -889,12 +889,21 @@ mod tests {
         let manager = Uuid::from_u128(2);
         let stranger = Uuid::from_u128(4);
         // The module registered and enforcing: the event reaches the handler,
-        // so this is `PermissionsModule.IsAdministrator` (617-631) — the
-        // estate owner, an estate manager, or `IsGridAdministrator` (640-660)
-        // at a level of 200 and above (652, 656).
+        // so this is `PermissionsModule.IsAdministrator` (617-631), whose two
+        // estate arms each answer under their own key — `m_RegionOwnerIsAdmin`
+        // at 622 and `m_RegionManagerIsAdmin` at 625 — and whose last arm is
+        // `IsGridAdministrator` (640-660) at a level of 200 and above (652,
+        // 656). Neither estate key is on here, so neither estate identity is
+        // an administrator and the grid level is the only arm left.
         let gate = sample(true, false, false, false);
-        assert!(gate.is_scene_administrator(owner), "the estate owner");
-        assert!(gate.is_scene_administrator(manager), "an estate manager");
+        assert!(
+            !gate.is_scene_administrator(owner),
+            "the owner without its key"
+        );
+        assert!(
+            !gate.is_scene_administrator(manager),
+            "the manager without its"
+        );
         assert!(!gate.is_scene_administrator(stranger), "a stranger");
         assert!(
             !gate.is_scene_administrator(Uuid::nil()),
@@ -904,6 +913,25 @@ mod tests {
         assert!(gate.is_scene_administrator(stranger), "a grid god at 200");
         gate.note_level(stranger, GOD_USER_LEVEL - 1);
         assert!(!gate.is_scene_administrator(stranger), "199 is not a god");
+        // Each estate key is its own arm, so each is turned on on its own: the
+        // owner's makes the owner an administrator and leaves the manager, and
+        // the manager's makes the manager one. A handler-less region answers
+        // true for all three either way, which is the difference the rest of
+        // this test drives.
+        let owner_keyed = sample(true, true, false, false);
+        assert!(
+            owner_keyed.is_scene_administrator(owner),
+            "the owner under its key"
+        );
+        assert!(
+            !owner_keyed.is_scene_administrator(manager),
+            "the manager under the owner's"
+        );
+        let manager_keyed = sample(true, false, true, false);
+        assert!(
+            manager_keyed.is_scene_administrator(manager),
+            "the manager under its key"
+        );
         // Bypass keeps the module loaded, so the handler still runs and a
         // stranger at 199 is still not an administrator: the difference below
         // is the module and not the ini key.
