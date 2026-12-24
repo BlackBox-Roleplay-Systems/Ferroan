@@ -160,10 +160,13 @@ impl Report {
             return Err("persistent grid printed URLs do not match its listeners".into());
         }
         // Q815: the report says which server answers which service, and it has
-        // to agree with the login URL it printed beside it. The grid-info
-        // surface stays with C# Robust in both forms, because
-        // `ferroan-robust` refuses a `[GridInfoService]` beside its
-        // `[LoginService]` (`crates/ferroan-robust/src/main.rs` 238-251).
+        // to agree with the login URL it printed beside it. Q816 moved the
+        // grid-info surface with the login in the Rust form: `services_ini`
+        // templates `[GridInfoService]` for `ferroan-robust` with its `login`
+        // value naming that process's own port, so the server that answers
+        // login is the server that answers the surface fetched from it. The
+        // plain form keeps it with C# Robust, which templates the connector
+        // unconditionally (`grid.rs`'s `robust_ini`).
         let serves = field("serves")?;
         let table = serves_table(serves)?;
         if serves_owner(&table, "login")? != login_server {
@@ -171,10 +174,10 @@ impl Report {
                 "persistent grid report says {login_server} answers login but prints {login_uri} as its login URL"
             ));
         }
-        if serves_owner(&table, "gridinfo")? != "csharp-robust" {
-            return Err(
-                "persistent grid report does not keep the grid-info surface with C# Robust".into(),
-            );
+        if serves_owner(&table, "gridinfo")? != login_server {
+            return Err(format!(
+                "persistent grid report says {login_server} answers login but keeps the grid-info surface elsewhere"
+            ));
         }
         // The settle reads Presence and GridUser, and `--rust login` subsumes
         // both, so a report naming a Rust listener has to put those two there
@@ -442,6 +445,25 @@ fn grid_info_is_served(status: u16, body: &str) -> bool {
     status == 200 && body.contains("<gridinfo>") && body.contains("<platform>OpenSim</platform>")
 }
 
+/// Q816: whether a grid-info body advertises the login URL at the address this
+/// fetch went to. Both surfaces serve the pin's `<gridinfo>` root and
+/// `<platform>` element, so the `<login>` entry is the only part of the reply
+/// that tells them apart, and it can: with `[GridInfoService]` present
+/// `GridInfoHandlers.cs` 124-127 at Pin10 `7dbaf74dd6` copies **every key of the
+/// section** into the reply, so `login` is the section's own templated value and
+/// `assets::services_ini` templates it with ferroan-robust's own port.
+///
+/// Pure and beside the probe that reads it, for the reason `grid_info_is_served`
+/// is, and one level sharper: the live check witnesses the arm end to end but
+/// cannot tell a guard that names the fetched port from one that names any port,
+/// because a forward to C# Robust answers with the public port's own entry and
+/// from outside a correctly configured run both guards accept it. The `</login>`
+/// terminator is what stops an address the right one extends from passing.
+#[cfg(any(target_os = "linux", test))]
+fn advertises_login_at(body: &str, http: &str) -> bool {
+    body.contains(&format!("<login>http://{http}/</login>"))
+}
+
 /// Q815: the report this check parsed must be the report the form it asked for
 /// produces. `run_linux` hands `rust_login` to the argv and the log directory and
 /// to nothing else, so without a tie here a `live up grid --region ferroan --rust
@@ -471,14 +493,19 @@ fn report_matches_form(rust_login: bool, report: &Report) -> Result<(), String> 
 /// `grid.rs`'s `robust_ini` templates that connector and its `[GridInfoService]`
 /// section unconditionally. `ferroan-robust` serves the same three routes
 /// (`crates/ferroan-robust/src/status.rs`) but only from an ini carrying
-/// `[GridInfoService]`, and refuses that section beside `[LoginService]`
-/// (`crates/ferroan-robust/src/main.rs` 238-251), so the login port does not
-/// answer it and no row owns the port that would.
+/// `[GridInfoService]`, and until Q816 refused that section beside
+/// `[LoginService]`, so the login port did not answer it.
 ///
-/// This witnesses the divergence in both directions. Closing it — the merged
-/// root router `docs/decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md`
-/// records as a row of its own — turns the second arm red, and that row then
-/// updates this assertion and `docs/found/Q815.md` rather than deleting it.
+/// Q816 closed that: the merged root dispatch
+/// (`docs/decisions/D-Q34f-the-profiles-and-grid-info-root-pair-is-refused.md`'s
+/// named successor) owns `/` and answers `get_grid_info` over XML-RPC on it,
+/// `services_ini` templates `[GridInfoService]` for `ferroan-robust` with its
+/// `login` value naming that process's own port, and the two refusals in
+/// `crates/ferroan-robust/src/main.rs` are gone. So the second arm below is
+/// turned round: the Rust form's login port has to answer, and the body's
+/// `<login>` entry has to name the port that was fetched — the one part of the
+/// reply that tells this process's surface from a forward to C# Robust, since
+/// both carry the pin's `<gridinfo>` root and `<platform>` element.
 #[cfg(target_os = "linux")]
 fn probe_grid_info(report: &Report) -> Result<(), String> {
     let (status, body) =
@@ -504,26 +531,23 @@ fn probe_grid_info(report: &Report) -> Result<(), String> {
             );
         }
         Some((http, _)) => {
-            if grid_info_is_served(status, &body) {
-                return Err(format!(
-                    "ferroan-robust serves the pin's grid info on its login port {http}; the merged root router landed, so update probe_grid_info and docs/found/Q815.md"
-                ));
-            }
-            println!(
-                "persistent grid: /get_grid_info is not served on the ferroan-robust login port {http} (status {status}); a Grid Manager that fetches it there has nowhere to go yet"
-            );
-            let url = format!("http://{}/", report.tcp[0]);
-            let (status, body) = crate::grid::http_get_url(&url, "/get_grid_info")
-                .map_err(|error| format!("could not fetch /get_grid_info from {url}: {error}"))?;
             if !grid_info_is_served(status, &body) {
                 return Err(format!(
-                    "C# Robust did not serve the pin's grid info on {}: status {status}",
-                    report.tcp[0]
+                    "ferroan-robust did not serve the pin's grid info on its login port {http}: status {status}, body {body:?}"
+                ));
+            }
+            // The advertised login URL is the one thing that tells this
+            // process's surface from C# Robust's, so it names the port the
+            // fetch went to and not the public one. The two messages spell the
+            // entry out rather than sharing a variable with the predicate, so
+            // what the run printed stays the text this row's witness recorded.
+            if !advertises_login_at(&body, &http.to_string()) {
+                return Err(format!(
+                    "the grid info fetched from {http} does not advertise <login>http://{http}/</login>, so it is not this process's surface: {body:?}"
                 ));
             }
             println!(
-                "persistent grid: /get_grid_info is answered by csharp-robust on {} instead",
-                report.tcp[0]
+                "persistent grid: /get_grid_info answered by ferroan-robust on {http} with the pin's body, advertising <login>http://{http}/</login>"
             );
         }
     }
@@ -648,11 +672,12 @@ mod tests {
         "login_uri: http://127.0.0.1:8002/\nrobust_private_uri: http://127.0.0.1:8003\naccount: Test User\npassword_file: /scratch/live/password\nserves: login=csharp-robust, accounts=csharp-robust, auth=csharp-robust, griduser=csharp-robust, grid=csharp-robust, avatar=csharp-robust, inventory=csharp-robust, presence=csharp-robust, gridinfo=csharp-robust, assets=csharp-robust, agentprefs=csharp-robust, profiles=csharp-robust, groups=csharp-robust\nrobust_pid: 42\nhome_pid: 43\nneighbour_pid: 44\nrobust_public_http: 127.0.0.1:8002\nrobust_private_http: 127.0.0.1:8003\nhome_http: 127.0.0.1:9000\nhome_udp: 127.0.0.1:9000\nneighbour_http: 127.0.0.1:9001\nneighbour_udp: 127.0.0.1:9001\nferroan_commit: 5591af8b46ffe5f66b16ba0dd8eb8dcc87ff6acc\n".into()
     }
 
-    /// The Rust form's thirteen pairs: the eight the login subsumes on
-    /// `ferroan-robust`, the five the persistent form never moves on C# Robust,
-    /// the grid-info surface first, because `ferroan-robust` refuses a
-    /// `[GridInfoService]` beside its `[LoginService]`.
-    const RUST_SERVES: &str = "login=ferroan-robust, accounts=ferroan-robust, auth=ferroan-robust, griduser=ferroan-robust, grid=ferroan-robust, avatar=ferroan-robust, inventory=ferroan-robust, presence=ferroan-robust, gridinfo=csharp-robust, assets=csharp-robust, agentprefs=csharp-robust, profiles=csharp-robust, groups=csharp-robust";
+    /// The Rust form's thirteen pairs: the nine the login subsumes on
+    /// `ferroan-robust` — the grid-info surface among them, which Q816 moved
+    /// with the login — and the four the persistent form never moves on C#
+    /// Robust. The order is the producer's, `serves` in `grid_up.rs` pushing
+    /// the eight flag-following names, then `gridinfo`, then the four.
+    const RUST_SERVES: &str = "login=ferroan-robust, accounts=ferroan-robust, auth=ferroan-robust, griduser=ferroan-robust, grid=ferroan-robust, avatar=ferroan-robust, inventory=ferroan-robust, presence=ferroan-robust, gridinfo=ferroan-robust, assets=csharp-robust, agentprefs=csharp-robust, profiles=csharp-robust, groups=csharp-robust";
 
     /// Q815's form: the login is on `ferroan-robust`, so `login_uri` names the
     /// Rust listener and the report carries its address and its process.
@@ -700,7 +725,16 @@ mod tests {
         assert_eq!(valid.rust, Some(("127.0.0.1:9005".parse().unwrap(), 45)));
         let table = serves_table(&valid.serves).unwrap();
         assert_eq!(serves_owner(&table, "login").unwrap(), "ferroan-robust");
-        assert_eq!(serves_owner(&table, "gridinfo").unwrap(), "csharp-robust");
+        // Q816: the grid-info surface moved with the login in this form, and the
+        // plain fixture still keeps it with C# Robust, so both directions are
+        // witnessed by one fixture pair and not by a constant.
+        assert_eq!(serves_owner(&table, "gridinfo").unwrap(), "ferroan-robust");
+        let plain = Report::parse(&report()).unwrap();
+        let plain_table = serves_table(&plain.serves).unwrap();
+        assert_eq!(
+            serves_owner(&plain_table, "gridinfo").unwrap(),
+            "csharp-robust"
+        );
         // The settle reads the listener both services moved to, not C# Robust's
         // private port, and a report that says one stayed behind is refused
         // rather than retargeted wrongly (Q815).
@@ -798,6 +832,37 @@ mod tests {
         assert!(!grid_info_is_served(200, "Not Found"));
     }
 
+    /// Q816: the `<login>`-port tie the turned-round arm needs, and the reason
+    /// the guard is a function and not the inline `if` it was. The bodies are the
+    /// shape the pin writes with `[GridInfoService]` present, where
+    /// `GridInfoHandlers.cs` 124-127 at Pin10 `7dbaf74dd6` copies the section's
+    /// own `login` key into the reply, so the entry names what was templated.
+    #[test]
+    fn the_login_entry_must_name_the_port_the_fetch_went_to() {
+        let served = "<gridinfo><platform>OpenSim</platform><login>http://127.0.0.1:41083/</login></gridinfo>";
+        // The arm's own case: the entry names the address this fetch went to.
+        assert!(advertises_login_at(served, "127.0.0.1:41083"));
+        // No `<login>` entry at all, which is what a section-less pin answers
+        // and what a body carrying only the two elements `grid_info_is_served`
+        // already accepts looks like.
+        assert!(!advertises_login_at(
+            "<gridinfo><platform>OpenSim</platform></gridinfo>",
+            "127.0.0.1:41083"
+        ));
+        // C# Robust's public port serving the same document: the right shape at
+        // the wrong address, and the case neither live arm can see.
+        assert!(!advertises_login_at(
+            "<gridinfo><platform>OpenSim</platform><login>http://127.0.0.1:9000/</login></gridinfo>",
+            "127.0.0.1:41083"
+        ));
+        // An address the right one extends. Only the `</login>` terminator
+        // stops it, so a predicate narrowed to the bare port would pass it.
+        assert!(!advertises_login_at(
+            "<gridinfo><login>http://127.0.0.1:410830/</login></gridinfo>",
+            "127.0.0.1:41083"
+        ));
+    }
+
     /// Q815: the tie between the form `run_linux` was asked for and the report it
     /// parsed. Neither refusal is reachable from a live run — that is the hole the
     /// tree-shape self-review draw found, and the reason the tie is a function and not
@@ -871,15 +936,22 @@ mod tests {
                 13,
                 "{label} report names a service twice: {names:?}"
             );
-            // The eight the login subsumes follow the form and the five it never
-            // moves do not, so a swap that matched nothing leaves `login` on the
-            // wrong server here rather than passing quietly into the parser.
+            // The nine the login subsumes follow the form — the grid-info
+            // surface among them since Q816 moved it with the login — and the
+            // four the persistent form never moves do not, so a swap that
+            // matched nothing leaves `login` on the wrong server here rather
+            // than passing quietly into the parser.
             assert_eq!(
                 serves_owner(&table, "login").unwrap(),
                 moved,
                 "{label} report"
             );
-            for name in ["gridinfo", "assets", "agentprefs", "profiles", "groups"] {
+            assert_eq!(
+                serves_owner(&table, "gridinfo").unwrap(),
+                moved,
+                "{label} report puts gridinfo on the other listener"
+            );
+            for name in ["assets", "agentprefs", "profiles", "groups"] {
                 assert_eq!(
                     serves_owner(&table, name).unwrap(),
                     "csharp-robust",

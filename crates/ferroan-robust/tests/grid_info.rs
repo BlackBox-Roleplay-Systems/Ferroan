@@ -8,8 +8,10 @@
 //! root XML-RPC dispatch — into `fixtures/grid/gridinfo.json`. The surface
 //! reads config only, so both providers record the same steps and either
 //! run's generation writes the file. This test replays them through
-//! [`status_router`] on a real listener and compares the status, the content
-//! type, the `Connection` and CORS headers and the reply bytes.
+//! [`mount_root_and_status`] — the mount `ferroan-robust` makes, the merged
+//! root dispatch beside `status_router` — on a real listener and compares the
+//! status, the content type, the `Connection` and CORS headers and the reply
+//! bytes.
 //!
 //! The XML-RPC replies carry struct members whose live order changes every
 //! process (.NET randomizes string hashes), so the fixture records them in
@@ -30,7 +32,8 @@ use std::path::PathBuf;
 
 use axum::serve;
 use ferroan_config::Config;
-use ferroan_robust::status::status_router;
+use ferroan_robust::status::{grid_info_root_table, mount_root_and_status};
+use ferroan_services::root::RootDispatch;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -139,15 +142,37 @@ async fn exchange(
     }
 }
 
+/// The mount under test: the grid-info connector's XML-RPC method on the one
+/// owner of `/`, beside `status_router`'s three simple-stream routes. This is
+/// the production assembly's grid-info half — `ferroan-robust`'s `main` folds
+/// the login and profiles arms into the same dispatch before it calls
+/// [`mount_root_and_status`] — so the recording replays through the path the
+/// process serves and not through a copy of it.
+fn router_for(config: &Config) -> axum::Router {
+    mount_root_and_status(
+        axum::Router::new(),
+        config,
+        RootDispatch::new().with_xml_rpc(grid_info_root_table(config)),
+    )
+}
+
 #[tokio::test]
 async fn the_grid_info_surface_matches_the_pin() {
     let fixture = fixture("gridinfo.json");
     let config = config_from_fixture(&fixture);
-    let router = status_router(&config);
+    let router = router_for(&config);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = serve(listener, router).await;
+        // The connect-info extension `main`'s `axum_serve` composes: the
+        // merged root reads the caller's address, which the pin's
+        // `request.RemoteIPEndPoint` gives it and which a router served
+        // without the extension cannot answer.
+        let _ = serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
     });
 
     let mut routes = 0usize;
@@ -248,11 +273,19 @@ async fn the_grid_info_surface_matches_the_pin() {
 async fn the_root_bodies_past_the_bound_are_refused_and_counted() {
     let fixture = fixture("gridinfo.json");
     let config = config_from_fixture(&fixture);
-    let router = status_router(&config);
+    let router = router_for(&config);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = serve(listener, router).await;
+        // The connect-info extension `main`'s `axum_serve` composes: the
+        // merged root reads the caller's address, which the pin's
+        // `request.RemoteIPEndPoint` gives it and which a router served
+        // without the extension cannot answer.
+        let _ = serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
     });
 
     let before = refuse_count();

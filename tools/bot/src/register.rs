@@ -537,7 +537,7 @@ const HELP_SET_APPEARANCE: &str = concat!(
     "       cargo xtask live run set-appearance grid --physics basicphysics\n",
 );
 
-const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
+const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics|jolt] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
 
 const HELP_LOGIN: &str = "       cargo xtask live run login grid --region ferroan\n";
 

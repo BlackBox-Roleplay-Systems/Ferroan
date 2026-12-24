@@ -1,11 +1,16 @@
 [package]
 name = "ferroan-testkit"
-description = "Dev-only test helpers: temp dirs that leave nothing behind on drop and a panic-catching test body for database teardown"
+description = "Dev-only test helpers: temp dirs that leave nothing behind on drop, a panic-catching test body for database teardown, and log-capture subscriber installers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+# `log_capture` names the `Subscriber` trait and the two installers; the
+# package is already in the tree through every crate that logs.
+tracing = "0.1"
 
 # A dev-only crate: tests reach it through [dev-dependencies] only, and it
 # may panic when scratch space cannot be set up, which no test can do without.

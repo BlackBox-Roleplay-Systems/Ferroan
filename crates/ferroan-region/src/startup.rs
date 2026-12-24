@@ -255,6 +255,18 @@ async fn stage_config(
     // on the config the agent dispatch carries, for the caps module Q643
     // ports.
     config.resolve_experience().await?;
+    // The groups connector the shipped includes select (the standalone
+    // ini's `[Groups]` section names the local connector: the region's groups
+    // service over the `os_groups` tables): it opens here, before the terrain,
+    // as the pin's module loader initialises the connectors before the region
+    // loads. A local open that fails stops the start: the pin's
+    // `GroupsServiceLocalConnectorModule.Initialise` throws from its
+    // `GroupsServiceBase` constructor (74-94), and the loader calls
+    // `Initialise` outside the catch that wraps only `CreateInstance`
+    // (`RegionModulesControllerPlugin.cs` 173-184). Ferroan's `Pool::open`
+    // does not migrate (Q33a): a fresh groups.db stops the start here, and a
+    // C#-migrated file opens as at the pin (`docs/found/Q747.md`).
+    config.resolve_groups().await?;
     let terrain = load_terrain(&config).await?;
     // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
     // commands register only past the gate (111–121 returns before the
@@ -552,6 +564,17 @@ async fn stage_listeners(
         name: config.name.clone(),
         frame: terrain.clone(),
     };
+    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
+    // through its scene, so all three are the configuration's own reads:
+    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
+    // (RegionInfo.cs 703, whose shipped default is the zero id) and
+    // `[GridUserService] GridUserServerURI`, the last behind the client the
+    // region already builds for startup registration below.
+    let admin_services = || ferroan_region::remote_admin::AdminServices {
+        accounts_uri: config.user_account_server_uri.clone(),
+        scope_id: config.scope_id,
+        grid_user: GridUserClient::new(&config.grid_user_server_uri),
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound. The
@@ -563,7 +586,8 @@ async fn stage_listeners(
         BindPolicy::Shared => Some(Arc::new(
             RemoteAdmin::new(&config.remote_admin)?
                 .with_create_context(create_context.clone())
-                .with_region(admin_region()),
+                .with_region(admin_region())
+                .with_services(admin_services()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -580,7 +604,8 @@ async fn stage_listeners(
                 Arc::new(
                     RemoteAdmin::new(&config.remote_admin)?
                         .with_create_context(create_context.clone())
-                        .with_region(admin_region()),
+                        .with_region(admin_region())
+                        .with_services(admin_services()),
                 ),
                 *address,
                 *port,

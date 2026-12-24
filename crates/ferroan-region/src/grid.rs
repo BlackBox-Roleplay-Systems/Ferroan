@@ -292,6 +292,32 @@ impl GridUserClient {
         })
     }
 
+    /// `GridUserInfo.Login`, the cell `XmlRpcUserExistsMethod` reads to answer
+    /// `lastlogin` (RemoteAdminPlugin.cs 1291-1297 at Pin10 `7dbaf74dd6`).
+    /// `None` when GridUser holds no row — the connector's null `GridUserInfo`
+    /// (GridUserServicesConnector.cs 220-229), which the method answers with
+    /// `lastlogin` 0 and `success` true (1294-1297) — and `Some(0)` for a row
+    /// whose `Login` cell is absent or is not one of the two spellings D37
+    /// names. Both read as the epoch, which is what the pinned runtime answers
+    /// for a user who has never logged in: `GridUserService.ToInfo` leaves
+    /// `Login` at `Util.UnixEpoch` when its `Int32.TryParse` of the stored cell
+    /// fails (GridUserService.cs 200-203), and `Util.ToUnixTime` of the epoch is
+    /// 0 (Util.cs 1157-1161).
+    pub async fn login(&self, agent_id: Uuid) -> Result<Option<i32>, GridError> {
+        let mut fields = service_fields("getgriduserinfo");
+        fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
+        let reply = service_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(info)) = reply.get("result") else {
+            return Ok(None);
+        };
+        let Some(Field::Str(cell)) = info.get("Login") else {
+            return Ok(Some(0));
+        };
+        Ok(Some(
+            ferroan_services::griduser::parse_general_date(cell).unwrap_or(0),
+        ))
+    }
+
     pub async fn location(&self, agent_id: Uuid) -> Result<Option<GridUserLocation>, GridError> {
         let mut fields = service_fields("getgriduserinfo");
         fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
@@ -3465,7 +3491,7 @@ mod tests {
         let capture = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let _guard = tracing::subscriber::set_default(capture);
+        let _guard = ferroan_testkit::log_capture::set_default(capture);
         let agent = Uuid::from_u128(11);
         let home_id = Uuid::from_u128(3);
         let user_row = |region: Uuid| {
