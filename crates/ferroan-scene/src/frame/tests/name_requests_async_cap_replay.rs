@@ -69,7 +69,9 @@
 
 use super::notecard_replay::{notecard_config, notecard_frame, script_row};
 use super::*;
-use crate::name_requests::{AccountAnswer, AccountFuture, AccountNames, AccountQuery};
+use crate::name_requests::{
+    AccountAnswer, AccountFacts, AccountFuture, AccountNames, AccountQuery,
+};
 use ferroan_scripting::{RegionNote, RunState};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -139,6 +141,14 @@ impl AccountNames for RecordingAccounts {
         // `llName2Key` is not this section's subject: the pin routes it to the
         // service lane and not to the async lane (`Shim_llName2Key` is `Defer`,
         // `SyscallShim.cs` 6286-6290 at Pin10), and no script here calls it.
+        Box::pin(async move { None })
+    }
+
+    fn facts_by_key(&self, _scope: Uuid, _agent: Uuid) -> AccountFuture<'_, Option<AccountFacts>> {
+        // Q485's two requests are not this section's subject either: their
+        // lookups leave the frame on the same queue the recording's eight
+        // scripts' jobs ride, but the recording carries no data-code cell, and
+        // the row's own replay fixtures do the answering.
         Box::pin(async move { None })
     }
 }
