@@ -238,9 +238,9 @@ impl NoticeOrigin for HttpNoticeOrigin {
 /// `(a ?? "")` makes a null an empty text, so a `Location` the store answers as
 /// absent is the empty text and matches only another empty text.
 ///
-/// `OrdinalIgnoreCase` folds ASCII case and leaves every other code unit alone,
-/// which [`str::eq_ignore_ascii_case`] does too; the two differ only on code
-/// units a locale would fold, and a location is a URI host and port.
+/// The comparer is `StringComparison.OrdinalIgnoreCase`: over twenty location
+/// pairs it is wider than [`str::eq_ignore_ascii_case`] on eight, and wider
+/// only where it accepts, so this port refuses where the pin would not.
 fn same_location(a: &str, b: &str) -> bool {
     a.trim_end_matches('/')
         .eq_ignore_ascii_case(b.trim_end_matches('/'))
@@ -1978,4 +1978,132 @@ fn csharp_u8(field: &Field) -> Result<u8, HgError> {
         .trim()
         .parse::<u8>()
         .map_err(|_| HgError::Parse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_location;
+
+    /// One case rule over one comparison. `SameLocation` (`HGGroupsService.cs`
+    /// 66-67) is `string.Equals((a ?? "").TrimEnd('/'), (b ?? "").TrimEnd('/'),
+    /// StringComparison.OrdinalIgnoreCase)`, and the port answers it with the
+    /// ASCII fold this crate already uses where the pin compares that way
+    /// (`service.rs` 2239-2241 for `GroupsService.SamePrincipal` 383, and its
+    /// `id_key` at 439 and 1706).
+    ///
+    /// The `pin` column is what a scratch probe measured under .NET 10.0.15 (SDK
+    /// 10.0.114) running 66-67's own expression over twenty location pairs;
+    /// [the found record](../../../../docs/found/Q37f1.md) carries the table and
+    /// why the comparer is not reproduced. The port answers as the comparer does
+    /// on twelve of the twenty and is narrower on the other eight, which are the
+    /// pairs whose two hosts differ only in the case of a non-ASCII letter. The
+    /// loop asserts the port's own answer per row and the direction across all
+    /// twenty, so a rule restored to Unicode `to_lowercase` turns it red on
+    /// (U+00DF, U+1E9E) and (U+FB01, "fi"), which that rule merges and the
+    /// comparer refuses, and one widened past the pin turns it red on the eight.
+    ///
+    /// The ASCII half is pinned twice over: the first row is the fixture's own
+    /// step 9, which sends `http://WEST.example:8002` for a group stored at
+    /// `http://west.example:8002/` and which the pin answers `RESULT` `true`, so
+    /// `sqlite_hg_groups_http_matches_pin10` replays it against the real handler.
+    #[test]
+    fn the_location_case_rule_is_narrower_than_the_pins_comparer() {
+        // (a, b, the pin's answer, the port's answer)
+        for (a, b, pin, port) in [
+            // The twelve the two rules agree on.
+            (
+                "http://west.example:8002/",
+                "HTTP://WEST.EXAMPLE:8002",
+                true,
+                true,
+            ),
+            ("http://a.example//", "http://A.example", true, true),
+            ("", "/", true, true),
+            ("http://a.example", "http://a.example", true, true),
+            ("http://k.example/", "http://K.example", true, true),
+            (
+                "http://\u{00df}.example/",
+                "http://\u{1e9e}.example",
+                false,
+                false,
+            ),
+            ("http://\u{0131}.example/", "http://I.example", false, false),
+            ("http://\u{017f}.example/", "http://s.example", false, false),
+            (
+                "http://\u{fb01}.example/",
+                "http://fi.example",
+                false,
+                false,
+            ),
+            ("http://\u{0130}.example/", "http://i.example", false, false),
+            (
+                "http://i\u{0307}.example/",
+                "http://I.example",
+                false,
+                false,
+            ),
+            ("http://Ａ.example/", "http://a.example", false, false),
+            // The eight the port refuses where the comparer accepts.
+            (
+                "http://\u{00e5}.example/",
+                "http://\u{00c5}.example",
+                true,
+                false,
+            ),
+            (
+                "http://\u{00e9}.example/",
+                "http://\u{00c9}.example",
+                true,
+                false,
+            ),
+            (
+                "http://\u{00f6}.example/",
+                "http://\u{00d6}.example",
+                true,
+                false,
+            ),
+            (
+                "http://\u{00fc}.example/",
+                "http://\u{00dc}.example",
+                true,
+                false,
+            ),
+            (
+                "http://\u{03c3}.example/",
+                "http://\u{03a3}.example",
+                true,
+                false,
+            ),
+            (
+                "http://\u{03c2}.example/",
+                "http://\u{03c3}.example",
+                true,
+                false,
+            ),
+            (
+                "http://\u{03c9}.example/",
+                "http://\u{03a9}.example",
+                true,
+                false,
+            ),
+            (
+                "http://\u{0430}.example/",
+                "http://\u{0410}.example",
+                true,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                same_location(a, b),
+                port,
+                "the port does not answer {a:?} vs {b:?} as recorded"
+            );
+            // The direction the takeover refusal turns on: what this rule
+            // accepts, the pin accepts too, so a divergence can only refuse.
+            assert!(
+                !port || pin,
+                "{a:?} vs {b:?} is accepted here where the pin refuses it"
+            );
+        }
+    }
 }

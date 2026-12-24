@@ -189,12 +189,20 @@ impl HgGroupsHttp {
         connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
 
         let (offline_im, im_closer) = open_offline_im(config).await?;
-        let (accounts, account_closer) = open_user_accounts(config).await?;
+        // A refusal below here returns no `HgGroupsHttp`, so its `close` cannot
+        // run for it and every pool already open is closed on the way out,
+        // leaving no handle behind for the folder a test opened it in to be removed
+        // from. `open_user_accounts` (314-364) closes its own pool at 344 and 360;
+        // these close the handles the caller holds.
+        let (accounts, account_closer) = match open_user_accounts(config).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                im_closer.close().await;
+                return Err(error);
+            }
+        };
         let service = match open_service(config).await {
             Ok(service) => service,
-            // The two pools already open are closed on the way out, so a
-            // refusal of the third leaves no handle behind for the folder a
-            // test opened it in to be removed from.
             Err(error) => {
                 im_closer.close().await;
                 account_closer.close().await;
@@ -208,8 +216,18 @@ impl HgGroupsHttp {
             &home_uri,
             origin,
         );
-        let access = ControlPlaneAccess::from_config(config)
-            .map_err(|error| GroupsOpenError::Config(error.to_string()))?;
+        // The trusted-host list is read last, as the pin reads it at
+        // `HGGroupsServiceRobustConnector.cs` 94 beside the handler it builds
+        // there, so a refusal of it arrives with all four pools already open.
+        let access = match ControlPlaneAccess::from_config(config) {
+            Ok(access) => access,
+            Err(error) => {
+                service.service().close().await;
+                im_closer.close().await;
+                account_closer.close().await;
+                return Err(GroupsOpenError::Config(error.to_string()));
+            }
+        };
         Ok(Self::new(
             Arc::new(service),
             access,
