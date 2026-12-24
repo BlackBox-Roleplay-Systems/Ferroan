@@ -11,13 +11,19 @@
 //! `StreamReader` BOM drop), or the port's own documented bound where the pin
 //! has none (the form body cap, the decoded upload cap, the pixel cap, the
 //! coordinate cap on the remove side, the served file size cap, the name
-//! containment). A bound refusal answers the response family its handler
-//! already uses for a rejected upload, and leaves its readout in
+//! containment), or a start refusal of `open` that no recorded step reaches
+//! (the absent section, the missing `LocalServiceModule`, the unparseable
+//! `HasProxy`, `BasicHttpAuthentication` and the `GridService` key without
+//! the process's grid handle), each asserted against the
+//! `MapImageError::Config` text the crate README and `docs/found/Q30.md`
+//! state as the refusal. A bound refusal answers the response family its
+//! handler already uses for a rejected upload, and leaves its readout in
 //! `ferroan_diag::metrics()`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -26,7 +32,10 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ferroan_services::{MapImageHttp, MapImageService};
+use ferroan_config::Config;
+use ferroan_services::grid::{GridService, GridSettings, SystemClock};
+use ferroan_services::regions::{NullRegionData, RegionStore};
+use ferroan_services::{MapImageError, MapImageHttp, MapImageService};
 use ferroan_testkit::TempDir;
 use tower::ServiceExt;
 
@@ -540,4 +549,86 @@ async fn literal_dot_dot_segments_never_leave_the_tiles_folder() {
         ferroan_diag::metrics().contains("mapimage.get-file-name"),
         "the refusal left its readout"
     );
+}
+
+/// Drives `MapImageHttp::open` with one refusal-shaped ini and answers the
+/// `MapImageError::Config` text, so each start refusal the README states is
+/// pinned by the text it carries rather than by its shape alone.
+async fn open_refusal(ini: &str) -> String {
+    let config = Config::parse(ini).expect("the ini parses");
+    match MapImageHttp::open(&config, 8002, None).await {
+        Ok(_) => panic!("the refusal-shaped ini opened the start"),
+        Err(MapImageError::Config(text)) => text,
+    }
+}
+
+/// The section check runs before every other refusal: an ini without
+/// `[MapImageService]` refuses the start with the pin's section-missing
+/// text, whatever else it carries.
+#[tokio::test]
+async fn the_section_absent_ini_refuses_the_start() {
+    let text = open_refusal("[Network]\nport=8002\n").await;
+    assert_eq!(text, "No section MapImageService in config file");
+}
+
+/// `open` requires the section's `LocalServiceModule` — the pin loads the
+/// service from it, this build serves it in-process — and an ini whose
+/// section carries other keys but not that one refuses the start.
+#[tokio::test]
+async fn the_missing_local_service_module_refuses_the_start() {
+    let text = open_refusal("[MapImageService]\nTilesStoragePath=maptiles\n").await;
+    assert_eq!(text, "No LocalServiceModule in config file");
+}
+
+/// `HasProxy` is read under the pin's `GetBoolean` rule, whose throw fails
+/// the connector's load on an unparseable value even though the stored flag
+/// is never read afterwards (`docs/found/Q30.md`); the port refuses the
+/// start the same way, with the parser's own text.
+#[tokio::test]
+async fn the_unparseable_has_proxy_refuses_the_start() {
+    let text = open_refusal(
+        "[MapImageService]\nLocalServiceModule=OpenSim.Services.MapImageService.dll:MapImageService\nHasProxy=perhaps\n",
+    )
+    .await;
+    assert_eq!(text, "MapImageService HasProxy is not a boolean");
+}
+
+/// `ServiceAuth.Create` refuses `BasicHttpAuthentication`, which this build
+/// does not implement (`connector::require_no_auth` over `[Network]` then
+/// the section); the ini that sets it in the service section refuses the
+/// start with that text.
+#[tokio::test]
+async fn the_basic_auth_type_refuses_the_start() {
+    let text = open_refusal(
+        "[MapImageService]\nLocalServiceModule=OpenSim.Services.MapImageService.dll:MapImageService\nAuthType=BasicHttpAuthentication\n",
+    )
+    .await;
+    assert_eq!(text, "AuthType BasicHttpAuthentication is not implemented");
+}
+
+/// The `GridService` key turns the region check on and needs the process's
+/// grid handle, which Robust stashes from its own grid block; an ini that
+/// asks for the check without the handle refuses the start. The control
+/// carries the same ini with the handle: it opens, so the refusal is the
+/// missing handle and not the key.
+#[tokio::test]
+async fn the_grid_service_key_without_a_handle_refuses_the_start() {
+    const INI: &str = "[MapImageService]\nLocalServiceModule=OpenSim.Services.MapImageService.dll:MapImageService\nGridService=OpenSim.Services.GridService.dll:GridService\n";
+    let text = open_refusal(INI).await;
+    assert_eq!(
+        text,
+        "the map image grid check needs the GridService service in this process"
+    );
+    let config = Config::parse(INI).expect("the ini parses");
+    let store: Arc<dyn RegionStore> = Arc::new(NullRegionData::local());
+    let grid = Arc::new(GridService::<dyn RegionStore, SystemClock>::new(
+        store,
+        Arc::new(SystemClock),
+        GridSettings::default(),
+        Vec::new(),
+    ));
+    let opened = MapImageHttp::open(&config, 8002, Some(grid))
+        .await
+        .expect("the same ini with the grid handle opens");
+    drop(opened);
 }
