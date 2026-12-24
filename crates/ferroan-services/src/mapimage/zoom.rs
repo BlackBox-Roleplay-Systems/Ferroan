@@ -623,6 +623,13 @@ mod tests {
         for i in 0..(ZoomQueue::CAPACITY + 8) {
             queue.enqueue(Uuid::nil(), i as i32, 0);
         }
+        // The 600-second fuse keeps the worker off the channel for the whole
+        // test, so every enqueue past the cap took the drop arm and left the
+        // readout the LIMITS row names.
+        assert!(
+            ferroan_diag::metrics().contains("mapimage.zoom-queue"),
+            "the full channel's soft drop left no readout"
+        );
         drop(queue);
         // The whole batch still processes once the channel closes.
         handle.await.expect("the worker task ends cleanly");
