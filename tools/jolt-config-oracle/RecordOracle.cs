@@ -341,6 +341,7 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("avatar-contacts").Append('\n');
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
@@ -525,6 +526,9 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string avatarContacts = AvatarContactsText();
+        RejectMachinePaths(avatarContacts, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-contacts.txt"), avatarContacts);
         string linkset = LinksetText();
         RejectMachinePaths(linkset, reference);
         File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);

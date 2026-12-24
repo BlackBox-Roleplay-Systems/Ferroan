@@ -44,6 +44,19 @@ pub(super) enum Inbound {
     ScriptStopped {
         local_id: u32,
     },
+    /// A permission question the granter's viewer answered (Q809, P4.12a): the
+    /// `ScriptAnswerYes` (132) the circuit decoded, carrying the task and item
+    /// ids and the `Questions` word, with the answering agent the circuit's
+    /// authenticated one and not the packet's own `AgentData`, which the pin
+    /// never reads (`LLClientView.cs` 10121-10125 at Pin10). The frame matches
+    /// the three against the question it holds for that item and writes the
+    /// grant; one post, no answer, as the pin's handler is void.
+    ScriptAnswer {
+        agent: Uuid,
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    },
     Agent {
         agent: Uuid,
         update: MotionUpdate,
@@ -842,6 +855,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 scene.objects.mark_changed(root);
             }
         }
+        Inbound::ScriptAnswer {
+            agent,
+            task_id,
+            item_id,
+            questions,
+        } => scene.script_answer(agent, task_id, item_id, questions),
         Inbound::HandshakeReply { agent, flags } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.cache_empty = flags & CACHE_EMPTY != 0;
@@ -885,6 +904,23 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 .get(&agent)
                 .map(|avatar| avatar.controls.ignored_controls)
                 .unwrap_or(0);
+            // The pin gathers the stand pose inside `StandUp` (2831-2843),
+            // ahead of the rotation write at 2871: while the avatar sits,
+            // `m_bodyRot` is the sit's value — `HandleAgentUpdate` returns at
+            // the actor check (2856-2860) before 2871 on every seated update —
+            // and the stand steps off that value, not the packet's.
+            // `Body::apply` is the 2871 write for Ferroan's body half: its
+            // CONTROL_STAND_UP branch clears the seat flag and then replaces
+            // both rotation stores with the packet's, so the gather runs ahead
+            // of `apply` here, in the order the pin's two statements are in,
+            // and rides to the reconcile beside it. A gather the gates below
+            // discard — a dropped or movement-quiet update leaves the body
+            // seated — costs one lookup and changes nothing.
+            let stand_pose = if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
+                scene.stand_pose_for(agent)
+            } else {
+                None
+            };
             let applied = scene
                 .presences
                 .get_mut(&agent)
@@ -902,7 +938,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // and `RemoveScriptsPermissions`) is the core-release lifecycle's,
             // a later row's (docs/found/Q475.md).
             if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
-                scene.release_object_seat_after_stand(agent);
+                scene.release_object_seat_after_stand(agent, stand_pose);
             }
             // `HandleAgentUpdate` (2842–2843) checks when only the movement
             // half was kept, and `HandleAgentCameraUpdate` (3053–3054) when
