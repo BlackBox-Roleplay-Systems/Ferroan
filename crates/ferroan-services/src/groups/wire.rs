@@ -355,8 +355,10 @@ pub fn numbered(prefix: &str, index: usize) -> String {
 // (`GroupsServiceHGConnector.cs` 105, 129, 152 and 176, Q37f1). Each is the
 // inverse of the writer above it, and the round trip is what proves it: the
 // writers are exercised by `fixtures/groups/service.json` through the pinned
-// handler, and `groups/tests.rs`'s `a_record_survives_its_own_reader` puts every
-// record type through its writer and its reader here.
+// handler, the readers by `fixtures/groups/hg-groups.json` through
+// `GroupsServiceHGConnector`, and this file's own
+// `a_record_survives_its_own_reader` puts every record type through its writer
+// and its reader with values the fixtures never hold.
 //
 // The pin throws on a reply element it cannot parse — `FormatException` from
 // `bool.Parse`, `Int32.Parse` or `UInt64.Parse`, `InvalidCastException` from
@@ -601,5 +603,250 @@ mod tests {
         assert_eq!(numbered("m-", 0), "m-0");
         assert_eq!(numbered("rm-", 12), "rm-12");
         assert_eq!(numbered("b-", 3), "b-3");
+    }
+
+    /// An id of the simple spelling. The record forms render `UUID.ToString()`,
+    /// which is the dashed spelling of whatever the id holds, so which of the
+    /// two a test starts from proves nothing about the round trip.
+    fn id(number: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(number)
+    }
+
+    /// A map holding one text under one key, the shape a reply element of the
+    /// wrong type arrives in.
+    fn one_text(key: &str, text: &str) -> FieldMap {
+        FieldMap::from_iter([(key.to_string(), Field::Str(text.to_string()))])
+    }
+
+    /// The four readers are the inverse of the four writers, and this is what
+    /// proves it: every record type goes out through its writer and comes back
+    /// through its reader equal to what went in. The values are the ones the
+    /// pin's read path can produce and no default — a universal identifier in
+    /// the two string id fields, because `ExtendedGroupMembersData.AgentID` and
+    /// `ExtendedGroupRoleMembersData.MemberID` hold the identifier a hypergrid
+    /// member's own grid stored and neither reader parses it; the two renamed
+    /// keys `InsigniaID` and `ShownInList`; both powers at their extremes and
+    /// `Contribution` at the bottom of its range; and a fee that is negative.
+    ///
+    /// The fixture drives these through the connector with the seed rows' own
+    /// values (`fixtures/groups/hg-groups.json`, the four record forms); this
+    /// holds the ones a seed never holds.
+    #[test]
+    fn a_record_survives_its_own_reader() {
+        let uui = "00000000-0000-4000-8000-000000000004;http://home.example/;Resident One";
+        let group = GroupRecord {
+            allow_publish: true,
+            charter: "a charter with & and < in it".into(),
+            founder_id: id(5),
+            founder_uui:
+                "00000000-0000-4000-8000-000000000005;http://west.example:8002/;Owner Oflocal"
+                    .into(),
+            group_id: id(2),
+            group_name: "West Users @ west.example:8002".into(),
+            group_picture: id(209),
+            mature_publish: false,
+            membership_fee: -1,
+            open_enrollment: true,
+            owner_role_id: id(179),
+            service_location: "http://west.example:8002/".into(),
+            show_in_list: false,
+            member_count: 7,
+            role_count: 3,
+        };
+        assert_eq!(
+            group_record_of(&group_record(&group)).expect("the record"),
+            group
+        );
+
+        let member = MemberRecord {
+            accept_notices: false,
+            access_token: "proxy-token".into(),
+            agent_id: uui.into(),
+            agent_powers: u64::MAX,
+            contribution: i32::MIN,
+            is_owner: true,
+            list_in_profile: false,
+            online_status: "Online".into(),
+            title: "Resident One".into(),
+        };
+        assert_eq!(
+            members_record_of(&members_record(&member)).expect("the member"),
+            member
+        );
+
+        let role = RoleRecord {
+            description: String::new(),
+            members: 0,
+            name: "West Users".into(),
+            powers: u64::MAX,
+            role_id: id(179),
+            title: "Owner".into(),
+        };
+        assert_eq!(
+            roles_record_of(&roles_record(&role)).expect("the role"),
+            role
+        );
+
+        let role_member = RoleMemberRecord {
+            role_id: id(179),
+            member_id: uui.into(),
+        };
+        assert_eq!(
+            role_members_record_of(&role_members_record(&role_member)).expect("the member"),
+            role_member
+        );
+
+        // A record of nothing but defaults comes back as nothing but defaults,
+        // which is the other half: the reader's `unwrap_or_default` and the
+        // writer's `Field::Bool(false)` agree on every field.
+        let plain = GroupRecord {
+            group_id: id(2),
+            group_name: "Local Users".into(),
+            ..GroupRecord {
+                allow_publish: false,
+                charter: String::new(),
+                founder_id: uuid::Uuid::nil(),
+                founder_uui: String::new(),
+                group_id: uuid::Uuid::nil(),
+                group_name: String::new(),
+                group_picture: uuid::Uuid::nil(),
+                mature_publish: false,
+                membership_fee: 0,
+                open_enrollment: false,
+                owner_role_id: uuid::Uuid::nil(),
+                service_location: String::new(),
+                show_in_list: false,
+                member_count: 0,
+                role_count: 0,
+            }
+        };
+        assert_eq!(
+            group_record_of(&group_record(&plain)).expect("the record"),
+            plain
+        );
+    }
+
+    /// A key the reply does not hold, or holds as the C# null, is the field's
+    /// own default and not a throw — the `dict[key] != null` half of every test
+    /// in the readers ([`value`] 372-385). One key of each of the four field
+    /// helpers is asked, present and then null: `value` is the one function all
+    /// four go through, so a key that fell through to a parse would throw here
+    /// and a key that kept a written value would not read as the default. Each
+    /// reader is given a reply holding one key and nothing else, which is also
+    /// the absent case for the other fourteen, eight, five and one.
+    #[test]
+    fn an_absent_or_null_key_answers_the_default() {
+        let group = group_record_of(&one_text("AllowPublish", "True")).expect("a bool key");
+        assert!(group.allow_publish, "the key the reply holds is read");
+        assert_eq!(
+            group.membership_fee, 0,
+            "the fourteen keys the reply does not hold are the default"
+        );
+        assert_eq!(group.group_id, uuid::Uuid::nil());
+        assert_eq!(group.charter, "");
+        let record = group_record_of(&FieldMap::from_iter([(
+            "AllowPublish".to_string(),
+            Field::Null,
+        )]))
+        .expect("a null is a value the reader skips");
+        assert!(!record.allow_publish, "a null key answers the default");
+
+        let member = members_record_of(&FieldMap::from_iter([(
+            "AgentID".to_string(),
+            Field::Str("00000000-0000-4000-8000-000000000004".to_string()),
+        )]))
+        .expect("a string key");
+        assert_eq!(member.agent_id, "00000000-0000-4000-8000-000000000004");
+        assert_eq!(member.agent_powers, 0);
+        // `AgentID` is the one field whose absent answer is not the empty text:
+        // it is `UUID.Zero.ToString()` (330), because the C# field is a string.
+        assert_eq!(
+            members_record_of(&FieldMap::new())
+                .expect("an empty reply")
+                .agent_id,
+            "00000000-0000-0000-0000-000000000000"
+        );
+
+        let role = roles_record_of(&FieldMap::from_iter([(
+            "Powers".to_string(),
+            Field::Str("140737488355336".to_string()),
+        )]))
+        .expect("a u64 key");
+        assert_eq!(role.powers, 140737488355336);
+        assert_eq!(role.members, 0);
+        assert_eq!(role.name, "");
+
+        let role_member = role_members_record_of(&FieldMap::from_iter([(
+            "MemberID".to_string(),
+            Field::Str(
+                "00000000-0000-4000-8000-000000000004;http://home.example/;Resident One"
+                    .to_string(),
+            ),
+        )]))
+        .expect("an identifier key");
+        assert_eq!(
+            role_member.member_id,
+            "00000000-0000-4000-8000-000000000004;http://home.example/;Resident One"
+        );
+        assert_eq!(role_member.role_id, uuid::Uuid::nil());
+    }
+
+    /// The pin throws on a reply element it cannot parse — `FormatException`
+    /// from `bool.Parse`, `Int32.Parse` or `UInt64.Parse`,
+    /// `InvalidCastException` from `UUID.Parse` — and its client lets the throw
+    /// reach the caller, which the hypergrid service answers as one refusal. All
+    /// of them are the same observable answer, so [`ReadError`] is one error and
+    /// not three (361-365). Each reader is asked with a text its field's parse
+    /// refuses, and with the one text the constructor takes where
+    /// `UUID.TryParse` would not.
+    #[test]
+    fn a_reader_refuses_what_its_field_cannot_take() {
+        for (key, text) in [
+            ("AllowPublish", "maybe"),
+            ("MembershipFee", "1.5"),
+            ("GroupID", "not-an-id"),
+        ] {
+            assert!(
+                group_record_of(&one_text(key, text)).is_err(),
+                "{key}={text:?} is refused"
+            );
+        }
+        for (key, text) in [
+            ("AcceptNotices", "yes"),
+            ("Contribution", "9223372036854775808"),
+            ("AgentPowers", "-1"),
+            ("AgentPowers", "18446744073709551616"),
+        ] {
+            assert!(
+                members_record_of(&one_text(key, text)).is_err(),
+                "{key}={text:?} is refused"
+            );
+        }
+        for (key, text) in [
+            ("Powers", "-1"),
+            ("Members", ""),
+            ("RoleID", "00000000-0000-4000-8000-00000000000"),
+        ] {
+            assert!(
+                roles_record_of(&one_text(key, text)).is_err(),
+                "{key}={text:?} is refused"
+            );
+        }
+        assert!(role_members_record_of(&one_text("RoleID", "")).is_err());
+
+        // A leading id with a tail constructs, where `UUID.TryParse` would
+        // refuse the whole (`omv_uuid_ctor` 419-427), so the role member's id
+        // reaches the record as its head.
+        assert_eq!(
+            role_members_record_of(&one_text(
+                "RoleID",
+                "00000000-0000-0000-0000-0000000000b3;http://home.example/;Resident One"
+            ))
+            .expect("the constructor takes a head"),
+            RoleMemberRecord {
+                role_id: id(179),
+                member_id: String::new(),
+            }
+        );
     }
 }
