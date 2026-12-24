@@ -842,16 +842,16 @@ async fn the_server_uri_setter_keeps_what_it_is_given() {
     }
 }
 
-/// `http_port` is unsigned: `UInt32.TryParse` at 316 fails a sign and an overflow
-/// into the zero the blank carried, and `u32::MAX` is the largest value that
-/// parses.
+/// `http_port` is unsigned: `UInt32.TryParse` at 316 answers the probed rule. A
+/// leading `+` parses, a negative non-zero magnitude and an overflow answer the
+/// zero the blank carried, and `u32::MAX` is the largest value that parses.
 #[tokio::test]
 async fn the_http_port_is_unsigned() {
     for (given, expected) in [
         ("9013", 9013u32),
         (" 9013 ", 9013),
         ("-1", 0),
-        ("+9013", 0),
+        ("+9013", 9013),
         ("4294967295", u32::MAX),
         ("4294967296", 0),
         ("9013x", 0),
