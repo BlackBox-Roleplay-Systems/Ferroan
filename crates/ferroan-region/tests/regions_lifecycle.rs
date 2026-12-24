@@ -180,7 +180,7 @@ fn captured_messages(lines: &[u8]) -> Vec<String> {
 /// the same frames in `create-region.json` and the regeneration they cost.
 ///
 /// The pin's other five prefixes come from the C# bodies [`RegionStop`] replaces,
-/// which logs its own at the crate target (`region_stop.rs` 765), and are
+/// which logs its own at the crate target from [`RegionStop::stop`], and are
 /// dropped: `[SCENE]: `, `[GRID SERVICE]: `, `[EVENT MANAGER]: `, and — only in
 /// the two avatar cases — `[PRESENCE SERVICE]: ` and the unbracketed-colon
 /// `[Scene] ` login notice. Both avatar lines belong to the kick, which has no
@@ -567,17 +567,66 @@ fn integer_member(reply: &str, member: &str) -> i64 {
         .unwrap_or_else(|error| panic!("the {member} member is not a number: {error}"))
 }
 
-/// The query's `health` and `flags` are the frame's own reading and not the
-/// recording's zeros.
+/// One `<name>X</name>…</member>` block of a serialized reply, verbatim, so a
+/// member's markup is compared against a recording and not restated here.
+fn member_markup<'a>(reply: &'a str, member: &str) -> &'a str {
+    let at = reply
+        .find(&format!("<name>{member}</name>"))
+        .unwrap_or_else(|| panic!("the reply carries no {member} member"));
+    let rest = &reply[at..];
+    let end = rest
+        .find("</member>")
+        .map(|end| end + "</member>".len())
+        .unwrap_or_else(|| panic!("the {member} member is not closed"));
+    &rest[..end]
+}
+
+/// The recording of the pin's own `Scene.GetHealth`, which owns the arithmetic
+/// behind the query's two numbers. It is `tools/region-health-oracle`'s
+/// fixture, replayed here through the wire rather than through `read_at`.
+fn health_fixture() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/region-health/health.json"
+    );
+    let text = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+    let value: Value =
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {path}: {error}"));
+    // Every file the oracle writes carries the pin it was recorded at, so a
+    // fixture left behind by an older pin cannot stand in for the current one.
+    assert_eq!(
+        value["pin"].as_str(),
+        Some(PIN10),
+        "{path} is recorded at Pin10"
+    );
+    value
+}
+
+/// The query's `health` and `flags` are the pair the pin's `Scene.GetHealth`
+/// recorded for a region whose stamps are all inside their windows, and not the
+/// zeros the remote admin's own recording carries.
 ///
-/// The pin's oracle scene never heartbeats, so every stamp read stale and the
-/// recorded query answered `health` 0 and `flags` 0 — which a body that
-/// hardcoded those two would answer too. A live frame ticks, so this stamps all
-/// five fresh, reads the frame's own arithmetic, and compares the reply against
-/// it: the numbers move off zero, and the assertion that they are not zero is
-/// what keeps the test from passing on a hardcoded pair.
+/// Two recordings meet here and the test needs both. `regions.json` answers the
+/// query with `health` 0 and `flags` 0, because the oracle's scene never
+/// heartbeats, so a body that hardcoded that pair would answer the recorded
+/// case and pass a test that only compared against it. `health.json` is the
+/// recording of `GetHealth` itself over twenty-three stamp sets, and its
+/// `every_stamp_fresh_with_a_login` is the set a live region reads: every stamp
+/// inside its window, the login written, the region past its first heartbeat.
+/// This stamps the frame under test to that set, drives the query through the
+/// real dispatch, and compares the two numbers and the message member against
+/// what the two recordings wrote.
+///
+/// What it does not compare against is `frame.health().read()` on the object
+/// under test, which is the frame's arithmetic answering itself and shows only
+/// that the query forwards a reading — a body carrying the wrong pair would
+/// still agree with it. The cadence that puts the stamps there is a different
+/// question and is not proved here: the pin re-stamps the two packet directions
+/// per loop iteration from its per-region LLUDP servers, Ferroan stamps them per
+/// datagram from a counting socket, and neither has the other's idle wake.
+/// [docs/found/Q690.md](../../../docs/found/Q690.md) records that as open.
 #[tokio::test]
-async fn the_query_answers_the_frames_own_health_and_not_the_recording_s_zeros() {
+async fn the_query_answers_the_health_the_pin_recorded_and_not_the_recording_s_zeros() {
     let recorded = fixture();
     let region = &recorded["region"];
     let cases = recorded["cases"].as_array().expect("the cases");
@@ -592,6 +641,64 @@ async fn the_query_answers_the_frames_own_health_and_not_the_recording_s_zeros()
     let label = "the query's health";
     let (_subscriber, _lines) = capture();
 
+    // The remote admin's own recorded answer: the zeros, and the message's
+    // markup, which is the empty `<string />` the pin's empty `out string`
+    // serializes to.
+    let recorded_query = case["reply"].as_str().expect("the recorded reply");
+    // The `GetHealth` recording's answer for the stamps a live region holds.
+    let health_recording = health_fixture();
+    let health_case = health_recording["cases"]
+        .as_array()
+        .expect("the health cases")
+        .iter()
+        .find(|case| case["name"].as_str() == Some("every_stamp_fresh_with_a_login"))
+        .expect("the health recording carries every stamp fresh with a login");
+    let recorded_health = health_case["health"].as_i64().expect("a health");
+    let recorded_flags = health_case["flags"].as_i64().expect("flags");
+    assert_eq!(
+        health_case["message"].as_str(),
+        Some(""),
+        "{label}: the recorded case carries a message, so the empty markup is not the pin's"
+    );
+    // The stamp set written below has to be the recorded one, or the pair is
+    // compared across two different inputs.
+    for field in [
+        "first_heartbeat",
+        "incoming_unwritten",
+        "outgoing_unwritten",
+        "login_unwritten",
+    ] {
+        assert_eq!(
+            health_case[field].as_bool(),
+            Some(false),
+            "{label}: the recorded case does not have {field} clear"
+        );
+    }
+    for field in [
+        "frame_age_ms",
+        "incoming_age_ms",
+        "outgoing_age_ms",
+        "login_age_ms",
+    ] {
+        assert_eq!(
+            health_case[field].as_i64(),
+            Some(0),
+            "{label}: the recorded case does not have {field} at zero"
+        );
+    }
+    // The pair has to differ from the recording's, or a body that hardcoded
+    // those would answer both recordings and pass either way.
+    assert_ne!(
+        recorded_health,
+        integer_member(recorded_query, "health"),
+        "{label}: the two recordings answer the same health"
+    );
+    assert_ne!(
+        recorded_flags,
+        integer_member(recorded_query, "flags"),
+        "{label}: the two recordings answer the same flags"
+    );
+
     let world = build(region, label);
     let now = FrameHealth::now();
     world.frame.health().set_stamps(HealthStamps {
@@ -601,11 +708,6 @@ async fn the_query_answers_the_frames_own_health_and_not_the_recording_s_zeros()
         last_outgoing: now,
         last_login: now,
     });
-    let read = world.frame.health().read();
-    assert_ne!(
-        read.health, 0,
-        "{label}: a fresh stamp set has to read off the pin's starting health, or this test proves nothing"
-    );
     let request = case["request"].as_str().expect("a request");
     let caller = "127.0.0.1".parse().expect("the recorded caller");
     let reply = world.admin.handle(request.as_bytes(), caller, false).await;
@@ -615,23 +717,27 @@ async fn the_query_answers_the_frames_own_health_and_not_the_recording_s_zeros()
     let text = String::from_utf8_lossy(&body);
     assert_eq!(
         integer_member(&text, "health"),
-        i64::from(read.health),
-        "{label}: the reply carries the frame's own health"
+        recorded_health,
+        "{label}: the reply does not carry the health the pin recorded for these stamps"
     );
     assert_eq!(
         integer_member(&text, "flags"),
-        i64::from(read.flags),
-        "{label}: the reply carries the frame's own flags"
+        recorded_flags,
+        "{label}: the reply does not carry the flags the pin recorded for these stamps"
+    );
+    assert_eq!(
+        member_markup(&text, "message"),
+        member_markup(recorded_query, "message"),
+        "{label}: the reply's message member is not the one the pin wrote"
     );
     // The reply the recording wrote is the same shape with zeros in the two
     // numbers, so the shape is compared against it and not restated here.
-    let recorded_reply = case["reply"].as_str().expect("the recorded reply");
     assert!(
         text.contains("<name>success</name><value><boolean>1</boolean></value>"),
         "{label}: the recorded query answers success"
     );
     assert!(
-        !recorded_reply.contains("<name>error</name>"),
+        !recorded_query.contains("<name>error</name>"),
         "{label}: the recorded query carries no error member"
     );
 }
