@@ -1085,12 +1085,35 @@ pub struct HgGroupsHttp {
 struct Inner {
     service: Arc<HgGroupsService>,
     access: ControlPlaneAccess,
+    /// The two pools the open path opened beside the groups service — the
+    /// offline IM store and the account store — neither of which hands its pool
+    /// back. [`GroupsService::close`] holds the other two.
+    closers: Vec<ferroan_db::PoolCloser>,
 }
 
 impl HgGroupsHttp {
-    pub(crate) fn new(service: Arc<HgGroupsService>, access: ControlPlaneAccess) -> Self {
+    pub(crate) fn new(
+        service: Arc<HgGroupsService>,
+        access: ControlPlaneAccess,
+        closers: Vec<ferroan_db::PoolCloser>,
+    ) -> Self {
         Self {
-            inner: Arc::new(Inner { service, access }),
+            inner: Arc::new(Inner {
+                service,
+                access,
+                closers,
+            }),
+        }
+    }
+
+    /// Close every pool the open path opened: the two [`GroupsService`] holds
+    /// and the two it holds beside it. A test that opens a temporary database
+    /// leaves no handle behind, which Windows removal needs (docs/TESTING.md);
+    /// closing a pool twice is harmless.
+    pub async fn close(&self) {
+        self.inner.service.service().close().await;
+        for closer in &self.inner.closers {
+            closer.clone().close().await;
         }
     }
 

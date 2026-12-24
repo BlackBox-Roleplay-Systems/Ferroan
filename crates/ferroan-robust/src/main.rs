@@ -628,11 +628,14 @@ fn run() -> Result<(), String> {
         // The hypergrid connector (Q37f1), after the one above it because
         // `GridServer.HG.ini.example` lists it after it (140, 162). It is not
         // added to `pools`: that readout carries one used/max pair per
-        // connector, and this one opens three — the groups store, the offline
-        // IM service the invitation is stored with, and the account store the
-        // universal identifiers are read from. Two of the three are rows of
-        // their own connector when that connector is listed beside this one;
-        // the third is not, and `docs/found/Q37f1.md` records the gap.
+        // connector, and the four pools this one opens — the groups store, the
+        // grid user store, the offline IM service the invitation is stored
+        // with and the account store the universal identifiers are read from —
+        // are each a row of the connector that owns them when that connector is
+        // listed beside this one, so the readout already counts them and a
+        // second pair over the same file would read as a second pool. What it
+        // leaves unread when an owning connector is not listed beside this one
+        // is in `docs/found/Q37f1.md`.
         if hg_groups {
             let http = HgGroupsHttp::open(config)
                 .await

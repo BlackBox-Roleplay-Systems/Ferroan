@@ -53,11 +53,11 @@
 use std::sync::Arc;
 
 use ferroan_config::Config;
-use ferroan_db::{Backend, Pool};
+use ferroan_db::{Backend, Pool, PoolCloser};
 use ferroan_http::control_plane::ControlPlaneAccess;
 
 use super::backend::GroupsStoreBackend;
-use super::hg::{HgGroupsHttp, HgGroupsService, HttpNoticeOrigin};
+use super::hg::{HgGroupsHttp, HgGroupsService, HttpNoticeOrigin, NoticeOrigin};
 use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
@@ -161,10 +161,24 @@ impl HgGroupsHttp {
     }
 
     /// `HGGroupsServiceRobustConnector`'s constructor (49-95): the `HomeURI`
-    /// chain, the two plugin keys, then the service over the three stores and
-    /// the `ControlPlaneAccess` its handler gates `POSTGROUP` and `ADDNOTICE`
-    /// with (94).
+    /// chain, the two plugin keys, then the service over the four pools they
+    /// name — the group store, the grid user store, the offline IM store and
+    /// the account store — and the `ControlPlaneAccess` its handler gates
+    /// `POSTGROUP` and `ADDNOTICE` with (94). The origin is the pin's default,
+    /// [`HttpNoticeOrigin`].
     pub async fn open(config: &Config) -> Result<Self, GroupsOpenError> {
+        Self::open_with_origin(config, Arc::new(HttpNoticeOrigin)).await
+    }
+
+    /// [`HgGroupsHttp::open`] with the origin seam the pin's own property is
+    /// (`HGGroupsService.cs` 58-63, "Replaced in tests"): the grid a notice's
+    /// origin check asks. The pin assigns the property after construction and
+    /// its oracle assigns a recording lambda there; this is the same seam, and
+    /// [`crate::groups::NoticeOrigin`]'s own document names it as the test's.
+    pub async fn open_with_origin(
+        config: &Config,
+        origin: Arc<dyn NoticeOrigin>,
+    ) -> Result<Self, GroupsOpenError> {
         let home_uri = home_uri(config)?;
         if !config.section_names().any(|name| name == SECTION) {
             return Err(GroupsOpenError::Config(format!(
@@ -174,18 +188,33 @@ impl HgGroupsHttp {
         connector::require_http(config).map_err(GroupsOpenError::Config)?;
         connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
 
-        let offline_im = open_offline_im(config).await?;
-        let accounts = open_user_accounts(config).await?;
+        let (offline_im, im_closer) = open_offline_im(config).await?;
+        let (accounts, account_closer) = open_user_accounts(config).await?;
+        let service = match open_service(config).await {
+            Ok(service) => service,
+            // The two pools already open are closed on the way out, so a
+            // refusal of the third leaves no handle behind for the folder a
+            // test opened it in to be removed from.
+            Err(error) => {
+                im_closer.close().await;
+                account_closer.close().await;
+                return Err(error);
+            }
+        };
         let service = HgGroupsService::new(
-            Arc::new(open_service(config).await?),
+            Arc::new(service),
             Arc::new(offline_im),
             Arc::new(accounts),
             &home_uri,
-            Arc::new(HttpNoticeOrigin),
+            origin,
         );
         let access = ControlPlaneAccess::from_config(config)
             .map_err(|error| GroupsOpenError::Config(error.to_string()))?;
-        Ok(Self::new(Arc::new(service), access))
+        Ok(Self::new(
+            Arc::new(service),
+            access,
+            vec![im_closer, account_closer],
+        ))
     }
 }
 
@@ -242,11 +271,18 @@ fn served_module(config: &Config, key: &str, served: &[&str]) -> Result<(), Grou
 /// stored with (`HGGroupsService.cs` 331-336). `OpenSim.Addons.OfflineIM.dll`
 /// reads `[Messaging]` over `[DatabaseService]`, which is what
 /// [`crate::offlineim::open_service`] does.
-async fn open_offline_im(config: &Config) -> Result<OfflineImService, GroupsOpenError> {
+///
+/// The closer comes back beside the service because the service does not hand
+/// its pool back: [`HgGroupsHttp::close`] holds it and closes it there.
+async fn open_offline_im(
+    config: &Config,
+) -> Result<(OfflineImService, PoolCloser), GroupsOpenError> {
     served_module(config, "OfflineIMService", OFFLINE_IM_SERVED)?;
-    crate::offlineim::open_service(config)
+    let service = crate::offlineim::open_service(config)
         .await
-        .map_err(GroupsOpenError::OfflineIm)
+        .map_err(GroupsOpenError::OfflineIm)?;
+    let closer = service.closer();
+    Ok((service, closer))
 }
 
 /// `[Groups] UserAccountService` (82-90), the account store the two
@@ -257,7 +293,9 @@ async fn open_offline_im(config: &Config) -> Result<OfflineImService, GroupsOpen
 /// both of them. Only the SQLite store this build opens is served; MySQL and
 /// PostgreSQL wait for P1.A1 (#59), and the refusal is
 /// [`crate::account::AccountHttp::open`]'s own message.
-async fn open_user_accounts(config: &Config) -> Result<AccountService, GroupsOpenError> {
+async fn open_user_accounts(
+    config: &Config,
+) -> Result<(AccountService, PoolCloser), GroupsOpenError> {
     served_module(config, "UserAccountService", USER_ACCOUNT_SERVED)?;
     let provider = connector::nonempty(config, "UserAccountService", "StorageProvider")
         .or_else(|| connector::nonempty(config, "DatabaseService", "StorageProvider"))
@@ -279,10 +317,26 @@ async fn open_user_accounts(config: &Config) -> Result<AccountService, GroupsOpe
     let realm =
         connector::nonempty(config, "UserAccountService", "Realm").unwrap_or("UserAccounts");
     let pool = Pool::open(Backend::Sqlite, connection, &["UserAccount"]).await?;
-    let store = AccountStore::new(pool, realm).map_err(AccountError::Store)?;
-    Ok(AccountService::open(store, Arc::new(SystemClock))
-        .await
-        .map_err(AccountError::Store)?)
+    // The handle is taken before the pool moves into the store, which does not
+    // hand it back; [`HgGroupsHttp::close`] holds it.
+    let closer = pool.closer();
+    let store = match AccountStore::new(pool, realm) {
+        Ok(store) => store,
+        Err(error) => {
+            closer.close().await;
+            return Err(GroupsOpenError::from(AccountError::Store(error)));
+        }
+    };
+    match AccountService::open(store, Arc::new(SystemClock)).await {
+        Ok(service) => Ok((service, closer)),
+        // `open` writes the god row before it answers, so a store that refuses
+        // it has been opened already and its handle is closed here rather than
+        // left to the pool's own drop.
+        Err(error) => {
+            closer.close().await;
+            Err(GroupsOpenError::from(AccountError::Store(error)))
+        }
+    }
 }
 
 /// The service both connectors open: `GroupsServiceBase` 46-94 — `[Groups]`
