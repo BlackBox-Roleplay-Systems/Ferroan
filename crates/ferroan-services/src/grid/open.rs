@@ -486,7 +486,7 @@ fn section_bool(config: &Config, key: &str, default: bool) -> Result<bool, GridE
 /// value, `xyz`, `T` and `F` alike; an absent key is the default. The
 /// branch's former `yes`/`on` acceptance had the pin throwing where it
 /// answered, so the set is exactly the probed one.
-fn parse_bool(section: &str, key: &str, text: &str) -> Result<bool, GridError> {
+pub(crate) fn parse_bool(section: &str, key: &str, text: &str) -> Result<bool, GridError> {
     let trimmed =
         text.trim_matches(|c: char| matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' '));
     match trimmed.to_ascii_lowercase().as_str() {

@@ -53,6 +53,7 @@
 //! [`console`], which `ferroan-robust` registers on its remote console.
 
 mod console;
+mod gatekeeper;
 mod host_name;
 mod http;
 mod open;
@@ -61,6 +62,10 @@ mod service;
 mod wire;
 
 pub use console::{COMMANDS, Command, ConsoleCommand, run as run_console_command};
+pub use gatekeeper::{
+    Gatekeeper, GatekeeperError, LocalLink, gatekeeper_root_table, get_region_reply,
+    link_region_reply,
+};
 pub use host_name::{HostNameType, check_host_name};
 pub use http::{GridHttp, dispatch};
 pub use open::{DEFAULT_REALM, GridError, extra_features};

@@ -214,7 +214,7 @@ fn gatekeeper_aliases(config: &Config) -> Vec<HostUri> {
 /// when it does not resolve (`GridInfo.cs` 401-405); Ferroan skips that step,
 /// as `names.rs` records for the same constructor, and the parse decides.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct HostUri {
+pub struct HostUri {
     /// Whether the `https` scheme was written (`secureHTTP`).
     secure: bool,
     /// `Host`: the lower-cased host text.
@@ -227,7 +227,7 @@ struct HostUri {
 /// (`URI` stays the empty string), `Invalid` for everything the constructor
 /// returns from without setting `ValidHost`, and `Valid` for the parsed host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum Parsed {
+pub enum Parsed {
     #[default]
     Empty,
     Invalid,
@@ -241,7 +241,7 @@ impl HostUri {
     /// — and keeping the scheme. `names.rs`'s `HttpHost::parse` diverges
     /// from this parse's port rule (its full-Unicode `trim()`), as
     /// `docs/found/Q544.md` records.
-    fn parse(url: &str) -> Parsed {
+    pub fn parse(url: &str) -> Parsed {
         if url.is_empty() {
             return Parsed::Empty;
         }
@@ -296,7 +296,7 @@ impl HostUri {
     }
 
     /// `URI`: the scheme, the host and the port, always with the port.
-    fn uri(&self) -> String {
+    pub fn uri(&self) -> String {
         format!(
             "{}://{}:{}",
             if self.secure { "https" } else { "http" },
