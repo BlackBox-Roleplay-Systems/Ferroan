@@ -58,7 +58,10 @@ const ENV_SCRIPTS: [(&str, &str); 7] = [
         "get-day-split",
         include_str!("../../../../../fixtures/script-oracle/environment-split.lsl"),
     ),
-    ("set-owner", include_str!("../../../../../fixtures/script-oracle/environment-set.lsl")),
+    (
+        "set-owner",
+        include_str!("../../../../../fixtures/script-oracle/environment-set.lsl"),
+    ),
     (
         "set-refused",
         include_str!("../../../../../fixtures/script-oracle/environment-refused.lsl"),
@@ -158,14 +161,24 @@ fn env_rec_at(line: &str, key: &str) -> [f32; 3] {
                 .unwrap_or_else(|error| panic!("a {key} component is not a number: {error}"))
         })
         .collect();
-    assert_eq!(words.len(), 3, "a {key} line carries {len} components", len = words.len());
+    assert_eq!(
+        words.len(),
+        3,
+        "a {key} line carries {len} components",
+        len = words.len()
+    );
     [words[0], words[1], words[2]]
 }
 
 fn env_rec_band(line: &str, name: &str) -> EnvBand {
     let rest = env_rec_word(line, name);
     let words: Vec<&str> = rest.split(' ').collect();
-    assert_eq!(words.len(), 8, "a {name} line carries {n} fields, not 8", n = words.len());
+    assert_eq!(
+        words.len(),
+        8,
+        "a {name} line carries {n} fields, not 8",
+        n = words.len()
+    );
     EnvBand {
         min_x: words[0].parse().expect("a band bound"),
         max_x: words[1].parse().expect("a band bound"),
@@ -231,20 +244,41 @@ fn env_rec_rig(lines: &[&str]) -> EnvRig {
             "parcel-day-length" => rig.parcel_length = env_rec_int(line, key),
             "parcel-day-offset" => rig.parcel_offset = env_rec_int(line, key),
             "region-environment-is-the-scene-object" => {
-                assert!(env_rec_bool(line, key), "the region's environment is not the scene's own")
+                assert!(
+                    env_rec_bool(line, key),
+                    "the region's environment is not the scene's own"
+                )
             }
             "band-a" => rig.band_a = env_rec_band(line, key),
             "band-b" => rig.band_b = env_rec_band(line, key),
             "band-a-land-object-is-stable" => {
-                assert!(env_rec_bool(line, key), "band A's land object moved between reads")
+                assert!(
+                    env_rec_bool(line, key),
+                    "band A's land object moved between reads"
+                )
             }
             "module-land-channel-is-the-scene-object" => {
-                assert!(env_rec_bool(line, key), "the module's land channel is not the scene's")
+                assert!(
+                    env_rec_bool(line, key),
+                    "the module's land channel is not the scene's"
+                )
             }
-            "part-owner" => rig.part_owner = line.split_once(' ').expect("an owner").1.parse().expect("a uuid"),
+            "part-owner" => {
+                rig.part_owner = line
+                    .split_once(' ')
+                    .expect("an owner")
+                    .1
+                    .parse()
+                    .expect("a uuid")
+            }
             "part-position" => rig.part_at = env_rec_at(line, key),
             "stranger-owner" => {
-                rig.stranger_owner = line.split_once(' ').expect("an owner").1.parse().expect("a uuid")
+                rig.stranger_owner = line
+                    .split_once(' ')
+                    .expect("an owner")
+                    .1
+                    .parse()
+                    .expect("a uuid")
             }
             "stranger-position" => rig.stranger_at = env_rec_at(line, key),
             "gate-owner-admitted" => rig.gate_owner_admitted = env_rec_bool(line, key),
@@ -256,8 +290,14 @@ fn env_rec_rig(lines: &[&str]) -> EnvRig {
     // The rig's two gate answers are the row's first clause: a parcel the owner
     // owns admits and one it does not refuses, on the same rig and the same
     // module. A rebuild that cannot read both is not the rig the recording ran.
-    assert!(rig.gate_owner_admitted, "the rig's own part was not admitted");
-    assert!(!rig.gate_stranger_refused, "the rig's own stranger was not refused");
+    assert!(
+        rig.gate_owner_admitted,
+        "the rig's own part was not admitted"
+    );
+    assert!(
+        !rig.gate_stranger_refused,
+        "the rig's own stranger was not refused"
+    );
     // The two bands are two land objects, and neither is group-owned. The second
     // is what makes the stranger's refusal fall all the way through:
     // `GenericParcelOwnerPermission` 1143's group arm needs a group the parcel
@@ -311,7 +351,9 @@ fn env_rec_recording() -> (EnvRig, Vec<EnvSection>) {
 
     let lines: Vec<&str> = ENV_REC.lines().collect();
     assert!(!lines.is_empty(), "the recording is empty");
-    let (key, rest) = lines[0].split_once(' ').expect("the first line carries a pin");
+    let (key, rest) = lines[0]
+        .split_once(' ')
+        .expect("the first line carries a pin");
     assert_eq!(key, "pin", "the recording does not open with its pin");
     assert_eq!(rest, ENV_REC_PIN, "the recording is not taken at the pin");
 
@@ -322,8 +364,16 @@ fn env_rec_recording() -> (EnvRig, Vec<EnvSection>) {
             headers.push(index);
         }
     }
-    assert_eq!(headers.len(), 8, "the recording carries {} sections, not 8", headers.len());
-    assert_eq!(headers[0], 1, "the pin line is not alone above the first section");
+    assert_eq!(
+        headers.len(),
+        8,
+        "the recording carries {} sections, not 8",
+        headers.len()
+    );
+    assert_eq!(
+        headers[0], 1,
+        "the pin line is not alone above the first section"
+    );
 
     let rig = env_rec_rig(&lines[2..headers[1]]);
 
@@ -367,36 +417,58 @@ fn env_rec_recording() -> (EnvRig, Vec<EnvSection>) {
             match key {
                 "section" => section.name = rest.to_owned(),
                 "engine" => {
-                    assert_eq!(rest, "InWorldz.Phlox", "the recording ran on {rest}, not on the pin's engine");
+                    assert_eq!(
+                        rest, "InWorldz.Phlox",
+                        "the recording ran on {rest}, not on the pin's engine"
+                    );
                     section.engine = Some(rest.to_owned());
                 }
                 "script" => section.script = Some(rest.to_owned()),
                 "case" => {
-                    let (name, digest) =
-                        rest.split_once(' ').unwrap_or_else(|| panic!("a case line has no digest: {line}"));
+                    let (name, digest) = rest
+                        .split_once(' ')
+                        .unwrap_or_else(|| panic!("a case line has no digest: {line}"));
                     section.cases.push((name.to_owned(), digest.to_owned()));
                 }
                 "said" => {
-                    let (channel, hex) =
-                        rest.split_once(' ').unwrap_or_else(|| panic!("a said line carries no hex: {line}"));
+                    let (channel, hex) = rest
+                        .split_once(' ')
+                        .unwrap_or_else(|| panic!("a said line carries no hex: {line}"));
                     section.says.push((
-                        channel.parse().unwrap_or_else(|error| panic!("a said channel is not a number: {error}")),
+                        channel.parse().unwrap_or_else(|error| {
+                            panic!("a said channel is not a number: {error}")
+                        }),
                         env_rec_hex(hex),
                     ));
                 }
                 "part-owner" => section.part_owner = rest.parse().expect("a uuid"),
-                "part-position" => section.part_at = {
-                    let words: Vec<f32> = rest
-                        .split(' ')
-                        .map(|word| word.parse().expect("a position component"))
-                        .collect();
-                    assert_eq!(words.len(), 3, "a part-position line carries {} components", words.len());
-                    [words[0], words[1], words[2]]
-                },
-                "module-region-day-length" => section.region_length = rest.parse().expect("a number"),
-                "module-region-day-offset" => section.region_offset = rest.parse().expect("a number"),
-                "module-parcel-day-length" => section.parcel_length = rest.parse().expect("a number"),
-                "module-parcel-day-offset" => section.parcel_offset = rest.parse().expect("a number"),
+                "part-position" => {
+                    section.part_at = {
+                        let words: Vec<f32> = rest
+                            .split(' ')
+                            .map(|word| word.parse().expect("a position component"))
+                            .collect();
+                        assert_eq!(
+                            words.len(),
+                            3,
+                            "a part-position line carries {} components",
+                            words.len()
+                        );
+                        [words[0], words[1], words[2]]
+                    }
+                }
+                "module-region-day-length" => {
+                    section.region_length = rest.parse().expect("a number")
+                }
+                "module-region-day-offset" => {
+                    section.region_offset = rest.parse().expect("a number")
+                }
+                "module-parcel-day-length" => {
+                    section.parcel_length = rest.parse().expect("a number")
+                }
+                "module-parcel-day-offset" => {
+                    section.parcel_offset = rest.parse().expect("a number")
+                }
                 "queue" => section.queue = rest.parse().expect("a number"),
                 "stored-version" => section.stored_version = rest.parse().expect("a number"),
                 other => panic!("the recording holds an unrecognised {other} line: {line}"),
@@ -407,7 +479,10 @@ fn env_rec_recording() -> (EnvRig, Vec<EnvSection>) {
 
     // The section order is the order `EnvironmentRuns` declares, and the row's
     // two parcels and the two calls that refuse sit where the brief put them.
-    let names: Vec<&str> = sections.iter().map(|section| section.name.as_str()).collect();
+    let names: Vec<&str> = sections
+        .iter()
+        .map(|section| section.name.as_str())
+        .collect();
     assert_eq!(
         names,
         [
@@ -426,9 +501,10 @@ fn env_rec_recording() -> (EnvRig, Vec<EnvSection>) {
     // is the case text in `environment-cases.txt`. Without these two bindings
     // the recording would prove only that the pin ran something.
     for section in &sections {
-        let script = section.script.as_deref().unwrap_or_else(|| {
-            panic!("the {} section carries no script digest", section.name)
-        });
+        let script = section
+            .script
+            .as_deref()
+            .unwrap_or_else(|| panic!("the {} section carries no script digest", section.name));
         let (_, source) = ENV_SCRIPTS
             .iter()
             .find(|(name, _)| *name == section.name)
@@ -439,7 +515,11 @@ fn env_rec_recording() -> (EnvRig, Vec<EnvSection>) {
             "the {} section's script digest is not the file this replay drives",
             section.name
         );
-        assert_eq!(section.queue, 0, "the {} section left {} on the script queue", section.name, section.queue);
+        assert_eq!(
+            section.queue, 0,
+            "the {} section left {} on the script queue",
+            section.name, section.queue
+        );
     }
 
     // `stored-version` moves only where a section stores, and `replace-nothing`
@@ -491,7 +571,13 @@ fn env_rec_cases() -> Vec<EnvCase> {
     let mut cases = Vec::new();
     for (number, line) in ENV_CASES.lines().enumerate() {
         let fields: Vec<&str> = line.split('\t').collect();
-        assert_eq!(fields.len(), 3, "cases file line {} carries {} fields, not 3", number + 1, fields.len());
+        assert_eq!(
+            fields.len(),
+            3,
+            "cases file line {} carries {} fields, not 3",
+            number + 1,
+            fields.len()
+        );
         let collapsed = fields[2].to_owned();
         assert_eq!(
             collapsed.matches(" | ").count(),
@@ -507,7 +593,12 @@ fn env_rec_cases() -> Vec<EnvCase> {
             collapsed,
         });
     }
-    assert_eq!(cases.len(), 71, "the cases file carries {} cases, not 71", cases.len());
+    assert_eq!(
+        cases.len(),
+        71,
+        "the cases file carries {} cases, not 71",
+        cases.len()
+    );
     cases
 }
 
@@ -516,7 +607,12 @@ fn env_rec_case<'a>(cases: &'a [EnvCase], section: &str, name: &str) -> &'a EnvC
     cases
         .iter()
         .find(|case| case.section == section && case.name == name)
-        .unwrap_or_else(|| panic!("the recording names a case {} of {} that environment-cases.txt does not carry", name, section))
+        .unwrap_or_else(|| {
+            panic!(
+                "the recording names a case {} of {} that environment-cases.txt does not carry",
+                name, section
+            )
+        })
 }
 
 // ── Reading a case's call ───────────────────────────────────────────────────
@@ -579,10 +675,16 @@ fn env_parse_element(text: &str) -> ListValue {
     // the pin's `Convert.ToInt32` reads a number, a hex prefix and an
     // unparseable text alike, and the shape reaching the handler is the string
     // and not its value.
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+    if let Some(inner) = trimmed
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
         return ListValue::Text(inner.as_bytes().to_vec());
     }
-    if let Some(inner) = trimmed.strip_prefix('<').and_then(|rest| rest.strip_suffix('>')) {
+    if let Some(inner) = trimmed
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
         let parts: Vec<f32> = env_split_top(inner)
             .into_iter()
             .map(|part| part.trim().parse().expect("a vector component"))
@@ -590,11 +692,17 @@ fn env_parse_element(text: &str) -> ListValue {
         return match parts.len() {
             3 => ListValue::Vector([parts[0], parts[1], parts[2]]),
             4 => ListValue::Rotation([parts[0], parts[1], parts[2], parts[3]]),
-            other => panic!("an LSL vector literal carries {other} components, which is neither a vector nor a rotation"),
+            other => panic!(
+                "an LSL vector literal carries {other} components, which is neither a vector nor a rotation"
+            ),
         };
     }
     if trimmed.contains('.') || trimmed.contains('e') || trimmed.contains('E') {
-        return ListValue::Float(trimmed.parse().unwrap_or_else(|error| panic!("a float element is not a number: {error}")));
+        return ListValue::Float(
+            trimmed
+                .parse()
+                .unwrap_or_else(|error| panic!("a float element is not a number: {error}")),
+        );
     }
     ListValue::Int(trimmed.parse().unwrap_or_else(|error| panic!("an int element is not a number: {error}, which means the recording answers a shape this parser does not read")))
 }
@@ -635,7 +743,10 @@ fn env_bracket_list(text: &str, from: usize) -> (Vec<ListValue>, usize) {
     let items: Vec<ListValue> = if inner.trim().is_empty() {
         Vec::new()
     } else {
-        env_split_top(inner).into_iter().map(|item| env_parse_element(&item)).collect()
+        env_split_top(inner)
+            .into_iter()
+            .map(|item| env_parse_element(&item))
+            .collect()
     };
     (items, close + 1)
 }
@@ -654,13 +765,23 @@ fn env_angle_at(text: &str, from: usize) -> ([f32; 3], usize) {
         .into_iter()
         .map(|part| part.trim().parse().expect("a position component"))
         .collect();
-    assert_eq!(parts.len(), 3, "a position literal carries {} components", parts.len());
+    assert_eq!(
+        parts.len(),
+        3,
+        "a position literal carries {} components",
+        parts.len()
+    );
     ([parts[0], parts[1], parts[2]], close + 1)
 }
 
 fn env_parse_call(collapsed: &str) -> EnvCall {
     let statements: Vec<&str> = collapsed.split(" | ").collect();
-    assert_eq!(statements.len(), 2, "a case carries {} statements, not the call and the say", statements.len());
+    assert_eq!(
+        statements.len(),
+        2,
+        "a case carries {} statements, not the call and the say",
+        statements.len()
+    );
     let call = statements[0].trim();
     let say = statements[1].trim();
 
@@ -705,9 +826,18 @@ fn env_parse_call(collapsed: &str) -> EnvCall {
                 .trim_end_matches([',', ' ']);
             ints = env_split_top(tail)
                 .into_iter()
-                .map(|part| part.trim().parse().unwrap_or_else(|error| panic!("a replace argument is not a number: {error}")))
+                .map(|part| {
+                    part.trim().parse().unwrap_or_else(|error| {
+                        panic!("a replace argument is not a number: {error}")
+                    })
+                })
                 .collect();
-            assert_eq!(ints.len(), 3, "a replace carries {} arguments after the asset, not three", ints.len());
+            assert_eq!(
+                ints.len(),
+                3,
+                "a replace carries {} arguments after the asset, not three",
+                ints.len()
+            );
         }
     }
 
@@ -730,7 +860,14 @@ fn env_parse_call(collapsed: &str) -> EnvCall {
         None
     };
 
-    EnvCall { kind, at, params, asset, ints, read_back }
+    EnvCall {
+        kind,
+        at,
+        params,
+        asset,
+        ints,
+        read_back,
+    }
 }
 // ── The rig rebuilt ─────────────────────────────────────────────────────────
 
@@ -789,7 +926,10 @@ fn env_rec_parcels(rig: &EnvRig) -> crate::parcels::ParcelMap {
 fn env_rec_module(rig: &EnvRig) -> EnvironmentModule {
     let mut module = EnvironmentModule::new(Uuid::nil(), "Q462 environment".to_owned());
     module.initialise(Some("localhost"));
-    assert!(module.enabled(), "the cap gate does not enable on localhost");
+    assert!(
+        module.enabled(),
+        "the cap gate does not enable on localhost"
+    );
     let runtime = tokio::runtime::Runtime::new().expect("a runtime for the load");
     runtime
         .block_on(module.region_loaded(None, |_id: Uuid| std::future::ready(None::<Vec<u8>>)))
@@ -819,8 +959,16 @@ fn env_rec_frame(rig: &EnvRig) -> TerrainFrame {
         Some(map),
         Some(parcels),
         Arc::new(vec![
-            group(vec![env_rec_part(ENV_REC_PART, rig.part_owner, rig.part_at)]),
-            group(vec![env_rec_part(ENV_REC_STRANGER, rig.stranger_owner, rig.stranger_at)]),
+            group(vec![env_rec_part(
+                ENV_REC_PART,
+                rig.part_owner,
+                rig.part_at,
+            )]),
+            group(vec![env_rec_part(
+                ENV_REC_STRANGER,
+                rig.stranger_owner,
+                rig.stranger_at,
+            )]),
         ]),
         None,
         PhysicsScaleLimits::default(),
@@ -839,7 +987,8 @@ fn env_rec_ask(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
     frame
         .request(Request::ScriptScene { call, reply: tx })
         .expect("the frame is running");
-    rx.recv_timeout(ENV_REC_WAIT).expect("the frame did not answer")
+    rx.recv_timeout(ENV_REC_WAIT)
+        .expect("the frame did not answer")
 }
 
 fn env_rec_call(func: i32, owner: u128, args: SceneArgs) -> SceneCall {
@@ -852,7 +1001,12 @@ fn env_rec_call(func: i32, owner: u128, args: SceneArgs) -> SceneCall {
     }
 }
 
-fn env_rec_get(frame: &TerrainFrame, owner: u128, at: [f32; 3], params: &[ListValue]) -> SceneAnswer {
+fn env_rec_get(
+    frame: &TerrainFrame,
+    owner: u128,
+    at: [f32; 3],
+    params: &[ListValue],
+) -> SceneAnswer {
     env_rec_ask(
         frame,
         env_rec_call(
@@ -867,7 +1021,12 @@ fn env_rec_get(frame: &TerrainFrame, owner: u128, at: [f32; 3], params: &[ListVa
     )
 }
 
-fn env_rec_set(frame: &TerrainFrame, owner: u128, at: [f32; 3], entries: &[ListValue]) -> SceneAnswer {
+fn env_rec_set(
+    frame: &TerrainFrame,
+    owner: u128,
+    at: [f32; 3],
+    entries: &[ListValue],
+) -> SceneAnswer {
     env_rec_ask(
         frame,
         env_rec_call(
@@ -982,13 +1141,21 @@ fn the_recording_replays_every_case_against_the_frame() {
     for section in &sections {
         assert_eq!(
             section.part_owner,
-            if section.name == "set-refused" { rig.stranger_owner } else { rig.part_owner },
+            if section.name == "set-refused" {
+                rig.stranger_owner
+            } else {
+                rig.part_owner
+            },
             "the {} section is driven by a part the rig section does not name",
             section.name
         );
         assert_eq!(
             section.part_at,
-            if section.name == "set-refused" { rig.stranger_at } else { rig.part_at },
+            if section.name == "set-refused" {
+                rig.stranger_at
+            } else {
+                rig.part_at
+            },
             "the {} section sits a part the rig section does not put",
             section.name
         );
@@ -1020,11 +1187,19 @@ fn the_recording_replays_every_case_against_the_frame() {
         };
         assert_eq!(
             section.cases.len(),
-            section.says.iter().filter(|(channel, _)| *channel == 0).count(),
+            section
+                .says
+                .iter()
+                .filter(|(channel, _)| *channel == 0)
+                .count(),
             "the {} section records {} cases and {} channel-0 says, which are not one per case",
             section.name,
             section.cases.len(),
-            section.says.iter().filter(|(channel, _)| *channel == 0).count()
+            section
+                .says
+                .iter()
+                .filter(|(channel, _)| *channel == 0)
+                .count()
         );
 
         let says: Vec<Vec<u8>> = section
@@ -1050,8 +1225,9 @@ fn the_recording_replays_every_case_against_the_frame() {
             );
 
             let call = env_parse_call(&case.collapsed);
-            let say = String::from_utf8(says[index].clone())
-                .unwrap_or_else(|error| panic!("the {} case's say is not UTF-8: {error}", case_name));
+            let say = String::from_utf8(says[index].clone()).unwrap_or_else(|error| {
+                panic!("the {} case's say is not UTF-8: {error}", case_name)
+            });
             let (said_name, number, dump) = env_rec_say(&say);
             assert_eq!(
                 said_name, *case_name,
@@ -1104,10 +1280,9 @@ fn the_recording_replays_every_case_against_the_frame() {
                     );
                 }
                 EnvCallKind::Replace => {
-                    let asset = call
-                        .asset
-                        .as_deref()
-                        .unwrap_or_else(|| panic!("the {} case carries no asset string", case_name));
+                    let asset = call.asset.as_deref().unwrap_or_else(|| {
+                        panic!("the {} case carries no asset string", case_name)
+                    });
                     let answer = env_rec_replace(&frame, owner_u128, call.at, asset, &call.ints);
                     let (read_at, read_params) = call
                         .read_back
@@ -1135,7 +1310,10 @@ fn the_recording_replays_every_case_against_the_frame() {
         }
     }
 
-    assert_eq!(driven, 71, "the replay drove {driven} cases, and the recording carries 71");
+    assert_eq!(
+        driven, 71,
+        "the replay drove {driven} cases, and the recording carries 71"
+    );
     // The debug channel is counted and not matched one for one, for the reason
     // the module's own header gives: `SceneAnswer::ValueDelayed` carries one
     // shout and the pin's `ShoutError` (LSLSystemAPI.cs 658-663) is reached once
@@ -1179,7 +1357,9 @@ fn the_recording_rig_admits_the_owner_and_refuses_the_stranger() {
     let writers: Vec<EnvCall> = refused
         .cases
         .iter()
-        .map(|(case_name, _)| env_parse_call(&env_rec_case(&cases, &refused.name, case_name).collapsed))
+        .map(|(case_name, _)| {
+            env_parse_call(&env_rec_case(&cases, &refused.name, case_name).collapsed)
+        })
         .filter(|call| matches!(call.kind, EnvCallKind::Set | EnvCallKind::Replace))
         .collect();
     assert_eq!(
@@ -1203,10 +1383,14 @@ fn the_recording_rig_admits_the_owner_and_refuses_the_stranger() {
     // The same two calls from the owner's part are admitted, on the same parcel:
     // the difference between the two answers is the owner and nothing else.
     for (index, call) in writers.iter().enumerate() {
-        let answer = env_rec_drive(&frame, ENV_REC_PART, &EnvCall {
-            at: rig.part_at,
-            ..call.clone()
-        });
+        let answer = env_rec_drive(
+            &frame,
+            ENV_REC_PART,
+            &EnvCall {
+                at: rig.part_at,
+                ..call.clone()
+            },
+        );
         assert_eq!(
             env_rec_int_answer(&answer, &format!("the owner's write {index}")),
             ENV_REC_OK,
