@@ -503,8 +503,6 @@ pub const REGION_BAN_MARCH_DIRECTION: &str = "region.ban-march-direction";
 /// march refuses, reporting the cap and the step count.
 pub const REGION_BAN_MARCH_STEPS: &str = "region.ban-march-steps";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
-pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
-pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
 pub const GROUPS_REQUEST_BYTES: &str = "groups.request-bytes";
 pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";

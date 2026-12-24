@@ -255,6 +255,18 @@ async fn stage_config(
     // on the config the agent dispatch carries, for the caps module Q643
     // ports.
     config.resolve_experience().await?;
+    // The groups connector the shipped includes select (the standalone
+    // ini's `[Groups]` section names the local connector: the region's groups
+    // service over the `os_groups` tables): it opens here, before the terrain,
+    // as the pin's module loader initialises the connectors before the region
+    // loads. A local open that fails stops the start: the pin's
+    // `GroupsServiceLocalConnectorModule.Initialise` throws from its
+    // `GroupsServiceBase` constructor (74-94), and the loader calls
+    // `Initialise` outside the catch that wraps only `CreateInstance`
+    // (`RegionModulesControllerPlugin.cs` 173-184). Ferroan's `Pool::open`
+    // does not migrate (Q33a): a fresh groups.db stops the start here, and a
+    // C#-migrated file opens as at the pin (`docs/found/Q747.md`).
+    config.resolve_groups().await?;
     let terrain = load_terrain(&config).await?;
     // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
     // commands register only past the gate (111–121 returns before the
