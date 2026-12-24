@@ -409,8 +409,8 @@ const MAX_MARKER_SEGMENTS: u32 = 4096;
 /// [`MAX_MARKER_SEGMENTS`] answers the same false and carries the
 /// `mapimage.marker-segments` readout, so the diagnostics tell that fallback
 /// apart from a file that simply is not a maptile. The pin sets no iteration
-/// bound of its own here — the scan is Skia's `DecodeBounds` — so the cap is
-/// this side's cost bound and the readout is the only thing that reports it.
+/// bound of its own here — its `DecodeBounds` call does the rest — so the cap
+/// is this side's cost bound and the readout is the only thing that reports it.
 pub(crate) fn is_jpeg_maptile(path: &Path) -> bool {
     let Ok(mut file) = fs::File::open(path) else {
         return false;
