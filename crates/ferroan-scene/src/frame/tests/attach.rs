@@ -718,6 +718,52 @@ fn a_sat_group_is_refused() {
     assert_eq!(scene.attachments_count(wearer()), 0);
 }
 
+/// `AttachmentsModule.cs` 1368–1374's failure cleanup, which the rez path
+/// reaches when the seat answers false (`Scene::lift_failed_attachment`): the
+/// group leaves the wearer's list and the scene, and neither step logs — the
+/// `LogWarning` at 1315 and 1319 is for the `RezObject` that answered null at
+/// 1311, not for a seat that refused. (Q571e)
+///
+/// The cleanup is called on a group the seat has already taken rather than
+/// reached through a refusal, because every refusal the seat can make reports a
+/// bound and `region.attachment-point`'s ring line is held once a minute by
+/// `ferroan_diag::RATE_INTERVAL` on a key that does not name the agent: a second
+/// driver of that id in this binary would suppress the line
+/// `a_point_above_last_valid_is_refused_and_reports` reads, which is that
+/// bound's witness. 683–691's duplicate logs nothing but is unreachable from a
+/// rez, because the plan's `reset_ids` gives every rezzed part a random uuid
+/// (`SceneObjectGroup.ResetIDs` 3971–3983). What the call finds is therefore the
+/// state 1368 itself finds: seated, worn, and about to be lifted.
+#[test]
+fn a_refused_seat_lifts_the_group_and_leaves_the_scene() {
+    let (mut scene, feed, _save) = one_group_scene();
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
+
+    attach_post(&mut scene, wearer(), local, 1);
+    drain(&feed);
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        1,
+        "the seat took the group, which is what 1371 lifts"
+    );
+    assert!(scene.objects.view(local).is_some());
+
+    scene.lift_failed_attachment(wearer(), local);
+
+    assert!(
+        !scene.presences[&wearer()].attachments.holds(local),
+        "1371's `RemoveAttachment` takes it off the wearer's list"
+    );
+    assert_eq!(scene.attachments_count(wearer()), 0);
+    assert!(
+        scene.objects.view(local).is_none(),
+        "1372's delete takes the group out of the scene"
+    );
+}
+
 // --- wear against add (Q571c) ------------------------------------------------
 
 /// Two groups already worn at Chest, through the production seat, so the

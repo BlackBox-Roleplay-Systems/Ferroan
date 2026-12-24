@@ -600,6 +600,18 @@ impl Scene {
         self.attach_object_internal(agent, root, point, silent, add_to_inventory, false, append)
     }
 
+    /// `AttachmentsModule.cs` 1368–1374's failure cleanup, which the rez path
+    /// reaches when [`Self::attach_object_internal`] answers false: 1371's
+    /// `RemoveAttachment` and 1372's `DeleteSceneObject`, then 1373's null.
+    /// Nothing is logged at either step — the `LogWarning` at 1315 and 1319 is
+    /// for the `RezObject` that answered null at 1311, not for a seat that
+    /// refused. The inventory item stays, because 1303–1305's call passes
+    /// `RemoveItem` false, so the wearer can be offered it again. (Q571e)
+    pub(super) fn lift_failed_attachment(&mut self, agent: Uuid, root: u32) {
+        self.remove_attachment(agent, root);
+        self.objects.remove_group(root);
+    }
+
     /// `AttachmentsModule.AttachObjectInternal` (613–746), in the pin's order.
     ///
     /// Five of the pin's calls have no Ferroan counterpart at this part and
@@ -625,13 +637,16 @@ impl Scene {
     /// pre-lock snapshot would admit a second attach in that window, Ferroan
     /// refuses it and reports `region.attachments`. (Q571c)
     ///
-    /// Eight arguments, which is the pin's own count and not a Ferroan one:
-    /// `resumeScripts` is false at every caller this row has — 600 is the only
-    /// one — but 1359 is the pin's second caller, inside the rez-from-inventory
-    /// path Q571e lands, and it is the one that passes it true, so the parameter
-    /// stays here under its name rather than being dropped and re-added.
+    /// Eight arguments, which is the pin's own count and not a Ferroan one.
+    /// [`Scene::attach_object`] passes `resumeScripts` false and is the only
+    /// caller with the packet's own shape; 1359, inside the rez-from-inventory
+    /// path, passes it true and `add_to_inventory` true, which is Q571e's call
+    /// at [`Scene::rez_inventory`]. The parameter stays live under its name
+    /// because the two halves it selects land in different places — the script
+    /// instances in the worker behind the answer, the `attach` event nowhere —
+    /// and the call site reads which one it asked for.
     #[allow(clippy::too_many_arguments)]
-    fn attach_object_internal(
+    pub(super) fn attach_object_internal(
         &mut self,
         agent: Uuid,
         root: u32,
@@ -781,11 +796,15 @@ impl Scene {
         // appearance save behind a true, and a refusal in the window between the
         // read above and the append must not queue one.
         //
-        // 730–743: `resumeScripts` is false on this path, so the pin fires the
-        // `attach` event and not the script instances. Ferroan holds no script
-        // event trigger for the frame thread to call (the ground detach records
-        // the same gap for 895), so neither half lands and the comment is here
-        // for the row that does.
+        // 730–743: `resumeScripts` picks between the script instances and the
+        // `attach` event, and neither half is reachable from here — Ferroan holds
+        // no script event trigger for the frame thread to call (the ground detach
+        // records the same gap for 895), and starting a script is the region's
+        // worker's job, which the frame thread cannot reach without blocking on
+        // it (D6). Q571e's rez path passes true and takes its
+        // `CreateScriptInstances` from the seeds the answer carries, started by
+        // the worker behind this call, which is the pin's own order; the false
+        // arm's event has no counterpart at any caller. (Q571c, Q571e)
         self.attach_to_agent(agent, root, point, attach_pos, silent)
     }
 
