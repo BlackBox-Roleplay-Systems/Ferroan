@@ -286,24 +286,26 @@ pub enum RegionEnd {
 /// does: the same message and the same exit code, because the loop returns it
 /// unchanged and `main` prints it and returns `ExitCode::FAILURE`.
 ///
-/// [`prepare`] runs between the two starts, so the process-wide state a start
-/// leaves is cleared before the next one reads it.
-///
 /// The start is a parameter and not a call to `serve` so that a test can drive
 /// the loop with a start of its own: the loop's own body is what this function
 /// owns, and the leak test drives twenty of these generations over real
 /// per-start resources.
+///
+/// The loop clears nothing, and [`prepare`] is the start's and not the loop's.
+/// What [`prepare`] clears is one process-global cell, so a loop that cleared it
+/// would wipe a readout another start in the same process was measuring: a grep
+/// for `ferroan_diag::metrics()` under `crates/ferroan-region/src` finds 80
+/// reads across 25 files, and a clear landing between one of those reads and
+/// the operation it counts turns the count level. The binary's start calls
+/// [`prepare`] as its first statement instead, which is the same point in the
+/// sequence — after the start that ended and before the one that begins — and
+/// `the_loop_leaves_the_readout_alone` is the witness.
 pub async fn run_starts<F, Fut, E>(mut start: F) -> Result<RegionEnd, E>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<RegionEnd, E>>,
 {
-    let mut generation = 0usize;
     loop {
-        if generation > 0 {
-            prepare();
-        }
-        generation = generation.saturating_add(1);
         match start().await? {
             RegionEnd::ShutDown => return Ok(RegionEnd::ShutDown),
             RegionEnd::Restart => {}
@@ -313,9 +315,11 @@ where
 
 /// Clear what the process keeps from the start that just ended.
 ///
-/// Called by [`run_starts`] between two starts, and by nothing else: the first
-/// start has nothing to clear and a caller outside the loop has no start of its
-/// own to clear it for.
+/// The region binary's start calls this as its first statement, and the loop
+/// does not: [`run_starts`] records why the clear is not the loop's to make.
+/// Clearing at the top of the first start costs nothing, because nothing before
+/// the loop installs any of what this clears, and `serve` writes the identity,
+/// the configuration line and the snapshot again right after.
 pub fn prepare() {
     ferroan_diag::reset_run();
 }
@@ -434,6 +438,70 @@ mod tests {
         .expect("the loop leaves on a shut down");
         assert_eq!(end, RegionEnd::ShutDown);
         assert_eq!(*seen.lock().unwrap_or_else(|p| p.into_inner()), 3);
+    }
+
+    /// One id's refusal count out of the registry, or zero while the registry
+    /// holds no row for it yet. The registry is process-wide and every test in
+    /// this binary shares it, so a caller compares two reads and not one value;
+    /// `experience.rs`'s `limit_refusals` gives the same reason in the same words.
+    fn refusal_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The loop leaves the readout alone. [`prepare`] is the start's and not the
+    /// loop's, and this is the witness for that: a refusal recorded before the
+    /// loop is still counted after the loop has run three generations.
+    ///
+    /// The id is this test's own and no bound's, so it bounds nothing from
+    /// outside and owes no row under `docs/limits/`, and it is unique so that no
+    /// other test in the binary can move the count. This is red on the code it
+    /// replaces, where the loop cleared the registry between the two generations
+    /// and this crate's counter tests came back level with their own baseline:
+    /// `cargo xtask check` reddened on three of them and the release profile on a
+    /// different one of the same three, which is what a race on a process-global
+    /// cell looks like and not a defect in any of the three.
+    #[tokio::test]
+    async fn the_loop_leaves_the_readout_alone() {
+        let _hold = hold().await;
+        const ID: &str = "test.loop-readout";
+        let count = || refusal_count(&ferroan_diag::metrics(), ID);
+        let before = count();
+        ferroan_diag::refuse(ID, ferroan_diag::Kind::Hard, 8, 9, "the-loop-witness");
+        let armed = count();
+        assert_eq!(armed, before + 1, "the refusal was not counted: {ID}");
+
+        let seen = std::sync::Arc::new(Mutex::new(0usize));
+        let recorded = std::sync::Arc::clone(&seen);
+        let end = run_starts(|| {
+            let recorded = std::sync::Arc::clone(&recorded);
+            async move {
+                let generation = {
+                    let mut guard = recorded.lock().unwrap_or_else(|p| p.into_inner());
+                    *guard += 1;
+                    *guard
+                };
+                if generation < 3 {
+                    Ok::<RegionEnd, ()>(RegionEnd::Restart)
+                } else {
+                    Ok(RegionEnd::ShutDown)
+                }
+            }
+        })
+        .await
+        .expect("the loop leaves on a shut down");
+        assert_eq!(end, RegionEnd::ShutDown);
+        assert_eq!(*seen.lock().unwrap_or_else(|p| p.into_inner()), 3);
+
+        let after = count();
+        assert_eq!(
+            after, armed,
+            "the loop cleared the readout: {ID} went from {armed} to {after}"
+        );
     }
 
     /// An error from any start ends the loop, and the loop returns it

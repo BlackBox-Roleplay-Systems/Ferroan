@@ -180,6 +180,13 @@ fn run() -> Result<(), RunError> {
     // ends the process the way an error from the first one does, because the
     // loop returns it unchanged and `main` prints it.
     runtime.block_on(region_restart::run_starts(|| async move {
+        // Q819: the clear is the start's and not the loop's, so that a test
+        // driving the loop beside this crate's counter tests cannot wipe a
+        // count it is measuring — a grep for `ferroan_diag::metrics()` under
+        // `crates/ferroan-region/src` finds 80 reads across 25 files. `serve`
+        // writes the identity, the configuration line and the snapshot again
+        // right after, so clearing at the top of the first start costs nothing.
+        region_restart::prepare();
         let config = RegionConfig::load(load)?;
         serve(config).await
     }))?;
