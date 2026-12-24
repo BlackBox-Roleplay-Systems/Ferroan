@@ -328,11 +328,13 @@ fn build(region: &Value, label: &str) -> World {
         name.clone(),
         Some(Arc::clone(&frame)),
         simulation(&config, label),
-        // None, None and None are the three pieces a region process cannot
-        // share with a stop the listener runs, and docs/found/Q690.md records
-        // each: `kick` would end the dispatch task that answers this very call,
-        // `save` is owned by the shutdown backup's writer handle, and `chat`
-        // belongs to the stage this world never built.
+        // The three seats this world leaves out, and the reasons differ.
+        // `kick` would end the dispatch task that answers this very call, so
+        // `RegionStop::stop` tells each session down over its own cancel per
+        // `Scene.Close`'s presence loop, which is what docs/found/Q690.md
+        // records; `chat` belongs to a stage this world never built; and
+        // production's `save` is a sender-only clone of the process's backup
+        // writer, which this world has none of.
         None,
         None,
         None,
