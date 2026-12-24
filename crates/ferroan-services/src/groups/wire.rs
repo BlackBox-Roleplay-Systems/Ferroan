@@ -54,8 +54,9 @@ use super::service::{
 
 /// `GroupsDataUtils.Sanitize` (103-106): a null renders as the empty text. The
 /// service records already hold `""` for one, so this is the identity here and
-/// is named so the ported line stays visible.
-fn sanitize(text: &str) -> String {
+/// is named so the ported line stays visible. The hypergrid client below calls
+/// it on the three texts it sends (`hg.rs`), where the pin calls it too.
+pub(crate) fn sanitize(text: &str) -> String {
     text.to_string()
 }
 
@@ -346,6 +347,168 @@ pub fn invite_info(info: &InviteInfo) -> FieldMap {
 /// does: `"m-"`, `"b-"`, `"r-"`, `"rm-"` and `"n-"`.
 pub fn numbered(prefix: &str, index: usize) -> String {
     format!("{prefix}{index}")
+}
+
+// ------------------------------------------------------------- the record readers
+//
+// The four `GroupsDataUtils` readers the other grid's client calls on a reply
+// (`GroupsServiceHGConnector.cs` 105, 129, 152 and 176, Q37f1). Each is the
+// inverse of the writer above it, and the round trip is what proves it: the
+// writers are exercised by `fixtures/groups/service.json` through the pinned
+// handler, and `groups/tests.rs`'s `a_record_survives_its_own_reader` puts every
+// record type through its writer and its reader here.
+//
+// The pin throws on a reply element it cannot parse — `FormatException` from
+// `bool.Parse`, `Int32.Parse` or `UInt64.Parse`, `InvalidCastException` from
+// `UUID.Parse` — and its client lets the throw reach the caller, which the
+// hypergrid service's own `try`/`catch` then answers as a refusal. All three
+// are the same observable answer, so [`ReadError`] is one error and not three.
+
+/// A reply element a record reader throws on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a value in the reply is not of the type its record field takes")]
+pub struct ReadError;
+
+/// `dict[key] != null`, the second half of every test in the readers: the key
+/// must be present and must not hold the C# null. A `Field::Null` is that null
+/// and answers `None`; every other variant, an empty text included, is a value
+/// and is read.
+///
+/// A null *dictionary* is not handled, because none of the four is reachable
+/// with one: the client's `ContainsKey("RESULT")` and its cast to
+/// `Dictionary<string, object>` both exclude it, and `GroupRoleMembersData`
+/// (414-425) has no guard for it at all and would throw a `NullReferenceException`.
+fn value<'a>(fields: &'a FieldMap, key: &str) -> Option<&'a Field> {
+    fields
+        .get(key)
+        .filter(|field| !matches!(field, Field::Null))
+}
+
+/// `bool.Parse(dict[key].ToString())`, only when the key holds a value.
+fn bool_field(fields: &FieldMap, key: &str) -> Result<Option<bool>, ReadError> {
+    let Some(field) = value(fields, key) else {
+        return Ok(None);
+    };
+    crate::dotnet::parse_bool(&super::http::form_text(field))
+        .map(Some)
+        .ok_or(ReadError)
+}
+
+/// `Int32.Parse(dict[key].ToString())`, only when the key holds a value.
+fn i32_field(fields: &FieldMap, key: &str) -> Result<Option<i32>, ReadError> {
+    let Some(field) = value(fields, key) else {
+        return Ok(None);
+    };
+    crate::dotnet::parse_i32(&super::http::form_text(field))
+        .map(Some)
+        .ok_or(ReadError)
+}
+
+/// `UInt64.Parse(dict[key].ToString())`, only when the key holds a value. The
+/// same edges `model::parse_u64` carries for the stored `Powers` column.
+fn u64_field(fields: &FieldMap, key: &str) -> Result<Option<u64>, ReadError> {
+    let Some(field) = value(fields, key) else {
+        return Ok(None);
+    };
+    super::model::parse_u64(&super::http::form_text(field))
+        .map(Some)
+        .map_err(|_| ReadError)
+}
+
+/// `UUID.Parse(dict[key].ToString())`, only when the key holds a value. The
+/// acceptance is [`super::model::omv_uuid_ctor`]'s, which is wider than
+/// `UUID.TryParse`'s: a leading id with a tail parses to its head.
+fn uuid_field(fields: &FieldMap, key: &str) -> Result<Option<uuid::Uuid>, ReadError> {
+    let Some(field) = value(fields, key) else {
+        return Ok(None);
+    };
+    super::model::omv_uuid_ctor(&super::http::form_text(field))
+        .map(Some)
+        .map_err(|_| ReadError)
+}
+
+/// A text the reader assigns, through `Sanitize` where the pin calls it.
+/// `Sanitize` (103-106) is the identity on a non-null string and this reader
+/// only reaches it with one, so the two texts the pin assigns raw —
+/// `AgentID` (328) and `MemberID` (422) — come through here unchanged.
+/// `None` is the absent-or-null key, which the C# answers with the field's own
+/// default at the call site.
+fn text_field(fields: &FieldMap, key: &str) -> Option<String> {
+    value(fields, key).map(|field| sanitize(&super::http::form_text(field)))
+}
+
+/// `GroupsDataUtils.GroupRecord(Dictionary<string, object>)` (133-193): the
+/// `ExtendedGroupRecord`, so `MemberCount`, `RoleCount`, `ServiceLocation` and
+/// `FounderUUI` come with it. The four absent-or-null texts take the empty
+/// string rather than the C# `null`, because [`GroupRecord`] holds no null.
+pub fn group_record_of(fields: &FieldMap) -> Result<GroupRecord, ReadError> {
+    Ok(GroupRecord {
+        allow_publish: bool_field(fields, "AllowPublish")?.unwrap_or_default(),
+        charter: text_field(fields, "Charter").unwrap_or_default(),
+        founder_id: uuid_field(fields, "FounderID")?.unwrap_or_default(),
+        founder_uui: text_field(fields, "FounderUUI").unwrap_or_default(),
+        group_id: uuid_field(fields, "GroupID")?.unwrap_or_default(),
+        group_name: text_field(fields, "GroupName").unwrap_or_default(),
+        group_picture: uuid_field(fields, "InsigniaID")?.unwrap_or_default(),
+        mature_publish: bool_field(fields, "MaturePublish")?.unwrap_or_default(),
+        membership_fee: i32_field(fields, "MembershipFee")?.unwrap_or_default(),
+        open_enrollment: bool_field(fields, "OpenEnrollment")?.unwrap_or_default(),
+        owner_role_id: uuid_field(fields, "OwnerRoleID")?.unwrap_or_default(),
+        service_location: text_field(fields, "ServiceLocation").unwrap_or_default(),
+        show_in_list: bool_field(fields, "ShownInList")?.unwrap_or_default(),
+        member_count: i32_field(fields, "MemberCount")?.unwrap_or_default(),
+        role_count: i32_field(fields, "RoleCount")?.unwrap_or_default(),
+    })
+}
+
+/// `GroupsDataUtils.GroupMembersData(Dictionary<string, object>)` (312-355).
+/// `AgentID` is the only field whose absent-or-null answer is not the empty
+/// text: it is `UUID.Zero.ToString()` (330), and it is a *string* here because
+/// `ExtendedGroupMembersData.AgentID` is the one field of the family that is
+/// (`GroupsExtendedData.cs` 55-56) — a hypergrid member's row holds the
+/// universal identifier its own grid stored.
+pub fn members_record_of(fields: &FieldMap) -> Result<MemberRecord, ReadError> {
+    Ok(MemberRecord {
+        accept_notices: bool_field(fields, "AcceptNotices")?.unwrap_or_default(),
+        access_token: text_field(fields, "AccessToken").unwrap_or_default(),
+        agent_id: match text_field(fields, "AgentID") {
+            Some(agent) => agent,
+            None => uuid::Uuid::nil().to_string(),
+        },
+        agent_powers: u64_field(fields, "AgentPowers")?.unwrap_or_default(),
+        contribution: i32_field(fields, "Contribution")?.unwrap_or_default(),
+        is_owner: bool_field(fields, "IsOwner")?.unwrap_or_default(),
+        list_in_profile: bool_field(fields, "ListInProfile")?.unwrap_or_default(),
+        online_status: text_field(fields, "OnlineStatus").unwrap_or_default(),
+        title: text_field(fields, "Title").unwrap_or_default(),
+    })
+}
+
+/// `GroupsDataUtils.GroupRolesData(Dictionary<string, object>)` (371-403).
+pub fn roles_record_of(fields: &FieldMap) -> Result<RoleRecord, ReadError> {
+    Ok(RoleRecord {
+        description: text_field(fields, "Description").unwrap_or_default(),
+        members: i32_field(fields, "Members")?.unwrap_or_default(),
+        name: text_field(fields, "Name").unwrap_or_default(),
+        powers: u64_field(fields, "Powers")?.unwrap_or_default(),
+        role_id: uuid_field(fields, "RoleID")?.unwrap_or_default(),
+        title: text_field(fields, "Title").unwrap_or_default(),
+    })
+}
+
+/// `GroupsDataUtils.GroupRoleMembersData(Dictionary<string, object>)`
+/// (414-425). `RoleID` is the one id here read with `new UUID(...)`, the
+/// constructor and not `UUID.Parse`; on the pin's own assembly the two answer
+/// alike for every text either accepts, which is what
+/// [`super::model::omv_uuid_ctor`] carries and what `docs/found/Q33e.md` probed.
+/// `MemberID` holds a universal identifier and the pin assigns it without a
+/// `Sanitize` call (422); [`text_field`] goes through it, and `Sanitize` is the
+/// identity, so the identifier comes back unchanged.
+pub fn role_members_record_of(fields: &FieldMap) -> Result<RoleMemberRecord, ReadError> {
+    Ok(RoleMemberRecord {
+        role_id: uuid_field(fields, "RoleID")?.unwrap_or_default(),
+        member_id: text_field(fields, "MemberID").unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]

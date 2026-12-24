@@ -73,6 +73,20 @@
 //! It serves the nine reads and the eleven writes (Q33e); the change notifier
 //! the pin's `[Groups] SecretKey` selects is P1.10f.
 //!
+//! The hypergrid connector (P1.14f1, Q37f1) serves `POST /hg-groups` beside it
+//! over the same `[Groups]` section and the same stores, and is a second entry
+//! in `[ServiceList]` rather than a key of the first: `HGGroupsServiceRobustConnector`
+//! names its own module and reads `[Startup]`/`[Hypergrid]`/`[Groups] HomeURI`
+//! plus the `OfflineIMService` and `UserAccountService` plugins the invitations
+//! and the universal identifiers need. `POSTGROUP` and `ADDNOTICE` are the only
+//! two methods `ControlPlaneAccess.Authorize` gates, so they are refused 403
+//! from an address that is not a trusted control-plane host, and the other six
+//! are reached by any grid that holds the group's `AccessToken`. An entry that
+//! names a port of its own is refused at the start, as the estate and Experience
+//! entries are: this build opens one listener, and `GridServer.HG.ini.example`
+//! names both groups lines on `${Const|PublicPort}` while `[Network] port` is
+//! `${Const|PrivatePort}`.
+//!
 //! The user profiles service (`ferroan_services::profiles`, Q34f) serves
 //! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its
 //! eighteen names on — when `[UserProfilesService]` is present and `Enabled`
@@ -104,8 +118,8 @@ use ferroan_services::library::Library;
 use ferroan_services::login::{LLLoginService, PIN_MODULE, ServiceStores};
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
-    LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, HgGroupsHttp,
+    InventoryHttp, LoginHttp, LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, ProfilesHttp,
     authorization_router, listen_address, network_port, open_authorization, root::RootDispatch,
 };
 
@@ -184,6 +198,7 @@ fn run() -> Result<(), String> {
         let experiences =
             ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
         let groups = GroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let hg_groups = HgGroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
         let login = LoginSetup::selected(config, port).map_err(|error| error.to_string())?;
         if !presence
             && !assets
@@ -203,12 +218,13 @@ fn run() -> Result<(), String> {
             && !estates
             && !experiences
             && !groups
+            && !hg_groups
             && !login
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, UserProfilesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, HGGroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -608,6 +624,21 @@ fn run() -> Result<(), String> {
             pools = pools.groups(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: groups service on {listen}:{port}");
+        }
+        // The hypergrid connector (Q37f1), after the one above it because
+        // `GridServer.HG.ini.example` lists it after it (140, 162). It is not
+        // added to `pools`: that readout carries one used/max pair per
+        // connector, and this one opens three — the groups store, the offline
+        // IM service the invitation is stored with, and the account store the
+        // universal identifiers are read from. Two of the three are rows of
+        // their own connector when that connector is listed beside this one;
+        // the third is not, and `docs/found/Q37f1.md` records the gap.
+        if hg_groups {
+            let http = HgGroupsHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: hypergrid groups service on {listen}:{port}");
         }
         if status::grid_info_enabled(config) {
             // `GridInfoServerInConnector.cs` 51's registration. Its three

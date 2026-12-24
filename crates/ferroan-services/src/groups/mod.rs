@@ -66,9 +66,21 @@
 //! half of the file is ported with it and not mounted: the Ferroan region's
 //! client has no groups cache to forget from, and the cache wrapper and the
 //! region's `Listen` are P5.31b (Q770).
+//!
+//! The hypergrid class is P1.14f1 (Q37f1): `hg.rs` is `HGGroupsService.cs` and
+//! `HGGroupsServiceRobustConnector.cs`, `POST /hg-groups` beside `POST
+//! /groups` over the same `[Groups]` section and the same stores, adding to the
+//! rules above rather than restating them. It is a second connector, so a grid
+//! that serves both lists both and Robust mounts both routers on one listener;
+//! `open.rs` carries its ini pass — the `HomeURI` chain, the two `LoadPlugin`
+//! keys and the `ControlPlaneAccess` its handler gates `POSTGROUP` and
+//! `ADDNOTICE` with. `GroupsServiceHGConnector` in the same file is the client
+//! half, the calls this grid makes to a group's **own** grid, which is the
+//! other direction and is what P1.14f2's two-grid scenario drives.
 
 mod backend;
 mod change_notice;
+mod hg;
 mod http;
 mod model;
 mod mysql;
@@ -89,6 +101,10 @@ pub use change_notice::{
     NOTICE_REPLY_BYTES, NoticeReply, PATH, Poster, ServerLister, agents_of, body, changes_a_group,
     forget, forget_groups, groups_of, key_matches, listen, register_cache,
 };
+pub use hg::{
+    GroupsServiceHGConnector, HgError, HgGroupsHttp, HgGroupsService, HttpNoticeOrigin,
+    NoticeOrigin, REPLY_BYTES as HG_REPLY_BYTES, REQUEST_BYTES as HG_REQUEST_BYTES,
+};
 pub use http::{BAN_ENTRIES, GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
@@ -96,7 +112,7 @@ pub use model::{
     omv_uuid, omv_uuid_ctor, omv_uuid_parsed, search_pattern,
 };
 pub use mysql::{LIKE_ESCAPE, MysqlGroupsStore, prefix_pattern};
-pub use open::{CONNECTOR, GroupsOpenError, SECTION, open_local_service};
+pub use open::{CONNECTOR, GroupsOpenError, HG_CONNECTOR, SECTION, open_local_service};
 pub use postgres::PgGroupsStore;
 pub use rules::{
     ALL_POWERS, ASSIGN_MEMBER, ASSIGN_MEMBER_LIMITED, CHANGE_ACTIONS, CHANGE_IDENTITY,

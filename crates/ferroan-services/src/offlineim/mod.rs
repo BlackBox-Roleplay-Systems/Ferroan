@@ -58,3 +58,9 @@ mod tests;
 pub use http::OfflineImHttp;
 pub use message::{ParseFailure, StoredMessage};
 pub use open::OfflineImError;
+
+// The hypergrid groups service is handed an `IOfflineIMService` and not a
+// handler, so it opens the service itself rather than mounting the connector
+// (`HGGroupsService.cs` 331, Q37f1).
+pub(crate) use open::open_service;
+pub(crate) use service::OfflineImService;

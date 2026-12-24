@@ -27,12 +27,16 @@
 //
 // Ported to Rust for Ferroan from
 //   Addons/OpenSim.Addons.Groups/Service/GroupsServiceBase.cs 36-94
+//   Addons/OpenSim.Addons.Groups/Hypergrid/HGGroupsServiceRobustConnector.cs
+//     49-95 (the connector Q37f1 opens: the HomeURI chain, the two LoadPlugin
+//     keys and the ControlPlaneAccess the handler is built with)
 //   Addons/OpenSim.Addons.Groups/Local/GroupsServiceLocalConnectorModule.cs
 //     64-88 (the Init and Initialise Q747's local open follows)
 //   Addons/OpenSim.Addons.Groups/Remote/GroupsServiceRobustConnector.cs
 //     49-80 and 84-111 (the key gate's config half and the change-notifier
 //     factory Q33f ports; the gate itself is in http.rs)
 //   Addons/OpenSim.Addons.Groups/GroupsChangeNotice.cs 217-221 (ServersOf)
+//   Source/OpenSim.Framework/Util.cs 2154-2174 (GetConfigVarFromSections)
 //   Source/OpenSim.Services.GridService/GridService.cs 845-870 (GetOnlineRegions)
 //   Source/OpenSim.Services.Interfaces/IGridService.cs 150-161 (the ServerURI
 //     getter the list answers)
@@ -41,18 +45,26 @@
 // SPDX-License-Identifier: MIT
 
 //! Which ini turns `POST /groups` on, the two pools it opens, the change
-//! notifier `[Groups] SecretKey` selects (P1.10f, Q33f), and the standalone
-//! region's local service over the same two pools (Q747).
+//! notifier `[Groups] SecretKey` selects (P1.10f, Q33f), the standalone
+//! region's local service over the same two pools (Q747), and the hypergrid
+//! connector's own ini pass — the `HomeURI` chain, the two `LoadPlugin` keys and
+//! the `ControlPlaneAccess` its handler is built with (P1.14f1, Q37f1).
+
+use std::sync::Arc;
 
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
+use ferroan_http::control_plane::ControlPlaneAccess;
 
 use super::backend::GroupsStoreBackend;
+use super::hg::{HgGroupsHttp, HgGroupsService, HttpNoticeOrigin};
 use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
+use crate::account::{AccountError, AccountService, AccountStore, SystemClock};
 use crate::connector;
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
+use crate::offlineim::OfflineImService;
 
 /// The ini section the connector reads.
 pub const SECTION: &str = "Groups";
@@ -60,8 +72,34 @@ pub const SECTION: &str = "Groups";
 /// The connector Robust lists in `[ServiceList]` or `[Startup] ServiceConnectors`.
 pub const CONNECTOR: &str = "OpenSim.Addons.Groups.dll:GroupsServiceRobustConnector";
 
+/// The connector Robust lists for the hypergrid groups service, and the one
+/// `GridServer.HG.ini.example` names under `[ServiceList]`
+/// (`HGGroupsServiceRobustConnector.cs` 49-95, Q37f1). It is a second connector
+/// over the same `[Groups]` section, so a grid that serves both lists both and
+/// they answer on the same listener: `POST /groups` and `POST /hg-groups`.
+pub const HG_CONNECTOR: &str = "OpenSim.Addons.Groups.dll:HGGroupsServiceRobustConnector";
+
 /// The `[GridUserService] Realm` default (`GroupsServiceBase.cs` 42).
 const USER_REALM: &str = "GridUser";
+
+/// The `[Startup]` section of the `HomeURI` chain (`HGGroupsServiceRobustConnector.cs`
+/// 63-64), which reads `[Startup]`, then `[Hypergrid]`, then `[Groups]`.
+const STARTUP_SECTION: &str = "Startup";
+const HYPERGRID_SECTION: &str = "Hypergrid";
+
+/// The names `[Groups] OfflineIMService` and `[Groups] UserAccountService` carry
+/// in `GridServer.HG.ini.example` (1069-1070), and the bare class names the pin's
+/// `LoadPlugin` accepts for the same two interfaces.
+const OFFLINE_IM_SERVED: &[&str] = &[
+    "OfflineIMService",
+    "OpenSim.Addons.OfflineIM.dll",
+    "OpenSim.Addons.OfflineIM.dll:OfflineIMService",
+];
+const USER_ACCOUNT_SERVED: &[&str] = &[
+    "UserAccountService",
+    "OpenSim.Services.UserAccountService.dll",
+    "OpenSim.Services.UserAccountService.dll:UserAccountService",
+];
 
 /// Why the connector could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +114,13 @@ pub enum GroupsOpenError {
     GridUser(#[from] GridUserStoreError),
     #[error(transparent)]
     Groups(#[from] super::store::StoreError),
+    /// The `[Groups] OfflineIMService` this connector opens for its invitations.
+    #[error(transparent)]
+    OfflineIm(#[from] crate::offlineim::OfflineImError),
+    /// The `[Groups] UserAccountService` the two universal-identifier
+    /// conversions read.
+    #[error(transparent)]
+    Account(#[from] AccountError),
 }
 
 impl GroupsHttp {
@@ -104,6 +149,140 @@ impl GroupsHttp {
         let (notifier, grid_closer) = change_notifier(config, &secret_key).await;
         Ok(Self::with_key(service, secret_key, notifier, grid_closer))
     }
+}
+
+impl HgGroupsHttp {
+    /// Whether this process serves the hypergrid connector. The same `[Groups]`
+    /// section and the same listener as [`GroupsHttp::selected`], and a
+    /// different module name in `[ServiceList]`.
+    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, GroupsOpenError> {
+        connector::selected(config, SECTION, HG_CONNECTOR, listen_port)
+            .map_err(GroupsOpenError::Config)
+    }
+
+    /// `HGGroupsServiceRobustConnector`'s constructor (49-95): the `HomeURI`
+    /// chain, the two plugin keys, then the service over the three stores and
+    /// the `ControlPlaneAccess` its handler gates `POSTGROUP` and `ADDNOTICE`
+    /// with (94).
+    pub async fn open(config: &Config) -> Result<Self, GroupsOpenError> {
+        let home_uri = home_uri(config)?;
+        if !config.section_names().any(|name| name == SECTION) {
+            return Err(GroupsOpenError::Config(format!(
+                "[Groups.RobustHGConnector]: {SECTION} section does not exist"
+            )));
+        }
+        connector::require_http(config).map_err(GroupsOpenError::Config)?;
+        connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
+
+        let offline_im = open_offline_im(config).await?;
+        let accounts = open_user_accounts(config).await?;
+        let service = HgGroupsService::new(
+            Arc::new(open_service(config).await?),
+            Arc::new(offline_im),
+            Arc::new(accounts),
+            &home_uri,
+            Arc::new(HttpNoticeOrigin),
+        );
+        let access = ControlPlaneAccess::from_config(config)
+            .map_err(|error| GroupsOpenError::Config(error.to_string()))?;
+        Ok(Self::new(Arc::new(service), access))
+    }
+}
+
+/// `Util.GetConfigVarFromSections<string>(config, "HomeURI", ["Startup",
+/// "Hypergrid", "Groups"], "")` (`HGGroupsServiceRobustConnector.cs` 63-64).
+///
+/// The chain does **not** stop at the first section that has the key. The loop
+/// (`Util.cs` 2154-2174) walks all three and lets the last one overwrite what
+/// came before, and `cnf.GetString(varname, val)` answers the stored value
+/// whenever the key is present — an empty one included — so an empty
+/// `[Groups] HomeURI` overwrites a `[Hypergrid] HomeURI` beside it and the
+/// throw below answers. A section that is absent, or present without the key,
+/// leaves the running value alone.
+///
+/// An empty result is the pin's throw (65-66) with its message, which names the
+/// config section the connector reads rather than the literal `Groups`.
+fn home_uri(config: &Config) -> Result<String, GroupsOpenError> {
+    let mut home = String::new();
+    for section in [STARTUP_SECTION, HYPERGRID_SECTION, SECTION] {
+        if let Some(text) = config.get(section, "HomeURI") {
+            home = text.to_string();
+        }
+    }
+    if home.is_empty() {
+        return Err(GroupsOpenError::Config(format!(
+            "[Groups.RobustHGConnector]: please provide the HomeURI [Startup] or in section {SECTION}"
+        )));
+    }
+    Ok(home)
+}
+
+/// `cnf.GetString(key, string.Empty)` then `ServerUtils.LoadPlugin<T>`
+/// (72-90): the empty key is the pin's throw with its message, and a name this
+/// build does not serve is the load that fails. `LoadPlugin` throws when the DLL
+/// is not the interface named, so the connector's constructor throws either way
+/// and Robust's start stops; the two answers are one here, and the message names
+/// the key, as the pin's does.
+fn served_module(config: &Config, key: &str, served: &[&str]) -> Result<(), GroupsOpenError> {
+    let module = setting(config, SECTION, key, "");
+    if module.is_empty() {
+        return Err(GroupsOpenError::Config(format!(
+            "[Groups.RobustHGConnector]: please provide {key} in section {SECTION}"
+        )));
+    }
+    if !served.contains(&module.as_str()) {
+        return Err(GroupsOpenError::Config(format!(
+            "[Groups.RobustHGConnector]: could not load {module}"
+        )));
+    }
+    Ok(())
+}
+
+/// `[Groups] OfflineIMService` (72-80), the service the group invitation is
+/// stored with (`HGGroupsService.cs` 331-336). `OpenSim.Addons.OfflineIM.dll`
+/// reads `[Messaging]` over `[DatabaseService]`, which is what
+/// [`crate::offlineim::open_service`] does.
+async fn open_offline_im(config: &Config) -> Result<OfflineImService, GroupsOpenError> {
+    served_module(config, "OfflineIMService", OFFLINE_IM_SERVED)?;
+    crate::offlineim::open_service(config)
+        .await
+        .map_err(GroupsOpenError::OfflineIm)
+}
+
+/// `[Groups] UserAccountService` (82-90), the account store the two
+/// universal-identifier conversions read. `OpenSim.Services.UserAccountService.dll`
+/// reads `[UserAccountService]` over `[DatabaseService]`, the same two sections
+/// [`crate::account::AccountHttp::open`] and `profiles/http.rs`'s account lookup
+/// read, and an empty value there falls through to the next one as it does in
+/// both of them. Only the SQLite store this build opens is served; MySQL and
+/// PostgreSQL wait for P1.A1 (#59), and the refusal is
+/// [`crate::account::AccountHttp::open`]'s own message.
+async fn open_user_accounts(config: &Config) -> Result<AccountService, GroupsOpenError> {
+    served_module(config, "UserAccountService", USER_ACCOUNT_SERVED)?;
+    let provider = connector::nonempty(config, "UserAccountService", "StorageProvider")
+        .or_else(|| connector::nonempty(config, "DatabaseService", "StorageProvider"))
+        .ok_or(GroupsOpenError::Config(
+            "No StorageProvider configured".to_string(),
+        ))?;
+    if !provider.contains("SQLite") {
+        return Err(GroupsOpenError::Config(
+            "this account service only opens a SQLite store; MySQL and PostgreSQL wait for \
+             P1.A1 (#59)"
+                .to_string(),
+        ));
+    }
+    let connection = connector::nonempty(config, "UserAccountService", "ConnectionString")
+        .or_else(|| connector::nonempty(config, "DatabaseService", "ConnectionString"))
+        .ok_or(GroupsOpenError::Config(
+            "No ConnectionString configured".to_string(),
+        ))?;
+    let realm =
+        connector::nonempty(config, "UserAccountService", "Realm").unwrap_or("UserAccounts");
+    let pool = Pool::open(Backend::Sqlite, connection, &["UserAccount"]).await?;
+    let store = AccountStore::new(pool, realm).map_err(AccountError::Store)?;
+    Ok(AccountService::open(store, Arc::new(SystemClock))
+        .await
+        .map_err(AccountError::Store)?)
 }
 
 /// The service both connectors open: `GroupsServiceBase` 46-94 — `[Groups]`

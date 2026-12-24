@@ -49,6 +49,8 @@
 //! because the pin's `m_Initialized` is static. A store that fails leaves the
 //! flag clear, as the pin's does when `DeleteOld` throws.
 
+use std::sync::Arc;
+
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 
@@ -110,53 +112,66 @@ impl OfflineImHttp {
 
 impl OfflineImHttp {
     pub async fn open(config: &Config) -> Result<Self, OfflineImError> {
-        // [DatabaseService], then every key [Messaging] names.
-        let mut provider = config
-            .get(DATABASE_SECTION, "StorageProvider")
-            .unwrap_or("")
-            .to_string();
-        let mut connection = config
-            .get(DATABASE_SECTION, "ConnectionString")
-            .unwrap_or("")
-            .to_string();
-        if let Some(text) = config.get(SECTION, "StorageProvider") {
-            provider = text.to_string();
-        }
-        if let Some(text) = config.get(SECTION, "ConnectionString") {
-            connection = text.to_string();
-        }
-        let realm = config.get(SECTION, "Realm").unwrap_or(DEFAULT_REALM);
-        let max = match config.get(SECTION, "MaxOfflineIMs") {
-            Some(text) => parse_max(text)?,
-            None => DEFAULT_MAX,
-        };
-        if provider.is_empty() {
-            return Err(OfflineImError::Config("No StorageProvider configured"));
-        }
-        if connection.is_empty() {
-            return Err(OfflineImError::Config("No ConnectionString configured"));
-        }
-        crate::auth::refuse_transport(config, SECTION)
-            .map_err(|error| OfflineImError::Message(error.to_string()))?;
-        let backend = backend_of(&provider)?;
-        let pool = Pool::open(backend, &connection, &["IM_Store"]).await?;
-        let store = OfflineImStore::new(pool, realm)
-            .map_err(|error| OfflineImError::Message(error.to_string()))?;
-        let service = OfflineImService::new(store, max);
-        if !DELETE_OLD_RUN.load(std::sync::atomic::Ordering::SeqCst) {
-            // OfflineIMService runs DeleteOld on the first construction of the
-            // process and only then sets its static flag.
-            service
-                .delete_old()
-                .await
-                .map_err(|error| OfflineImError::Message(error.to_string()))?;
-            DELETE_OLD_RUN.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+        let service = open_service(config).await?;
         let reject_shard =
             crate::auth::config_bool_either(config, SECTION, "AllowllHTTPRequestIn", false)
                 .map_err(|error| OfflineImError::Message(error.to_string()))?;
-        Ok(Self::new(service, !reject_shard))
+        Ok(Self::new(Arc::new(service), !reject_shard))
     }
+}
+
+/// The `[Messaging]` service on its own, without the connector around it.
+///
+/// `Robust` builds one `OfflineIMService` and hands the same instance to every
+/// service that takes one, and the hypergrid groups connector is one of them
+/// (`HGGroupsService.cs` 331, Q37f1). Ferroan has no composition root, so the
+/// groups service opens a second pool to the database through here; the
+/// two-week expiry stays once per process because [`DELETE_OLD_RUN`] is a static
+/// and this is the same function either way.
+pub(crate) async fn open_service(config: &Config) -> Result<OfflineImService, OfflineImError> {
+    // [DatabaseService], then every key [Messaging] names.
+    let mut provider = config
+        .get(DATABASE_SECTION, "StorageProvider")
+        .unwrap_or("")
+        .to_string();
+    let mut connection = config
+        .get(DATABASE_SECTION, "ConnectionString")
+        .unwrap_or("")
+        .to_string();
+    if let Some(text) = config.get(SECTION, "StorageProvider") {
+        provider = text.to_string();
+    }
+    if let Some(text) = config.get(SECTION, "ConnectionString") {
+        connection = text.to_string();
+    }
+    let realm = config.get(SECTION, "Realm").unwrap_or(DEFAULT_REALM);
+    let max = match config.get(SECTION, "MaxOfflineIMs") {
+        Some(text) => parse_max(text)?,
+        None => DEFAULT_MAX,
+    };
+    if provider.is_empty() {
+        return Err(OfflineImError::Config("No StorageProvider configured"));
+    }
+    if connection.is_empty() {
+        return Err(OfflineImError::Config("No ConnectionString configured"));
+    }
+    crate::auth::refuse_transport(config, SECTION)
+        .map_err(|error| OfflineImError::Message(error.to_string()))?;
+    let backend = backend_of(&provider)?;
+    let pool = Pool::open(backend, &connection, &["IM_Store"]).await?;
+    let store = OfflineImStore::new(pool, realm)
+        .map_err(|error| OfflineImError::Message(error.to_string()))?;
+    let service = OfflineImService::new(store, max);
+    if !DELETE_OLD_RUN.load(std::sync::atomic::Ordering::SeqCst) {
+        // OfflineIMService runs DeleteOld on the first construction of the
+        // process and only then sets its static flag.
+        service
+            .delete_old()
+            .await
+            .map_err(|error| OfflineImError::Message(error.to_string()))?;
+        DELETE_OLD_RUN.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(service)
 }
 
 /// The pin's `m_Initialized`: the two-week expiry runs once per process.
