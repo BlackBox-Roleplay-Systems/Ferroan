@@ -13,7 +13,7 @@ use std::time::Instant;
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
     BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, StoredLand,
-    store_default_parcel_if_absent, store_land_object, write_backup_batch,
+    remove_land_object, store_default_parcel_if_absent, store_land_object, write_backup_batch,
 };
 use uuid::Uuid;
 
@@ -97,12 +97,22 @@ async fn run_backup_writer(
         while let Some(queued) = rx.recv().await {
             let finish = queued.finish;
             if let Some(land) = queued.land {
-                // Q648: a default-parcel edit's store write. This store is not
-                // written (P2.9b is MySQL and PostgreSQL); the edit stays in
-                // memory, as a backup-off region's does.
+                // Q648: a parcel edit's store write. This store is not written,
+                // so the edit stays in memory, as a backup-off region's does.
+                // All three store kinds write since Q75b, so this arm is the
+                // shape's guard and not a live path.
                 tracing::warn!(
-                    "ferroan-region: default parcel {} was not stored: this store is not written",
+                    "ferroan-region: parcel {} was not stored: this store is not written",
                     land.parcel.id
+                );
+            }
+            if !queued.removals.is_empty() {
+                // Q224: the removals are dropped with the batch. The `land` rows
+                // stay, so the next load reads back parcels this region no
+                // longer holds.
+                tracing::warn!(
+                    "ferroan-region: {} parcel removal(s) were not run: this store is not written",
+                    queued.removals.len()
                 );
             }
             if let Some(done) = queued.done {
@@ -118,18 +128,16 @@ async fn run_backup_writer(
         tracing::error!("ferroan-region: default parcel was not stored: {error}");
     }
     while let Some(queued) = rx.recv().await {
-        // Q648: a land write runs before the batch in the same message; an
-        // edit queues it alone, and at shutdown the region's batch message
-        // carries whatever the frame's flush could not send (the `Backup(true)`
-        // answer's land write), ahead of the finish message this loop exits on.
-        // The batch runs even when the land write failed: the pin's
-        // `StoreLandObject` and the object backup are separate calls and one
-        // failing never stops the other. The ack keeps the first error; a
-        // batch failure that follows a land failure joins it.
-        let land_result = match queued.land {
-            Some(land) => write_land(&store, region, &land).await,
-            None => Ok(()),
-        };
+        // Q648 and Q224: the land phase runs before the batch in the same
+        // message; an edit queues its store alone and a join queues its
+        // removals, and at shutdown the region's batch message carries whatever
+        // the frame's flush could not send (the `Backup(true)` answer's land
+        // writes), ahead of the finish message this loop exits on. The batch runs
+        // even when the land phase failed: the pin's `StoreLandObject`,
+        // `RemoveLandObject` and the object backup are separate calls and one
+        // failing never stops the others. The ack keeps the first error; a batch
+        // failure that follows a land failure joins it.
+        let land_result = write_land(&store, region, queued.land.as_ref(), &queued.removals).await;
         let batch_result = write_batch(&store, region, &queued.batch).await;
         let result = match (land_result, batch_result) {
             (Ok(()), Ok(())) => Ok(()),
@@ -148,13 +156,117 @@ async fn run_backup_writer(
     }
 }
 
-/// Q648: one default-parcel edit's `StoreLandObject`. The frame queues the
-/// write and runs no SQL (D6, Q74); this is its statement.
-async fn write_land(store: &ObjectStore, region: Uuid, land: &StoredLand) -> Result<(), String> {
+/// Q648 and Q224: one message's land phase — each `RemoveLandObject` and then
+/// the parcel's `StoreLandObject` upsert. One pool for the whole phase, as a
+/// batch gets one, so a join's slaves cost one open and not one each. The frame
+/// queues the writes and runs no SQL (D6, Q74); this is their statement.
+///
+/// **The removals run first, which is the pin's order for a message carrying
+/// both** (Q224's review FIX). A join queues its slaves' removals and then its
+/// master's store through two flushes, and `flush_pending_land` drains one store
+/// per message while gluing the whole removal list to the first (`frame.rs`
+/// 32345-32350); behind a full channel the master's store and the slaves'
+/// removals therefore arrive on **one** message, and the order inside it is the
+/// one `performFinalLandJoin` gives — `removeLandObject` at 916 for every slave,
+/// then `UpdateLandObject` at 917 for the master, whose trigger
+/// `EventManager.cs` 2057-2060 turns into the store. The two sets are disjoint
+/// parcels, so the order changes no row once both halves commit. What it changes
+/// is the state a crash or a failed removal leaves behind.
+///
+/// Store first, the master's union bitmap commits over slave rows still standing
+/// and the next load reads the **older** slave back: SQLite orders by `rowid`
+/// (`parcels.rs` 1609), `LAND_UPSERT` is `ON CONFLICT(UUID) DO UPDATE` so the
+/// master keeps the rowid it was created with, and `ParcelMap::insert` (829-834)
+/// drops a parcel whose bitmap overlaps one already inserted. The region comes
+/// back as the slave and the cells only the master owned are no longer that
+/// parcel; MySQL and PostgreSQL select with no `ORDER BY`, so which row survives
+/// is unspecified there. Removal first, the same crash leaves the slaves gone and
+/// the master on its pre-join bitmap — the join reads back as not having
+/// happened, which is the loss the pin itself would take.
+///
+/// A removal that fails twice is reported and the store is **skipped**, for the
+/// same reason: the master's union over rows still standing is that state. The
+/// retry is one and fixed, not a bound on work arriving from outside, and buys
+/// a transient failure — `SQLITE_BUSY`, a dropped connection — and not a
+/// half-done delete: every backend's removal is atomic, so the second attempt
+/// finishes nothing. A skipped store loses the message's removals, since the
+/// writer consumes the message either way (`objects.rs` 141-153): the error
+/// goes to the ack where one was sent, to the log at 151-152 where none was.
+/// What that error quotes is bounded and the rest counted, because the removal
+/// list is bounded at `region.land-removals`'s 65,536 and an outage refuses
+/// every one of them twice.
+///
+/// `LandManagementModule.Clear` (874-897) gives the **opposite** order — the
+/// default parcel is stored at 888 and `TriggerLandObjectRemoved` fires for every
+/// old parcel at 891-895 — and that sequence belongs to P2.0e4.6b, which has not
+/// wired `Clear` to this writer. `queue_land_removals` has exactly one caller
+/// today, the join in `frame/scene_parcel_join.rs`, so no message reaching
+/// this phase carries `Clear`'s pairing; when `Clear` is wired it must carry its
+/// own order rather than inherit this one. docs/found/Q224.md records the tests.
+/// The phase's glue is row-tested at the foot of this file, over a temp copy of
+/// the persist fixture and a live writer task.
+async fn write_land(
+    store: &ObjectStore,
+    region: Uuid,
+    land: Option<&StoredLand>,
+    removals: &[Uuid],
+) -> Result<(), String> {
+    if land.is_none() && removals.is_empty() {
+        return Ok(());
+    }
     let pool = open_pool(store).await?;
-    let result = store_land_object(&pool, region, land)
-        .await
-        .map_err(|error| error.to_string());
+    let result = async {
+        // The pin's order: every slave goes before the master is stored, so a
+        // crash between the two leaves the join undone rather than an older slave
+        // covering the master's cells.
+        //
+        // Every removal is attempted, but only a bounded prefix of the refusals is
+        // kept: the list is bounded at `region.land-removals`'s 65,536 and an
+        // outage refuses every one of them twice, so a detail quoting each would
+        // cost one allocation per parcel and put a multi-megabyte string in the
+        // single `tracing::error!` record at 151-152. The cap is on the text and
+        // not on the work, and is the rule `object_in.rs`'s unknown-action log
+        // carries.
+        const REFUSED_QUOTED: usize = 8;
+        let mut refused = 0usize;
+        let mut detail: Vec<String> = Vec::new();
+        for parcel in removals {
+            match remove_land_object(&pool, *parcel).await {
+                Ok(()) => {}
+                Err(first) => match remove_land_object(&pool, *parcel).await {
+                    Ok(()) => {}
+                    Err(second) => {
+                        refused += 1;
+                        if detail.len() < REFUSED_QUOTED {
+                            let why = format!("{first}; the retry answered {second}");
+                            detail.push(format!("{parcel}: {why}"));
+                        }
+                    }
+                },
+            }
+        }
+        // A removal that did not take leaves its row standing, and storing the
+        // master's union over that row is the state the next load reads back as
+        // the slave. Skip the store and say so instead.
+        if refused > 0 {
+            let tail = if refused > detail.len() {
+                format!("; and {} more", refused - detail.len())
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "a land removal failed and the parcel's store was skipped: {}{tail}",
+                detail.join("; ")
+            ));
+        }
+        if let Some(land) = land {
+            store_land_object(&pool, region, land)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+    .await;
     pool.close().await;
     result
 }
@@ -268,6 +380,322 @@ mod tests {
         assert!(other.groups.is_empty());
         let missing = load_stored_objects(None, region).await.unwrap();
         assert!(missing.groups.is_empty());
+    }
+
+    /// The persist fixture's region: the one land row `fixtures/persist/seeded.db`
+    /// carries is the default whole-region parcel in it.
+    const SEEDED_REGION: &str = "00000000-0000-0000-0000-000000000074";
+    /// One entry the phase writes and the removal takes with its row.
+    const ACCESS_AGENT: u128 = 0x224;
+
+    /// Q224's `write_land` glue, executed. The recipe docs/found/Q224.md
+    /// recorded: `ferroan_testkit::TempDir`, a copy of a fixture store that
+    /// carries the `RegionStore` schema, `spawn_backup_writer`, and a
+    /// `QueuedBackup` whose `done` is the ack — the pairing
+    /// `take_drive.rs`'s writer test shows.
+    ///
+    /// The parcel is the store's own row read through
+    /// `open_stored_parcels`, not a literal: a literal written by both sides
+    /// would compare a copy of itself with itself, and what the glue owes is
+    /// that the phase runs the statement `store_land_object` and
+    /// `remove_land_object` are, over one pool, in the order the pin gives.
+    struct LandWriter {
+        _dir: ferroan_testkit::TempDir,
+        connection: String,
+        /// The temp copy's own path, for the one test that has to run SQL the
+        /// writer's pool will not: a trigger that makes `DELETE FROM land` fail.
+        path: std::path::PathBuf,
+        tx: tokio::sync::mpsc::Sender<QueuedBackup>,
+        _writer: tokio::task::JoinHandle<()>,
+    }
+
+    impl LandWriter {
+        /// Sends one message and answers with what the writer's `done` carried.
+        async fn send(&self, land: Option<StoredLand>, removals: Vec<Uuid>) -> Result<(), String> {
+            let (done, ack) = tokio::sync::oneshot::channel();
+            self.tx
+                .send(QueuedBackup {
+                    batch: BackupBatch::default(),
+                    land,
+                    removals,
+                    done: Some(done),
+                    finish: false,
+                })
+                .await
+                .expect("the writer takes the message");
+            ack.await.expect("the writer answers every message")
+        }
+
+        /// What the store holds for the region, read back through the public
+        /// loader the region's startup uses.
+        async fn parcels(&self) -> Vec<ferroan_scene::parcels::Parcel> {
+            ferroan_scene::parcels::open_stored_parcels(
+                Some(&self.connection),
+                ObjectStoreKind::Sqlite,
+                Uuid::parse_str(SEEDED_REGION).unwrap(),
+                [256, 256],
+                Uuid::nil(),
+            )
+            .await
+            .expect("the store loads")
+            .parcels()
+            .to_vec()
+        }
+    }
+
+    /// A temp copy of the persist fixture and a writer over it.
+    fn land_writer() -> LandWriter {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-objects-land");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).expect("the fixture store copied");
+        let connection = format!("Data Source={};Version=3", path.display());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let writer = spawn_backup_writer(
+            rx,
+            ObjectStore {
+                connection: connection.clone(),
+                kind: ObjectStoreKind::Sqlite,
+            },
+            Uuid::parse_str(SEEDED_REGION).unwrap(),
+            DefaultParcel {
+                id: Uuid::nil(),
+                owner: Uuid::nil(),
+                claim_date: 0,
+                local_id: 1,
+            },
+        );
+        LandWriter {
+            _dir: dir,
+            connection,
+            path,
+            tx,
+            _writer: writer,
+        }
+    }
+
+    /// The fixture's parcel as Ferroan's loader reads it, plus the stored bitmap
+    /// bytes a `StoredLand` carries, and one access entry added to it.
+    async fn seeded_land(writer: &LandWriter) -> StoredLand {
+        let map = ferroan_scene::parcels::open_stored_parcels(
+            Some(&writer.connection),
+            ObjectStoreKind::Sqlite,
+            Uuid::parse_str(SEEDED_REGION).unwrap(),
+            [256, 256],
+            Uuid::nil(),
+        )
+        .await
+        .expect("the fixture store loads");
+        let mut parcel = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 1)
+            .cloned()
+            .expect("the fixture's default parcel");
+        assert!(
+            parcel.access.is_empty(),
+            "the fixture's parcel has no access row to build on"
+        );
+        parcel.access.push(ferroan_scene::parcels::LandAccess {
+            agent: Uuid::from_u128(ACCESS_AGENT),
+            flags: 1,
+            expires: 0,
+        });
+        StoredLand {
+            parcel,
+            bitmap: map.stored_bitmap(1).map(<[u8]>::to_vec),
+        }
+    }
+
+    /// The phase stores: one `QueuedBackup` with a land write and no removals
+    /// leaves the row and its access entry in the store, and the ack answers.
+    #[tokio::test]
+    async fn the_land_phase_stores_the_parcel_and_answers() {
+        let writer = land_writer();
+        let land = seeded_land(&writer).await;
+        let id = land.parcel.id;
+        writer
+            .send(Some(land), Vec::new())
+            .await
+            .expect("the store wrote");
+        let held = writer.parcels().await;
+        let stored = held
+            .iter()
+            .find(|parcel| parcel.id == id)
+            .unwrap_or_else(|| panic!("the phase stored parcel {id}"));
+        assert_eq!(
+            stored
+                .access
+                .iter()
+                .map(|entry| entry.agent)
+                .collect::<Vec<_>>(),
+            vec![Uuid::from_u128(ACCESS_AGENT)],
+            "the access entry rode the store"
+        );
+        assert_eq!(stored.area, 65536, "the bitmap came back whole");
+    }
+
+    /// The phase's order, witnessed on real rows: a message naming **one** parcel
+    /// in both lists removes it and then stores it, so the row is there at the
+    /// end, access rows included. Under the store-then-remove order this same
+    /// message left no row, which is the order the FIX reverses.
+    ///
+    /// The pairing does not arise from the frame — `queue_land_removals`' one
+    /// caller is the join, whose master and slaves are disjoint parcels — but a
+    /// message that carries both is what a full channel collapses a join into,
+    /// and the order inside it is `performFinalLandJoin`'s (916 then 917). This
+    /// is the test that holds it.
+    #[tokio::test]
+    async fn a_message_naming_one_parcels_in_both_lists_leaves_the_row_stored() {
+        let writer = land_writer();
+        let land = seeded_land(&writer).await;
+        let id = land.parcel.id;
+        writer
+            .send(Some(land), vec![id])
+            .await
+            .expect("the phase ran: a removal and then the store of the same row");
+        let held = writer.parcels().await;
+        assert!(
+            held.iter().any(|parcel| parcel.id == id),
+            "the removal ran before the store, so the row it removed is written back"
+        );
+    }
+
+    /// Makes every `DELETE FROM land` fail. That is the first statement
+    /// `remove_land_object` runs and the one `store_land_object` does not run at
+    /// all — its `DELETE` is over `landaccesslist` and its upsert is over `land`
+    /// — so the two halves of the phase are isolated and the store cannot be
+    /// blamed for the removal's failure.
+    async fn refuse_land_deletes(writer: &LandWriter) {
+        let url = format!("sqlite://{}", writer.path.display());
+        let pool = sqlx::SqlitePool::connect(&url)
+            .await
+            .expect("the temp copy opens for the trigger");
+        sqlx::query(
+            "CREATE TRIGGER q224_refuse_delete BEFORE DELETE ON land \
+             BEGIN SELECT RAISE(ABORT, 'q224 test refusal'); END",
+        )
+        .execute(&pool)
+        .await
+        .expect("the refusal trigger is created");
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
+    /// A removal that failed twice leaves its row standing, and the phase then
+    /// **skips** the store rather than committing the master's union over it:
+    /// that is the state the next load reads back as the slave, because SQLite
+    /// orders by `rowid` and `ParcelMap::insert` drops the overlapping parcel.
+    /// The row is asserted unchanged rather than merely present, which holds both
+    /// halves at once — a removal that had taken would have deleted it, and a
+    /// store that had run would have renamed it.
+    ///
+    /// The retry between the two attempts is Ferroan's own; the pin has none.
+    /// Nothing here drives its middle case — a first attempt that fails and a
+    /// second that succeeds — and SQLite cannot produce one. `RAISE(ABORT)`
+    /// rolls back the trigger program's own bookkeeping, a trigger body may not
+    /// write a qualified table, and the removal runs inside one transaction
+    /// (`persist.rs` 838-851), so an aborted attempt leaves the retry nothing to
+    /// finish and no condition that can differ between the two. Both ends are
+    /// covered: this test's always-failing trigger skips the store, and
+    /// `a_message_naming_one_parcels_in_both_lists_leaves_the_row_stored` runs
+    /// it after a removal that succeeded.
+    #[tokio::test]
+    async fn a_failed_removal_skips_the_store_rather_than_cover_the_row() {
+        let writer = land_writer();
+        refuse_land_deletes(&writer).await;
+        let mut land = seeded_land(&writer).await;
+        let id = land.parcel.id;
+        let before = land.parcel.name.clone();
+        land.parcel.name = "q224-must-not-land".to_owned();
+        let error = writer
+            .send(Some(land), vec![id])
+            .await
+            .expect_err("a removal that fails twice is reported on the ack");
+        assert!(
+            error.contains("store was skipped"),
+            "the ack names the skip, not just the failure: {error}"
+        );
+        let held = writer.parcels().await;
+        let parcel = held
+            .iter()
+            .find(|parcel| parcel.id == id)
+            .expect("the row the removal failed on is still there");
+        assert_eq!(
+            parcel.name, before,
+            "the store did not run, so the row still carries the bytes it arrived with"
+        );
+    }
+
+    /// The refusal detail is bounded and the rest counted. An outage refuses every
+    /// removal twice and the list is bounded at `region.land-removals`'s 65,536,
+    /// so without the cap the ack and the log record scale with that bound and one
+    /// string is allocated per parcel.
+    ///
+    /// The parcels are stored first because the refusal trigger is a `BEFORE
+    /// DELETE` on a row: a removal of a parcel the store does not hold deletes
+    /// nothing, fires no trigger and succeeds, which is what
+    /// `a_removal_of_a_parcel_nothing_stored_is_not_an_error` witnesses. Twelve
+    /// stored rows make twelve refusals, enough to pass the cap of eight.
+    #[tokio::test]
+    async fn a_refused_removal_list_quotes_a_bounded_detail_and_counts_the_rest() {
+        let writer = land_writer();
+        let seeded = seeded_land(&writer).await;
+        let ids: Vec<Uuid> = (0..12u128)
+            .map(|index| Uuid::from_u128(0xC0FF_EE00 + index))
+            .collect();
+        for id in &ids {
+            let mut land = seeded.clone();
+            land.parcel.id = *id;
+            writer
+                .send(Some(land), Vec::new())
+                .await
+                .expect("the row is stored so its removal has something to fail on");
+        }
+        refuse_land_deletes(&writer).await;
+        let error = writer
+            .send(None, ids.clone())
+            .await
+            .expect_err("every removal fails twice under the trigger");
+        assert!(
+            error.contains("store was skipped"),
+            "the ack still names the skip: {error}"
+        );
+        assert!(
+            error.contains("; and 4 more"),
+            "the four refusals past the cap are counted, not quoted: {error}"
+        );
+        for id in ids.iter().take(8) {
+            assert!(
+                error.contains(&id.to_string()),
+                "the first eight are quoted: {error}"
+            );
+        }
+        for id in ids.iter().skip(8) {
+            assert!(
+                !error.contains(&id.to_string()),
+                "the ninth and after are counted, not quoted: {error}"
+            );
+        }
+    }
+
+    /// The removals run in the order the message names, and a removal of a parcel
+    /// the store does not hold is not an error: the pin's `RemoveLandObject`
+    /// finds no row and returns, and so does this phase.
+    #[tokio::test]
+    async fn a_removal_of_a_parcel_nothing_stored_is_not_an_error() {
+        let writer = land_writer();
+        let land = seeded_land(&writer).await;
+        let absent = Uuid::from_u128(0xBEEF);
+        writer
+            .send(None, vec![absent, land.parcel.id])
+            .await
+            .expect("an absent removal is not a failure");
+        let held = writer.parcels().await;
+        assert!(
+            held.iter().all(|parcel| parcel.id != land.parcel.id),
+            "the second removal took the stored parcel"
+        );
     }
 
     /// One batch is one transaction, so a delete the store refuses rolls the
