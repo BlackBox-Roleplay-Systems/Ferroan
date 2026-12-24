@@ -1395,7 +1395,7 @@ fn groups_connector(run: &std::path::Path) -> Result<(), String> {
     drop(server);
 
     // The forms the Remote connector posted, in order: the METHOD of every
-    // request it made, and the exact body of eleven of them. A call the
+    // request it made, and the exact body of the ones listed below. A call the
     // connector did not make, or made twice or out of order, is a failure here
     // even when both answers above agree, and the bodies are the pin's
     // insertion order — `GroupsServiceRemoteConnector.cs` 79-455 with
