@@ -145,17 +145,19 @@ mod tests {
             false,
             || 1,
         );
-        assert!(build(
-            None,
-            &TerrainSettings::default(),
-            &settings(),
-            (256, 256),
-            [1000, 1000],
-            Uuid::nil(),
-            "Test",
-            &objects,
-        )
-        .is_none());
+        assert!(
+            build(
+                None,
+                &TerrainSettings::default(),
+                &settings(),
+                (256, 256),
+                [1000, 1000],
+                Uuid::nil(),
+                "Test",
+                &objects,
+            )
+            .is_none()
+        );
     }
 
     /// A box part with a default face, so the walk has something to read the
@@ -286,7 +288,10 @@ mod tests {
         ]);
         let prims = scene.map_prims();
         assert_eq!(
-            prims.iter().map(|prim| prim.position[0]).collect::<Vec<_>>(),
+            prims
+                .iter()
+                .map(|prim| prim.position[0])
+                .collect::<Vec<_>>(),
             [1.0, 2.0, 3.0]
         );
         // Three prims and not four: the empty group allocates nothing, because

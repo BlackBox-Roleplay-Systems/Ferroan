@@ -362,10 +362,7 @@ impl MapImageService {
             return Ok(Self::off());
         }
         // 79-81: no `[MapImageService]` section, no module.
-        if !config
-            .section_names()
-            .any(|name| name == "MapImageService")
-        {
+        if !config.section_names().any(|name| name == "MapImageService") {
             return Ok(Self::off());
         }
         let minutes = refresh_minutes(config)?;
@@ -568,10 +565,7 @@ fn refresh_minutes(config: &Config) -> Result<i32, RegionConfigError> {
 /// value wins and `Network` is the fallback, and the default `AuthType` is
 /// `None`. Any other `AuthType` leaves `m_Auth` null and the post carries no
 /// header, as the pin's does.
-fn basic_auth(
-    config: &Config,
-    section: &str,
-) -> Result<Option<HeaderValue>, RegionConfigError> {
+fn basic_auth(config: &Config, section: &str) -> Result<Option<HeaderValue>, RegionConfigError> {
     let setting = |key| {
         config
             .get(section, key)
@@ -584,7 +578,11 @@ fn basic_auth(
     // `m_Username + ":" + m_Password`, UTF-8, base64. A credential that is not
     // valid header text is refused rather than sent, as the pin's
     // `HeaderValue` constructor would throw.
-    let credentials = format!("{}:{}", setting("HttpAuthUsername"), setting("HttpAuthPassword"));
+    let credentials = format!(
+        "{}:{}",
+        setting("HttpAuthUsername"),
+        setting("HttpAuthPassword")
+    );
     let mut header = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(credentials)))
         .map_err(|_| value(section, "AuthType", "invalid credentials"))?;
     header.set_sensitive(true);
@@ -654,10 +652,7 @@ impl MapUploadClient {
         // which is the whole difference between the two dictionaries the pin
         // builds.
         if !scope.is_nil() {
-            fields.insert(
-                "SCOPE".into(),
-                Field::Uuid(scope.hyphenated().to_string()),
-            );
+            fields.insert("SCOPE".into(), Field::Uuid(scope.hyphenated().to_string()));
         }
         fields.insert("TYPE".into(), Field::Str("image/jpeg".to_string()));
         fields.insert("DATA".into(), Field::Str(STANDARD.encode(jpeg)));
@@ -675,9 +670,7 @@ impl MapUploadClient {
         let result = match as_str(reply.get("Result")) {
             Some(result) => result,
             None => {
-                tracing::debug!(
-                    "ferroan-region: map image service reply carries no Result field"
-                );
+                tracing::debug!("ferroan-region: map image service reply carries no Result field");
                 return Err(UploadFailure::Service(
                     "the reply carries no Result field".to_string(),
                 ));
@@ -685,9 +678,7 @@ impl MapUploadClient {
         };
         if result.is_empty() {
             tracing::debug!("ferroan-region: map image service AddMapTile unknown result field");
-            return Err(UploadFailure::Service(
-                "unknown result field".to_string(),
-            ));
+            return Err(UploadFailure::Service("unknown result field".to_string()));
         }
         if result.eq_ignore_ascii_case("success") {
             return Ok(());
@@ -766,16 +757,14 @@ pub async fn upload_region_tile(
         snapshot.region_size,
     )?;
     // 307: `scene.RegionInfo.ScopeID`, the `SCOPE` field of the post.
-    Ok(
-        cut_and_upload(
-            client,
-            snapshot.scope_id,
-            &snapshot.region_name,
-            &snapshot.region_loc,
-            &bitmap,
-        )
-        .await,
+    Ok(cut_and_upload(
+        client,
+        snapshot.scope_id,
+        &snapshot.region_name,
+        &snapshot.region_loc,
+        &bitmap,
     )
+    .await)
 }
 
 /// The drawing one worker run answers, and the one log line it writes when it
@@ -868,12 +857,8 @@ pub async fn cut_and_upload(
                 }
                 Some(sub) => {
                     let loc = [
-                        region_loc[0].saturating_add(
-                            u32::try_from(xx / cell).unwrap_or(u32::MAX),
-                        ),
-                        region_loc[1].saturating_add(
-                            u32::try_from(yy / cell).unwrap_or(u32::MAX),
-                        ),
+                        region_loc[0].saturating_add(u32::try_from(xx / cell).unwrap_or(u32::MAX)),
+                        region_loc[1].saturating_add(u32::try_from(yy / cell).unwrap_or(u32::MAX)),
                     ];
                     report.cells += 1;
                     if convert_and_upload(client, scope, region_name, &loc, &sub)
@@ -949,11 +934,7 @@ fn extract_subset(tile: &Bitmap, left: i32, top: i32, width: i32, height: i32) -
     // `i32::MAX`: the sum is checked before it is compared.
     let right = i64::from(left) + i64::from(width);
     let bottom = i64::from(top) + i64::from(height);
-    if left < 0
-        || top < 0
-        || right > i64::from(tile.width())
-        || bottom > i64::from(tile.height())
-    {
+    if left < 0 || top < 0 || right > i64::from(tile.width()) || bottom > i64::from(tile.height()) {
         return None;
     }
     let mut out = Bitmap::new(width, height)?;
@@ -1005,8 +986,8 @@ mod tests {
             Config::parse("[Modules]\nMapImageService = MapImageServiceModule\n").unwrap();
         assert!(!MapImageService::from_config(&no_section).unwrap().enabled());
         // 84-88: a negative refresh time.
-        let negative = MapImageService::from_config(&ini("http://127.0.0.1:9", "RefreshTime = -1\n"))
-            .unwrap();
+        let negative =
+            MapImageService::from_config(&ini("http://127.0.0.1:9", "RefreshTime = -1\n")).unwrap();
         assert!(!negative.enabled());
         // 90-95: no plugin name. The pin tests `service.Length == 0` at 91, so a
         // whitespace-only value passes that gate and reaches `LoadPlugin` (98),
@@ -1054,8 +1035,10 @@ mod tests {
     /// 2147460000, the last that fits; `docs/found/Q675.md` measures both.
     #[test]
     fn a_garbage_or_wrapping_refresh_time_stops_startup() {
-        assert!(MapImageService::from_config(&ini("http://127.0.0.1:9", "RefreshTime = soon\n"))
-            .is_err());
+        assert!(
+            MapImageService::from_config(&ini("http://127.0.0.1:9", "RefreshTime = soon\n"))
+                .is_err()
+        );
         assert!(
             MapImageService::from_config(&ini("http://127.0.0.1:9", "RefreshTime = 35792\n"))
                 .is_err()
@@ -1075,9 +1058,11 @@ mod tests {
     fn the_credentials_follow_the_sections_order() {
         let none = basic_auth(&ini("http://127.0.0.1:9", ""), "MapImageService").unwrap();
         assert!(none.is_none());
-        let other =
-            basic_auth(&ini("http://127.0.0.1:9", "AuthType = Digest\n"), "MapImageService")
-                .unwrap();
+        let other = basic_auth(
+            &ini("http://127.0.0.1:9", "AuthType = Digest\n"),
+            "MapImageService",
+        )
+        .unwrap();
         assert!(other.is_none());
 
         let section_wins = Config::parse(
@@ -1109,9 +1094,11 @@ mod tests {
              [MapImageService]\nAuthType = None\n",
         )
         .unwrap();
-        assert!(basic_auth(&section_none, "MapImageService")
-            .unwrap()
-            .is_none());
+        assert!(
+            basic_auth(&section_none, "MapImageService")
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// `Basic <base64(user:pass)>`, read back off the header.
@@ -1138,6 +1125,210 @@ mod tests {
         // A module that is off never reaches a drawing, and logs nothing
         // (`AddRegion` 132-133 returns before any line either).
         assert_eq!(MapImageService::off().request(), Trigger::Disabled);
+    }
+
+    /// A region frame with the geometry the row's evidence names: a 256 by 256
+    /// heightmap, so the drawn tile is one [`CELL`] square and one post carries
+    /// it, and one visible prim, so the drawing goes through the frame's
+    /// `map_prims` walk and not only through the terrain. The frame starts a
+    /// thread of its own (D6) and answers the worker's reading on it, which is
+    /// what makes this a test of the worker and not of the frame.
+    fn region_frame() -> TerrainFrame {
+        let mut part = ferroan_scene::blank_part();
+        // `pcode` 9 with a zero state is the pin's box, and the scale is inside
+        // every default `PhysicsScaleLimits` bound, as in the frame's own tests.
+        part.shape.pcode = 9;
+        part.shape.state = 0;
+        part.shape.scale = [1.0, 2.0, 3.0];
+        part.group_position = [10.0, 20.0, 30.0];
+        let mut entry = ferroan_types::TextureEntry::new(Uuid::nil());
+        entry.apply_default(&ferroan_types::TextureFaceSet {
+            rgba: Some(ferroan_types::Color4::from_bytes(200, 100, 50, 255)),
+            ..ferroan_types::TextureFaceSet::default()
+        });
+        part.shape.texture = entry.to_bytes();
+        TerrainFrame::with_objects(
+            Some(ferroan_scene::Heightmap::from_cells(
+                256,
+                256,
+                vec![12.0f32; 256 * 256],
+            )),
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .expect("a region with a heightmap starts a frame")
+    }
+
+    /// A loopback map service that records every posted body and announces each
+    /// arrival on the returned receiver. With `hold_first` the first reply waits
+    /// on the returned [`Notify`], so a test can put a second request in while
+    /// the worker is still drawing; [`Notify::notify_one`] stores a permit, so
+    /// the release may land before or after that wait and the test does not have
+    /// to order them.
+    async fn recording_stub(
+        hold_first: bool,
+    ) -> (
+        u16,
+        Arc<std::sync::Mutex<Vec<String>>>,
+        Option<Arc<Notify>>,
+        tokio::sync::mpsc::Receiver<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, routing::post};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gate = hold_first.then(|| Arc::new(Notify::new()));
+        let (arrived_tx, arrived_rx) = tokio::sync::mpsc::channel(8);
+        let held_first = Arc::new(AtomicBool::new(true));
+        let recorder = Arc::clone(&seen);
+        let held = gate.clone();
+        let opener = held_first;
+        let app = Router::new().route(
+            "/map",
+            post(move |body: String| {
+                let recorder = Arc::clone(&recorder);
+                let held = held.clone();
+                let opener = Arc::clone(&opener);
+                let arrived_tx = arrived_tx.clone();
+                async move {
+                    recorder.lock().unwrap().push(body);
+                    let _ = arrived_tx.try_send(());
+                    if let Some(held) = held.as_ref() {
+                        // Only the first reply is held; every later one answers
+                        // at once, which is what lets the second drawing finish.
+                        if opener.swap(false, Ordering::AcqRel) {
+                            held.notified().await;
+                        }
+                    }
+                    (axum::http::StatusCode::OK, success())
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (port, seen, gate, arrived_rx, server)
+    }
+
+    /// Wait for the stub to announce an arrival, under a deadline: the worker
+    /// draws on a task and posts over a socket, and a missing deadline would
+    /// hang the test instead of failing it.
+    async fn arrived(rx: &mut tokio::sync::mpsc::Receiver<()>, what: &str) {
+        let got = tokio::time::timeout(Duration::from_secs(60), rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("the stub saw no arrival within 60 s: {what}"));
+        got.expect("the stub is still up");
+    }
+
+    /// Take the one slot under a deadline. A refused [`MapImageService::request`]
+    /// consumes nothing and starts nothing, so retrying is safe, and the deadline
+    /// is what turns a worker that never cleared the slot into a failure rather
+    /// than a hang.
+    async fn request_until_accepted(service: &MapImageService) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            if service.request() == Trigger::Accepted {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the worker never released the one slot"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The worker itself, which no other test in the crate reaches:
+    /// [`MapImageService::spawn`] is called nowhere else, so the permit at 320,
+    /// the drawing it wakes and the release at 524 could each be deleted and the
+    /// suite would stay green. This drives the real loop over a real frame and a
+    /// real socket: an accepted request draws and posts, a request that lands
+    /// while that drawing is in flight is refused on the same slot and not
+    /// queued, and once the drawing has finished a later one is accepted and
+    /// posts again. `one_slot_and_no_queue` above witnesses the CAS alone.
+    #[tokio::test]
+    async fn the_worker_draws_and_posts_and_holds_the_one_slot() {
+        let (port, seen, gate, mut arrivals, server) = recording_stub(true).await;
+        let service =
+            MapImageService::from_config(&ini(&format!("http://127.0.0.1:{port}"), "")).unwrap();
+        assert!(service.enabled());
+        let frame = Arc::new(region_frame());
+        let worker = service
+            .spawn(Arc::clone(&frame))
+            .expect("an enabled module starts one worker");
+
+        // The registration request `startup.rs` 2016 raises, answered by the
+        // worker and not by the caller: the frame thread only took the reading.
+        assert_eq!(service.request(), Trigger::Accepted);
+        arrived(&mut arrivals, "the registration drawing").await;
+
+        // The stub is holding that drawing's reply, so the worker is inside
+        // `draw_and_post` and the slot is taken. A second request -- the pin's
+        // second `Elapsed`, which its guard at 169-170 lets through and which
+        // TB434 files -- is refused here and not queued behind the first.
+        assert_eq!(service.request(), Trigger::Busy);
+        assert_eq!(service.request(), Trigger::Busy);
+        assert_eq!(seen.lock().unwrap().len(), 1, "a refusal posts nothing");
+
+        // Release the reply. The worker finishes the drawing and is the only
+        // thing that clears the slot, so the next request is accepted and draws
+        // and posts a second time.
+        gate.expect("the stub holds the first reply").notify_one();
+        request_until_accepted(&service).await;
+        arrived(&mut arrivals, "the second drawing").await;
+
+        worker.abort();
+        server.abort();
+        frame.stop();
+        let bodies = seen.lock().unwrap();
+        assert_eq!(bodies.len(), 2, "two drawings, two posts, nothing queued");
+        for body in bodies.iter() {
+            // One 256 m cell for a 256 by 256 metre region: the region's own
+            // location, the pin's term order and the JPEG the encoder wrote.
+            assert!(body.starts_with("X=0&Y=0&"), "the region's first cell");
+            assert!(body.contains("TYPE=image%2fjpeg"), "a JPEG post");
+            assert!(body.contains("&DATA="), "the tile's bytes");
+        }
+    }
+
+    /// The refresh arm. `HandleMaptileRefresh` (164-189) fires from a timer and
+    /// `spawn`'s interval arm at 529-540 is what arms it, so a tick alone must
+    /// draw and post with nobody calling [`MapImageService::request`]. The
+    /// period cannot come from the configuration -- `refresh_minutes` (557)
+    /// reads minutes and `m_refreshtime = refreshminutes * 60 * 1000` (108)
+    /// multiplies by 60 -- so a test that waited for the shortest configured
+    /// period would wait a minute; this builds the worker's own state at 50 ms
+    /// instead, and `an_absent_or_zero_refresh_leaves_the_timer_off_and_the_module_loaded`
+    /// witnesses the half `from_config` owns.
+    #[tokio::test]
+    async fn the_refresh_interval_arms_a_drawing_without_a_request() {
+        let (port, seen, _gate, mut arrivals, server) = recording_stub(false).await;
+        let service = MapImageService {
+            inner: Some(Arc::new(Inner {
+                client: MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap(),
+                refresh: Some(Duration::from_millis(50)),
+                trigger: Notify::new(),
+                busy: AtomicBool::new(false),
+            })),
+        };
+        let frame = Arc::new(region_frame());
+        let worker = service
+            .spawn(Arc::clone(&frame))
+            .expect("an enabled module starts one worker");
+
+        // No `request` from anyone: the tick is the only trigger, and it is the
+        // registration path that is covered above.
+        arrived(&mut arrivals, "the refresh tick's drawing").await;
+
+        worker.abort();
+        server.abort();
+        frame.stop();
+        let bodies = seen.lock().unwrap();
+        assert_eq!(bodies.len(), 1, "one tick, one drawing, one post");
+        assert!(bodies[0].contains("TYPE=image%2fjpeg"));
     }
 
     /// `SKBitmap.ExtractSubset` (262) answers false when the subset is outside
@@ -1215,7 +1406,10 @@ mod tests {
                     ),
                     "3" => (axum::http::StatusCode::OK, failure("")),
                     "4" => (axum::http::StatusCode::OK, envelope("<Result></Result>")),
-                    "5" => (axum::http::StatusCode::OK, envelope("<Result>Maybe</Result>")),
+                    "5" => (
+                        axum::http::StatusCode::OK,
+                        envelope("<Result>Maybe</Result>"),
+                    ),
                     "6" => (
                         axum::http::StatusCode::OK,
                         envelope("<Other>something</Other>"),
@@ -1229,7 +1423,10 @@ mod tests {
                         axum::http::StatusCode::OK,
                         "<Result>Success</Result>".to_owned(),
                     ),
-                    "10" => (axum::http::StatusCode::OK, envelope("<Result>SUCCESS</Result>")),
+                    "10" => (
+                        axum::http::StatusCode::OK,
+                        envelope("<Result>SUCCESS</Result>"),
+                    ),
                     _ => (axum::http::StatusCode::OK, success()),
                 }
             }),
@@ -1277,7 +1474,10 @@ mod tests {
                 )),
             ),
             (3, Err(UploadFailure::Service(String::new()))),
-            (4, Err(UploadFailure::Service("unknown result field".to_owned()))),
+            (
+                4,
+                Err(UploadFailure::Service("unknown result field".to_owned())),
+            ),
             (
                 5,
                 Err(UploadFailure::Service(
@@ -1342,7 +1542,8 @@ mod tests {
         let client = MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
         let cell = i32::try_from(CELL).unwrap();
         let tile = Bitmap::new(cell, cell).unwrap();
-        let report = cut_and_upload(&client, Uuid::from_u128(3), "Test", &[1024, 2048], &tile).await;
+        let report =
+            cut_and_upload(&client, Uuid::from_u128(3), "Test", &[1024, 2048], &tile).await;
         assert_eq!(
             report,
             UploadReport {
@@ -1362,7 +1563,8 @@ mod tests {
         let (port, task) = stub().await;
         let client = MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
         let tile = Bitmap::new(512, 512).unwrap();
-        let report = cut_and_upload(&client, Uuid::from_u128(3), "Test", &[1024, 2048], &tile).await;
+        let report =
+            cut_and_upload(&client, Uuid::from_u128(3), "Test", &[1024, 2048], &tile).await;
         assert_eq!(
             report,
             UploadReport {
@@ -1485,8 +1687,14 @@ mod tests {
         let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
         let client = MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
         let scope = Uuid::parse_str("00000000-0000-4000-8000-000000000003").unwrap();
-        client.add_map_tile(1, 2, scope, &[0xFB, 0xFF, 0xBF, 0x00]).await.unwrap();
-        client.add_map_tile(1, 2, Uuid::nil(), &[0xFB, 0xFF, 0xBF, 0x00]).await.unwrap();
+        client
+            .add_map_tile(1, 2, scope, &[0xFB, 0xFF, 0xBF, 0x00])
+            .await
+            .unwrap();
+        client
+            .add_map_tile(1, 2, Uuid::nil(), &[0xFB, 0xFF, 0xBF, 0x00])
+            .await
+            .unwrap();
         task.abort();
         let bodies = seen.lock().unwrap();
         assert_eq!(bodies.len(), 2);

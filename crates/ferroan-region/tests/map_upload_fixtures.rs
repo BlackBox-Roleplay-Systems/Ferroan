@@ -40,10 +40,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use axum::Router;
 use axum::extract::Request;
 use axum::response::IntoResponse;
 use axum::routing::any;
-use axum::Router;
 use base64::Engine;
 use ferroan_region::map_upload::{MapUploadClient, UploadFailure};
 use serde_json::Value;
@@ -70,7 +70,10 @@ fn manifest() -> Vec<String> {
         .expect("the map-upload manifest is readable");
     let mut lines = text.lines();
     let format = lines.next().expect("an empty manifest").to_owned();
-    let revision = lines.next().expect("a manifest with no revision").to_owned();
+    let revision = lines
+        .next()
+        .expect("a manifest with no revision")
+        .to_owned();
     let _source = lines.next().expect("a manifest with no source note");
     assert_eq!(
         format, "format 1",
@@ -81,7 +84,10 @@ fn manifest() -> Vec<String> {
         format!("revision {}", ferroan_http::REFERENCE_TRANQUILLITY_REVISION),
         "the fixtures were not generated at the pin this port claims"
     );
-    lines.map(str::to_owned).filter(|name| !name.is_empty()).collect()
+    lines
+        .map(str::to_owned)
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 fn case(name: &str) -> Value {
@@ -110,7 +116,10 @@ fn recorded_tile(name: &str, value: &Value) -> Vec<u8> {
     let tile = base64::engine::general_purpose::STANDARD
         .decode(data)
         .unwrap_or_else(|error| panic!("{name}: the recorded DATA is not base64: {error}"));
-    let hex: String = Sha256::digest(&tile).iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex: String = Sha256::digest(&tile)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     assert_eq!(
         hex,
         field(value, &["sent", "tile_sha256"], name),
@@ -184,7 +193,10 @@ fn the_folder_holds_exactly_the_manifest() {
         .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
         .collect();
     on_disk.sort();
-    assert_eq!(on_disk, listed, "the fixture folder and its manifest disagree");
+    assert_eq!(
+        on_disk, listed,
+        "the fixture folder and its manifest disagree"
+    );
 }
 
 /// Every recorded request is the bytes Ferroan posts, and every recorded answer
@@ -208,7 +220,10 @@ async fn every_recorded_case_matches_the_pinned_connector() {
             .as_i64()
             .unwrap_or_else(|| panic!("{name}: no sent Y"));
         assert!(
-            x >= i32::MIN as i64 && x <= i32::MAX as i64 && y >= i32::MIN as i64 && y <= i32::MAX as i64,
+            x >= i32::MIN as i64
+                && x <= i32::MAX as i64
+                && y >= i32::MIN as i64
+                && y <= i32::MAX as i64,
             "{name}: the recorded location does not fit an i32"
         );
         let scope = field(&value, &["sent", "scope"], name)
@@ -216,15 +231,17 @@ async fn every_recorded_case_matches_the_pinned_connector() {
             .unwrap_or_else(|error| panic!("{name}: the recorded scope is not a UUID: {error}"));
         let status = value["injected_response"]["status"]
             .as_u64()
-            .unwrap_or_else(|| panic!("{name}: no injected status"))
-            as u16;
+            .unwrap_or_else(|| panic!("{name}: no injected status")) as u16;
         let accepted = value["outcome"]["accepted"]
             .as_bool()
             .unwrap_or_else(|| panic!("{name}: no recorded outcome"));
         let reason = field(&value, &["outcome", "reason"], name).to_owned();
 
-        let (port, task, seen) =
-            responder(status, field(&value, &["injected_response", "body"], name).to_owned()).await;
+        let (port, task, seen) = responder(
+            status,
+            field(&value, &["injected_response", "body"], name).to_owned(),
+        )
+        .await;
         let client =
             MapUploadClient::new(&format!("http://127.0.0.1:{port}"), None).expect("a client");
         let outcome = client.add_map_tile(x as i32, y as i32, scope, &tile).await;
@@ -282,9 +299,9 @@ async fn every_recorded_case_matches_the_pinned_connector() {
                     "{name}: Ferroan refused with {got:?}, the pin refused with {reason:?}"
                 );
             }
-            (Ok(()), false) => panic!(
-                "{name}: the pinned connector refused this reply and Ferroan accepted it"
-            ),
+            (Ok(()), false) => {
+                panic!("{name}: the pinned connector refused this reply and Ferroan accepted it")
+            }
             (Err(got), true) => panic!(
                 "{name}: the pinned connector accepted this reply and Ferroan refused it with {got:?}"
             ),
@@ -298,5 +315,9 @@ async fn every_recorded_case_matches_the_pinned_connector() {
         }
         compared += 1;
     }
-    assert_eq!(compared, names.len(), "not every recorded case was compared");
+    assert_eq!(
+        compared,
+        names.len(),
+        "not every recorded case was compared"
+    );
 }
