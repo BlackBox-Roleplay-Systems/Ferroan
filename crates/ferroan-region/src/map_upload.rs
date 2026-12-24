@@ -510,14 +510,23 @@ impl MapImageService {
             let mut interval = period.map(|period| {
                 let mut interval =
                     tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-                // A delayed tick is not a queued one. The worker draws one tile
-                // and refuses the next request while it does, so a tick that
-                // lands during a draw is refused under `mapupload.busy` rather
-                // than held for later. The pin's `System.Timers.Timer` with
-                // `AutoReset` does fire again during a draw and its guard at
-                // 169–170 is measured against the last completed refresh, so
-                // the pin posts a second tile for the same region instead;
-                // docs/found/Q675.md carries the measurement.
+                // A delayed tick is not a queued one, and not a refused one
+                // either. The drawing and the tick are two `select!` branches,
+                // so while a drawing is awaited the interval is not polled and a
+                // tick whose deadline falls inside the draw is not observed
+                // then; the slot is cleared when the drawing finishes, before the
+                // loop next polls it. The overdue tick is therefore not what
+                // `mapupload.busy` refuses -- that refuses a request an outside
+                // caller raises while a drawing holds the slot -- but fires once,
+                // late, as the worker returns to the loop, and is accepted:
+                // `MissedTickBehavior::Delay` absorbs the missed ticks into that
+                // one and schedules the next a full period later, so the worker
+                // draws again straight away rather than bursting through them.
+                // The pin's `System.Timers.Timer` with `AutoReset` instead fires
+                // again during a draw and its guard at 169–170 is measured
+                // against the last completed refresh, so the pin posts a second
+                // tile for the same region instead; docs/found/Q675.md carries
+                // the measurement.
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 interval
             });
