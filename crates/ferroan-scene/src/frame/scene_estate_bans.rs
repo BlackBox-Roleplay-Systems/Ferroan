@@ -51,8 +51,8 @@
 //! The estate ban delta's frame half (Q618): the ban branch the region's
 //! gate routes here runs against the live estate model — the cap, the
 //! duplicate, `EstateSettings.AddBan`'s own fold, the allow entry, the two
-//! removals — and answers the branch's alerts, the flush's allow-and-ban
-//! lists and the root agent's send-home.
+//! removals — and answers the branch's alerts, the flag that queues the
+//! flush's allow-and-ban lists, and the root agent's send-home.
 //!
 //! The pin's worker mutates its one live `EstateSettings` object
 //! (`Scene.RegionInfo.EstateSettings`, `EstateManagementModule.cs` 915) and
@@ -118,7 +118,12 @@
 //!   es.EstateID)` — the allow list unfiltered, the ban list through
 //!   `SendBannedUserList`'s zero-id drop (6621–6633; a Rust row is never
 //!   null, so the zero test is the whole of what is left). The add branch
-//!   queues the reply only when neither refusal fired (1155–1156).
+//!   queues the entry only when neither refusal fired (1155–1156). Since
+//!   Q619 the branch answers the entry's flag and not the packets: the
+//!   allow branch (960–1013) writes the same dictionary entry for the same
+//!   client, and the flush reads the live lists after both ran, so the
+//!   frame's arm builds the pair once through
+//!   [`crate::estate::estate_allowed_or_ban_packets`].
 //!
 //! The store swap is not this row's: the pin's flush persists the changed
 //! settings (871) before it sends, and Ferroan writes no store row — the
@@ -131,7 +136,7 @@ use super::*;
 
 use crate::estate::{
     BAN_ADMIN_ALERT, BAN_ALREADY_ALERT, BAN_FULL_ALERT, BAN_NOT_LIST_ALERT, ESTATE_BAN_LIMIT,
-    ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, EstateBanSends, EstateBansDelta, estate_list_packets,
+    EstateBansDelta, EstateBranchSends,
 };
 use crate::estate_store::EstateBan;
 
@@ -141,8 +146,9 @@ impl Scene {
     /// startup. The gate has already answered the outer gate (11149), the
     /// owner drop (816–817) and the permissions read (1068); what remains
     /// reads and writes the model, and the answer is what the requesting
-    /// viewer's feed receives — [`EstateBanSends::alerts`] in the pin's
-    /// inline order and [`EstateBanSends::replies`] the flush's two lists.
+    /// viewer's feed receives — [`EstateBranchSends::alerts`] in the pin's
+    /// inline order and [`EstateBranchSends::queued`] the flag that makes
+    /// the frame's arm send the flush's two lists.
     ///
     /// The send-home leg runs after both branches: the pin runs it inside
     /// the add branch, before the remove branch (1138–1150 then 1159), and
@@ -154,7 +160,7 @@ impl Scene {
         &mut self,
         agent: Uuid,
         delta: &EstateBansDelta,
-    ) -> EstateBanSends {
+    ) -> EstateBranchSends {
         let mut alerts = Vec::new();
         let mut queue_reply = false;
         let mut send_home = false;
@@ -249,39 +255,15 @@ impl Scene {
         if send_home {
             self.estate_ban_send_home(delta.target);
         }
-        let mut replies = Vec::new();
-        if queue_reply {
-            // The flush's two lists (880–882), read after both branches ran:
-            // the allow list as `SendEstateList` takes it, unfiltered, and
-            // the ban list through `SendBannedUserList`'s zero-id drop
-            // (6624–6631).
-            let estate = &self.region_info.estate;
-            for packet in estate_list_packets(
-                agent,
-                delta.invoice,
-                estate.estate_id,
-                ESTATE_CODE_ALLOW,
-                &estate.allowed,
-            ) {
-                replies.push(packet);
-            }
-            let banned: Vec<Uuid> = estate
-                .bans
-                .iter()
-                .map(|ban| ban.banned)
-                .filter(|banned| !banned.is_nil())
-                .collect();
-            for packet in estate_list_packets(
-                agent,
-                delta.invoice,
-                estate.estate_id,
-                ESTATE_CODE_BANS,
-                &banned,
-            ) {
-                replies.push(packet);
-            }
+        // The pin's dictionary entry (845) rather than the pair itself: the
+        // allow branch may have queued the same entry for this client in the
+        // same delta (991–992, 1011–1012), and the flush reads the live lists
+        // after both branches ran (876–884), so the frame's arm builds the
+        // pair once from the two flags.
+        EstateBranchSends {
+            alerts,
+            queued: queue_reply,
         }
-        EstateBanSends { alerts, replies }
     }
 
     /// The send-home leg (1138–1150): the pin reads

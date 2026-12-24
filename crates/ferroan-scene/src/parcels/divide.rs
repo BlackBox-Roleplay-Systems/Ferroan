@@ -66,7 +66,7 @@ use uuid::Uuid;
 
 use crate::client_flags::PermissionMode;
 
-use super::{Parcel, ParcelMap, edit};
+use super::{Parcel, ParcelMap, edit, properties};
 
 /// `Constants.LandUnit` (Constants.cs 56): a parcel's cells are four metres
 /// across, and every bound the pin divides by it.
@@ -288,9 +288,10 @@ impl ParcelMap {
         created.location = [0.0; 3];
         created.look_at = [0.0; 3];
         // Q648: the copy would otherwise inherit the parent's stored
-        // bitmap bytes, and the cut has no land row of its own — a store
-        // write for it takes the writer's whole-region fallback, not the
-        // parent's column.
+        // bitmap bytes, and the cut has no land row of its own. The clear
+        // still holds for the copy; Q224 replaces what it leaves behind with
+        // the re-encode after the grid moves, because the pin's `SetLandBitmap`
+        // at 1284 re-encodes the cut's `LandData.Bitmap` before 1316 stores it.
         created.stored_bitmap = None;
 
         // 1284: SetLandBitmap(GetSquareLandBitmap(start, end)), which fills a
@@ -381,6 +382,27 @@ impl ParcelMap {
             }
         }
 
+        // 1284 and 1295: `SetLandBitmap` on the cut and on the parent, and each
+        // ends in `ForceUpdateLandInfo` (LandObject.cs 1188-1192), which
+        // re-encodes that parcel's `LandData.Bitmap` through
+        // `ConvertLandBitmapToBytes` before 1313 stores the parent and 1316 the
+        // cut. The pin's array is per parcel — a fresh region-sized grid holding
+        // only the selection for the cut, the parent's own less the selection —
+        // and `land_bitmap` over the moved grid answers both, as the cells
+        // carrying that local id.
+        //
+        // Q224: these are the bytes the store write carries. Q648 left the cut
+        // at `None` and the parent at the bytes its load read while D39's gate
+        // kept both of them off the store; with the gate open, those would have
+        // gone out as the writer's whole-region fallback and the pre-split
+        // cells — two rows that overlap on the next load, where
+        // `ParcelMap::insert` keeps the first and drops the second.
+        let created_index = parcels.len() - 1;
+        let parent_bytes = properties::land_bitmap(grid, self.width, start_id.max(0) as u32);
+        let cut_bytes = properties::land_bitmap(grid, self.width, new_id.max(0) as u32);
+        parcels[index].stored_bitmap = Some(Arc::from(parent_bytes));
+        parcels[created_index].stored_bitmap = Some(Arc::from(cut_bytes));
+
         // ForceUpdateLandInfo (1188-1192) recounts both parcels from the grid,
         // and the TriggerParcelPrimCountUpdate SendLandUpdateToAvatarsOverMe
         // runs (1009) reaches FinalizeLandPrimCountUpdate (1157-1193), which
@@ -403,9 +425,11 @@ impl ParcelMap {
         // on a region with terrain. docs/found/Q649.md records the departure
         // and P5.18k (Q624), the first writer of the running heightmap, is the
         // row that can close it.
-        // Q648's bitmap bytes ride the parcel itself: the parent keeps
-        // the bytes its load read, and the created parcel cleared them
-        // where `LandObject.Copy` built it, having no land row of its own.
+        //
+        // The bitmap bytes are not set here: the re-encode above the recount
+        // already put each parcel's own cells on it, which is what Q648's
+        // "the bytes ride the parcel" rule reads for a mutation that moves
+        // cells. `refresh_box` and `recount_areas` touch neither.
         let mut map = Self {
             width: self.width,
             cells,
@@ -413,7 +437,6 @@ impl ParcelMap {
             ban: Arc::clone(&self.ban),
             text_limit: self.text_limit,
         };
-        let created_index = map.parcels.len() - 1;
         map.refresh_box(start_id);
         map.refresh_box(new_id);
         Some(Subdivide {
@@ -820,37 +843,66 @@ mod tests {
         assert_eq!(created.access[0].agent, STRANGER);
     }
 
-    /// Q648: the bytes ride the parcel, and the created parcel is the one
-    /// site that must not carry them — `LandObject.Copy` clones the parent,
-    /// so the cut clears them where it builds, and a store write for it
-    /// takes the writer's whole-region fallback. The parent keeps the bytes
-    /// its load read, and the rebuilt map answers them for it and none for
-    /// the cut.
+    /// Q648: the bytes ride the parcel, and the created parcel is the one site
+    /// that must not inherit the parent's — `LandObject.Copy` (412-419) clones
+    /// the whole `LandData`, so the cut clears them where it builds.
+    ///
+    /// Q224: what replaces them is the pin's own re-encode, and this is the
+    /// test that says so. `SetLandBitmap` at 1284 builds the cut's array over
+    /// the selection and at 1295 takes the selection out of the parent's, and
+    /// each ends in `ForceUpdateLandInfo` (LandObject.cs 1188-1192), which
+    /// writes `ConvertLandBitmapToBytes` into `LandData.Bitmap` before 1313
+    /// stores the parent and 1316 the cut. A divide therefore moves cells, and
+    /// Q648's "the bytes its load read" answers an edit, which moves none.
+    ///
+    /// The two must not be the pre-split pair. With the cut at `None` the
+    /// writer falls back to 512 bytes of `0xFF` and the parent keeps its
+    /// whole-region claim, so the two rows written overlap and the next load's
+    /// `ParcelMap::insert` keeps one and drops the other.
+    ///
+    /// `cover()` is one parcel over a 256 m region — 64 cells a side, eight
+    /// bytes a row, Y outer and X inner with the low bit first — and the
+    /// selection is the west half, so bytes 0-3 of every row are the cut's and
+    /// bytes 4-7 the parent's.
     #[test]
-    fn the_created_parcel_carries_none_of_the_parents_stored_bitmap() {
+    fn a_divide_re_encodes_both_parcels_stored_bitmaps() {
         let mut map = cover();
-        let bytes: Arc<[u8]> = Arc::from([0x82u8, 1, 2, 3].as_slice());
-        map.parcels[0].stored_bitmap = Some(Arc::clone(&bytes));
+        let before = properties::land_bitmap(&map.cells, map.width, 1);
+        map.parcels[0].stored_bitmap = Some(Arc::from(before.clone()));
         let outcome =
             divide(&map, OWNER, &OPEN, (0, 0, 128, 256)).expect("the west half subdivides");
-        assert_eq!(
-            outcome.created.stored_bitmap, None,
-            "the cut has no land row of its own"
+
+        let parent = outcome
+            .parent
+            .stored_bitmap
+            .clone()
+            .expect("the parent's own cells");
+        let cut = outcome
+            .created
+            .stored_bitmap
+            .clone()
+            .expect("the cut's own cells");
+        assert_eq!(parent.len(), before.len(), "the region's byte length");
+        assert_eq!(cut.len(), before.len());
+        assert_ne!(
+            &parent[..],
+            before.as_slice(),
+            "the parent does not keep the bytes its load read"
         );
-        assert_eq!(
-            outcome.parent.stored_bitmap.as_deref(),
-            Some([0x82u8, 1, 2, 3].as_slice()),
-            "the parent keeps the bytes its load read"
-        );
+        for (i, (p, c)) in parent.iter().zip(cut.iter()).enumerate() {
+            let west = i % 8 < 4;
+            assert_eq!(*c, if west { 0xff } else { 0x00 }, "byte {i}: the cut");
+            assert_eq!(*p, if west { 0x00 } else { 0xff }, "byte {i}: the parent");
+        }
         assert_eq!(
             outcome.map.stored_bitmap(outcome.parent.local_id),
-            Some([0x82u8, 1, 2, 3].as_slice()),
-            "and the rebuilt map answers them for the parent"
+            Some(&parent[..]),
+            "and the rebuilt map answers the parent's cells for its store"
         );
         assert_eq!(
             outcome.map.stored_bitmap(outcome.created.local_id),
-            None,
-            "and none for the cut"
+            Some(&cut[..]),
+            "and the cut's for its own"
         );
     }
 

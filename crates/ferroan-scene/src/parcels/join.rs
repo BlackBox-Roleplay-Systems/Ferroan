@@ -82,7 +82,7 @@ use std::sync::Arc;
 
 use ferroan_diag::{Kind, PARCEL_JOIN_WALK};
 
-use super::{Parcel, ParcelMap, divide, edit};
+use super::{Parcel, ParcelMap, divide, edit, properties};
 
 /// What one `Join` stored, and the map that holds it.
 ///
@@ -289,12 +289,29 @@ impl ParcelMap {
             }
         }
 
+        // 1400-1401: `SetLandBitmap(MergeLandBitmaps(...))` on the master, run
+        // before `performFinalLandJoin` and inside the land list's lock, and
+        // `SetLandBitmap` ends in `ForceUpdateLandInfo` (LandObject.cs
+        // 1188-1192), which re-encodes `LandData.Bitmap` through
+        // `ConvertLandBitmapToBytes`. 917's `UpdateLandObject` then stores the
+        // master with the union on it.
+        //
+        // Q224: those are the bytes the store write carries. Q648's "the bytes
+        // ride the parcel" rule answers the load's for an edit, and an edit
+        // moves no cell; a join moves cells and the pin re-encodes there. Left
+        // at the load's, the master's row would claim only its own cells while
+        // the slaves' rows were deleted at 916, so the next load would find the
+        // joined-over cells unclaimed and `fill_unclaimed` would generate a new
+        // parcel for them — the join lost on restart.
+        let merged_bytes = properties::land_bitmap(grid, self.width, master_id);
+
         // 915: the dwell sums in the slave-list order, master first — f32
         // addition is not associative, and the fixture records the bits.
         let mut master = parcels[master_position].clone();
         for &position in &selected {
             master.dwell += parcels[position].dwell;
         }
+        master.stored_bitmap = Some(Arc::from(merged_bytes));
         // 916: removeLandObject dropped the slave. The slot keeps its position
         // so no later parcel moves, and its local id goes to zero — the id no
         // cell reads as a parcel and by_local_id refuses. 917's
@@ -324,8 +341,8 @@ impl ParcelMap {
         // stored. A removed parcel's box goes with its slot; nothing reads it.
         // Q648's bitmap bytes ride the parcel itself: a removed
         // parcel's slot keeps its position (its local id goes to zero)
-        // and its bytes with it, and the master's clone carries the
-        // bytes its load read.
+        // and its bytes with it. The master's are the re-encode above, not the
+        // bytes its load read, because 1400 re-encodes them before 917 stores.
         let mut map = Self {
             width: self.width,
             cells,
