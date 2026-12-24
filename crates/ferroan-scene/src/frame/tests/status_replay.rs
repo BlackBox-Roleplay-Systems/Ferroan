@@ -1349,6 +1349,16 @@ fn ran_name(event: RanEvent) -> &'static str {
         // carry, so the two vocabularies agree, as every arm above does.
         RanEvent::OnDamage => "ON_DAMAGE",
         RanEvent::FinalDamage => "FINAL_DAMAGE",
+        // Q809's, which this row's own variant left the match non-exhaustive —
+        // the break after the two damage ones, and the second the row's own
+        // caused. This row's scripts never post one, and the arm is here for the
+        // same reason the rest are, so a variant the engine grows cannot reach a
+        // trace comparison unnamed. The word is the pin's own —
+        // `SupportedEventList.cs` 50 at Pin10 7dbaf74dd6 spells the event
+        // `RUN_TIME_PERMISSIONS`, which is also what `events.rs`'s
+        // post-payload name and `executor.rs`'s `RanEvent` display carry for
+        // it, so the three vocabularies agree, as the damage arms' did.
+        RanEvent::RunTimePermissions => "RUN_TIME_PERMISSIONS",
         // Q466's four target events, which this row adds. Unlike the control,
         // http-response, object-rez and linkset-data variants above — which
         // main grew between rounds — these four are the merging row's own, and

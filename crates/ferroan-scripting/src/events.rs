@@ -1078,6 +1078,20 @@ pub enum SessionPost {
     /// detect array is the empty one the delivery carries until the
     /// `llDetectedDamage` row lands the records.
     Damage(DamagePost),
+    /// A `run_time_permissions` event, with the granted mask (Q809's channel):
+    /// the frame posts it to the one script whose `llRequestPermissions` the
+    /// granter's viewer answered, and to the script of a request the pin's own
+    /// lifecycle branches end (`LSLSystemAPI.cs` 3281-3283 for the implicit
+    /// grant, 3318-3320 for the answer, 3345-3352 for the zero agent and zero
+    /// mask and 3362-3369 for the absent granter, each
+    /// `PostScriptEvent(m_itemID, new EventParams("run_time_permissions", new
+    /// object[] { … }, new DetectParams[0]))`). The mask is the integer the
+    /// post builds — `(int)item.PermsMask` on the three grant paths and the
+    /// literal `0` on the two lifecycle ones — and the detect array is the
+    /// empty one the pin's call builds. A script whose state has no
+    /// `run_time_permissions()` handler drops the event at delivery, as the
+    /// pin's `FindEventHandler` does.
+    RunTimePermissions(i32),
     /// A target event, with the values its handler reads (Q466): the region's
     /// frame posts the check's results to every target's script — one
     /// `at_target` or `at_rot_target` per reached target and one `not_at` per
@@ -1112,6 +1126,7 @@ impl SessionPost {
             | Self::LinksetData(_)
             | Self::ObjectRez(_)
             | Self::Damage(_)
+            | Self::RunTimePermissions(_)
             | Self::Target(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
@@ -1153,6 +1168,8 @@ enum PostPayload {
     ObjectRez([u8; 16]),
     /// A damage event's kind, count and handoff (Q474).
     Damage(DamagePost),
+    /// A `run_time_permissions` event's granted mask (Q809).
+    RunTimePermissions(i32),
     /// A target event's values (Q466).
     Target(TargetPost),
 }
@@ -1187,6 +1204,8 @@ pub enum PostRef<'a> {
     ObjectRez(&'a [u8; 16]),
     /// A damage event, with its kind, count and handoff (Q474).
     Damage(&'a DamagePost),
+    /// A `run_time_permissions` event, with its granted mask (Q809).
+    RunTimePermissions(&'a i32),
     /// A target event, with its values (Q466).
     Target(&'a TargetPost),
 }
@@ -1256,6 +1275,9 @@ impl PostedQueue {
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
+            Some(Some(PostPayload::RunTimePermissions(mask))) => {
+                Some(PostRef::RunTimePermissions(mask))
+            }
             Some(Some(PostPayload::Target(target))) => Some(PostRef::Target(target)),
             None => None,
         }
@@ -1297,6 +1319,7 @@ impl PostedQueue {
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
+            SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
             SessionPost::Target(target) => Some(PostPayload::Target(target)),
         };
         self.payloads.push_back(payload);
@@ -1321,6 +1344,9 @@ impl PostedQueue {
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
+            Some(PostPayload::RunTimePermissions(mask)) => {
+                Some(SessionPost::RunTimePermissions(mask))
+            }
             Some(PostPayload::Target(target)) => Some(SessionPost::Target(target)),
         }
     }
@@ -1423,6 +1449,7 @@ impl PostedQueue {
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),
+            Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
             Some(PostPayload::Target(target)) => target.event.name(),
         })
     }

@@ -436,6 +436,10 @@ pub enum RanEvent {
     /// A posted `final_damage` event ran to completion (Q474): one of the
     /// worn attachment's scripts took what landed.
     FinalDamage,
+    /// A posted `run_time_permissions` event ran to completion (Q809): the
+    /// script whose `llRequestPermissions` the granter's viewer answered took
+    /// the mask the frame posted with it.
+    RunTimePermissions,
     /// A posted `at_target` event ran to completion (Q466): one reached
     /// position target, posted per target by the frame's check.
     AtTarget,
@@ -490,6 +494,7 @@ impl RanEvent {
             | Self::LinksetData
             | Self::OnDamage
             | Self::FinalDamage
+            | Self::RunTimePermissions
             | Self::AtTarget
             | Self::NotAtTarget
             | Self::AtRotTarget
@@ -511,11 +516,11 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-nine: the
+    /// (the drive's own completion list only carries these thirty: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
-    /// `linkset_data`, the two damage events Q474 adds and the four target
-    /// events Q466 adds). The codes are `ferroan_executor.h`'s ran-event
-    /// codes.
+    /// `linkset_data`, the two damage events Q474 adds, Q809's
+    /// `run_time_permissions` and the four target events Q466 adds). The codes
+    /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -543,10 +548,11 @@ impl RanEvent {
             23 => Some(Self::LinksetData),
             24 => Some(Self::OnDamage),
             25 => Some(Self::FinalDamage),
-            26 => Some(Self::AtTarget),
-            27 => Some(Self::NotAtTarget),
-            28 => Some(Self::AtRotTarget),
-            29 => Some(Self::NotAtRotTarget),
+            26 => Some(Self::RunTimePermissions),
+            27 => Some(Self::AtTarget),
+            28 => Some(Self::NotAtTarget),
+            29 => Some(Self::AtRotTarget),
+            30 => Some(Self::NotAtRotTarget),
             _ => None,
         }
     }
@@ -593,6 +599,7 @@ impl fmt::Display for RanEvent {
             Self::LinksetData => "LINKSET_DATA",
             Self::OnDamage => "ON_DAMAGE",
             Self::FinalDamage => "FINAL_DAMAGE",
+            Self::RunTimePermissions => "RUN_TIME_PERMISSIONS",
             Self::AtTarget => "AT_TARGET",
             Self::NotAtTarget => "NOT_AT_TARGET",
             Self::AtRotTarget => "AT_ROT_TARGET",
@@ -2634,6 +2641,7 @@ fn region_continue_inner(
         head_hr_status,
         head_hr_body,
         head_hr_body_len,
+        head_rtp_mask,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -2675,6 +2683,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -2715,6 +2724,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -2755,6 +2765,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // The touch and collision events carry the engine event index, the
         // integer argument (`num_detected`, the detect record count) and the
@@ -2798,6 +2809,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Dataserver(ds)) => {
             head_kind = 5;
@@ -2838,6 +2850,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // A link-message head (Q243) carries the sender's link number, the
         // message number, the text and the key. Its kind is 7: the rows were
@@ -2894,6 +2907,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Changed(change)) => {
             // The part's changed mask (Q507): one integer, no payload. Code
@@ -2938,6 +2952,7 @@ fn region_continue_inner(
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
             head_lm_key_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Control(control)) => {
             // The agent's key and the two flag words (Q475): the key rides
@@ -2981,6 +2996,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // The http_response event (Q372): the request id's text, the status
         // and the body the module's pump posted to the prim's scripts. The
@@ -3031,6 +3047,7 @@ fn region_continue_inner(
             head_hr_status = http.status;
             head_hr_body = http.body.as_ptr();
             head_hr_body_len = http.body.len();
+            head_rtp_mask = 0;
         }
         // An email head (Q273a) carries none of the listen, remote_data,
         // object or dataserver payload: its five values ride the packed
@@ -3081,6 +3098,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // An object_rez head (Q450c) carries the tuple's defaults and nothing
         // else of them: its one value, the rezzed root's key, is the 16 bytes
@@ -3126,6 +3144,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // A damage head (Q474) carries the engine's event index (`on_damage`
         // 42, `final_damage` 43) and the batch's entry count, the one integer
@@ -3182,6 +3201,11 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            // head_rtp_mask is Q809's run-time-permissions mask, newer than
+            // this arm, which origin/main wrote for Q474; a damage head carries
+            // no permission mask, so it takes the default the `None` arm gives
+            // it, like the http_response fields above.
+            head_rtp_mask = 0;
         }
         // A linkset_data head (Q440) carries none of the listen,
         // remote_data, object, dataserver, link-message, packed-mail,
@@ -3230,16 +3254,18 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
-        // A target head (Q466) carries none of the listen, remote_data,
-        // object, dataserver, link-message, packed-mail, http-response,
-        // object-rez or linkset-data payloads: its engine event index, its
-        // handle and its four value pairs ride the `FerroanTargetHead` the
-        // post-match block below builds (kind 14,
-        // FERROAN_HEAD_TARGET_EVENT in `ferroan_executor.h` — the damage kind
-        // published 13 on the merge behind this row — and the whitelist
-        // beside it). The flat head variables stay at their empty values.
-        Some(crate::events::PostRef::Target(_)) => {
+        // The run_time_permissions head (Q809): one integer, the granted
+        // mask, and nothing else. The pin builds it with
+        // `(int)item.PermsMask` re-read after `PermsChange` wrote the grant
+        // (`LSLSystemAPI.cs` 3283 and 3319 at Pin10), so the frame hands the
+        // mask over with the post and the shim pushes it as the handler's one
+        // LSL argument (`event run_time_permissions( integer perm )`,
+        // `builtins.txt` 1636). Code 14 — `FERROAN_HEAD_RUN_TIME_PERMISSIONS`
+        // in `ferroan_executor.h`, one past the damage kind's 13, which
+        // origin/main's Q474 published on the merge this round lands on.
+        Some(crate::events::PostRef::RunTimePermissions(mask)) => {
             head_kind = 14;
             head_channel = 0;
             head_name = core::ptr::null();
@@ -3278,6 +3304,62 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = *mask;
+        }
+        // A target head (Q466) carries none of the listen, remote_data,
+        // object, dataserver, link-message, packed-mail, http-response,
+        // object-rez or linkset-data payloads: its engine event index, its
+        // handle and its four value pairs ride the `FerroanTargetHead` the
+        // post-match block below builds (kind 15,
+        // FERROAN_HEAD_TARGET_EVENT in `ferroan_executor.h` — the damage kind
+        // published 13 and main's Q809 published 14 on the merge behind this
+        // row, and the chase left this kind the next free one, with the
+        // whitelist beside it). The flat head variables stay at their empty
+        // values.
+        Some(crate::events::PostRef::Target(_)) => {
+            head_kind = 15;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            // head_rtp_mask is Q809's run-time-permissions mask, newer than
+            // this arm, which origin/main wrote; a target head carries no
+            // permission mask, so it takes the default the `None` arm gives
+            // it, like the http_response fields above.
+            head_rtp_mask = 0;
         }
         None => {
             head_kind = 0;
@@ -3318,6 +3400,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
     }
     // The posted `object_rez`'s key (Q450c): the rezzed root's 16 bytes,
@@ -3514,6 +3597,7 @@ fn region_continue_inner(
             head_hr_body,
             head_hr_body_len,
             head_oz_key,
+            head_rtp_mask,
             head_target,
             says.as_mut_ptr(),
             says.len(),
@@ -6026,6 +6110,7 @@ unsafe extern "C" {
         head_hr_body: *const u8,
         head_hr_body_len: usize,
         head_oz_key: *const u8,
+        head_rtp_mask: i32,
         head_target: *const FerroanTargetHead,
         says: *mut u8,
         says_cap: usize,
@@ -8530,7 +8615,8 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
 /// Whether the calling thread's session has the host: 1 when the region
 /// frame installed its scene context on this thread, 0 when it did not — an
 /// eval, a quanta session, a restored script until P4.27c wires its routing.
-/// The region start's two reconciled slots read it before answering
+/// The region start's reconciled slots read it before answering — three
+/// since Q809, the third being `llGetPermissions`
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
 /// the one addition the call contract carries beyond the hand-written
 /// entries): a session with the host answers from the frame, one without
@@ -8576,6 +8662,42 @@ pub unsafe extern "C" fn ferroan_scene_has_host() -> c_int {
 pub unsafe extern "C" fn ferroan_scene_release_listens(forget: c_int) -> c_int {
     crate::scene::with_scene_context(|_owner, _session, item, bridge| {
         bridge.release_listens(item, forget != 0);
+        0
+    })
+    .unwrap_or(1)
+}
+
+/// Ends one script item's permissions at a script reset (Q809's review FIX):
+/// the open question the item left against its granter's viewer, the grant the
+/// answer wrote and any controls taken under it. The pin's `OnScriptReset`
+/// (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`) runs
+/// `ReleaseScriptResources(ScriptEnd.Reset)` — whose `CancelPermissionRequests`
+/// at 837 ends the question under `end != ScriptEnd.StateChange` — and then
+/// `EndPermissions(ALL_PERMISSIONS, releaseControls: true, forgetControls: true)`
+/// (3472-3502). [`ferroan_scene_release_listens`] is that release's listen half;
+/// this is the other two, and it posts no event because neither half of the pin's
+/// raises one.
+///
+/// The shim runs it from the drive's reset arm only. A state change reaches
+/// `ReleaseScriptResources(ScriptEnd.StateChange)` (704), whose guard at 829
+/// excludes the cancel and whose caller ends nothing, so the pin leaves the
+/// question, the grant and the controls standing there and so does this; a fresh
+/// start (`OnFreshStart` 703) removes the listens and nothing else. The item and
+/// the part are the drive's own, read from this thread's scene context, so no
+/// pointer crosses the boundary. The answer is 1 when the thread runs no drive —
+/// a script the region did not start, which holds no question in any registry —
+/// and 0 otherwise. The shim discards it: the pin's end cannot fail and the
+/// script carries on either way.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside the drive it is running. It
+/// reads this thread's context slot and keeps nothing across the call, and the
+/// bridge it reaches is the one the thread was given.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_end_permissions() -> c_int {
+    crate::scene::with_scene_context(|owner, _session, item, bridge| {
+        bridge.end_permissions(owner, item);
         0
     })
     .unwrap_or(1)
