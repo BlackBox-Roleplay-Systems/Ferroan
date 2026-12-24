@@ -11812,7 +11812,7 @@ fn take_physics_heartbeat(
     };
     match posted {
         Ok((pose, answer)) => {
-            character::apply(scene, &answer);
+            character::apply(scene, &answer, clock_ms(Instant::now()));
             // The worker took the job, so the seats its removes named are the
             // worker's no longer and the frame lets them go. A refused post
             // takes the other arm and keeps them, which is what makes the next

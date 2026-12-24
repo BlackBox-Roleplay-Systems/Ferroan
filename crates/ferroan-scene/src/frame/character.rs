@@ -594,6 +594,12 @@ fn push_of(tuning: &AvatarTuning, avatar: &Avatar, latched: bool) -> ([f32; 3], 
 /// for. The delayed stop runs here as it runs at the tail of
 /// [`super::Body::step_physics`], so the two legs stop an avatar the same way.
 ///
+/// `now_ms` is the caller's frame clock, which [`super::Body::finish_step`] takes
+/// and `step_physics` passes down: the heartbeat stamps `clock_ms(Instant::now())`
+/// once per post, so the stop is measured on the one scene clock the inbound leg
+/// stamps the deadline on, and a test drives the stop with the deadline it set
+/// instead of waiting for the wall clock to reach it.
+///
 /// `Body::step_physics` leaves one field of the body this leg does not write:
 /// `last_finite`, whose only reader is the finite guard in `handle_movement`
 /// (`motion.rs` 1052-1060), which restores it when the pose handed to it is not
@@ -609,7 +615,7 @@ fn push_of(tuning: &AvatarTuning, avatar: &Avatar, latched: bool) -> ([f32; 3], 
 /// A create the worker refused leaves its seat unplaced and is not asked again:
 /// the pin's `CreateAvatar` answers `PhysicsActor.Null` when the backend cannot
 /// make one (`JoltScene.cs` 1166-1168) and that avatar does not move either.
-pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer) {
+pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
     if answer.created.is_empty() && answer.refused.is_empty() && answer.states.is_empty() {
         return;
     }
@@ -667,7 +673,6 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer) {
         }
     }
     let (extent_x, extent_y) = scene.character_extent;
-    let now = clock_ms(Instant::now());
     // Two disjoint fields of one scene, borrowed at once so the loop below can
     // read a seat and write its presence. `character_extent` is copied out
     // before either.
@@ -711,7 +716,7 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer) {
         // position and not the clamped pose above: [`work_for`] compares the two
         // and a pose the clamp moved is a position set the next post carries.
         seat.held = state.position;
-        avatar.body.finish_step(&mut avatar.pose, now);
+        avatar.body.finish_step(&mut avatar.pose, now_ms);
     }
 }
 

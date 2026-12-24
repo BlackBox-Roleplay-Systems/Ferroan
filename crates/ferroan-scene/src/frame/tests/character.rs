@@ -24,13 +24,21 @@ use crate::frame::character::{
     region_extent, state_is_usable, work_for, work_is_idle,
 };
 use crate::height::Heightmap;
-use crate::motion::{CONTROL_AT_POS, CONTROL_FAST_AT, CONTROL_FLY, MotionUpdate, clock_ms};
+use crate::motion::{CONTROL_AT_POS, CONTROL_FAST_AT, CONTROL_FLY, MotionUpdate};
 use ferroan_config::Config;
 use ferroan_physics::{
     AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
     JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, desired_velocity,
     stand_half_for,
 };
+
+/// The frame clock the answers in this module that set no delayed stop hand to
+/// [`apply`]. Zero cannot fire one: `Body::finish_step` needs a deadline above
+/// zero and `now_ms` past it, and the only test that arms a deadline passes its
+/// own. The constant is here rather than inline so a reader can see at each call
+/// that the clock is not the point of that test, and so the one test where it is
+/// stays visible as the exception it is.
+const APPLY_NOW_MS: u64 = 0;
 
 /// The worker's own tuning, as the region hands it over: `JoltConfig::default`'s
 /// four speed factors and jump speed, the values `JoltCharacter.DesiredVelocity`
@@ -102,6 +110,7 @@ fn answer_created(scene: &mut Scene, agent: Uuid, local_id: u32, handle: u32) {
             refused: Vec::new(),
             states: Vec::new(),
         },
+        APPLY_NOW_MS,
     );
     assert!(
         scene.characters[&agent].placed(),
@@ -336,6 +345,7 @@ fn a_state_that_is_not_finite_does_not_reach_the_pose() {
             refused: Vec::new(),
             states: Vec::new(),
         },
+        APPLY_NOW_MS,
     );
 
     let (bad_agent, bad_id) = seats[0];
@@ -354,6 +364,7 @@ fn a_state_that_is_not_finite_does_not_reach_the_pose() {
                 state(good_id, [40.0, 50.0, 60.0], [0.0, 0.0, 0.0], true),
             ],
         },
+        APPLY_NOW_MS,
     );
 
     let bad = &scene.presences[&bad_agent];
@@ -693,6 +704,7 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             refused: Vec::new(),
             states: vec![state(local_id, [128.0, 64.0, 9.0], [1.0, -2.0, 0.5], false)],
         },
+        APPLY_NOW_MS,
     );
     let avatar = &scene.presences[&agent];
     assert_eq!(
@@ -713,6 +725,7 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             refused: Vec::new(),
             states: vec![state(local_id, [128.0, 64.0, 9.0], [0.0, 0.0, 0.0], true)],
         },
+        APPLY_NOW_MS,
     );
     assert!(
         scene.presences[&agent].body.is_colliding(),
@@ -727,6 +740,7 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             refused: Vec::new(),
             states: vec![state(local_id, [400.0, -20.0, 9.0], [0.0; 3], true)],
         },
+        APPLY_NOW_MS,
     );
     let low = ferroan_physics::EDGE_MARGIN;
     let high = crate::walk::DEFAULT_EXTENT - ferroan_physics::EDGE_MARGIN;
@@ -747,11 +761,16 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
 /// which leaves the animator flying and `movement_flags` at 0 and lands
 /// `delayed_stop_ms` instead of commanding a stop.
 ///
-/// The deadline is waited out on the clock [`apply`] reads rather than faked,
-/// because `apply` stamps `now` itself from `clock_ms(Instant::now())` and a
-/// synthetic `now_ms` would put the deadline in the future of a test binary that
-/// has run for less than the hold. The bound turns a clock that never moves into
-/// a failure instead of a hung suite.
+/// The deadline is driven rather than waited out. [`apply`] takes the frame clock
+/// as an argument now, which is what `Body::step_physics` already did and
+/// what `motion::tests` drives this same stop with, so the test hands it the frame
+/// after the one that armed the deadline instead of sleeping until the wall clock
+/// reaches it. The two inbound stamps are the process clock's substitute for the
+/// same reason and are behaviourally identical to it: `Body::apply` reads only
+/// differences, the first update taking the force branch from `last_update_ms`'s
+/// `NEG_INFINITY` whatever it is stamped and the second's gap being 30 ms either
+/// way. Nothing here waits, so nothing here can hang a suite or fail on a loaded
+/// machine, and the stop is still the one `finish_step` runs.
 ///
 /// The state answered with is moving, which is what makes the assertions below
 /// witnesses: the loop writes that velocity into the pose and into the body, so
@@ -760,13 +779,15 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
 /// can zero it here is the stop itself.
 #[test]
 fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
-    use std::time::{Duration, Instant};
-
     let agent = Uuid::from_u128(24);
     let mut scene = character_scene(agent, [10.0, 20.0, 30.0]);
     let local_id = place(&mut scene, agent, 7);
 
-    let stamped = clock_ms(Instant::now());
+    // The module's own frame clock, which `walk` stamps, in place of the process
+    // clock: `Body::apply` reads only differences from these two, so the deadline
+    // the second one arms is the same instant of a frame whether the stamps are
+    // 1_000 and 1_030 or the process's own milliseconds.
+    let stamped = 1_000;
     inbound(
         &mut scene,
         agent,
@@ -782,14 +803,10 @@ fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
     let held = scene.presences[&agent].body.view().target_velocity;
     assert_ne!(held, [0.0; 3], "the flyer was already at rest");
 
-    let limit = Instant::now() + Duration::from_secs(10);
-    while i64::try_from(clock_ms(Instant::now())).unwrap_or(i64::MAX) <= deadline {
-        assert!(
-            Instant::now() < limit,
-            "the scene's clock never passed the delayed stop's deadline {deadline}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // The frame after the deadline, in the units `finish_step` compares in. The
+    // deadline is positive — asserted above — so the cast is exact, and one past
+    // it is the first frame the stop runs on: `now_ms as i64 > deadline`.
+    let past_deadline = (deadline as u64).saturating_add(1);
 
     apply(
         &mut scene,
@@ -798,6 +815,7 @@ fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
             refused: Vec::new(),
             states: vec![state(local_id, [12.0, 20.0, 30.0], [2.0, 0.0, 0.0], true)],
         },
+        past_deadline,
     );
 
     let avatar = &scene.presences[&agent];
@@ -842,6 +860,7 @@ fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
             refused: Vec::new(),
             states: vec![state(local_id, [10.0, 20.0, 7.5], [0.0; 3], true)],
         },
+        APPLY_NOW_MS,
     );
     let written = scene.presences[&agent].pose.position;
     assert_eq!(written, [10.0, 20.0, 7.5], "the character wrote the pose");
@@ -921,7 +940,7 @@ fn a_refused_create_leaves_the_avatar_on_its_last_pose() {
         "the worker refused the create and named the local id"
     );
 
-    apply(&mut scene, &answer);
+    apply(&mut scene, &answer, APPLY_NOW_MS);
     assert!(
         !scene.characters[&agent].placed(),
         "the refusal leaves the seat unplaced"
@@ -1775,7 +1794,7 @@ fn a_frame_walks_its_avatar_state_for_state_against_the_recording() {
                 "beat {index}: one presence, one create"
             );
         }
-        apply(&mut scene, &answer);
+        apply(&mut scene, &answer, APPLY_NOW_MS);
         acknowledge(&mut scene);
 
         // The frame's create post applies the work and steps, so the first drain
