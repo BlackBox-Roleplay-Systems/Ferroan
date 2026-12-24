@@ -333,6 +333,14 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         SceneCall::ParcelDeedToGroup { local_id, group_id } => {
             queued(frame.parcel_deed_to_group(agent, local_id, group_id))
         }
+        // `ObjectAttach` (112, Q571c): the local id the viewer asked to wear,
+        // the packet's `AttachmentPoint` with its `0x80` append bit still on,
+        // and the circuit's own agent, which the frame reads as the wearer. One
+        // post, no answer, as `Client_OnObjectAttach`
+        // (`AttachmentsModule.cs` 1454–1503) returns nothing.
+        SceneCall::ObjectAttach { local_id, point } => {
+            queued(frame.object_attach(agent, local_id, point))
+        }
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         // `ObjectDrop` (114, Q571d): the dropped local id and the circuit's
         // own agent, which the frame reads as the wearer. One post, no answer,

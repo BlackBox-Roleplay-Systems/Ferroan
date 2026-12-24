@@ -401,15 +401,35 @@ fn remember(failure: &mut Option<String>, error: String) {
     });
 }
 
-/// The shutdown's two sends to the writer, in order (Q648): the `Backup(true)`
-/// answer's batch — carrying the pending default-parcel store write the frame's
-/// flush could not put on a full channel — and then the finish message the
-/// writer exits on. Both are blocking sends on the writer's channel, so the
-/// land write is on the channel ahead of the finish message and the writer
-/// stores it before it exits. `answer` is `None` when the frame produced no
-/// answer, and the finish message still goes out. A first failure does not stop
-/// the second: the pin's `StoreLandObject` and the object backup are separate
-/// calls and one failing never stops the other, so both errors are remembered.
+/// The shutdown's sends to the writer, in order (Q648, and reordered by the
+/// review FIX of Q224): **the answer's removals first**, on one message of their
+/// own, then every parcel store write it carries — each on its own message, in
+/// the order the frame queued them — then the answer's batch, then the finish
+/// message the writer exits on. All are blocking sends on the writer's channel,
+/// so the land writes are on the channel ahead of the finish message and the
+/// writer stores them before it exits. `answer` is `None` when the frame
+/// produced no answer, and the finish message still goes out. A first failure
+/// does not stop the next: the pin's `StoreLandObject` and the object backup are
+/// separate calls and one failing never stops the other, so every error is
+/// remembered.
+///
+/// **The removals precede the stores because the stores are on separate
+/// messages** (Q224's review FIX). A join behind a full channel leaves the frame
+/// an answer carrying the slaves' removals and the master's store, and sending
+/// the stores first commits the master's union bitmap over slave rows still
+/// standing — the state the next load reads back as the older slave, the cells
+/// only the master owned lost to `ParcelMap::insert` dropping the overlap. A
+/// removal that failed twice therefore skips the land stores, for the reason
+/// `write_land` skips its store: committing the master over a row still standing
+/// *is* that state. The skip is the whole pending list and not the one parcel
+/// the failed removal named, because the answer carries no pairing between them;
+/// it can drop a store that had nothing to do with the removal, and losing an
+/// edit at shutdown is the lesser bad of the two. The object batch still runs,
+/// the pin's object backup being a separate call.
+///
+/// The stores are a list and not Q648's one write because a divide leaves two
+/// parcels pending at once (Q224): an answer that carried one would drop the
+/// other on the one path whose purpose is to lose nothing.
 ///
 /// [`finish_object_backup`] and the full-channel shutdown test both call this,
 /// so the send that reads `answer.land` is the one the test drives rather than
@@ -422,16 +442,56 @@ pub async fn send_shutdown_backup(
     bound: Option<Duration>,
 ) -> Result<(), String> {
     let mut failure = None;
-    if let Some(answer) = answer
-        && let Err(error) = send_backup(live, answer.batch, answer.land, false, bound).await
-    {
-        tracing::error!("ferroan-region: shutdown backup failed: {error}");
-        remember(&mut failure, error);
+    if let Some(answer) = answer {
+        // Every removal ahead of every store, the pin's order for a join and
+        // the one `write_land` runs inside a message carrying both. Guard and
+        // send share one condition: no removals puts no message on the channel.
+        let mut removals_failed = false;
+        if !answer.removals.is_empty()
+            && let Err(error) = send_backup(
+                live,
+                ferroan_scene::BackupBatch::default(),
+                None,
+                answer.removals,
+                false,
+                bound,
+            )
+            .await
+        {
+            tracing::error!("ferroan-region: shutdown parcel removal failed: {error}");
+            remember(&mut failure, error);
+            removals_failed = true;
+        }
+        if removals_failed {
+            // Said once: the reason is one, and the list is one answer's.
+            tracing::error!("ferroan-region: shutdown parcel stores skipped: a removal failed");
+        } else {
+            for land in answer.land {
+                if let Err(error) = send_backup(
+                    live,
+                    ferroan_scene::BackupBatch::default(),
+                    Some(land),
+                    Vec::new(),
+                    false,
+                    bound,
+                )
+                .await
+                {
+                    tracing::error!("ferroan-region: shutdown parcel store failed: {error}");
+                    remember(&mut failure, error);
+                }
+            }
+        }
+        if let Err(error) = send_backup(live, answer.batch, None, Vec::new(), false, bound).await {
+            tracing::error!("ferroan-region: shutdown backup failed: {error}");
+            remember(&mut failure, error);
+        }
     }
     if let Err(error) = send_backup(
         live,
         ferroan_scene::BackupBatch::default(),
         None,
+        Vec::new(),
         true,
         bound,
     )
@@ -446,10 +506,17 @@ pub async fn send_shutdown_backup(
     }
 }
 
-async fn send_backup(
+/// One message on the writer's queue — the batch, one land write, the removals
+/// and the finish flag — answered by the writer's ack, every wait under `bound`.
+///
+/// Public for the reason [`send_shutdown_backup`] is: `main.rs`'s shutdown tests
+/// drive it to put a message of its own past the writer's loop, so the send a
+/// test exercises is the one the shutdown path calls.
+pub async fn send_backup(
     live: &LiveBackup,
     batch: ferroan_scene::BackupBatch,
     land: Option<ferroan_scene::StoredLand>,
+    removals: Vec<Uuid>,
     finish: bool,
     bound: Option<Duration>,
 ) -> Result<(), String> {
@@ -457,6 +524,7 @@ async fn send_backup(
     let queued = ferroan_scene::QueuedBackup {
         batch,
         land,
+        removals,
         done: Some(done_tx),
         finish,
     };
@@ -471,7 +539,14 @@ async fn send_backup(
         None => return Err("the shutdown backup was not queued in time".to_owned()),
     }
     match within(bound, done_rx, "save-finish").await {
-        Some(Ok(answered)) => answered.map_err(|_| "shutdown backup did not answer".to_owned()),
+        // The writer's own answer, and not a stand-in for it. The ack carries the
+        // reason the message failed — a refused land removal names itself and the
+        // store it skipped — and the shutdown path reports that name, so mapping
+        // it onto the string below would leave the caller unable to tell a
+        // refused removal from a writer that never answered at all. Q805's move
+        // into this module collapsed the two arms onto that one string; the base
+        // this branch forked from returned the ack as it came.
+        Some(Ok(answered)) => answered,
         // INFALLIBLE: the sender is dropped only when the writer task is gone,
         // which is the answer the original code gave the same case.
         Some(Err(_recv)) => Err("shutdown backup did not answer".to_owned()),

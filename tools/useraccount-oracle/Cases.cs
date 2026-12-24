@@ -46,12 +46,12 @@ static partial class UserAccountCases
     // process, and MaxFixtureBytes bounds it before the read.
 
     /// Rows one dump statement may return. A fresh principal gets 22 folders,
-    /// 12 items and 10 appearance rows, and the model case copies a second
-    /// tree, so this is two orders of magnitude past the largest case.
+    /// 12 items and 10 appearance rows, and the largest case, `model-dressed`,
+    /// dumps 22, 16 and 12, so this is two orders of magnitude past it.
     const int MaxDumpRows = 4096;
 
     /// Log lines one attempt may collect. The pin writes a handful per attempt;
-    /// the model case writes 18.
+    /// the largest, `model-dressed`, writes 22.
     const int MaxLoggedLines = 4096;
 
     /// The committed fixture `verify` reads, in bytes. The recording is a few
@@ -98,6 +98,50 @@ static partial class UserAccountCases
     const string ModelMissing = "813a000a-0000-4000-8000-00000000000a";
     const string ModelNoAppearance = "813a000b-0000-4000-8000-00000000000b";
     const string ModelEstablished = "813a000c-0000-4000-8000-00000000000c";
+
+    // ---- the dressing the twelfth case seeds --------------------------------
+    //
+    // The model the transfer copies from is Ada Entries, whom the first case
+    // created through the real `CreateUser`, so her twenty-two folders, her six
+    // default wearables and her generated ids are all in the run-wide maps
+    // before this case runs. No path in the pin puts an attachment or a link
+    // wearable into an appearance, so the four items below are seeded into her
+    // clothing folder and her appearance is then written through the pin's own
+    // `GetAppearance`/`SetAppearance`; she is not in `Dump`, so none of her rows
+    // enters the recording and every id her copy carries is one of these
+    // constants rather than a generated one.
+
+    /// The destination the dressed model's appearance is copied to.
+    const string DressedDestination = "813a000d-0000-4000-8000-00000000000d";
+
+    /// The item the worn link names. Its asset type and asset id are what the
+    /// transfer's copy has to carry, so they are constants the recording reads
+    /// back rather than values only this build produces.
+    const string SeededCoatID = "813a000e-0000-4000-8000-00000000000e";
+    const string SeededCoatAssetID = "813a0013-0000-4000-8000-000000000013";
+
+    /// The link the model wears. The transfer resolves it at 1093-1099, so the
+    /// copy it makes is of `SeededCoatID` and not of this one.
+    const string SeededCoatLinkID = "813a000f-0000-4000-8000-00000000000f";
+
+    /// The asset half of the worn appearance layer. It is a different constant
+    /// from `SeededCoatAssetID` on purpose: 1130 stores `wearable.AssetID`, the
+    /// appearance's own, and not the copy's, so a recording whose two were equal
+    /// could not tell the two apart.
+    const string SeededWornAssetID = "813a0012-0000-4000-8000-000000000012";
+
+    /// The item the attached link names. The transfer does **not** resolve the
+    /// attachment leg (1156 reads `GetItem` once and 1158 tests for null only),
+    /// so this item is never copied and its asset id reaches the recording only
+    /// as the copy's `assetID` cell.
+    const string SeededTorchID = "813a0010-0000-4000-8000-000000000010";
+    const string SeededTorchAssetID = "813a0014-0000-4000-8000-000000000014";
+
+    /// The link the model has attached. Its inv type is `Object` and not
+    /// `Wearable`, so 1191's `destinationItem.InvType` and 1133's hardcoded
+    /// `(int)InventoryType.Wearable` give different answers and the recording
+    /// can say which one the pin wrote.
+    const string SeededTorchLinkID = "813a0011-0000-4000-8000-000000000011";
 
     /// The password `CreateUser` is called with. No case names an authentication
     /// plugin, so `m_AuthenticationService` is null and the pin never stores it;
@@ -167,6 +211,19 @@ static partial class UserAccountCases
         ModelMissing,
         ModelNoAppearance,
         ModelEstablished,
+        // The twelfth case's destination and the four items it seeds into Ada
+        // Entries, with the three asset ids and the worn asset half that the
+        // seeded copies carry into the recording. Each is a constant of this
+        // file and not an id the run generated, so `Canon` passes it through and
+        // the item placeholder map is left alone.
+        DressedDestination,
+        SeededCoatID,
+        SeededCoatLinkID,
+        SeededTorchID,
+        SeededTorchLinkID,
+        SeededCoatAssetID,
+        SeededTorchAssetID,
+        SeededWornAssetID,
     ];
 
     /// Refuses to start on a fixture id that is not 8-4-4-4-12 lowercase hex or
@@ -358,7 +415,84 @@ static partial class UserAccountCases
         UUID[] Dump,
         bool Entries,
         string Inventory,
-        string Avatar);
+        string Avatar,
+        Seed Dressing = null);
+
+    /// One inventory item a case seeds into its model before the attempt runs.
+    /// Every column the transfer copies is carried here and recorded, so the
+    /// Rust replay builds the same object out of the fixture and not out of a
+    /// second description of it. `CreationDate` is the one column absent: both
+    /// sides stamp it from the clock and the recording reads it as a clock
+    /// placeholder, so carrying it would carry a value nothing compares.
+    sealed record SeededItem(
+        string InventoryID,
+        string AssetID,
+        int AssetType,
+        int InvType,
+        string Name,
+        string Description,
+        uint Flags);
+
+    /// What a case dresses its model in before the attempt runs, and records so
+    /// that the replay can dress hers the same way. The owner and the creator of
+    /// every seeded item are `Model`; the five permission cells are all
+    /// `Permissions`, which is also what makes `ApplyNextOwnerPermissions`
+    /// (1228-1239) leave the copy's three masked cells unchanged.
+    sealed record Seed(
+        string Model,
+        uint Permissions,
+        SeededItem[] Items,
+        int WearableSlot,
+        string WearableItem,
+        string WearableAsset,
+        int AttachPoint,
+        string AttachItem);
+
+    /// The twelfth case's dressing. The slot is `SHOES` (6) because the pin's six
+    /// defaults fill 0 to 5 (`AvatarWearable.cs` 50-55 through
+    /// `defaultWearables` at 238-253) and `SetWearable` replaces the layer
+    /// (`AvatarAppearance.cs` 516-531) rather than joining it. The attachment
+    /// point is `RightHand`; its number is an OpenMetaverse constant the pin's own
+    /// source never spells out, so the recording carries it and neither side
+    /// hardcodes it.
+    ///
+    /// The two flags are the tie's other half. A copy and the link made for it
+    /// carry the same name, the same asset type and the same flags, and differ
+    /// only in `creatorID` — the copy inherits the source item's (1165) and the
+    /// link is stamped with the destination's (1208) — which is why that column
+    /// is the fifth key of `ItemPlaceholderOrder`.
+    /// `(uint)PermissionMask.All`, the value the pin's own default items carry in
+    /// all five cells (UserAccountService.cs 871-875). A number rather than the
+    /// enum because this file imports both `OpenSim.Framework` and `OpenMetaverse`
+    /// and each exports a `PermissionMask`.
+    const uint SeedPermissions = 581632;
+
+    static readonly Seed Dressed = new(
+        EntriesOn,
+        SeedPermissions,
+        [
+            new SeededItem(
+                SeededCoatID, SeededCoatAssetID,
+                (int)AssetType.Clothing, (int)InventoryType.Wearable,
+                "Seeded Coat", "the item the worn link names", 6),
+            new SeededItem(
+                SeededCoatLinkID, SeededCoatID,
+                (int)AssetType.Link, (int)InventoryType.Wearable,
+                "Seeded Coat Link", "a wearable that is a link", 6),
+            new SeededItem(
+                SeededTorchID, SeededTorchAssetID,
+                (int)AssetType.Object, (int)InventoryType.Object,
+                "Seeded Torch", "the item the attached link names", 7),
+            new SeededItem(
+                SeededTorchLinkID, SeededTorchID,
+                (int)AssetType.Link, (int)InventoryType.Object,
+                "Seeded Torch Link", "an attachment that is a link", 7),
+        ],
+        AvatarWearable.SHOES,
+        SeededCoatLinkID,
+        SeededWornAssetID,
+        (int)AttachmentPoint.RightHand,
+        SeededTorchLinkID);
 
     static List<CaseSpec> Cases()
     {
@@ -400,6 +534,13 @@ static partial class UserAccountCases
             new("model-established",
                 [new Attempt(UUID.Parse(ModelEstablished), "Kai", "Model", "kai.model@example.test", "Ada Entries")],
                 [UUID.Parse(ModelEstablished)], true, "ini", "ini"),
+            // The attachment leg and the two link branches of the wearables leg,
+            // which no case before this one enters: `model-established` copies a
+            // model whose six wearables are the pin's defaults and none of which
+            // is a link, and no recording has an attachment at all.
+            new("model-dressed",
+                [new Attempt(UUID.Parse(DressedDestination), "Lex", "Dressed", "lex.dressed@example.test", "Ada Entries")],
+                [UUID.Parse(DressedDestination)], true, "ini", "ini", Dressed),
         ];
         int attempts = cases.Sum(c => c.Attempts.Length);
         if (attempts > MaxAttempts)
@@ -487,6 +628,9 @@ static partial class UserAccountCases
 
     static JsonObject RunCase(Stores stores, CaseSpec spec, long started)
     {
+        if (spec.Dressing is not null)
+            Dress(stores, spec, spec.Dressing);
+
         var attempts = new JsonArray();
         foreach (Attempt attempt in spec.Attempts)
         {
@@ -544,7 +688,7 @@ static partial class UserAccountCases
         foreach (JsonNode node in accounts)
             CanonClock((JsonObject)node, "Created", started);
 
-        return new JsonObject
+        var recorded = new JsonObject
         {
             ["name"] = spec.Name,
             ["config"] = new JsonObject
@@ -568,6 +712,102 @@ static partial class UserAccountCases
                 AvatarSelect + WhereIn("PrincipalID", spec.Dump),
                 "PrincipalID, Name, Value"),
         };
+        // The dressing is recorded on the case that applied it, and only on that
+        // case: the other eleven carry no `seed` key at all, so adding one here
+        // would change their bytes and the verify comparison would fail on a
+        // case that recorded nothing different.
+        if (spec.Dressing is not null)
+            recorded["seed"] = SeedNode(spec.Dressing);
+        return recorded;
+    }
+
+    /// The dressing as the fixture carries it. This is the one description of
+    /// the seed: `Dress` builds the pin's objects from the record and this writes
+    /// the record, and the Rust replay reads this and builds its own from it, so
+    /// a column the two disagree about shows up as a differing row rather than as
+    /// a second account of the same item.
+    static JsonObject SeedNode(Seed seed) => new()
+    {
+        ["model"] = seed.Model,
+        ["permissions"] = seed.Permissions,
+        ["items"] = new JsonArray(seed.Items.Select(item => (JsonNode)new JsonObject
+        {
+            ["inventoryID"] = item.InventoryID,
+            ["assetID"] = item.AssetID,
+            ["assetType"] = item.AssetType,
+            ["invType"] = item.InvType,
+            ["inventoryName"] = item.Name,
+            ["inventoryDescription"] = item.Description,
+            ["flags"] = item.Flags,
+        }).ToArray()),
+        ["wearable_slot"] = seed.WearableSlot,
+        ["wearable_item"] = seed.WearableItem,
+        ["wearable_asset"] = seed.WearableAsset,
+        ["attach_point"] = seed.AttachPoint,
+        ["attach_item"] = seed.AttachItem,
+    };
+
+    /// Puts an attachment and a link wearable into the model's appearance
+    /// through the pin's own services, which no `CreateUser` path does. The four
+    /// items go into her clothing folder, because that is the folder the transfer
+    /// reads them from (`GetItem` takes no folder, and 1049 looks the receiver's
+    /// up rather than the model's, so the model's own folder is where a seeded
+    /// item has to sit to be found by a reader that walks her tree).
+    static void Dress(Stores stores, CaseSpec spec, Seed seed)
+    {
+        IConfigSource config = BuildConfig(stores, spec);
+        IInventoryService inventory = new XInventoryService(config);
+        IAvatarService avatar = new AvatarService(config);
+        UUID model = UUID.Parse(seed.Model);
+
+        InventoryFolderBase clothing = inventory.GetFolderForType(model, FolderType.Clothing);
+        if (clothing is null)
+            throw new InvalidOperationException(
+                "the model " + seed.Model + " has no clothing folder to seed into");
+
+        foreach (SeededItem item in seed.Items)
+        {
+            var seeded = new InventoryItemBase(UUID.Parse(item.InventoryID), model)
+            {
+                AssetID = UUID.Parse(item.AssetID),
+                AssetType = item.AssetType,
+                Name = item.Name,
+                Description = item.Description,
+                InvType = item.InvType,
+                CreatorId = model.ToString(),
+                CreatorData = string.Empty,
+                NextPermissions = seed.Permissions,
+                CurrentPermissions = seed.Permissions,
+                BasePermissions = seed.Permissions,
+                EveryOnePermissions = seed.Permissions,
+                GroupPermissions = seed.Permissions,
+                GroupID = UUID.Zero,
+                GroupOwned = false,
+                SalePrice = 0,
+                SaleType = 0,
+                Flags = item.Flags,
+                Folder = clothing.ID,
+                ExperienceID = UUID.Zero,
+            };
+            if (!inventory.AddItem(seeded))
+                throw new InvalidOperationException(
+                    "the inventory service refused the seeded item " + item.InventoryID);
+        }
+
+        AvatarAppearance appearance = avatar.GetAppearance(model);
+        if (appearance is null)
+            throw new InvalidOperationException("the model " + seed.Model + " has no appearance");
+        appearance.SetWearable(
+            seed.WearableSlot,
+            new AvatarWearable(UUID.Parse(seed.WearableItem), UUID.Parse(seed.WearableAsset)));
+        // The asset half is zero because that is what the persistence reader
+        // writes: `ToAvatarAppearance` (IAvatarService.cs 407-412) sets the item
+        // at `point | 0x80` with `UUID.Zero`, and `AvatarData` stores only the
+        // item ids under `_ap_`, so an asset here would not survive the write.
+        if (!appearance.SetAttachment(seed.AttachPoint, UUID.Parse(seed.AttachItem), UUID.Zero))
+            throw new InvalidOperationException("the attachment at " + seed.AttachPoint + " was refused");
+        if (!avatar.SetAppearance(model, appearance))
+            throw new InvalidOperationException("the avatar service refused the model's appearance");
     }
 
     static JsonObject ExceptionOf(Exception error)
@@ -885,12 +1125,14 @@ static partial class UserAccountCases
     /// `CreateCurrentOutfitLink` give every item and every link a
     /// `UUID.Random()` id (UserAccountService.cs 864 and 1203) while the
     /// inventory suite's items all carry ids that file chooses. The sort key is
-    /// `(inventoryName, assetType, flags, avatarID)`: a wearable and the link
-    /// that points at it share a name and a flag and differ in `assetType`, so
-    /// the pair is told apart and the twelve rows of a default-entries case are
-    /// distinct. An item's `parentFolderID` is remapped through the folder map
-    /// and a link's `assetID` through the item map, which is how the two
-    /// tables' placeholders stay connected.
+    /// `(inventoryName, assetType, flags, avatarID, creatorID)`: a wearable and
+    /// the link that points at it share a name and a flag and differ in
+    /// `assetType`, so the pair is told apart and the twelve rows of a
+    /// default-entries case are distinct, and the fifth key tells apart the copy
+    /// of an attached link and the link made for it, which share all four
+    /// (`ItemPlaceholderOrder` records why). An item's `parentFolderID` is
+    /// remapped through the folder map and a link's `assetID` through the item
+    /// map, which is how the two tables' placeholders stay connected.
     static void NormalizeCase(
         JsonObject caseNode,
         HashSet<string> known,
@@ -1046,6 +1288,20 @@ static partial class UserAccountCases
     /// and the link pointing at it share a name and a flag and differ in
     /// `assetType`, so the pair is told apart; the owner distinguishes the same
     /// item in two cases.
+    ///
+    /// `creatorID` is the fifth key because the attachment leg makes a pair the
+    /// first four cannot: it does not resolve a link (1156-1158), so the copy it
+    /// makes of an attached link carries that link's own name, asset type 24 and
+    /// flags, and the link 1191 makes for it carries the same three and the same
+    /// owner. What separates them is who made the row — the copy inherits the
+    /// source item's `CreatorId` at 1165 and the link is stamped with the
+    /// destination's at 1208.
+    ///
+    /// Adding the level reorders nothing in the eleven cases before it: the run
+    /// that produced them ran `NoTies` over the four keys and did not throw, so
+    /// no two of them tie there, and a set with no ties on four keys is ordered
+    /// the same by four keys or by five. The placeholder numbers did move,
+    /// because the four rows this case seeds join the same run-wide list.
     static int ItemPlaceholderOrder(JsonObject x, JsonObject y)
     {
         int order = string.CompareOrdinal(Text(x, "inventoryName"), Text(y, "inventoryName"));
@@ -1057,7 +1313,10 @@ static partial class UserAccountCases
         order = string.CompareOrdinal(Text(x, "flags"), Text(y, "flags"));
         if (order != 0)
             return order;
-        return string.CompareOrdinal(Text(x, "avatarID"), Text(y, "avatarID"));
+        order = string.CompareOrdinal(Text(x, "avatarID"), Text(y, "avatarID"));
+        if (order != 0)
+            return order;
+        return string.CompareOrdinal(Text(x, "creatorID"), Text(y, "creatorID"));
     }
 
     static void NoTies(List<JsonObject> rows, Comparison<JsonObject> order, string what)

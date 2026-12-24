@@ -154,6 +154,27 @@ pub const FOLDER_TYPE_OUTFIT: i32 = 47;
 pub const ASSET_TYPE_LINK: i32 = 24;
 pub const ASSET_TYPE_LINK_FOLDER: i32 = 25;
 
+/// `FolderType.BodyPart` (13), `FolderType.Clothing` (5) and
+/// `FolderType.CurrentOutfit` (46): the three types
+/// `UserAccountService.CreateDefaultAppearanceEntries` looks up at 860, 862 and
+/// 928, and `CopyWearablesAndAttachments` at 1048 and 1054 (Q813b). All three
+/// are already named in [`SYSTEM_FOLDERS`], which lists them in the pin's
+/// `EnsureSystemFolder` order rather than by enum value.
+pub const FOLDER_TYPE_BODY_PART: i32 = 13;
+pub const FOLDER_TYPE_CLOTHING: i32 = 5;
+pub const FOLDER_TYPE_CURRENT_OUTFIT: i32 = 46;
+
+/// `AssetType.Bodypart` (13) and `AssetType.Clothing` (5): the two asset types
+/// the six default appearance items carry, the four body parts at 868, 884,
+/// 900 and 916 and the shirt and pants at 934 and 950 (Q813b).
+pub const ASSET_TYPE_BODY_PART: i32 = 13;
+pub const ASSET_TYPE_CLOTHING: i32 = 5;
+
+/// `InventoryType.Wearable` (18): the inv type of the six default items and of
+/// every Current Outfit link the two appearance routines write, at 878, 894,
+/// 910, 926, 944, 960 and 1133 (Q813b).
+pub const INV_TYPE_WEARABLE: i32 = 18;
+
 /// The folder types `CreateUserInventory` ensures under the root, in the pin's
 /// order (166–210): type and name of each `EnsureSystemFolder` call. The
 /// Calling Cards entry is the one whose creation populates the
@@ -687,9 +708,16 @@ impl InventoryService {
         kind: i32,
     ) -> Result<Option<FolderView>, StoreError> {
         let Some(root) = self.get_root_folder(principal).await? else {
+            // The pin formats `type`, the `FolderType` enum, through
+            // `string.Format` (XInventoryService.cs 393-409), so its line names
+            // the member rather than its number. `folder_type_name` below is the
+            // same render the other two log sites in this file already make;
+            // this one wrote the number, which the Q813a recording falsifies
+            // (docs/found/Q813.md, Q813b).
             tracing::warn!(
                 "[XINVENTORY]: Found no root folder for {principal} in GetFolderForType() \
-                 when looking for {kind}"
+                 when looking for {}",
+                folder_type_name(kind)
             );
             return Ok(None);
         };

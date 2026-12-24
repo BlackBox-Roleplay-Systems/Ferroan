@@ -249,10 +249,10 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_MANAGERS, EstateAccess,
-    EstateBanSends, EstateBansDelta, EstateDeltaSend, EstateError, EstateManagersReply,
-    MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags, open_create_pool, open_estate,
-    open_estate_on, open_stored_estate_on,
+    ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS,
+    ESTATE_CODE_MANAGERS, EstateAccess, EstateAccessListDelta, EstateBansDelta, EstateDeltaSend,
+    EstateError, EstateManagersReply, MAX_ESTATE_MANAGERS, estate_list_packets,
+    estate_region_flags, open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{
@@ -330,8 +330,9 @@ pub use payloads::{
 pub use persist::{
     BACKUP_COPY_TICKS, BackupBatch, BackupFacts, BackupPolicy, DEFAULT_BACKUP_FRAMES,
     DEFAULT_MAX_SECONDS, DEFAULT_MIN_SECONDS, DefaultParcel, ForcedBackupAnswer, LandQueue,
-    MAX_BACKUP_FRAMES, QueuedBackup, StoredLand, TICKS_PER_SECOND, backup_copy_crc,
-    backup_interval, column_dump, periodic_due, persist_window, persists, remove_group,
+    MAX_BACKUP_FRAMES, MAX_LAND_REMOVALS, MAX_PENDING_LAND_STORES, QueuedBackup, StoredLand,
+    TICKS_PER_SECOND, backup_copy_crc, backup_interval, column_dump, land_removals_accepted,
+    land_stores_accepted, periodic_due, persist_window, persists, remove_group, remove_land_object,
     save_groups, stamp_backup_copy, store_default_parcel_if_absent, store_land_object,
     write_backup_batch,
 };

@@ -9,7 +9,10 @@
 //! the workspace tests.
 //! It refuses a copyleft SPDX header and a copyleft-only locked dependency
 //! (D162). With `--docs-only` it stops after the Markdown, limit-id,
-//! login-gate, personal-path and licence-header checks.
+//! login-gate, personal-path and licence-header checks. With `--windows` it
+//! runs one thing instead: the workspace clippy of CI's `checks-windows` job
+//! against `x86_64-pc-windows-msvc`, from a Linux host with no Microsoft
+//! compiler (Q818), naming every workspace member the run does not reach.
 //!
 //! `docs <list>` prints the combined view of one of the one-file-per-entry
 //! folders (D-Q790) for reading: `limits`, `notices`, `decisions`, `bugs`
@@ -122,7 +125,10 @@
 //! `XInventoryService` and `AvatarService` on SQLite. `service-verify` runs the
 //! pin again and requires the same file. There is no HTTP, no port and no live
 //! harness: Robust reaches the account service in process, so the suite calls
-//! `CreateUser` directly.
+//! `CreateUser` directly. `service-replay mysql|postgres` runs that recording
+//! through Ferroan's account service on a throwaway container of one of the two
+//! SQL engines, with the account row still on SQLite because `AccountStore`
+//! refuses the other two.
 //!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
@@ -415,6 +421,19 @@
 //! `os_groups_Store` tables the step left — and the three `GETMEMBERSHIP`
 //! bodies `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
+//! `money cross` is the money store's cross-read (Q38a). It builds
+//! `tools/money-store-oracle`, which compiles the pin's own
+//! `MySQLMoneyManager` as single files and drives it over a throwaway MySQL
+//! container of its own — no schema is loaded into that container, because
+//! `fixtures/db/mysql/schema.sql` carries none of the four money tables and the
+//! store creates them itself. Then three legs run in order: the store writes its
+//! family of rows and records it in `fixtures/money-store/ferroan-rows.txt`, the
+//! oracle reads that family through the pin's methods and records its own in
+//! `fixtures/money-store/oracle-rows.txt`, and the store reads the pin's family
+//! back and compares it with that recording. `--write` regenerates both. The
+//! container is removed whether the chain passed or failed, and the connection
+//! string stays in the child environment on every leg that is handed it.
+//!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
 //! `DefaultPermissionsModule`. The Linux live workflow runs `verify`. It does
@@ -494,6 +513,7 @@ mod live_args;
 mod live_proxy;
 mod login_gate;
 mod memory;
+mod money;
 mod nodelay;
 mod oar;
 mod offlineim_oracle;
@@ -524,6 +544,8 @@ mod terrain_image_bmp;
 mod trailing_fixtures;
 mod twice;
 mod useraccount_oracle;
+mod useraccount_replay;
+mod windows;
 mod xasset_live;
 mod yengine_globals;
 mod yengine_tokens;
@@ -541,6 +563,7 @@ const SKIP_DIRS: &[&str] = &[".git", "target", ".scratch"];
 fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
+       cargo xtask check --windows   (Q818: the workspace clippy of CI's checks-windows job run against x86_64-pc-windows-msvc from a Linux host with no Microsoft compiler; every workspace member the run does not reach is named)
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask alpha-pack   (Q501's alpha-pack adjudication, re-derived: the clamped-domain and control-band alpha scans, the integer cross-check and the chain docs/found/Q501.md quotes)
        cargo xtask fold-entries [--check] [--doc architecture|testing|script-oracle]   (write those folders back into the generated sections of ARCHITECTURE.md, docs/TESTING.md and tools/script-oracle/README.md, D-Q797; --check writes nothing and fails on a stale section)
@@ -620,6 +643,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory service-generate|service-verify
        cargo xtask inventory service-replay mysql|postgres
        cargo xtask useraccount service-generate|service-verify
+       cargo xtask useraccount service-replay mysql|postgres
        cargo xtask offlineim service-generate|service-verify
        cargo xtask offlineim parsers-generate|parsers-verify
        cargo xtask offlineim cross
@@ -656,6 +680,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask groups cross postgres
        cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
+       cargo xtask money cross              (the Q38a money store cross-read; --write regenerates the fixtures)
+       cargo xtask money cross --write
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -664,6 +690,11 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore environment-cell-verify
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
+       cargo xtask regionstore parcels-sqlite
+       cargo xtask regionstore parcels-sqlite-verify
+       cargo xtask regionstore parcels-mysql
+       cargo xtask regionstore parcels-postgres
+       cargo xtask regionstore parcels-verify
        cargo xtask regionstore serialize
        cargo xtask regionstore read
        cargo xtask regionstore verify
@@ -785,6 +816,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live agentprefs
        cargo xtask live experience [--db mysql]
        cargo xtask live hg-pair [--write]   (the Pin10-to-Pin10 hypergrid baselines, Q37a1b)
+       cargo xtask live hg-cross [--write]  (the same pair with grid b built from NGC 1.2, Q37a1c)
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client
@@ -1085,6 +1117,9 @@ fn main() -> ExitCode {
         ["iar-save", "verify"] => access_oracle::run("iar-save", "IarSaveOracle", false),
         ["iar-save", "crosscheck"] => iar_save_crosscheck::crosscheck(),
         ["check", "--docs-only"] => check(true),
+        // Q818: the Windows half of CI's `checks-windows` job, type-checked
+        // from a Linux host with no Microsoft compiler.
+        ["check", "--windows"] => windows::run(),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
         ["oracle", "verify"] => oracle::run(oracle::CommandKind::Verify, None),
@@ -1375,6 +1410,7 @@ fn main() -> ExitCode {
         ["inventory", "service-replay", backend] => inventory_replay::replay(backend),
         ["useraccount", "service-generate"] => useraccount_oracle::useraccount_service(true),
         ["useraccount", "service-verify"] => useraccount_oracle::useraccount_service(false),
+        ["useraccount", "service-replay", backend] => useraccount_replay::replay(backend),
         ["offlineim", "service-generate"] => offlineim_oracle::service(true),
         ["offlineim", "service-verify"] => offlineim_oracle::service(false),
         ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
@@ -1419,9 +1455,16 @@ fn main() -> ExitCode {
         ["groups", "service-verify"] => asset_oracle::groups_service(false),
         ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
         ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
+        ["money", "cross"] => money::cross(false),
+        ["money", "cross", "--write"] => money::cross(true),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
+        ["regionstore", "parcels-sqlite"] => regionstore::parcels_sqlite(),
+        ["regionstore", "parcels-sqlite-verify"] => regionstore::parcels_sqlite_verify(),
+        ["regionstore", "parcels-mysql"] => regionstore::parcels_mysql(),
+        ["regionstore", "parcels-postgres"] => regionstore::parcels_postgres(),
+        ["regionstore", "parcels-verify"] => regionstore::parcels_verify(),
         ["regionstore", "settings"] => regionstore::settings(),
         ["regionstore", "environment"] => regionstore::environment_apply(),
         ["regionstore", "environment-cell"] => regionstore::environment_cell(true),
@@ -1573,7 +1616,12 @@ fn check(docs_only: bool) -> ExitCode {
             }
         }
     }
-    ExitCode::SUCCESS
+    // The Windows half of CI's `checks-windows` job, type-checked from this
+    // host (Q818). It runs last: it is the slowest leg, and the only one that
+    // needs a target this host may not carry, so a Linux host without it is
+    // told by name and the command fails rather than report a leg it never
+    // ran; a host that is not Linux is told the leg is not run there.
+    windows::run()
 }
 
 /// The workspace root: the parent of this crate's manifest directory.
