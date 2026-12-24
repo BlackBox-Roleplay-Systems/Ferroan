@@ -384,7 +384,9 @@ fn up_linux(bind: Ipv4Addr, rust_login: bool) -> Result<String, String> {
                 objects_culling: false,
                 probe_parts: false,
                 sit_store: false,
-                basic_physics: false,
+                // `live up` rejects `--physics`, so the persistent region
+                // carries no selection (Q153a).
+                physics: crate::live_args::Physics::Shipped,
                 teleport_probe: None,
                 remote_console: false,
             },

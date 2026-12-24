@@ -24,6 +24,13 @@
 //! without the runtime that owns it waits forever for sqlx's
 //! connection-return tasks, which run only when the runtime gets control,
 //! so a teardown that races an unwinding test can never finish.
+//!
+//! [`log_capture`] holds the two subscriber installers a test that captures log
+//! lines uses instead of `tracing::subscriber`'s own, so a callsite another
+//! test fires first on a thread with no subscriber cannot cache the line away
+//! for the whole test binary.
+
+pub mod log_capture;
 
 use std::any::Any;
 use std::future::Future;
