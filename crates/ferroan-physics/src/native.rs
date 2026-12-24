@@ -62312,13 +62312,13 @@ mod tests {
     // (`VehicleController.cs` 3948-3949, against the boat's none at
     // 3990-3991), so with no motor held the wind is the only horizontal thing
     // acting on the hull: 10 m/s along x - the pin's own `Blowing(10f)`,
-    // `VehicleWindTests.cs` 42 - pushes it at 0.02 x 10 = 0.2 m/s^2 and pitches
+    // `VehicleWindTests.cs` 58 - pushes it at 0.02 x 10 = 0.2 m/s^2 and pitches
     // it about local y at 0.1 x 10. The calm arm is the control and it does not
     // move. Both arms end at the same height, 0.039977 m below the hover target
-    // `HoverWaterOnly` picks from the water surface (2361-2364, 2379) and inside
-    // the hover law's own 0.05 x 0.8 = 0.04 m butter zone
-    // (`HalcyonVehicleLaws.cs` 516-517, 538-539), so the wind carries the hull
-    // along x and pitches it without lifting it: 47.646 m of travel and a 42.0
+    // `HoverWaterOnly` picks from the water surface (`VehicleController.cs`
+    // 2361-2364, 2379) and inside the hover law's own 0.05 x 0.8 = 0.04 m butter
+    // zone (`HalcyonVehicleLaws.cs` 516-517, 538-539), so the wind carries the hull
+    // along x and pitches it without lifting it: 47.646 m of travel and a 0.73
     // degree tilt against the calm arm's zero and its 0.361 m/s of settling.
     //
     // The replay's own addition is the seam. A region finds its wind module when
@@ -63758,7 +63758,7 @@ mod tests {
         assert_eq!(
             wind_run.wind_speed,
             Some([10.0, 0.0, 0.0]),
-            "the wind the pin's own host test blows (VehicleWindTests.cs 42)"
+            "the wind the pin's own host test blows (VehicleWindTests.cs 58)"
         );
         assert_eq!(
             wind_run.wind_reads,
@@ -63927,7 +63927,7 @@ mod tests {
         use crate::vehicle_body::VehicleBody as _;
         let _hold = hold_jolt();
         // The family's own recorder over the wind the pin's own sailboat test
-        // blows (VehicleWindTests.cs 42), so the probe asks the holder through
+        // blows (VehicleWindTests.cs 58), so the probe asks the holder through
         // the same module the pair injects and records the cell it was asked
         // at. One ask, so `taken`'s first-cell semantics are the whole of it.
         let count = Arc::new(SailboatWindCount::default());
