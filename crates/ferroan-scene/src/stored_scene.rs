@@ -407,12 +407,17 @@ impl Default for PhysicsScaleLimits {
 
 /// ClampScale assigns an axis below `min` to `min`, else an axis above `max` to `max`.
 fn pose_of(part: &ObjectPart, root: &ObjectPart) -> crate::obb::TracePart {
+    // `IsRoot` is the two parts being the same part, the test `part_pose_of`
+    // makes. `part.parent_id` is the pin's `ParentID` word and carries the
+    // wearer's local id on a worn root (`AttachmentsModule.cs` 1144), so it is
+    // not the selector (`obb::world_pose`, Q571c).
+    let is_root = part.local_id == root.local_id;
     crate::obb::world_pose(
         part.group_position,
         part.rotation,
         part.offset,
         part.shape.scale,
-        part.parent_id,
+        is_root,
         root.group_position,
         root.rotation,
     )
@@ -1328,15 +1333,51 @@ fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
     part.shape.scale = link.scale;
 }
 
-/// The ground detach's three writes to the root's own part:
+/// The ground detach's four writes to the root's own part:
 /// `RootPart.Shape.LastAttachPoint` (`AttachmentsModule.cs` 863),
-/// `AbsolutePosition`'s `m_rootPart.GroupPosition` (975) and
+/// `rootPart.SetParentLocalId(0)` (873), `AbsolutePosition`'s
+/// `m_rootPart.GroupPosition` (975) and
 /// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880), the last of which is
 /// the pin's bare `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209) and
-/// schedules nothing of its own.
+/// schedules nothing of its own. The 873 reset returns the word 1144 gave a
+/// worn root — the wearer's local id — to the world root's 0, so the next
+/// full update sends 0 and not the stale wearer's (Q571c).
 fn ground_root_writes(part: &mut ObjectPart, point: u8, pos: [f32; 3]) {
     part.shape.last_attach_point = point;
+    part.parent_id = 0;
     part.group_position = pos;
+    part.flags &= !TEMPORARY_ON_REZ;
+}
+
+/// [`StoredScene::attach_to_agent`]'s four root writes, the mirror of
+/// [`ground_root_writes`] with the parent set to the wearer's local id where
+/// that resets it to 0, `attached_pos` added and `last_attach_point`
+/// dropped. The source shows why: the wear writes `AttachmentPoint` at 710 and
+/// 1146, and that property is `Shape.State` alone (`SceneObjectGroup.cs`
+/// 450–457). `LastAttachPoint` has three writers and the attach path reaches
+/// only the third, which is not in this module: the detach's 863, the two rez
+/// loops (`Scene.Inventory.cs` 3440 and 3524, both guarded by
+/// `IsAttachment == false`), and `InventoryAccessModule.CopyBundleToInventory`
+/// 521–529, which writes `Shape.LastAttachPoint = (byte)AttachmentPoint` under
+/// the comment "Restore attachment data after trip through the sim" and runs
+/// only on the leg whose `FromItemID` is nil, because that is the leg 751–753
+/// copies and 1198–1203 reaches it through. The pin's 1144 gives the root the
+/// wearer's local id as its parent, which a root's own `parent_id` of 0 does not
+/// carry.
+///
+/// The attach round settled what the detach round left open, and the answer is
+/// the third writer's: `fixtures/attachments/attach.txt` carries
+/// `before last-attach-point 0` against `after last-attach-point 1` with
+/// `from-item-id zero` → `set` on every case whose group was copied, and `0`
+/// against `0` on the one whose actor is a second presence and whose copy leg
+/// therefore never ran. Ferroan's copy is Q212's take job on the region's take
+/// worker and `TakeJob` carries no reply channel (D6), so the leg it cannot
+/// complete is the leg that writes the byte, and this part writes neither.
+/// `docs/found/Q571c.md` records the gap and names its owner. (Q571c)
+fn attach_root_writes(part: &mut ObjectPart, pos: [f32; 3], parent: u32) {
+    part.parent_id = parent;
+    part.group_position = pos;
+    part.attached_pos = pos;
     part.flags &= !TEMPORARY_ON_REZ;
 }
 
@@ -2438,7 +2479,7 @@ impl StoredScene {
                     // marks a restored group until the attach writer does
                     // (Q571a). P2.13f's crossing receiver is the path that will
                     // seat a restored group, and it will pass the live fact.
-                    false,
+                    None,
                 ));
                 let snapshot = Arc::new(part.clone());
                 by_uuid.insert(part.uuid, part.local_id);
@@ -4398,13 +4439,14 @@ impl StoredScene {
     /// as the live layers hold them now (Q450b): [`Self::live_part`]'s own
     /// order — the runtime set first, a rezzed object's script among them,
     /// then the posed overlay and the admitted groups the region start
-    /// walks. The root is the part itself when it is one (`parent_id` 0),
-    /// else the live part its `parent_id` names, and `None` when no layer
-    /// holds that root — a linkset member whose root is gone, which the
-    /// start's gate facts then answer with the nil host: the frame maps
-    /// `crate::region_start::gate_facts_from` over that root, and a
-    /// rootless part carries no facts — the start drives with the nil
-    /// host, as the pin's rootless group refuses.
+    /// walks. The root is the part itself when it is one — `IsRoot`, which
+    /// stays true for a worn object (`SceneObjectPart.cs` 144–148) — else the
+    /// live part its `parent_id` names, and `None` when no layer holds that
+    /// root — a linkset member whose root is gone, which the start's gate
+    /// facts then answer with the nil host: the frame maps
+    /// `crate::region_start::gate_facts_from` over that root, and a rootless
+    /// part carries no facts — the start drives with the nil host, as the
+    /// pin's rootless group refuses.
     /// `None` overall when no layer holds the part, a hidden one, or an item
     /// the part no longer carries: the pin re-reads the item at the start
     /// (`m_items.TryGetValue`, `SceneObjectPartInventory.cs` 500-513) and
@@ -4421,12 +4463,26 @@ impl StoredScene {
             .iter()
             .find(|item| item.item_id == item_id)?
             .clone();
-        let root = if part.parent_id == 0 {
+        // `IsRoot`, and the stored word alone does not answer it: 1144 gives a
+        // worn root the wearer's local id, which names no part, so reading the
+        // word for rootness returned this part with no root. A member of a worn
+        // group is not caught by the second arm, because the registry is keyed
+        // by root local id and [`Self::is_attachment`] resolves a member to its
+        // root first (Q571c).
+        let root = if part.parent_id == 0 || self.is_seated_root(local_id) {
             Some(part.clone())
         } else {
             self.live_part(part.parent_id)
         };
         Some((part, root, item))
+    }
+
+    /// Whether `local_id` is itself the root the attachment registry seats.
+    /// [`Self::is_attachment`] answers for the group a part belongs to and so
+    /// resolves a member to its root; this answers for the part, which is what
+    /// a reader of `IsRoot` needs (Q571c).
+    fn is_seated_root(&self, local_id: u32) -> bool {
+        self.runtime().attachments.contains_key(&local_id)
     }
 
     /// The stored media list length of one live part, read by reference so a
@@ -5938,7 +5994,7 @@ impl StoredScene {
         // the same mutex and `std::sync::Mutex` is not reentrant, so calling it
         // under the guard deadlocks the frame thread. All three branches ask
         // about this same root, so one read serves them (Q571a).
-        let attachment = self.is_attachment(root);
+        let attachment = self.attachment(root);
         let mut runtime = self.runtime();
         match back {
             EditBack::Runtime { part, update } => {
@@ -6098,7 +6154,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Ok(block) => block.revise(&part, &linkset, root, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -6163,7 +6219,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Ok(block) => block.revise(&part, &linkset, root, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -6216,7 +6272,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Ok(block) => block.revise(&part, &linkset, root, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -6265,7 +6321,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Ok(block) => block.revise(&part, &linkset, root, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -6313,7 +6369,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Ok(block) => block.revise(&part, &linkset, root, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -6388,9 +6444,7 @@ impl StoredScene {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => {
-                    block.revise_steps(part, &linkset, root, steps, self.is_attachment(root))
-                }
+                Ok(block) => block.revise_steps(part, &linkset, root, steps, self.attachment(root)),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -6464,13 +6518,13 @@ impl StoredScene {
         let root = ids[0];
         let (root_part, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
-        let is_attachment = self.is_attachment(root);
+        let attachment = self.attachment(root);
         for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
             if part == previous {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, attachment),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -6573,14 +6627,14 @@ impl StoredScene {
         let root_local = ids[0];
         let (root_only, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_only, children);
-        let is_attachment = self.is_attachment(root_local);
+        let attachment = self.attachment(root_local);
         // `ScheduleGroupForFullUpdate` runs `ScheduleFullUpdate` on the root
         // and on every child (`SceneObjectGroup.cs` 4047-4063), and each steps
         // that part's `PseudoCRC` once (`SceneObjectPart.cs` 3404), so every
         // part is revised with one step even where its content does not move.
         for (view, part) in views.iter().zip(parts.iter()) {
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root_local, 1, is_attachment),
+                Ok(block) => block.revise_steps(part, &linkset, root_local, 1, attachment),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -6690,13 +6744,13 @@ impl StoredScene {
         let root = ids[0];
         let (root_part, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
-        let is_attachment = self.is_attachment(root);
+        let attachment = self.attachment(root);
         for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
             if part == previous {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, attachment),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -7091,7 +7145,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise_steps(&part, &linkset, root, steps, self.is_attachment(root)),
+            Ok(block) => block.revise_steps(&part, &linkset, root, steps, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -7443,9 +7497,7 @@ impl StoredScene {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => {
-                    block.revise_steps(part, &linkset, root, taken, self.is_attachment(root))
-                }
+                Ok(block) => block.revise_steps(part, &linkset, root, taken, self.attachment(root)),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -7589,7 +7641,7 @@ impl StoredScene {
                 &linkset,
                 root,
                 removed as u32,
-                self.is_attachment(root),
+                self.attachment(root),
             ),
             Err(err) => Err(copy_update_error(err)),
         };
@@ -7643,7 +7695,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise_steps(&part, &linkset, root, 0, self.is_attachment(root)),
+            Ok(block) => block.revise_steps(&part, &linkset, root, 0, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -7691,7 +7743,7 @@ impl StoredScene {
         part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
         let linkset = self.linkset_for_edit(local_id, part);
         let revised = match update.as_ref() {
-            Ok(block) => block.revise_steps(part, &linkset, root, 1, self.is_attachment(root)),
+            Ok(block) => block.revise_steps(part, &linkset, root, 1, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -7889,7 +7941,7 @@ impl StoredScene {
                 &linkset,
                 root,
                 u32::from(replaced),
-                self.is_attachment(root),
+                self.attachment(root),
             ),
             Err(err) => Err(copy_update_error(err)),
         };
@@ -8066,13 +8118,13 @@ impl StoredScene {
         let root = ids[0];
         let (root_part, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
-        let is_attachment = self.is_attachment(root);
+        let attachment = self.attachment(root);
         for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
             if part == previous {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, attachment),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -8154,7 +8206,7 @@ impl StoredScene {
         let (root_part, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
         let revised = match views[0].update.as_ref() {
-            Ok(block) => block.revise_steps(root_part, &linkset, root, 0, self.is_attachment(root)),
+            Ok(block) => block.revise_steps(root_part, &linkset, root, 0, self.attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         // The snapshot reads the same stored list the parts above came from,
@@ -8554,6 +8606,17 @@ impl StoredScene {
         if self.hidden(root) {
             return Vec::new();
         }
+        // A worn group has no `PhysActor` to simulate: `AttachToAgent` removes
+        // one from every part that has it (`AttachmentsModule.cs` 1138–1142 at
+        // Pin10 `7dbaf74dd6`) and the detach puts it back with `ApplyPhysics`
+        // (882), which is the mark `detach_to_ground` leaves after
+        // `clear_attachment` lifted the registry entry this reads. So the sync's
+        // next pass over a rooted mark finds no prims here and removes the
+        // bodies the group had, which is what 1138–1142 asks for and what a
+        // frame that kept simulating a HUD would not do (Q571c).
+        if self.is_attachment(root) {
+            return Vec::new();
+        }
         let collidable = self.collidable_prims;
         {
             // The runtime set is the authority for the ids it holds: a runtime
@@ -8882,6 +8945,22 @@ impl StoredScene {
         self.runtime().attachments.contains_key(&root)
     }
 
+    /// [`Self::is_attachment`] and the group's [`Attachment`], as one read: the
+    /// registry entry the root holds, or `None` when the group is not an
+    /// attachment. Both halves of the pair the pin's `AttachmentPoint` setter
+    /// writes live in that one entry (`SceneObjectGroup.cs` 453–457), and
+    /// `FromItemID` comes from [`Self::group_meta`], the one reader of it, so a
+    /// block built here carries the same fact a block built from
+    /// [`Self::is_attachment`] would have permissioned on (Q571c).
+    pub(crate) fn attachment(&self, local_id: u32) -> Option<crate::prim_update::Attachment> {
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let point = self.runtime().attachments.get(&root).copied()?;
+        Some(crate::prim_update::Attachment {
+            point,
+            from_item: self.group_meta(root).0,
+        })
+    }
+
     /// `SceneObjectGroup.IsAttachmentCheckFull()` (816–820): the group flag, or
     /// the stored primitive shape test `PCode == Primitive && State != 0`. The
     /// shape half is what admission and the compressed block already compute;
@@ -8938,9 +9017,14 @@ impl StoredScene {
     /// the marks alone would leave attachment groups in the region that no
     /// longer reports itself as one. Those two are wired at `Scene.cs` 4083 and
     /// `ScenePresence.cs` 7590 and 7626, which are P2.13c's detach and P2.13f's
-    /// logout derez. Recorded in `docs/found/Q571a.md`. Clearing is
-    /// [`Self::clear_attachment`]. (Q571a)
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// logout derez. Recorded in `docs/found/Q571a.md`. The writer has had a
+    /// production caller since Q571c: `Scene::attach_to_agent`
+    /// (`frame/scene_attachments.rs`) writes the point 1146's
+    /// `so.AttachmentPoint = attachmentpoint` writes, through
+    /// [`Self::set_attachment`] rather than through the byte alone, so the
+    /// registry and the state byte move together as the pin's setter moves them.
+    /// Clearing is [`Self::clear_attachment`], and that one stays test-only
+    /// until P2.13f's logout derez lands. (Q571a)
     pub(crate) fn set_attachment(&self, root: u32, point: u8) {
         {
             let mut runtime = self.runtime();
@@ -8978,12 +9062,12 @@ impl StoredScene {
 
     /// `SceneObjectGroup.ClearPartAttachmentData` (476–490) whole — 478's
     /// `AttachmentPoint = 0` leg over the root, and 488–489's every-part clear
-    /// behind the tree skip at 480–484 — together with the three writes the
+    /// behind the tree skip at 480–484 — together with the four writes the
     /// ground detach makes to the group around it (`AttachmentsModule.cs` 863,
-    /// 874 and 880): one edit pass over those four, which land inside one lock
-    /// with no read between them.
+    /// 873, 874 and 880): one edit pass over those five, which land inside one
+    /// lock with no read between them.
     /// The 882 dirty mark the door raises after the pass is not one of the
-    /// four; the caller's account of the door counts it, and so counts five.
+    /// five; the caller's account of the door counts it, and so counts six.
     ///
     /// `point` is the attachment point the root carried before the lift, which
     /// the pin saves into `RootPart.Shape.LastAttachPoint` (863) from
@@ -9001,10 +9085,11 @@ impl StoredScene {
     /// avatars' `sitSOGmoved` (986–989) has no sitter on a group that stops
     /// being an attachment, and `TriggerParcelPrimCountTainted` (998) is the
     /// parcel row's "not fired" stance (Q649). `rootPart.SetParentLocalId(0)`
-    /// (873) is a no-op on a root, whose parent is already 0, and
-    /// `rootPart.RemFlag(PrimFlags.TemporaryOnRez)` (880) is the bit clear
-    /// below — the pin's `m_flags &= ~flag` (SceneObjectPart.cs 3206–3209),
-    /// which schedules no update of its own.
+    /// (873) is the parent reset among the four — a worn root carries the
+    /// wearer's local id there from 1144's write, and the reset returns the
+    /// world root's word to 0 — and `rootPart.RemFlag(PrimFlags.TemporaryOnRez)`
+    /// (880) is the bit clear below — the pin's `m_flags &= ~flag`
+    /// (SceneObjectPart.cs 3206–3209), which schedules no update of its own.
     ///
     /// The mark the pin's `so.ApplyPhysics()` (882) leaves is the dirty set
     /// the frame's physics sync reads (`take_physics_dirty`), and the `Rezzed`
@@ -9019,7 +9104,7 @@ impl StoredScene {
         };
         // "Don't zap trees" (480–484) skips the every-part clear alone: 478's
         // `AttachmentPoint = 0` runs above it, so a tree's root loses its byte
-        // while its children keep theirs, and the three writes the ground
+        // while its children keep theirs, and the four writes the ground
         // detach makes land either way.
         let tree = back.root_part_mut().is_some_and(|part| {
             part.shape.pcode == crate::rez::PCODE_TREE
@@ -9050,6 +9135,48 @@ impl StoredScene {
                     for part in parts.iter_mut() {
                         part.shape.state = 0;
                     }
+                }
+            }
+        }
+        self.store_edit(back);
+        self.runtime().physics_dirty.insert(root);
+        true
+    }
+
+    /// `AttachToAgent`'s writes on the root, in one pass
+    /// (`AttachmentsModule.cs` 1144–1150 and 1180 at Pin10 `7dbaf74dd6`)
+    /// (Q571c): the parent the wearer's local id takes (1144), the group
+    /// position the offset lands in (1148), `AttachedPos` (1147, and again at
+    /// 711 before the lock) and the `TemporaryOnRez` clear (1180, the bit
+    /// `ground_root_writes` clears for the detach). The pin spreads these over
+    /// 711, 1144, 1147, 1148 and 1180 with reads between two of them; this
+    /// makes them one pass, as [`Self::detach_to_ground`] does for the detach's
+    /// six, because all of them land with no read of the root between and the
+    /// point byte the chain resolved is already past 671's test.
+    ///
+    /// 1145's `so.AttachedAvatar = sp.UUID` and 1150's
+    /// `so.AttachedExperienceID = experience` have no field to write: the group
+    /// side carries no wearer (`docs/found/Q571a.md`) and the experience id is
+    /// the zero the only caller passes (`Client_OnObjectAttach` 1489 hands
+    /// `UUID.Zero`), so neither write would change a byte. The physics removal
+    /// 1138–1142 asks for is [`Self::physics_prims`]'s attachment refusal, not
+    /// a mark here: a worn group has no `PhysActor` at the pin, so the sync's
+    /// next pass finds it with no prims and removes the bodies it had.
+    /// `false` is a hidden or unknown root. (Q571c)
+    pub(crate) fn attach_to_agent(&self, root: u32, pos: [f32; 3], parent: u32) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let Some((_links, mut back)) = self.gather_edit(root) else {
+            return false;
+        };
+        match &mut back {
+            EditBack::Runtime { part, .. } => {
+                attach_root_writes(part, pos, parent);
+            }
+            EditBack::Stored { parts, .. } | EditBack::Linkset { parts, .. } => {
+                if let Some(part) = parts.first_mut() {
+                    attach_root_writes(part, pos, parent);
                 }
             }
         }
@@ -9213,7 +9340,7 @@ impl StoredScene {
             return;
         };
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
-        let attachment = self.is_attachment(root_local);
+        let attachment = self.attachment(root_local);
         // The root's block carries the seated point, not the stored byte. At
         // the pin both halves read `Shape.State`, which the setter wrote on a
         // mutable part (`SceneObjectGroup.cs` 453–457); an admitted root's
@@ -10008,7 +10135,7 @@ impl StoredScene {
                 continue;
             };
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise(part, &linkset, root, self.is_attachment(root)),
+                Ok(block) => block.revise(part, &linkset, root, self.attachment(root)),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -12858,9 +12985,9 @@ mod inertia_tests {
 
     /// `live_item` (Q450b), the frame's start re-read: a part rezzed in this
     /// session reads from the runtime set, with the live root carried beside
-    /// it — the part itself for a root, the layer's part for a child — and
-    /// `None` as its root for a child whose root no layer holds. A part no
-    /// layer holds, and an item the held part no longer carries, answer
+    /// it — the part itself for a root, worn or not, the layer's part for a
+    /// child — and `None` as its root for a child whose root no layer holds. A
+    /// part no layer holds, and an item the held part no longer carries, answer
     /// `None`, as the pin's `TryGetValue` finds nothing
     /// (`SceneObjectPartInventory.cs` 500-513).
     #[test]
@@ -12950,6 +13077,32 @@ mod inertia_tests {
             scene
                 .live_item(Uuid::from_u128(0x5730_0101), Uuid::from_u128(0x5730_010F))
                 .is_none()
+        );
+
+        // The same root worn. 1144 gives it the wearer's local id as its parent,
+        // and no layer holds that id, so a reader that took `parent_id` for
+        // rootness answered this part with no root: the start's gate facts then
+        // drove the session with the nil host for a group the scene calls an
+        // attachment (`SceneObjectPart.cs` 144–148, `IsRoot`).
+        scene.set_attachment(0x5730_0101, 1);
+        assert!(
+            scene.attach_to_agent(0x5730_0101, [128.0, 128.0, 27.0], 0x5730_00FF),
+            "the wear landed"
+        );
+        assert_eq!(
+            scene.live_part(0x5730_0101).map(|part| part.parent_id),
+            Some(0x5730_00FF),
+            "the parent word the leg turns on is the wearer's"
+        );
+        let (part, live_root, found) = scene
+            .live_item(Uuid::from_u128(0x5730_0101), Uuid::from_u128(0x5730_0102))
+            .expect("the worn part and its item are still live");
+        assert_eq!(part.uuid, Uuid::from_u128(0x5730_0101));
+        assert_eq!(found.item_id, Uuid::from_u128(0x5730_0102));
+        assert_eq!(
+            live_root.map(|root| root.uuid),
+            Some(part.uuid),
+            "a worn root is still its own root"
         );
     }
 }
@@ -13882,7 +14035,13 @@ mod link_runtime_tests {
     /// through the real dequeue — the block `ViewerUpdate::Full` carries —
     /// because a seat that revises nothing leaves the pre-seat state byte in
     /// the block the next full update sends, and the seated leg here reads 0
-    /// instead of 4.
+    /// instead of the seated point.
+    ///
+    /// The seated byte is `0x40`, the nibble swap `CreatePrimUpdateBlock`
+    /// writes for an attachment (`LLClientView.cs` 7690–7691) and not the point
+    /// 4 the setter stored: `AttachmentPoint`'s getter returns `Shape.State`
+    /// raw (`SceneObjectGroup.cs` 445–451) and the block swaps it on the way
+    /// out (Q571c).
     #[test]
     fn seating_rebuilds_the_block_the_full_update_sends() {
         use crate::client_flags::{PermissionMode, ViewerPermissions};
@@ -13922,7 +14081,7 @@ mod link_runtime_tests {
             "the unseated block carries the world prim's byte"
         );
 
-        // Seated: the byte the writer sends is the seated point.
+        // Seated: the byte the writer sends is the seated point, swapped.
         scene.set_attachment(root_id, 4);
         feed.begin_update_pass();
         feed.offer_full(4, root_id);
@@ -13936,7 +14095,7 @@ mod link_runtime_tests {
                 .expect("update")
                 .block_for(viewer)
                 .state,
-            4,
+            0x40,
             "the writer's block follows the seat"
         );
 
@@ -13967,7 +14126,8 @@ mod link_runtime_tests {
     /// in place by `set_attachment` — while an admitted root's block is
     /// revised from the stored snapshot, so without the registry read the
     /// seated leg here sends the stored 0 while the terse block already sends
-    /// the registry's 4 (Q571a, the review's second finding).
+    /// the registry's point, swapped (Q571a, the review's second finding; the
+    /// swap is `LLClientView.cs` 7690–7691, Q571c).
     #[test]
     fn seating_an_admitted_root_rebuilds_the_block_with_the_seated_point() {
         use crate::client_flags::{PermissionMode, ViewerPermissions};
@@ -14024,7 +14184,7 @@ mod link_runtime_tests {
         );
 
         // Seated: the byte the writer sends is the registry's seated point,
-        // over the stored zero the admitted half can never write.
+        // swapped, over the stored zero the admitted half can never write.
         scene.set_attachment(root_id, 4);
         feed.begin_update_pass();
         feed.offer_full(4, root_id);
@@ -14038,7 +14198,7 @@ mod link_runtime_tests {
                 .expect("update")
                 .block_for(viewer)
                 .state,
-            4,
+            0x40,
             "the writer's block follows the seat on an admitted root"
         );
 
@@ -14876,7 +15036,7 @@ mod sound_tests {
             root_id,
             root_id,
             false,
-            false,
+            None,
         );
         scene.insert_runtime(live, update, FULL_UPDATE, false);
         assert!(scene.set_sound_radius(root_id, 7.5));
@@ -15191,8 +15351,8 @@ mod detach_tests {
         scene.view(local_id).expect("the live view").part
     }
 
-    /// 863, 869, 874 and 880 on an admitted group, plus 882's mark: the three
-    /// root writes, every part's state byte and the physics dirty set.
+    /// 863, 869, 873, 874 and 880 on an admitted group, plus 882's mark: the
+    /// four root writes, every part's state byte and the physics dirty set.
     #[test]
     fn the_ground_detach_writes_the_root_and_zeroes_every_part_state() {
         let (scene, root_id, child_id) = worn_group(9);
@@ -15213,10 +15373,40 @@ mod detach_tests {
         // oracle's `stamped`/`not-stamped` split on all nine group cases.
     }
 
+    /// 873's reset end to end (Q571c's review fix): [`StoredScene::attach_to_agent`]
+    /// gives the root the wearer's local id — 1144's write — and the ground
+    /// detach returns the word to 0, so the root's block on the next full
+    /// update carries the world root's word and not the stale wearer's:
+    /// `from_store` reads the stored word for a root (7731). The admitted
+    /// fixture alone cannot show this — its roots are admitted with the word
+    /// already 0 — so the wear goes through the door that writes it.
+    #[test]
+    fn the_ground_detach_resets_a_worn_roots_parent_word() {
+        let (scene, root_id, child_id) = worn_group(9);
+        let wearer = 900;
+        assert!(scene.attach_to_agent(root_id, [1.0, 2.0, 3.0], wearer));
+        assert_eq!(
+            part(&scene, root_id).parent_id,
+            wearer,
+            "1144's write lands"
+        );
+        assert!(scene.detach_to_ground(root_id, 4, [66.5, 64.0, 25.0]));
+        let root = part(&scene, root_id);
+        assert_eq!(root.parent_id, 0, "873's reset");
+        // The wire word: the detached group is no attachment, so the block
+        // reads the stored word for the root (7731) — 0, not the wearer's.
+        let child = part(&scene, child_id);
+        let flags = LinksetUpdateFlags::from_parts(&root, std::slice::from_ref(&*child));
+        let block = StoredPrimUpdate::from_store(&root, &flags, root_id, root_id, false, None)
+            .unwrap()
+            .block_for(root.owner_id);
+        assert_eq!(block.parent_id, 0, "the root's wire word");
+    }
+
     /// "Don't zap trees" (480–484) skips the every-part clear alone. 478's
     /// `AttachmentPoint = 0` writes `m_rootPart.Shape.State` (450–457) above
     /// it, so a tree's root loses its byte while the children keep the ones
-    /// that name their species, and the three root writes land anyway.
+    /// that name their species, and the four root writes land anyway.
     #[test]
     fn the_ground_detach_zaps_a_tree_root_and_keeps_its_children() {
         let (scene, root_id, child_id) = worn_group(crate::rez::PCODE_TREE);
@@ -15232,7 +15422,7 @@ mod detach_tests {
     }
 
     /// The runtime arm: a rezzed solo the runtime layer holds takes the same
-    /// three writes and its own state clear, which the admitted fixture cannot
+    /// four writes and its own state clear, which the admitted fixture cannot
     /// reach.
     #[test]
     fn the_ground_detach_writes_a_runtime_solo() {

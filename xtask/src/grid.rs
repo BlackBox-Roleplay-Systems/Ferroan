@@ -107,9 +107,9 @@ mod edit_transform;
 /// account and one region of its own up beside the first grid.
 #[path = "grid_hg.rs"]
 mod grid_hg;
-/// The hypergrid pair's recording run (Q37a1b): `cargo xtask live hg-pair`
-/// starts the two HG grids from the `grid_hg.rs` template, probes them,
-/// links them both ways and records `fixtures/hg-baseline/baselines.json`.
+/// The hypergrid pair's recording runs (Q37a1b, Q37a1c): `cargo xtask live
+/// hg-pair` and `hg-cross` start the two HG grids from the `grid_hg.rs`
+/// template, probe and link them, and each records its own baseline fixture.
 #[path = "hg_pair.rs"]
 pub(crate) mod hg_pair;
 #[path = "grid_capture.rs"]
@@ -3311,12 +3311,18 @@ fn create_account(
 /// The address a provisioning post goes to: the Rust service the `--rust` flag
 /// names, or Robust's private port when it names none.
 ///
-/// Both the password post and the `CREATEUSERINVENTORY` post use it, because
-/// each flag that moves its service to `ferroan-robust` drops the connector
-/// that would otherwise answer on Robust's private port: `--rust auth` drops
-/// the route to `PasswordAuthenticationService` and `--rust inventory` drops
+/// Both posts `provision_remote_account` makes use it, because each flag that
+/// moves its service to `ferroan-robust` drops the connector that would
+/// otherwise answer on Robust's private port: `--rust auth` drops the route to
+/// `PasswordAuthenticationService` and `--rust inventory` drops
 /// `XInventoryInConnector`. The Rust service binds the loopback address the
 /// harness publishes, never `ROBUST_BIND`.
+///
+/// Since Q813b only the password post reaches the `Some` arm. The
+/// `CREATEUSERINVENTORY` post is made on a run that named no Rust inventory
+/// service, so its own argument is `None` there and this answers Robust's
+/// private port; the authentication post still takes either arm, and the drive
+/// test in `mod tests` witnesses both.
 #[cfg(target_os = "linux")]
 fn rust_service_address(uri: Option<&str>, private_port: u16) -> Result<SocketAddr, String> {
     match uri {
@@ -3329,18 +3335,29 @@ fn rust_service_address(uri: Option<&str>, private_port: u16) -> Result<SocketAd
 }
 
 /// The in-process `create user` command is registered by `UserAccountService`.
-/// With the remote connector, the account row is `POST /accounts`, the
-/// password is `POST /auth/plain`, and the inventory skeleton is
-/// `POST /xinventory`. The password stays on C# Robust unless `--rust auth`
-/// points it at the Rust service, and the skeleton goes to one store: the
-/// Rust inventory service when `--rust inventory` (Q28g) or `--rust login`
-/// (Q36g2) names it — the mounted login reads its skeleton from that store
-/// and refuses the login on an empty one (`LLLoginService.cs` 539–545) —
-/// and Robust's private port otherwise. Either flag drops Robust's
+/// With the remote connector, the account row is `POST /accounts` and the
+/// password is `POST /auth/plain`. The password stays on C# Robust unless
+/// `--rust auth` points it at the Rust service.
+///
+/// The inventory skeleton is a third post only when no Rust inventory service
+/// is named. Q813b gave `CreateUser` the inventory plugin, so a run whose
+/// `[UserAccountService]` section carries `InventoryService` gets its
+/// twenty-two folders from the account row itself: `assets::services_ini`
+/// writes that key on the same flag — `--rust inventory` (Q28g) or `--rust
+/// login` (Q36g2) — that sets `inventory_uri`, and `ferroan-robust` opens the
+/// inventory service that flag names and hands the account service the handle
+/// its router holds. A `CREATEUSERINVENTORY` post after it would answer the
+/// pin's compact `False`, because `CreateUserInventoryLocked` sets `result`
+/// false at 152 and true at 159 only when it created the root
+/// (`XInventoryService.cs` 146-159), and the `True` check below would refuse
+/// the run. With no Rust inventory service the account service has no handle
+/// either, so the skeleton still has to be posted, to Robust's private port
+/// where `XInventoryInConnector` answers it. The mounted login refuses an
+/// empty skeleton (`LLLoginService.cs` 539–545) and either flag drops Robust's
 /// `XInventoryInConnector`, so its private port no longer answers
-/// `/xinventory`, and both regions' `InventoryServerURI` is rewritten to the
-/// same listener, so the folder ids the login reply names are the ids the
-/// region reads. None of these requests is written to a log.
+/// `/xinventory`; both regions' `InventoryServerURI` is rewritten to the one
+/// store, so the folder ids the login reply names are the ids the region
+/// reads. None of these requests is written to a log.
 #[cfg(target_os = "linux")]
 fn provision_remote_account(
     account_uri: &str,
@@ -3382,14 +3399,23 @@ fn provision_remote_account(
     if !auth.contains("Success") {
         return Err(format!("could not store the password for {first} {last}"));
     }
-    let inventory_address = rust_service_address(inventory_uri, private_port)?;
-    let inventory = post_form(
-        inventory_address,
-        "/xinventory",
-        &format!("METHOD=CREATEUSERINVENTORY&PRINCIPAL={uuid}"),
-    )?;
-    if !inventory.contains("True") {
-        return Err(format!("could not create inventory for {first} {last}"));
+    // The skeleton the account service made, or the one nobody made yet.
+    // `services_ini` writes the `InventoryService` key on the same flag that
+    // sets `inventory_uri`, so a run naming a Rust inventory service already
+    // has its folders and a second creation answers the pin's compact `False`
+    // (`XInventoryService.cs` 146-159), which the check below would refuse. A
+    // run naming none has the account service with no handle either, so the
+    // post still goes, to the one store left that can answer it.
+    if inventory_uri.is_none() {
+        let inventory_address = rust_service_address(inventory_uri, private_port)?;
+        let inventory = post_form(
+            inventory_address,
+            "/xinventory",
+            &format!("METHOD=CREATEUSERINVENTORY&PRINCIPAL={uuid}"),
+        )?;
+        if !inventory.contains("True") {
+            return Err(format!("could not create inventory for {first} {last}"));
+        }
     }
     Ok(())
 }
@@ -6215,13 +6241,15 @@ mod tests {
         );
     }
 
-    /// Q28g: `--rust inventory` drops Robust's `XInventoryInConnector`, so the
-    /// `CREATEUSERINVENTORY` the harness posts while provisioning an account
-    /// has to go to the Rust service instead. This test pins the address
-    /// helper alone — `--rust inventory` alone leaves `account_uri` unset, so
-    /// no live run with that flag reaches `provision_remote_account` at all.
-    /// The call site's redirect is witnessed by the drive test below, which
-    /// reddens on a revert this test cannot see.
+    /// Q28g: a provisioning post goes to the Rust service the `--rust` flag
+    /// names, or to Robust's private port when it names none, because each flag
+    /// that moves its service drops the connector answering on that port. This
+    /// test pins the address helper alone — `--rust inventory` alone leaves
+    /// `account_uri` unset, so no live run with that flag reaches
+    /// `provision_remote_account` at all. Since Q813b the call site makes its
+    /// `CREATEUSERINVENTORY` post only on the `None` arm, so the authentication
+    /// post is what still reaches `Some` from there; the drive test below
+    /// witnesses both halves and reddens on a revert this test cannot see.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_provisioning_post_goes_to_the_rust_service_or_to_robust() {
@@ -6334,15 +6362,19 @@ mod tests {
         }
     }
 
-    /// Q28g: the redirect's witness at the call site. The test above pins
+    /// Q813b: the call site's witness, in both directions. The test above pins
     /// `rust_service_address` alone; this drives `provision_remote_account`
-    /// over loopback stubs and asserts where the `CREATEUSERINVENTORY` post
-    /// actually lands — the Rust service's address when the inventory URI is
-    /// set, Robust's private port when it is not. A call site that kept
-    /// Robust's hardcoded address reddens here, where the suite alone did not.
+    /// over loopback stubs and asserts what the `CREATEUSERINVENTORY` post does
+    /// in each configuration — nothing at all when the run names a Rust
+    /// inventory service, because `create_user` made the skeleton and a second
+    /// creation answers the pin's compact `False`
+    /// (`XInventoryService.cs` 146-159), and the post on Robust's private port
+    /// when it names none, where `XInventoryInConnector` still answers it. A
+    /// call site that posted unconditionally reddens here on the first half,
+    /// and one that dropped the post altogether reddens on the second.
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_inventory_provisioning_post_lands_on_the_rust_service_or_on_robusts_private_port() {
+    fn the_inventory_provisioning_post_survives_only_where_no_rust_service_is_named() {
         let uuid = "3f1a9c2e-7b4d-4e8a-9c1f-2d6b5a8e0f34";
         let seed = AccountSeed {
             first: "Probe",
@@ -6352,9 +6384,9 @@ mod tests {
             uuid,
         };
 
-        // The inventory URI set: the account and auth posts share one stub,
-        // the inventory post has its own, and Robust's private port carries a
-        // third stub that the redirect must leave alone.
+        // The inventory URI set: the account and auth posts share one stub, and
+        // the two stores that could have taken the skeleton each carry a stub
+        // that must stay empty of it.
         let shared = ProvisionStub::bind("127.0.0.1:0", uuid);
         let inventory = ProvisionStub::bind("127.0.0.1:0", uuid);
         let robust = ProvisionStub::bind("127.0.0.4:0", uuid);
@@ -6366,24 +6398,29 @@ mod tests {
             seed,
         )
         .unwrap();
-        let inventory_posts = inventory.posts();
-        assert_eq!(
-            inventory_posts.len(),
-            1,
-            "the Rust inventory service took exactly the one provisioning post; it took {:?}",
-            inventory_posts
+        assert!(
+            inventory.posts().is_empty(),
+            "the account service made the skeleton, so the Rust inventory service took {:?}",
+            inventory.posts()
         );
-        assert_eq!(inventory_posts[0].0, "/xinventory");
-        assert!(inventory_posts[0].1.contains("METHOD=CREATEUSERINVENTORY"));
-        assert!(inventory_posts[0].1.contains(uuid));
         assert!(
             robust.posts().is_empty(),
-            "the redirect left Robust's private port alone, but it took {:?}",
+            "the run names a Rust inventory service, but Robust's private port took {:?}",
             robust.posts()
         );
+        let shared_posts = shared.posts();
+        let mut shared_paths: Vec<&str> =
+            shared_posts.iter().map(|(path, _)| path.as_str()).collect();
+        shared_paths.sort_unstable();
+        assert_eq!(
+            shared_paths,
+            vec!["/accounts", "/auth/plain"],
+            "the two posts that remain are the account row and the password"
+        );
 
-        // The inventory URI unset: the same post stays on Robust's private
-        // port, where `XInventoryInConnector` has always answered it.
+        // The inventory URI unset: the account service has no inventory handle,
+        // so the same post still goes to Robust's private port, where
+        // `XInventoryInConnector` has always answered it.
         let shared_unset = ProvisionStub::bind("127.0.0.1:0", uuid);
         let robust_unset = ProvisionStub::bind("127.0.0.4:0", uuid);
         provision_remote_account(
@@ -6399,7 +6436,10 @@ mod tests {
             .iter()
             .find(|(path, _)| path == "/xinventory")
             .unwrap_or_else(|| {
-                panic!("the unset URI left the post on Robust, which took {robust_posts:?}")
+                panic!(
+                    "the unset URI dropped the post, and Robust took {robust_posts:?} instead \
+                     of the CREATEUSERINVENTORY it is the only store left that can answer"
+                )
             });
         assert!(landed.1.contains("METHOD=CREATEUSERINVENTORY"));
         assert!(landed.1.contains(uuid));

@@ -217,7 +217,10 @@ fn run() -> Result<(), String> {
         // serve — `PresenceHttp`'s seat: in-process login and the HTTP
         // handler use the same configured service — so the login branch
         // opens them once and stashes them for the blocks to take, and the
-        // blocks open their own when login is not selected.
+        // blocks open their own when login is not selected. The account
+        // block does the same for the avatar and inventory handles when
+        // `[UserAccountService]` names them as plugins and login did not
+        // open them (Q813b).
         let mut shared_account = None;
         let mut shared_auth = None;
         let mut shared_grid_user = None;
@@ -308,9 +311,23 @@ fn run() -> Result<(), String> {
                 })?;
                 Some(library)
             };
-            let account = AccountHttp::open(config)
+            // The two services `[UserAccountService]` loads as plugins open
+            // before the account service, and their handles go in as parameters:
+            // the account service holds the `Arc` the routers below dispatch
+            // through, so one store keeps one pool (Q813b).
+            let avatar = AvatarHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
+            let inventory = InventoryHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            let account = AccountHttp::open_with(
+                config,
+                Some(inventory.service()),
+                Some(avatar.service()),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             let auth = AuthHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -321,12 +338,6 @@ fn run() -> Result<(), String> {
                 .await
                 .map_err(|error| error.to_string())?;
             let presence = PresenceHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
-            let avatar = AvatarHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
-            let inventory = InventoryHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
             let friends_service = if startup.friends_service.trim().is_empty() {
@@ -402,9 +413,43 @@ fn run() -> Result<(), String> {
         if accounts {
             let http = match shared_account.take() {
                 Some(http) => http,
-                None => AccountHttp::open(config)
+                // Login is not selected, so nothing has opened these two yet.
+                // `[UserAccountService]` may name either as a plugin and a store
+                // is opened once per process, so each service is opened here when
+                // its own section exists and its handle handed over; the blocks
+                // below take the same handle instead of opening a second pool.
+                // `open_with` drops a handle the ini does not name, which is the
+                // pin's null plugin field.
+                None => {
+                    let avatar = if avatars {
+                        Some(
+                            AvatarHttp::open(config)
+                                .await
+                                .map_err(|error| error.to_string())?,
+                        )
+                    } else {
+                        None
+                    };
+                    let inventory_http = if inventory {
+                        Some(
+                            InventoryHttp::open(config)
+                                .await
+                                .map_err(|error| error.to_string())?,
+                        )
+                    } else {
+                        None
+                    };
+                    let opened = AccountHttp::open_with(
+                        config,
+                        inventory_http.as_ref().map(InventoryHttp::service),
+                        avatar.as_ref().map(AvatarHttp::service),
+                    )
                     .await
-                    .map_err(|error| error.to_string())?,
+                    .map_err(|error| error.to_string())?;
+                    shared_avatar = avatar;
+                    shared_inventory = inventory_http;
+                    opened
+                }
             };
             pools = pools.account(http.clone());
             router = router.merge(http.into_router());
