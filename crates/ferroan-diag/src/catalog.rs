@@ -440,6 +440,12 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
+/// How many of one principal's logged-in sessions a single lost-logout
+/// recovery probes and clears (`grid.recovery-candidates`, Q812). The
+/// invocation's ledger holds one entry per login the bot made, so the bound is
+/// on the POSTs one failed settle may make rather than on the sessions it saw;
+/// the oldest entries past it are not probed and the drop is reported.
+pub const GRID_RECOVERY_CANDIDATES: &str = "grid.recovery-candidates";
 pub const REGION_PARCELS: &str = "region.parcels";
 /// The permission questions one `llRequestPermissions` may leave open against
 /// a granter's viewer (Q809, P4.12a;
@@ -497,8 +503,6 @@ pub const REGION_BAN_MARCH_DIRECTION: &str = "region.ban-march-direction";
 /// march refuses, reporting the cap and the step count.
 pub const REGION_BAN_MARCH_STEPS: &str = "region.ban-march-steps";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
-pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
-pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
 pub const GROUPS_REQUEST_BYTES: &str = "groups.request-bytes";
 pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
@@ -656,6 +660,24 @@ pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
 /// lossy copy on the frame thread. A body past it is answered the empty text the
 /// pin's null-asset branch posts, and reports here.
 pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
+/// The account lookups one region's queue holds and the region's account worker
+/// has not taken yet (Q484b). The pin blocks on its connector inside the script
+/// engine's own body, so it queues nothing; Ferroan's frame thread does no I/O
+/// (D39), so a lookup the two requests or `llName2Key` fall back to leaves the
+/// frame and a full queue answers it the way a missing account is answered —
+/// the query key with no event for the two requests, the zero key for
+/// `llName2Key` — and reports here.
+pub const REGION_ACCOUNT_LOOKUP_JOBS: &str = "region.account-lookup-jobs";
+
+/// The places the frame holds for `llRequestUsername` and
+/// `llRequestDisplayName`'s outstanding account lookups, and the depth of the
+/// queue of requests waiting for one (Q484b). The pin counts every `RunAsync`
+/// body against `MAX_ASYNC_WORKERS` and queues the rest without bound; Ferroan's
+/// scene route takes a place when the frame accepts a lookup and gives it back
+/// when the answer lands, and a request past both bounds is answered the way a
+/// missing account is — the query key its 100 ms already owes and no event — and
+/// reports here.
+pub const REGION_NAME_REQUEST_PLACES: &str = "region.name-request-places";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
