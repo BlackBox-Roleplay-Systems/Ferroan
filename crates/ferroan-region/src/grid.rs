@@ -529,14 +529,8 @@ fn account_facts_cells(result: &FieldMap) -> ferroan_scene::name_requests::Accou
         Some(Field::Int(value)) => Some(*value),
         _ => None,
     };
-    let created = match int("Created") {
-        Some(value) => value,
-        None => 0,
-    };
-    let flags = match int("UserFlags") {
-        Some(value) => value,
-        None => 0,
-    };
+    let created = int("Created").unwrap_or_default();
+    let flags = int("UserFlags").unwrap_or_default();
     let title = match result.get("UserTitle") {
         Some(Field::Str(value)) => Some(value.clone()),
         _ => None,
