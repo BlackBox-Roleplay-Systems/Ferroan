@@ -2166,6 +2166,11 @@ mod tests {
     /// through `region.land-removals`.
     #[test]
     fn the_removal_queue_keeps_what_fits_and_refuses_the_rest() {
+        // The last case reports a refusal, so this test moves a process-global
+        // counter. Every test that reads one holds `crate::parcels::limits_lock`
+        // across its delta, and this one holds it too: without it a refusal here
+        // can land inside another test's read window and redden it.
+        let _limits = crate::parcels::limits_lock();
         assert_eq!(
             land_removals_accepted(0, crate::persist::MAX_LAND_REMOVALS as usize),
             crate::persist::MAX_LAND_REMOVALS as usize
@@ -2184,9 +2189,13 @@ mod tests {
     /// Ferroan's, and the excess is refused through `region.land-stores` with the
     /// observed count rather than growing the list without bound.
     /// `the_store_list_refuses_past_its_bound_and_keeps_what_fits` drives the
-    /// door the frame uses and holds the readout with it.
+    /// door the frame uses. Both hold the readout's lock: this test reports a
+    /// refusal and that one asserts a delta on the one counter.
     #[test]
     fn the_store_queue_keeps_what_fits_and_refuses_the_rest() {
+        // As the removal test above: the last case reports a refusal, so the
+        // counter is moved under the lock every counter-reading test takes.
+        let _limits = crate::parcels::limits_lock();
         assert_eq!(
             land_stores_accepted(0, crate::persist::MAX_PENDING_LAND_STORES as usize),
             crate::persist::MAX_PENDING_LAND_STORES as usize
