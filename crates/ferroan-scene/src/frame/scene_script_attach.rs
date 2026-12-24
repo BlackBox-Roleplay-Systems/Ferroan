@@ -1,0 +1,502 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q478's (P4.G9.4) attach and detach bindings: the two attach forms, the
+//! detach's gates, the worn point's read and the three list reads.
+//!
+//! This file exists while `frame.rs` is being split (Q795): the row's new
+//! scene methods land here and `frame.rs` carries only the `mod` line and
+//! the seven dispatch arms, per the busy-file rule, the way
+//! `scene_permissions.rs` (Q809) and `scene_detach.rs` (Q571d) do. A method
+//! the frame's dispatch or a neighbour reaches is `pub(super)`, which is the
+//! visibility a private method of `crate::frame` had before the split.
+//!
+//! The port is of `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10
+//! `7dbaf74dd6`: `llAttachToAvatar` (3912-3933), `llAttachToAvatarTemp`
+//! (3945-3969) and the `GiveToTempWearer` its non-owner leg asks (3977-4010),
+//! `llDetachFromAvatar` (4012-4030), `llGetAttached` (4032-4037),
+//! `llGetAttachedList` (5090-5106), the integer form of
+//! `llGetAttachedListFiltered` (5107-5124) and the list form (10342-10362).
+//! The attach itself rides Q571c's `AttachmentsModule.AttachObject` door
+//! (594-601) — the row adds no second way to attach — and the three list
+//! reads walk the presence-side lists Q571a's registry fills through
+//! `Scene::attachments_of` (`frame.rs` 33482). The `attach` event the door's
+//! tail fires (743) is the row's second half: `Scene::offer_attach` posts it
+//! to every LSLText item of the prim over the channel Q450c's `object_rez`
+//! rides.
+//!
+//! Four of the pin's calls have no counterpart here, and
+//! [docs/found/Q478.md](../../../../docs/found/Q478.md) records each with
+//! the rest: `GiveToTempWearer`'s transfer half (3981-4008), which Ferroan's
+//! store has no owner-transfer machinery for, so a non-owner wearer always
+//! hears the pin's refusal; `DetachSingleAttachmentToInv` (4029), the
+//! detach's inventory form, which is Q571h's and in review —
+//! `scene_detach.rs`'s doc calls it the detach path's second part — so the
+//! detach runs every gate and answers the pin's void with the group still
+//! worn; the `RequestParcelCheck` the pin's `PhloxEngine.OnAttach`
+//! (1321-1322) raises behind the event, which takes Q475's Phase-5 stance;
+//! and `GetScriptExperienceId` (3932, 3968), whose experience rides
+//! `AttachedExperienceID`, a field the group side does not carry (Q571c).
+//! The pin's `RequestModuleInterface<IAttachmentsModule>` null gates
+//! (3926-3927, 3954-3955 and 4025-4026) have none either: the module is
+//! always installed here, and a disabled one answers false through the
+//! door, which the pin's call site ignores (3932) exactly as this row's does.
+
+use super::*;
+
+use super::scene_permissions::PERM_ATTACH;
+
+impl Scene {
+    // ── The Q478 attach bindings ───────────────────────────────────────────
+    //
+    // Each body cites the pin's lines under its own name. The four gates the
+    // bodies share — the null host, the null item, the mask and the owner —
+    // read through `attach_grant`, `describe` and the presence list, but in
+    // each body's own order, because the bodies order them differently: the
+    // detach tests `IsAttachment` before the item (4014-4017) and the plain
+    // attach tests it after (3924-3925).
+
+    /// The pin's `GetInventorySelf()` grant (527-555) for one of this row's
+    /// calls: the part the call's owner names and the grant its script item
+    /// carries, `None` for the pin's null host and its null item — the rezzed
+    /// drive's call names none, a part the scene no longer resolves or hides,
+    /// a row the part does not hold. The shape is the camera getters'
+    /// `camera_grant` and not Q476's `scene_script_grant`: a row that exists
+    /// but was never granted answers `Some((zero, mask))` here, because the
+    /// pin's mask gate (3916-3920, 3949-3953 and 4019-4022) runs before its
+    /// `PermsGranter` check and a never-granted item must still hear the
+    /// shout.
+    fn attach_grant(&self, call: &SceneCall) -> Option<(Uuid, i32)> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        let item_id = call.item?;
+        self.objects.part_item_grant(local_id, item_id)
+    }
+
+    /// The worn groups' UUIDs as list texts, in the presence list's insertion
+    /// order and past `keep` — the pin's `ret.Append(grp.UUID.ToString())`
+    /// walk (5099-5103, 5117-5121 and 10354-10358). The engine sniffs those
+    /// texts to the pin's `TYPE_KEY` the way it sniffs Q476's animation list
+    /// (`scene_animation.rs` 171-178), so the recordings' list lines match.
+    fn attached_list(
+        &self,
+        agent: Uuid,
+        keep: impl Fn(&PresenceAttachment) -> bool,
+    ) -> SceneAnswer {
+        let values = self
+            .attachments_of(agent)
+            .iter()
+            .filter(|entry| keep(*entry))
+            .map(|entry| ListValue::Text(entry.uuid.hyphenated().to_string().into_bytes()))
+            .collect();
+        SceneAnswer::Value(SceneValue::List(values))
+    }
+
+    /// The pin's `TriggerOnAttach` (743) counterpart, called from
+    /// `attach_object_internal`'s tail once the seat landed: the event walks
+    /// to every LSLText item of the prim over the posted-event channel, the
+    /// walk Q450c's `object_rez` runs in `offer_object_rez` (`frame.rs`
+    /// 21953-21992) and the pin's `DrainPrimLane` (2036-2044) runs behind
+    /// `PhloxEngine.OnAttach`'s `PostObjectEvent` (1317-1319). The pin's
+    /// trigger hands `EventManager.TriggerOnAttach` (1170-1189) the group's
+    /// local id, its `FromItemID` and the wearer's UUID; the engine's handler
+    /// carries the wearer alone (`avatarID.ToString()`, 1319 — the item id is
+    /// a parameter the body drops), so the post carries the wearer's key and
+    /// nothing else. The answer is the number of posts the walk made, and `0`
+    /// when the region has no script thread open, for the reason
+    /// `offer_object_rez` states: the pin posts nothing when its engine cannot
+    /// take the event (`PhloxEngine.cs` 1779) and the drain lane ignores the
+    /// answer (2043). A script whose state has no `attach()` handler counts
+    /// like Q450c's does: it drops the event at delivery, as the pin's
+    /// `FindEventHandler` null does (`PhloxExecutionScheduler.cs` 1811-1813).
+    pub(super) fn offer_attach(&self, local_id: u32, wearer: Uuid) -> usize {
+        let Some(part) = self.objects.script_part(local_id) else {
+            // The part is gone or hidden between the seat and this read; the
+            // pin's post would have found no part either.
+            return 0;
+        };
+        let items: Vec<Uuid> = part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+            .map(|item| item.item_id)
+            .collect();
+        let mut offered = 0;
+        match self.script_clock.thread.as_ref() {
+            Some(thread) => {
+                let key = *wearer.as_bytes();
+                for item in &items {
+                    match thread.post_attach(*item, key) {
+                        Ok(()) => offered += 1,
+                        Err(error) => {
+                            log::warn!(
+                                "ferroan-scene: the attach event did not reach {item}: {error}"
+                            );
+                        }
+                    }
+                }
+            }
+            None => {
+                if !items.is_empty() {
+                    log::warn!(
+                        "ferroan-scene: the region's script thread is not open, so the attach \
+                         event reached none of the {} scripts of {}",
+                        items.len(),
+                        part.uuid
+                    );
+                }
+            }
+        }
+        offered
+    }
+
+    /// `llAttachToAvatar` (`LSLSystemAPI.cs` 3912-3933 at Pin10): the grant
+    /// gates the call, then the pin's three silent gates in their order, then
+    /// Q571c's `AttachObject` door with the call site's own three constants —
+    /// `silent` false, `addToInventory` true and `append` true (3932, the SL
+    /// "attach points can be occupied by multiple attachments" rule the
+    /// pin's comment carries). The door's answer is ignored, as at 3932: a
+    /// refused point reports through the limit's own readout and the script
+    /// hears nothing either way. The point narrows into the door's `u8` from
+    /// the call's `i32` where the pin casts to `uint`; a negative or
+    /// above-255 value truncates and the pin's own bound refuses it either
+    /// way, the logged number differing (found notes). The pin resolves the
+    /// group once (`m_host.ParentGroup`) and reads its owner at 3922 and its
+    /// `IsAttachment` at 3924; `describe` carries both and the root in one
+    /// read, and its `attachment` field is the registry test
+    /// `objects.is_attachment` makes.
+    pub(super) fn scene_attach_to_avatar(&mut self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        // 3913: the null host.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return silent();
+        };
+        // 3914-3915: `GetInventorySelf` answers null.
+        let Some((granter, mask)) = self.attach_grant(call) else {
+            return silent();
+        };
+        // 3916-3920: the mask gate. The pin's `ShoutError` does not pause
+        // (658-663, the plain form's own comment at 264-267), so the sleep is
+        // zero where the `ScriptShoutError` shapes carry the throttle's 15 ms.
+        if mask & PERM_ATTACH == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llAttachToAvatar: PERMISSION_ATTACH not granted.",
+                )),
+            };
+        }
+        // 3922-3923: "only the object's owner can be attached to" — a granter
+        // that is not the part's owner answers the pin's silent return, and
+        // with it the nil granter a never-granted row's mask let through above.
+        let Some(facts) = self.objects.describe(local_id) else {
+            return silent();
+        };
+        if granter != facts.owner_id {
+            return silent();
+        }
+        // 3924-3925: the object already worn fails silently.
+        if facts.attachment {
+            return silent();
+        }
+        // 3928-3929: the granter's presence, and a child agent answers the
+        // pin's silent return.
+        let Some(avatar) = self.presences.get(&granter) else {
+            return silent();
+        };
+        if avatar.body.is_child() {
+            return silent();
+        }
+        let Some(&point) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llAttachToAvatar arrived without its attach point".into(),
+            );
+        };
+        // 3932: the door. The answer is the pin's ignored one.
+        self.attach_object(granter, facts.root_local_id, point as u8, false, true, true);
+        silent()
+    }
+
+    /// `llAttachToAvatarTemp` (`LSLSystemAPI.cs` 3945-3969 at Pin10): the
+    /// same gates over the same grant, then the two legs the plain form does
+    /// not carry. The group's `IsDeleted` (3955) is the part the scene no
+    /// longer resolves, which `describe`'s `None` above answers; and the
+    /// non-owner leg (3962-3966) asks `GiveToTempWearer` (3977-4010), whose
+    /// transfer half — `SetOwner`, the owner propagation, the `Changed.OWNER`
+    /// event, the grant zeroing and the sale-type reset — has no Ferroan
+    /// counterpart: the store has no owner-transfer machinery at all. Its one
+    /// false cause is the missing transfer right (3979), so a wearer who is
+    /// not the owner always hears the pin's `ScriptShoutError`, which carries
+    /// the throttle's 15 ms (269-271), and nothing changes. The door then runs
+    /// with `addToInventory` false (3968): the pin's comment at 3967 carries
+    /// why — the module deletes an attachment with no `FromItemID` on detach.
+    /// The point narrows as in the plain form above.
+    pub(super) fn scene_attach_to_avatar_temp(&mut self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        // 3946: the null host, and with it the null parent group.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return silent();
+        };
+        // 3947-3948: `GetInventorySelf` answers null.
+        let Some((granter, mask)) = self.attach_grant(call) else {
+            return silent();
+        };
+        // 3949-3953: the mask gate, the plain `ShoutError` that does not pause.
+        if mask & PERM_ATTACH == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llAttachToAvatarTemp: PERMISSION_ATTACH not granted.",
+                )),
+            };
+        }
+        // 3955: `IsDeleted || IsAttachment` — the gone part answers the
+        // `describe` miss and the worn group the registry test.
+        let Some(facts) = self.objects.describe(local_id) else {
+            return silent();
+        };
+        if facts.attachment {
+            return silent();
+        }
+        // 3959-3960: the granter's presence, and a child agent.
+        let Some(avatar) = self.presences.get(&granter) else {
+            return silent();
+        };
+        if avatar.body.is_child() {
+            return silent();
+        }
+        // 3962-3966: the owner leg. The pin short-circuits on `sp.UUID ==
+        // grp.OwnerID` and asks `GiveToTempWearer` only for a wearer who is
+        // not the owner; with no transfer machinery here, that wearer always
+        // takes the pin's false branch.
+        if granter != facts.owner_id {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: if self.chat_throttle { 15 } else { 0 },
+                shout: Some(script_error_shout(
+                    "llAttachToAvatarTemp: No permission to transfer",
+                )),
+            };
+        }
+        let Some(&point) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llAttachToAvatarTemp arrived without its attach point".into(),
+            );
+        };
+        // 3968: the door, with the inventory add off. The answer is ignored.
+        self.attach_object(granter, facts.root_local_id, point as u8, false, false, true);
+        silent()
+    }
+
+    /// `llDetachFromAvatar` (`LSLSystemAPI.cs` 4012-4030 at Pin10): the
+    /// gates in the body's own order — `IsAttachment` first (4014-4015), then
+    /// the item, the mask and the owner — and then the pin's tail, which is
+    /// this row's named gap. Every gate runs; where the pin would call
+    /// `DetachSingleAttachmentToInv` (4029) the answer is the pin's void and
+    /// the group stays worn, because the inventory form is Q571h's and in
+    /// review (`scene_detach.rs`'s doc calls it the detach path's second
+    /// part) and a lift without it would leave the group floating at the
+    /// attach position. The wearer test at 4027-4028 carries no child-agent
+    /// gate, unlike the three list reads (5094, 5112 and 10345), and the
+    /// group's `AttachedAvatar` field has no Ferroan home (Q571a), so
+    /// `wearer_of` scans the presence lists — the stand-in the pin's
+    /// `OnScriptStopped` read (305-306) gets. [docs/found/Q478.md] records
+    /// the tail; the row that lands the method calls it here with the wearer
+    /// and the group's root.
+    pub(super) fn scene_detach_from_avatar(&self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        // 4013: the null host.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return silent();
+        };
+        // 4014-4015: a group that is not worn answers silently, before the
+        // item is read.
+        if !self.objects.is_attachment(local_id) {
+            return silent();
+        }
+        // 4016-4017: `GetInventorySelf` answers null.
+        let Some((granter, mask)) = self.attach_grant(call) else {
+            return silent();
+        };
+        // 4018-4022: the mask gate, the plain `ShoutError` that does not pause.
+        if mask & PERM_ATTACH == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llDetachFromAvatar: PERMISSION_ATTACH not granted.",
+                )),
+            };
+        }
+        // 4023-4024: the permission must be the owner's, silently otherwise.
+        let Some(facts) = self.objects.describe(local_id) else {
+            return silent();
+        };
+        if granter != facts.owner_id {
+            return silent();
+        }
+        // 4027-4028: the wearer, and a null one answers the pin's silent
+        // return. The gate runs even though its answer selects nothing here:
+        // it is this body's own, and the row that lands the inventory form
+        // needs it as it stands.
+        if self.wearer_of(facts.root_local_id).is_none() {
+            return silent();
+        }
+        // 4029: `DetachSingleAttachmentToInv` — Q571h's, not landed. The
+        // group stays worn and nothing in the scene changes.
+        silent()
+    }
+
+    /// `llGetAttached` (`LSLSystemAPI.cs` 4032-4037 at Pin10): the worn
+    /// group's point, as an integer. A gone host answers 0 (4033), a group
+    /// that is not worn answers 0 (4035), and the read is the group's
+    /// `AttachmentPoint` (4036) — `objects.attachment_point` over the same
+    /// registry-then-shape-state chain the pin's getter reads
+    /// (`SceneObjectGroup.cs` 445-451), resolved to the part's root inside.
+    pub(super) fn scene_get_attached(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        if !self.objects.is_attachment(local_id) {
+            return zero;
+        }
+        SceneAnswer::Value(SceneValue::Int(self.objects.attachment_point(local_id) as i32))
+    }
+
+    /// `llGetAttachedList` (`LSLSystemAPI.cs` 5090-5106 at Pin10): the
+    /// avatar's public attachments' keys, in the order they were attached. A
+    /// key that does not parse (5092, the `UUID.TryParse` gate), an avatar
+    /// the region does not hold and a child agent (5094) all answer the
+    /// one-entry `"NOT FOUND"` list; the walk skips every private HUD point
+    /// entirely (5099-5101, the Halcyon and SL-wiki rule the pin's comment
+    /// carries), so a HUD worn at 31-38 is absent from this read and present
+    /// in both filtered forms below. No host, no item and no permission is
+    /// read.
+    pub(super) fn scene_get_attached_list(&self, call: &SceneCall) -> SceneAnswer {
+        let not_found = || {
+            SceneAnswer::Value(SceneValue::List(vec![ListValue::Text(
+                b"NOT FOUND".to_vec(),
+            )]))
+        };
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            return not_found();
+        };
+        let Some(avatar) = self.presences.get(&id) else {
+            return not_found();
+        };
+        if avatar.body.is_child() {
+            return not_found();
+        }
+        self.attached_list(id, |entry| {
+            !crate::attachments::is_private_attachment_point(entry.point)
+        })
+    }
+
+    /// The integer form of `llGetAttachedListFiltered`
+    /// (`LSLSystemAPI.cs` 5107-5124 at Pin10): the same gates and the same
+    /// `"NOT FOUND"` answer, then the walk's own filter — `attachmentPoint ==
+    /// 0` answers every group (5119, the pin's comment: 0 returns all), else
+    /// only the groups at the point. The private-point filter is absent here
+    /// (5117-5121), so this form lists a HUD the plain read skips, which is
+    /// the one difference between the two beyond the point test. No host, no
+    /// item and no permission is read.
+    pub(super) fn scene_get_attached_list_filtered(&self, call: &SceneCall) -> SceneAnswer {
+        let not_found = || {
+            SceneAnswer::Value(SceneValue::List(vec![ListValue::Text(
+                b"NOT FOUND".to_vec(),
+            )]))
+        };
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            return not_found();
+        };
+        let Some(avatar) = self.presences.get(&id) else {
+            return not_found();
+        };
+        if avatar.body.is_child() {
+            return not_found();
+        }
+        let Some(&point) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llGetAttachedListFiltered arrived without its attachment point".into(),
+            );
+        };
+        self.attached_list(id, move |entry| {
+            point == 0 || entry.point as i32 == point
+        })
+    }
+
+    /// The list form of `llGetAttachedListFiltered`
+    /// (`LSLSystemAPI.cs` 10342-10362 at Pin10): the avatar's public
+    /// attachments' keys limited by `[FILTER_INCLUDE, point]` pairs, repeated,
+    /// in the order they were attached. A key that does not parse answers the
+    /// `"NOT FOUND"` list (10343) and an avatar the region does not hold
+    /// answers it too (10344) — but a child agent answers `"NOT ON REGION"`
+    /// (10345), a different text from the other two reads' (5094, 5112), as
+    /// the engine's attachment-list rule the doc comment at 10335-10341
+    /// carries. The options walk (10348-10351) reads every even-index entry
+    /// that is the integer 1 with an integer after it and collects the point;
+    /// a list with no such pair leaves the set empty, and an empty set filters
+    /// nothing (10356). The walk keeps the plain read's private-point filter
+    /// (10355) — a HUD comes only with `FILTER_FLAG_HUDS` and a shared
+    /// experience, which the pin's engine attachment list never holds, so
+    /// none is added (10340-10341). No host, no item and no permission is
+    /// read.
+    pub(super) fn scene_get_attached_list_filtered_list(&self, call: &SceneCall) -> SceneAnswer {
+        let not_found = || {
+            SceneAnswer::Value(SceneValue::List(vec![ListValue::Text(
+                b"NOT FOUND".to_vec(),
+            )]))
+        };
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            return not_found();
+        };
+        let Some(avatar) = self.presences.get(&id) else {
+            return not_found();
+        };
+        if avatar.body.is_child() {
+            return SceneAnswer::Value(SceneValue::List(vec![ListValue::Text(
+                b"NOT ON REGION".to_vec(),
+            )]));
+        }
+        // 10348-10351: the pairs. `i + 1 < options.Length` is the strided
+        // walk's bound, so a lone trailing entry reads nothing, and an entry
+        // that is not the integer 1 — a float, a text, a key — skips its
+        // pair the C# pattern's `is int` does. A null options list answers
+        // the empty set, as `options != null` does at 10349.
+        let points: HashSet<i32> = call
+            .args
+            .lists
+            .first()
+            .map(|options| {
+                (0..options.len().saturating_sub(1))
+                    .step_by(2)
+                    .filter_map(|i| match (&options[i], &options[i + 1]) {
+                        (ListValue::Int(1), ListValue::Int(point)) => Some(*point),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.attached_list(id, move |entry| {
+            !crate::attachments::is_private_attachment_point(entry.point)
+                && (points.is_empty() || points.contains(&(entry.point as i32)))
+        })
+    }
+}
