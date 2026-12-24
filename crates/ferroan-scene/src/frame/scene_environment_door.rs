@@ -211,11 +211,14 @@ impl Scene {
     /// The admit behind Q462's two setters, on the frame thread
     /// (`scene_environment_calls.rs`'s `scene_set_environment` and
     /// `scene_replace_environment`, at `LSLSystemAPI.cs` 20949-20953 and
-    /// 20986-20990). A full or closed queue refuses the store and reports
+    /// 20986-20990). A **full** queue refuses the store and reports
     /// `region.environment-stores` before the answer goes back, so a script loop
-    /// cannot grow the queue and a refused store leaves a readout — the same
-    /// two arms and the same reasoning [`Self::admit_settings_save`] carries for
-    /// the settings save, on a queue the row writer does not serve.
+    /// cannot grow the queue and a refused store leaves a readout. A **closed**
+    /// one — no worker holds the receiver — warns on the `tracing` registry and
+    /// reports nothing, because a queue with no receiver is not a queue at this
+    /// bound; that is the limits row's own wording for this id and the split the
+    /// two arms below carry. [`Self::admit_settings_save`] holds the same two
+    /// arms for the settings save, on a queue the row writer does not serve.
     ///
     /// Neither setter waits on it and neither can. The pin's `StoreOnRegion(env)`
     /// and `WindlightRefresh(0)` return nothing the LSL call carries, and

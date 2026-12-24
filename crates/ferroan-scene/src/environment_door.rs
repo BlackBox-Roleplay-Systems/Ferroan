@@ -181,9 +181,16 @@ pub const ENVIRONMENT_STORE_JOBS: usize = 4;
 /// `done` is the caller's answer: `Ok(())` once the row is stored and the
 /// refresh has been posted, `Err` with the store's own words when the read or
 /// the write failed, `Err` when the queue is full or closed and nothing was
-/// admitted, and `Ok` for a store the region skipped — no store configured, or
-/// a module whose `enabled` guard is false — which is what the settings save's
-/// own skipped save answers too. `None` admits the job with nobody waiting,
+/// admitted, and `Ok` for a store the region skipped — the two arms
+/// `store_and_refresh` answers `Ok` from at `crates/ferroan-region/src/
+/// light_share_push.rs` 342-375, **no object store configured** and **a pool
+/// that will not open**. A disabled module is not a third: neither
+/// `StoreOnRegion` (`LSLSystemAPI.cs` 222-248) nor `WindlightRefresh` (259-288)
+/// reads the pin's `Enabled` guard, so a disabled region's row is still written
+/// and the region half of this row records why a guard added for consistency
+/// with the module's other two stores would be a divergence and not one. The
+/// settings save's skipped save answers `Ok` too, on its own two arms, which are
+/// not these two. `None` admits the job with nobody waiting,
 /// which is the shape both of Q462's setters use: the pin's `StoreOnRegion` and
 /// `WindlightRefresh` return nothing the LSL call can carry, and
 /// `llSetEnvironment` answers `ENV_OK` whatever they do (20949-20954).
