@@ -1796,12 +1796,30 @@ async fn agent_host(region: &Value) -> AgentsHost {
         } else {
             let position = recorded_vector(presence, "position", label);
             let look_at = recorded_vector(presence, "look_at", label);
-            frame
+            let stored = frame
                 .arrive(agent, pose(position), look_at)
                 .unwrap_or_else(|error| panic!("{label}: the arrive {error}"))
                 .wait()
                 .await
                 .unwrap_or_else(|error| panic!("{label}: the arrive answers {error}"));
+            // The arrival path stored the recording's position, and this is the
+            // one reading of it that cannot race. `hold_recorded_seat` below
+            // hands the frame the same vector, so from there on the row's
+            // position is this rig's input travelled through two doors and
+            // [`assert_seated`] would stay green if `arrive` stored something
+            // else. The answer is `avatar.pose` sent from inside the handler
+            // (`crates/ferroan-scene/src/frame.rs` 9411-9428), so no tick lands
+            // between the store and the read, which a `presence_rows` call here
+            // could not promise — that is the gap Q820 closes. A `Presence`
+            // carries a rotation and not a look, and the row derives its
+            // `look_at` from that rotation, so the look stays witnessed by the
+            // row through the `turn_to` and the derivation `arrive` used; the
+            // answer's velocity is the zero `arrive_at_rest` writes over the
+            // zero the seat already carries, so it is not read here either.
+            assert_eq!(
+                stored.position, position,
+                "{label}: the arrive stored a position other than the recording's"
+            );
             hold_recorded_seat(
                 &frame,
                 agent,
@@ -1867,9 +1885,13 @@ async fn agent_host(region: &Value) -> AgentsHost {
 /// this recording does not carry. No member of the sixteen reads a draw
 /// distance, and `apply_return`'s setter floors 0 at 32 (`ScenePresence.cs`
 /// 721); a zero body rotation is not usable, so `turn_to` writes the recorded
-/// look and not the quaternion. The child is not held here: `seat_view_child`
-/// seats it with its actor already waiting, which is why `Second Child`'s Z of
-/// 2 survived every tick and only the roots ever failed.
+/// look and not the quaternion. The hold does rewrite the position `arrive`
+/// stored, so the caller reads the recording's position back out of the
+/// arrival's own answer first and asserts it there — see the comment at that
+/// call, which is the one place a tick cannot land between the store and the
+/// read. The child is not held here: `seat_view_child` seats it with its actor
+/// already waiting, which is why `Second Child`'s Z of 2 survived every tick
+/// and only the roots ever failed.
 async fn hold_recorded_seat(
     frame: &TerrainFrame,
     agent: Uuid,
