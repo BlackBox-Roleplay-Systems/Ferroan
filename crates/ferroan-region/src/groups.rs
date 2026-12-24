@@ -4071,6 +4071,61 @@ mod tests {
         local.close().await;
     }
 
+    /// The update arm of PUTROLE on its own. `AddGroupRole` (301-329) and
+    /// `UpdateGroupRole` (331-354) post the same eight keys and differ only in
+    /// the `OP` at 341, and the refusal test above asserts the add's body, so
+    /// no other test reads the update's: one arm's assertion cannot see the
+    /// other's literal. The two rounds are the recorded success and the
+    /// recorded refusal, dispatched on the role id and never on `OP`, so the
+    /// operation the connector posts cannot choose the reply it is answered
+    /// with. The success carries `True` as the service spells it, the text
+    /// `role_result` compares case-insensitively where the pin lowercases at
+    /// 350, and the refusal is the `False` the missing role answers (350-351).
+    #[tokio::test]
+    async fn the_update_role_posts_the_update_operation_and_reads_both_replies() {
+        let east = pin_id(10);
+        let owners = pin_id(0x20);
+        let missing = pin_id(0xd9);
+        let founder = pin_id(2);
+        let wrote = recorded("putrole update owners role");
+        let refused = recorded("putrole update missing role");
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.contains(&format!("RoleID={owners}")) {
+                wrote.clone()
+            } else {
+                refused.clone()
+            }
+        })
+        .await;
+        assert!(
+            client
+                .update_group_role(founder, east, owners, "NotOwners", "x", "x", 999)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .update_group_role(founder, east, missing, "x", "x", "x", 0)
+                .await
+                .unwrap()
+        );
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            posts[0],
+            format!(
+                "GroupID={east}&RoleID={owners}&Name=NotOwners&Description=x&Title=x&Powers=999&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTROLE"
+            )
+        );
+        assert_eq!(
+            posts[1],
+            format!(
+                "GroupID={east}&RoleID={missing}&Name=x&Description=x&Title=x&Powers=0&RequestingAgentID={founder}&OP=UPDATE&METHOD=PUTROLE"
+            )
+        );
+        task.abort();
+    }
+
     /// PUTGROUP on both sides. The create's refusal carries the reason
     /// `HandleAddOrUpdateGroup`'s `NullResult` wrote (288, 931-935) and its
     /// success answers the created id; a group with no row answers false
