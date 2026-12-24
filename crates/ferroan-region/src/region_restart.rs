@@ -364,12 +364,14 @@ pub fn arm() -> watch::Receiver<bool> {
 ///
 /// `false` means nothing will start again: either no start was armed, which is
 /// the state a region at the end of its last start is in, or the one that was
-/// armed ended between the lock and the send. The caller is the only place that
-/// can turn that into an answer — the pin's equivalent is a console command on a
-/// process with no scene, which answers "not found" — and it is why this returns
-/// rather than dropping the request. A row that told a caller the region was
-/// restarting when the request reached nothing would be a lie the caller cannot
-/// undo, and the two states are indistinguishable from outside this slot.
+/// armed is no longer waiting for an end — [`disarm`] has taken its sender out
+/// of the slot, or the start ended between the lock and the send and the send
+/// found no receiver left. The caller is the only place that can turn that into
+/// an answer — the pin's equivalent is a console command on a process with no
+/// scene, which answers "not found" — and it is why this returns rather than
+/// dropping the request. A row that told a caller the region was restarting when
+/// the request reached nothing would be a lie the caller cannot undo, and the two
+/// states are indistinguishable from outside this slot.
 pub fn request() -> bool {
     let armed = request_sender()
         .lock()
@@ -382,10 +384,43 @@ pub fn request() -> bool {
     }
 }
 
+/// Close the door for the start that is ending, so [`request`] stops answering
+/// `true` for it.
+///
+/// `stage_circuits` calls this as soon as its wait for an end returns. From that
+/// statement on the start has answered why it ended and nothing is listening, but
+/// the receiver it carries is still alive — `stage_shutdown` runs the
+/// deregistration, the three server joins and the final backup with it in scope,
+/// and on the drain path that is bounded at 275 s — and a send into a live
+/// channel succeeds, so [`request`] would keep answering `true` for a start that
+/// has already answered. The answer has to follow the start and not the channel,
+/// which is why the sender leaves the slot here instead of standing until the
+/// next [`arm`] replaces it.
+///
+/// A start that fails before `stage_circuits` needs no call: `serve` drops its
+/// receiver on the way out, and a send with no receiver left already answers
+/// `false`.
+///
+/// What it gives up is a request that arrives while a start which took a request
+/// is still stopping. That one answers `false` and the region does start again:
+/// the first request already made the decision and a second caller cannot change
+/// it, so `false` is the honest answer to "did you take this one".
+pub fn disarm() {
+    // `into_inner` and not `if let Ok`, the shape `request` and `requested` take
+    // beside it: a disarm that skipped a poisoned lock would leave the door open
+    // for the length of the stop, which is the window this closes.
+    let mut slot = request_sender()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    *slot = None;
+}
+
 /// Whether a restart stands against the start now running.
 ///
 /// A readout for a test and for a caller that wants to know before it asks, not
-/// a gate: [`request`] does not consult it.
+/// a gate: [`request`] does not consult it. It answers `false` once [`disarm`]
+/// has closed the door, because what it reports is the state of the start now
+/// running and there is no longer one waiting.
 pub fn requested() -> bool {
     request_sender()
         .lock()
@@ -535,7 +570,9 @@ mod tests {
     /// A request the start now running armed is the one its waiting stage sees,
     /// and a request made before any start was armed is not answered by the
     /// start that arms afterwards: each start watches a channel at `false`, so
-    /// a restart cannot fire on a start that did not ask for it.
+    /// a restart cannot fire on a start that did not ask for it. A request that
+    /// arrives after the start left its wait is told it reached nothing, while
+    /// the read end is still alive and the channel still open.
     #[tokio::test]
     async fn a_request_answers_the_start_that_armed_it_and_no_other() {
         let _hold = hold().await;
@@ -566,5 +603,33 @@ mod tests {
         // permit that one wait consumed.
         assert!(request());
         assert!(requested());
+
+        // The start leaves its wait, which is where `stage_circuits` disarms, and
+        // the door closes with it. The read end above is deliberately still alive
+        // here: it stands in for `serve`'s own receiver, which is in scope through
+        // the whole of `stage_shutdown`, and without the disarm the send below
+        // succeeds on that live channel and tells the caller a start is coming
+        // again when it is not. Dropping the receiver as well would prove nothing,
+        // because a send with no receiver left answers `false` on its own.
+        disarm();
+        assert!(
+            !request(),
+            "a request after the start left its wait said the region was starting again"
+        );
+        assert!(
+            !requested(),
+            "the closed door still read a restart against a start that left its wait"
+        );
+
+        // The start that follows arms a channel of its own and the door is open
+        // again for it, which is what makes the close above per-start and not
+        // per-process.
+        let mut next = arm();
+        assert!(
+            request(),
+            "the start that armed after the disarm took the request"
+        );
+        next.changed().await.expect("the sender stands");
+        assert!(*next.borrow());
     }
 }

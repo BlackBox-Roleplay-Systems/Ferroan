@@ -2278,6 +2278,13 @@ async fn stage_circuits(
             }
         },
     };
+    // Q819: this start has left its wait for an end and the answer above is
+    // decided, so the restart door stops answering `true` for it. `restart`'s
+    // receiver stays in scope through `stage_shutdown` and a send into a live
+    // channel succeeds, so without this a request arriving during the stop would
+    // be told the region is starting again by a start that has already answered.
+    // The next start arms a channel of its own.
+    ferroan_region::region_restart::disarm();
     shutdown.abort();
     simulation.stop_accepting();
     let _ = stop_circuits.send(true);
