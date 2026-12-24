@@ -85,7 +85,7 @@ impl Scene {
         let values = self
             .attachments_of(agent)
             .iter()
-            .filter(|entry| keep(*entry))
+            .filter(|entry| keep(entry))
             .map(|entry| ListValue::Text(entry.uuid.hyphenated().to_string().into_bytes()))
             .collect();
         SceneAnswer::Value(SceneValue::List(values))

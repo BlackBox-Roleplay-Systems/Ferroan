@@ -442,7 +442,7 @@ fn attach_recording() -> AttachRecording {
 /// carries.
 const ATTACH_DEBUG_CHANNEL: i32 = 2147483647;
 
-fn attach_current<'a>(current: &'a mut Option<AttachSection>) -> &'a mut AttachSection {
+fn attach_current(current: &mut Option<AttachSection>) -> &mut AttachSection {
     current
         .as_mut()
         .expect("an attach.txt line before any section")
