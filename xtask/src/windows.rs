@@ -1167,6 +1167,13 @@ mod tests {
     #[test]
     fn the_standin_answers_a_probe_without_writing() {
         let fixture = Fixture::new();
+        // The folder as the compile of the fixture left it, read here and not
+        // assumed from a list of names: a bare `rustc` carries debug info by
+        // default, and on Windows that debug info is a `cc-standin.pdb` file
+        // beside the binary, which a list naming only the source and the two
+        // installed names would not know. A probe is asked to add nothing to
+        // whatever the compile left, so the compile's own folder is the base.
+        let before = fixture.files();
         for args in [
             vec!["--version"],
             vec!["-dumpversion"],
@@ -1178,13 +1185,7 @@ mod tests {
             assert!(output.status.success(), "{} refused a probe", CC_NAME);
             assert!(output.stdout.is_empty(), "a probe wrote to stdout");
         }
-        let entries: Vec<String> = fs::read_dir(fixture.dir.path())
-            .expect("read the folder")
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name != CC_NAME && name != AR_NAME && name != "standin.rs")
-            .collect();
-        assert_eq!(entries, Vec::<String>::new(), "a probe left a file behind");
+        assert_eq!(fixture.files(), before, "a probe left a file behind");
     }
 
     #[test]
