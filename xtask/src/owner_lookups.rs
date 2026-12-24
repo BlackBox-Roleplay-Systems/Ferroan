@@ -204,11 +204,15 @@ fn groups(run: &std::path::Path) -> Result<(), String> {
     let capture = run.join("groups.cap");
     let (front, proxies) = proxy(port, &capture)?;
     let remote = groups_remote(front.port())?;
-    let local = groups_local(db_text)?;
     let east = Uuid::from_u128(10);
     let west = Uuid::from_u128(11);
     let missing = Uuid::from_u128(99);
     proxies.block_on(async {
+        // The local read opens the service (Q747's two-phase open), past the
+        // pinned Robust's `wait_service` above: its own config inherits
+        // `[DatabaseService]` for both stores, so this file already carries
+        // the migrated `GridUserStore` table the second pool opens on.
+        let local = groups_local(db_text).await?;
         if !remote.group_exists(east).await {
             return Err("East has no group record".to_string());
         }
@@ -234,6 +238,7 @@ fn groups(run: &std::path::Path) -> Result<(), String> {
         {
             return Err("a region with no groups module reported a group".to_string());
         }
+        local.close().await;
         Ok(())
     })?;
     proxies.finish()?;
@@ -275,8 +280,16 @@ fn groups_remote(port: u16) -> Result<ferroan_region::groups::GroupsClient, Stri
     ferroan_region::groups::GroupsClient::from_config(&config).map_err(|error| error.to_string())
 }
 
+/// The local connector as the region's startup runs it since Q747: the
+/// module and SQLite gates answer synchronously in `from_config`, and `open`
+/// constructs the in-process Groups V2 service over the two pools. This phase
+/// names no `[GridUserService]` connection, so the grid-user pool inherits the
+/// groups one — the file the pinned Robust service already migrated
+/// `GridUserStore` into, its own config inheriting `[DatabaseService]` for
+/// both stores. Ferroan's `Pool::open` does not migrate (Q33a), so a file C#
+/// never opened here would stop the open, as it stops a fresh region's start.
 #[cfg(target_os = "linux")]
-fn groups_local(db: &str) -> Result<ferroan_region::groups::GroupsClient, String> {
+async fn groups_local(db: &str) -> Result<ferroan_region::groups::GroupsClient, String> {
     let mut config = ferroan_config::Config::parse(
         "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
          ServicesConnectorModule=Groups Local Service Connector\nRealm=os_groups\n",
@@ -292,7 +305,9 @@ fn groups_local(db: &str) -> Result<ferroan_region::groups::GroupsClient, String
         "ConnectionString",
         &format!("Data Source={db};Version=3"),
     );
-    ferroan_region::groups::GroupsClient::from_config(&config).map_err(|error| error.to_string())
+    ferroan_region::groups::GroupsClient::open(&config)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "linux")]
