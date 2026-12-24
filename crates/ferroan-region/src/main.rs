@@ -16009,12 +16009,23 @@ mod tests {
     /// `groups.rs` tests seed theirs: agent one is an East member, agent two
     /// holds East's owners role but has no principal row, and agent three is
     /// in no group. The scratch directory outlives the returned client, whose
-    /// store opens per lookup.
+    /// service holds both pools — the groups store and the grid user store,
+    /// as the shipped `SQLiteStandalone.ini` names them — open until the
+    /// caller closes it.
     async fn seeded_groups(scratch: &ferroan_testkit::TempDir) -> GroupsClient {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = scratch.path().join("os_groups_Store.db");
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/db/sqlite/os_groups_Store.db");
-        std::fs::copy(fixture, &path).unwrap();
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/os_groups_Store.db"),
+            &path,
+        )
+        .unwrap();
+        let user = scratch.path().join("griduser.db");
+        std::fs::copy(
+            manifest.join("../../fixtures/db/sqlite/GridUserStore.db"),
+            &user,
+        )
+        .unwrap();
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -16044,7 +16055,12 @@ mod tests {
             &format!("Data Source={};Version=3", path.display()),
         );
         config.set("Groups", "Realm", "os_groups");
-        GroupsClient::from_config(&config).unwrap()
+        config.set(
+            "GridUserService",
+            "ConnectionString",
+            &format!("Data Source={};Version=3", user.display()),
+        );
+        GroupsClient::open(&config).await.unwrap()
     }
 
     /// The shipped config leaves the module off: the bridge answers no group
@@ -16073,7 +16089,7 @@ mod tests {
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups, source, Uuid::from_u128(3))
+        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(3))
             .reply()
             .await
             .unwrap();
@@ -16087,6 +16103,8 @@ mod tests {
         assert!(data.group_title.is_empty());
         assert_eq!(data.group_powers, 0);
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        groups.close().await;
+        scratch.assert_removed();
     }
 
     /// A member reads the seeded group with the account name attached: the
@@ -16099,7 +16117,7 @@ mod tests {
         let names = CountingNames::named(Some(UserName::new("First", "Last")));
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
             .reply()
             .await
             .unwrap();
@@ -16113,39 +16131,47 @@ mod tests {
         assert_eq!(data.first_name, "First");
         assert_eq!(data.last_name, "Last");
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        groups.close().await;
+        scratch.assert_removed();
     }
 
-    /// A groups store that cannot be opened refuses the bridge before any
-    /// name lookup: the circuit logs the failure and sends no 387, as C#'s
-    /// thrown read leaves the handler. `from_config` validates the connection
-    /// string only; the store opens per lookup.
+    /// A groups read that fails at runtime refuses the bridge before any name
+    /// lookup: the circuit logs the failure and sends no 387, as C#'s thrown
+    /// read leaves the handler. The service opened — it holds its pools and
+    /// `registered()` is true — and the failure is the store refusing the
+    /// read: the principals table is dropped under the opened client, so the
+    /// active-membership read answers a store error. A store that cannot open
+    /// at all stops startup before the bridge runs
+    /// (`GroupsClient::open`, covered in `groups.rs`).
     #[tokio::test]
-    async fn the_bridge_refuses_when_the_groups_store_cannot_be_opened() {
-        let mut config = Config::parse(
-            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
-        )
-        .unwrap();
-        config.set(
-            "DatabaseService",
-            "StorageProvider",
-            "OpenSim.Data.SQLite.dll",
-        );
-        config.set(
-            "Groups",
-            "ConnectionString",
-            "Data Source=/nonexistent-q745-directory/groups.db;Version=3",
-        );
-        config.set("Groups", "Realm", "os_groups");
-        let groups = GroupsClient::from_config(&config).unwrap();
+    async fn the_bridge_refuses_when_a_groups_read_fails() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
         assert!(groups.registered());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(scratch.path().join("os_groups_Store.db"))
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql("DROP TABLE os_groups_principals")
+            .execute(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
             .reply()
             .await;
         assert!(matches!(result, Err(SceneRefused)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
+        groups.close().await;
+        scratch.assert_removed();
     }
 
     /// The one production mapping into `RegionInfoModel::new` (Q616a). Its two

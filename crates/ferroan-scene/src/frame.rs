@@ -439,6 +439,16 @@ mod scene_part_camera;
 // three fields `scene_state` declares and the loop's hand-off in `run.rs`.
 mod physics_sit;
 
+// Q199b (P3.79b)'s own module, not a Q795 move: the stand pose's gather — the
+// seat read from whichever of the two seat records holds it and the pose
+// `crate::sit::stand_pose` answers from it — lives in this file's own
+// `impl Scene` block, and this file carries the declaration, the two call
+// sites `stand_up_presence` and `clear_seat`, and the reconcile
+// `release_object_seat_after_stand`, whose pose `inbound.rs` gathers ahead of
+// `Body::apply` and hands in. The pose itself is in `sit.rs`, which is
+// where Q198a's seat maths already is.
+mod scene_stand_pose;
+
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
 // block for the methods its banner groups, and every method a move took
@@ -1900,13 +1910,6 @@ const SIT_NORM_FLOOR: f32 = 0.000001;
 const SIT_RANGE_EPSILON: f32 = 1e-5;
 /// The reach of a direct sit (`ScenePresence.cs` 3513): ten metres squared.
 const DIRECT_SIT_SQUARES: f32 = 100.0;
-/// The 0.65 m a stand steps along the yaw of the new body rotation, and the
-/// 0.1 it adds to half the sit height (`ScenePresence.cs` 3386).
-const STAND_STEP_FORWARD: f32 = 0.65;
-const STAND_LIFT: f32 = 0.1;
-/// The 0.9 the world-rotation stand path lifts by when the appearance carries
-/// no height (`ScenePresence.cs` 3411).
-const STAND_NO_HEIGHT_LIFT: f32 = 0.9;
 /// The tolerance `MoveToTarget`'s synchronous update runs with
 /// (`ScenePresence.cs` 3100 and 3304): a target within half a metre in XY is arrived at.
 const MOVE_TO_TOLERANCE: f32 = 0.5;
@@ -11466,22 +11469,6 @@ fn distance3(a: [f32; 3], b: [f32; 3]) -> f32 {
     distance_squared(a, b).sqrt()
 }
 
-/// `StandUp`'s yaw-only rotation with its Z and W normalised
-/// (`ScenePresence.cs` 3373–3385 and 3393–3405, the same dance on both paths):
-/// the (0, 0, Z, W) pair scaled by `1 / sqrt(W² + Z²)` while that is above zero,
-/// and (0, 0, 0, 1) when it is not — which a NaN pair answers too, `t > 0` being
-/// false for it.
-fn stand_yaw(rotation: [f32; 4]) -> [f32; 4] {
-    let (z, w) = (rotation[2], rotation[3]);
-    let t = w * w + z * z;
-    if t > 0.0 {
-        let scale = 1.0 / t.sqrt();
-        [0.0, 0.0, z * scale, w * scale]
-    } else {
-        [0.0, 0.0, 0.0, 1.0]
-    }
-}
-
 /// `TeleportAgentWithinRegion` after the circuit has kept the offset inside
 /// this region. Ground height is this frame's map, or the flat default.
 /// This is the only copy of the landing rule.
@@ -14662,70 +14649,26 @@ impl Scene {
         // The part the seat names. A part that vanished leaves the seat cleared
         // without a pose or a block — 3347–3362 would read a null part — and
         // docs/found/Q629.md records it.
-        let Some(facts) = self.objects.sit_facts(seat.part) else {
+        //
+        // The pose is [`Self::stand_pose_for`]'s, the one computation both of
+        // Ferroan's stand routes run (Q199b), and its `None` is that vanished
+        // part: 3347–3362 would read a null part, so the seat clears and nothing
+        // else runs. 3358–3359's `ParentID = 0; ParentPart = null` is
+        // [`Body::stand_up`]'s, which also clears `SitGround` (3344) and plays
+        // `STAND` (3433).
+        let Some(pose) = self.stand_pose_for(agent) else {
             self.remove_sitting_avatar(seat.part, agent);
             if let Some(avatar) = self.presences.get_mut(&agent) {
                 avatar.body.stand_up();
             }
             return;
         };
-        // 3358–3359: `ParentID = 0; ParentPart = null;` — the stand's body half
-        // below, which also clears `SitGround` (3344) and plays `STAND` (3433).
-        // 3361–3365: the stand rotation is the seat group's root rotation, the
-        // world position the pose stands from is the group's absolute position
-        // plus the local offset turned by it, and the body rotation turns by the
-        // stand rotation.
-        let turned = rotate_vec(seat.offset, facts.root_rotation);
-        let sit_world = [
-            facts.group_absolute[0] + turned[0],
-            facts.group_absolute[1] + turned[1],
-            facts.group_absolute[2] + turned[2],
-        ];
-        let body_rotation = self
-            .presences
-            .get(&agent)
-            .map(|avatar| avatar.body.view().body_rotation)
-            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        let stand_rotation = quat_mul(facts.root_rotation, body_rotation);
-        // 3367–3412: the adjustment, on the two paths the part's `StandOffset`
-        // picks. A zero offset steps 0.65 m along the yaw of the new body
-        // rotation and lifts by half the sit height plus 0.1; otherwise the
-        // stand uses the part's world position and rotation, turns the part's
-        // own offset, and lifts by half the appearance height plus 0.1 — or 0.9
-        // when the appearance carries no height.
-        let height = self
-            .presences
-            .get(&agent)
-            .and_then(|avatar| avatar.npc.as_ref())
-            .map(|seat| seat.look.height);
-        let (mut position, adjustment) = if facts.stand_offset == [0.0, 0.0, 0.0] {
-            let sit_height = self
-                .presences
-                .get(&agent)
-                .map(|avatar| avatar.body.sit_avatar_height())
-                .unwrap_or_default();
-            let adjustment = rotate_vec(
-                [STAND_STEP_FORWARD, 0.0, sit_height * 0.5 + STAND_LIFT],
-                stand_yaw(stand_rotation),
-            );
-            (sit_world, adjustment)
-        } else {
-            let mut adjustment = rotate_vec(facts.stand_offset, stand_yaw(facts.world_rotation));
-            adjustment[2] += match height {
-                Some(height) if height > 0.0 => 0.5 * height + STAND_LIFT,
-                _ => STAND_NO_HEIGHT_LIFT,
-            };
-            // 3390: the stand uses the part's world position, not the group's.
-            (facts.position, adjustment)
-        };
-        // 3414: `m_pos = sitWorldPosition + adjustmentForSitPose;` — a world
-        // position, since the seat clears and the getter reads `m_pos` directly.
-        position[0] += adjustment[0];
-        position[1] += adjustment[1];
-        position[2] += adjustment[2];
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.body.stand_up();
-            avatar.pose.position = position;
+            // 3414: `m_pos = sitWorldPosition + adjustmentForSitPose;` — a world
+            // position, since the seat clears and the getter reads `m_pos`
+            // directly.
+            avatar.pose.position = pose.position;
             // 3364–3365: `standRotation *= m_bodyRot; m_bodyRot = standRotation;`
             // — the body rotation turns by the stand rotation, and the pin
             // writes the private field here rather than the `Rotation` property,
@@ -14733,16 +14676,16 @@ impl Scene {
             // sync at 970–980 do not run. [`Body::turn_to`] is the same two
             // fields with no guard, and Ferroan's stand-in holds no actor, so it
             // is the whole of the write. The value is the one the adjustment
-            // above pulls its yaw from, and it is what the standing block carries:
+            // pulls its yaw from, and it is what the standing block carries:
             // `CreateAvatarUpdateBlock` reads `data.Rotation`, which is
             // `m_bodyRot` (`ScenePresence.cs` 951–955, 7509), with X and Y zeroed
             // for an avatar that neither flies nor sits (7511–7515).
-            avatar.body.turn_to(stand_rotation, &mut avatar.pose);
+            avatar.body.turn_to(pose.rotation, &mut avatar.pose);
         }
         // 3420–3428: the occupancy goes, and the standing block goes to every
         // presence. `m_requestedSitTargetID = 0` (3422) is already so: the sit
         // response passed the part it looked up and stores no id.
-        self.remove_sitting_avatar(facts.uuid, agent);
+        self.remove_sitting_avatar(seat.part, agent);
         self.send_avatar_data_to_all_agents(agent);
         // 3430–3433: the sit animation resets and `STAND` plays —
         // [`Body::stand_up`]'s animator call, whose pack the frame sends after
@@ -15428,8 +15371,9 @@ impl Scene {
             return;
         }
         // Already seated (3585-3600): the same part is a no-op, another part
-        // stands first and a ground sitter stands. The stand pose is Q199;
-        // `clear_seat` releases the seat so the response seats afresh.
+        // stands first and a ground sitter stands. The stand `clear_seat` runs
+        // poses where the pin's does (Q199b), and it releases the seat so the
+        // response seats afresh.
         let seated_part = self.presences[&agent].seat.as_ref().map(|seat| seat.part);
         if let Some(part) = seated_part {
             if part == target {
@@ -15515,6 +15459,29 @@ impl Scene {
         if range > 1e-5 && Self::dist_sq(sitter, seat_world) > range * range {
             return;
         }
+        // 3500-3501: `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5`, the avatar
+        // box the factory gave the actor, sampled before the sit-target test so
+        // it survives either branch. The stand-in carries no physics actor, so
+        // `sit_seat_height` computes that box from the stored appearance height
+        // the pin reads (the look's height is `AvatarAppearance.AvatarHeight`); a
+        // viewer without a look takes the pin's 1.9 default, and the default
+        // avatar sits 1.05 up.
+        //
+        // Keeping the field is Q199b's half of the sample: `StandUp` reads it for
+        // its zero-`StandOffset` lift (3386), 3519-3520 takes the actor away and
+        // nothing samples again between the sit and the stand, so a viewer route
+        // that did not write it would leave the field at its initial 2.0
+        // (`ScenePresence.cs` 370) and lift the stand by 1.1 where the pin lifts
+        // 0.625.
+        let look_height = self
+            .viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.look.height)
+            .unwrap_or(0.0);
+        let sit_height = crate::sit::sit_seat_height(look_height);
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.body.sample_sit_avatar_height_from(sit_height);
+        }
         // The explicit branch (3503-3507) takes the part's sit target when it is
         // set and free. Otherwise the engine branch (3508-3517) asks the physics
         // host first. `PhysicsSit` (3673-3701) refuses a part with no actor
@@ -15535,22 +15502,10 @@ impl Scene {
             if Self::dist_sq(sitter, seat_world) > 100.0 {
                 return;
             }
-            // 3500-3501: `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5`, the
-            // avatar box the factory gave the actor. The stand-in carries no
-            // physics actor, so `sit_seat_height` computes that box from the
-            // stored appearance height the pin reads (the look's height is
-            // `AvatarAppearance.AvatarHeight`); a viewer without a look takes
-            // the pin's 1.9 default, and the default avatar sits 1.05 up.
-            let look_height = self
-                .viewers
-                .get(&agent)
-                .map(|viewer| viewer.link.look.height)
-                .unwrap_or(0.0);
-            Some([
-                seat_world[0],
-                seat_world[1],
-                seat_world[2] + crate::sit::sit_seat_height(look_height),
-            ])
+            // 3516: `AbsolutePosition = pos + (0, 0, m_sitAvatarHeight)` — the
+            // figure sampled above, which is why the sample precedes the branch
+            // rather than following the 10 m check.
+            Some([seat_world[0], seat_world[1], seat_world[2] + sit_height])
         };
         // The response (3530-3558): the camera offsets and the child/root
         // composition, then the packet. `SendSitResponse` names the linkset root
@@ -15701,9 +15656,16 @@ impl Scene {
     }
 
     /// Releases an object seat or a ground sit so a re-sit, a teleport or a
-    /// stand-up control starts fresh. The stand pose (`StandUp` 3334-3430) is
-    /// Q199; this drops the claim, the parent and the body's sit flags and
-    /// leaves the avatar at its current world position.
+    /// stand-up control starts fresh, and leaves the avatar where the pin's
+    /// stand would put it.
+    ///
+    /// This is the viewer's stand route, and the pose is the one
+    /// [`Self::stand_pose_for`] answers — the same computation
+    /// [`Self::stand_up_presence`] runs, gathered off the [`Avatar::seat`]
+    /// record before it is dropped (Q199b). The pin's `StandUp` (3334-3436) is
+    /// one method and the pose is 3358-3414; what this route was missing is that
+    /// half, not the release. A part that has left the world gathers no pose and
+    /// the avatar stays where it is, because 3347-3362 would read a null part.
     ///
     /// An object sitter's stand-up ends with the pin's
     /// `SendAvatarDataToAllAgents()` (`StandUp` 3426): the corrected block —
@@ -15718,6 +15680,12 @@ impl Scene {
     /// stand-up sends nothing (3426 sits inside the sat-on-object branch), so
     /// the broadcast follows the object seat.
     fn clear_seat(&mut self, agent: Uuid) {
+        // The pose before the seat goes. 3358–3362 reads `ParentPart` and `m_pos`
+        // off the presence and both live in the record the drop below clears, so
+        // this is the last turn the stand can gather the terms it stands from
+        // (Q199b). A ground sit and a presence with no seat gather nothing, which
+        // is 3338's `satOnObject` false: the pin recomputes nothing there either.
+        let pose = self.stand_pose_for(agent);
         let seated_part = self
             .presences
             .get(&agent)
@@ -15735,6 +15703,13 @@ impl Scene {
             avatar.seat = None;
             avatar.body.stand_up();
             avatar.pose.velocity = [0.0, 0.0, 0.0];
+            // 3414 and 3364–3365, the same two writes the NPC route makes. A part
+            // that left the world gathers no pose and the avatar stays where the
+            // sit left it, because 3347–3362 would read a null part.
+            if let Some(pose) = pose {
+                avatar.pose.position = pose.position;
+                avatar.body.turn_to(pose.rotation, &mut avatar.pose);
+            }
         }
         if seated_part.is_some() {
             self.send_avatar_data_to_all(agent);
@@ -15747,11 +15722,27 @@ impl Scene {
     /// `RemoveSittingAvatar` (3420-3423) releases the part and
     /// `SendAvatarDataToAllAgents()` (3426) sends the corrected block. The
     /// body's flags are already clear when this runs, so this only drops the
-    /// seat and the claim and sends the block; a body that never stood — a
-    /// dropped or movement-quiet update, which `Body::apply` answers without
-    /// reaching the stand-up branch — still matches the seat state, and
-    /// nothing runs.
-    fn release_object_seat_after_stand(&mut self, agent: Uuid) {
+    /// seat and the claim, writes the pose and sends the block; a body that
+    /// never stood — a dropped or movement-quiet update, which `Body::apply`
+    /// answers without reaching the stand-up branch — still matches the seat
+    /// state, and nothing runs.
+    ///
+    /// The pose is the one [`Self::stand_pose_for`] answers, and the caller
+    /// gathers it before `Body::apply` runs, the pin's order: `StandUp` reads
+    /// `m_bodyRot` — the sit's value — at 2831-2843, ahead of the packet's
+    /// rotation write at 2871, and `apply`'s stand-up branch is the 2871 write
+    /// for the body half, replacing both rotation stores with the packet's.
+    /// Gathering here instead would read the packet's rotation and stand from
+    /// it. This is the control a viewer sends to stand, so leaving it unposed
+    /// would make the stand a viewer asks for depend on which door it came
+    /// through (Q199b). A ground sit reaches neither: `Avatar::seat` is `None`
+    /// and the early return above takes it, which is 3338's `satOnObject`
+    /// false.
+    fn release_object_seat_after_stand(
+        &mut self,
+        agent: Uuid,
+        pose: Option<crate::sit::StandPose>,
+    ) {
         let seated_part = self
             .presences
             .get(&agent)
@@ -15767,11 +15758,19 @@ impl Scene {
         {
             return;
         }
-        // Owner-checked, as [`Self::clear_seat`] and the pin's `RemoveSittingAvatar`
-        // (5892–5901) are: a stand releases only the claim this agent holds.
+        // A part that left the world gathered no pose and the avatar stays
+        // where the sit left it, because 3347–3362 would read a null part.
+        // Owner-checked, as [`Self::clear_seat`] and the pin's
+        // `RemoveSittingAvatar` (5892–5901) are: a stand releases only the
+        // claim this agent holds.
         self.remove_sitting_avatar(part, agent);
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.seat = None;
+            // 3414 and 3364–3365, the same two writes the other two routes make.
+            if let Some(pose) = pose {
+                avatar.pose.position = pose.position;
+                avatar.body.turn_to(pose.rotation, &mut avatar.pose);
+            }
         }
         self.send_avatar_data_to_all(agent);
     }
@@ -33976,16 +33975,24 @@ impl Scene {
 
     /// Stands up a presence seated on a part that is leaving the world, as
     /// the pin's `DeleteGroupFromScene` forcibly stands every avatar sitting
-    /// on the group (`SceneObjectGroup.cs` 3014-3032). The stand pose
-    /// (`StandUp` 3334-3430) is Q199, as [`Self::clear_seat`]'s doc says:
-    /// this drops the seat reference and the body's sit flags and leaves the
-    /// avatar at its current world position. The pin's `StandUp` ends its
+    /// on the group (`SceneObjectGroup.cs` 3014-3032).
+    ///
+    /// This route does not pose, and cannot: its callers stand the viewer's
+    /// sitters *after* `remove_group` took the parts out of the store, so
+    /// [`Self::stand_pose_for`] answers `None` for the part the seat names and
+    /// the avatar stays at its current world position. The pin stands from
+    /// inside its own deletion loop, with the parts still live, and so poses
+    /// there — the NPC sitters above the same call reach the pose because they
+    /// stand before the group leaves. `docs/found/Q199b.md` records the gap and
+    /// what moving the stand ahead of `remove_group` would cost.
+    ///
+    /// The pin's `StandUp` ends its
     /// sat-on-object branch with `SendAvatarDataToAllAgents()`
     /// (`ScenePresence.cs` 3426), so the corrected full block — the parent
     /// released, the world position — goes to every open viewer here too;
     /// without it the other viewers keep the seated block, whose parent
     /// names the part that just left. The `Changed.LINK` (3424) and the
-    /// parcel-count taint (3427) on that path stay Q199.
+    /// parcel-count taint (3427) on that path stay deferred.
     ///
     /// `part` is the part [`Self::sitters_of_group`] reported the presence as
     /// seated on, and the seat is released only while it still names that part,
@@ -34481,6 +34488,7 @@ mod tests {
     mod simulator_data_replay;
     mod simulator_replay;
     mod speed_replay;
+    mod stand_pose_replay;
     mod status_replay;
     mod stored_arrival;
     mod teleports;
@@ -42588,9 +42596,10 @@ mod tests {
     /// Q198a review round: a teleport stands an object sitter up through the
     /// helper, as the pin's `TeleportWithMomentum` does (`StandUp(false)`,
     /// `ScenePresence.cs` 1877-1878): the seat reference and the claim leave
-    /// with the stand-up, and the corrected block — parent 0, the position the
-    /// sitter stood up at — reaches every open viewer before the landing
-    /// position, as the pin's `StandUp` broadcast (3426) does. A bare
+    /// with the stand-up, and the corrected block — parent 0, the pose the
+    /// pin's `StandUp` answers for that seat (3358-3414, which Q199b gives this
+    /// route) — reaches every open viewer before the landing position, as the
+    /// pin's `StandUp` broadcast (3426) does. A bare
     /// `Body::stand_up` would clear only the body's flags and leave `full_of`
     /// the dead parent and the group-relative offset while the claim still
     /// bound the part.
@@ -42646,9 +42655,15 @@ mod tests {
         assert_eq!(packets.len(), 2, "the sit answers and seats");
         assert!(scene.sit_claims.contains_key(&seat_uuid));
 
-        // The teleport: the sitter stands up first, at the seat's world
-        // position, and the landing follows.
-        let stood_at = scene.presences[&agent].pose.position;
+        // The teleport: the sitter stands up first, where the pin's `StandUp`
+        // puts it for the seat it holds, and the landing follows. Q199b: the
+        // pose is gathered before the stand drops the seat record, which is
+        // the order the pose needs, so a figure read after the stand is the
+        // sit's and not the stand's.
+        let stood_at = scene
+            .stand_pose_for(agent)
+            .expect("the seat gathers a pose before the teleport stands")
+            .position;
         let (reply, stored) = pending();
         assert!(answer(
             Request::Teleport {
@@ -43129,8 +43144,8 @@ mod tests {
     /// (`ScenePresence.cs` 3601-3602, `else if (SitGround) StandUp()`): the
     /// `CONTROL_SIT_ON_GROUND`
     /// state (`motion.rs` 675-682) is released by `clear_seat` and the object
-    /// seat takes over. The stand pose itself is Q199; this pins that the
-    /// ground state does not survive the request.
+    /// seat takes over. The stand `clear_seat` runs poses where the pin's does
+    /// (Q199b); this pins that the ground state does not survive the request.
     #[test]
     fn a_ground_sitter_requesting_an_object_seat_stands_first() {
         let seat_uuid = Uuid::from_u128(0x7198_000a);
@@ -54479,13 +54494,22 @@ mod tests {
         );
     }
 
-    /// `StandUp`'s other lift arm (3410–3411): an appearance with no height
-    /// adds the fixed 0.9 instead of half a height plus 0.1, and the part's
-    /// world rotation is the identity here, so `stand_yaw` leaves it alone and
-    /// the offset is used as written. The two arms differ by 0.125 on this
-    /// seat — 0.9 against 1.025 for the 1.85 the other test's NPC carries —
+    /// `StandUp`'s other lift arm (3410–3411): an appearance height 3408's
+    /// `> 0` refuses adds the fixed 0.9 instead of half a height plus 0.1, and
+    /// the part's world rotation is the identity here, so `stand_yaw` leaves it
+    /// alone and the offset is used as written. The two arms differ by 0.125 on
+    /// this seat — 0.9 against 1.025 for the 1.85 the other test's NPC carries —
     /// which is four orders of magnitude past `close3`'s 1e-5, so the arm is
     /// told apart and not merely taken.
+    ///
+    /// The height is NaN and not zero, and Q199b moved it: 5540–5542 substitutes
+    /// 1.9 for a zero stored `Appearance.AvatarHeight` in `AddToPhysicalScene`,
+    /// which the arrival runs unconditionally (1620–1633), so a zero no longer
+    /// reaches 3408 as one and the gather takes that substitution through
+    /// `sit::arrival_avatar_height`. What the pin's own chain can carry into
+    /// 3411 is a height the comparison refuses and no substitution touches —
+    /// NaN, whose `> 0` is false as a negative's is — and that is what this test
+    /// feeds. The zero's own figure is the test below.
     #[test]
     fn a_stand_on_a_seat_with_no_appearance_height_lifts_by_the_fixed_amount() {
         let mut scene = bare_scene();
@@ -54495,7 +54519,7 @@ mod tests {
             "Npc",
             [100.5, 100.0, 21.0],
         );
-        input.appearance.height = 0.0;
+        input.appearance.height = f32::NAN;
         let part = sit_part(
             &mut scene,
             0x6290_00B8,
@@ -54517,6 +54541,59 @@ mod tests {
             "the standing pose",
             avatar.pose.position,
             [100.3, 99.8, 20.95],
+        );
+    }
+
+    /// Q199b's half of 5540–5542, on the arm that reads it: the pin substitutes
+    /// 1.9 for a zero stored `Appearance.AvatarHeight` in `AddToPhysicalScene`
+    /// before the actor is made, and the arrival runs that unconditionally
+    /// (1620–1633), so a zero never reaches 3408 as one. Ferroan's stand-in
+    /// carries no actor to take the substitution for it, so the gather takes it
+    /// through `sit::arrival_avatar_height` — the rule the sit's box reads
+    /// through `seated_avatar_height`, and D210's words are that the guard covers
+    /// the consumers of that height and not one of them. The stand's
+    /// appearance-height arm was the consumer left off, and it read one avatar's
+    /// height two ways against the sit: 1.05 at the sit and 0.9 at the stand.
+    ///
+    /// This seat carries a stand offset, so 3409's arm is the one that reads the
+    /// height: half of the substituted 1.9 plus 0.1 is 1.05, and the pose is
+    /// `<100.3, 99.8, 21.1>` against the `<100.3, 99.8, 20.95>` a raw zero
+    /// answers — 0.15 m, four orders past `close3`'s 1e-5. The zero is reachable
+    /// from outside: `appearance_from_json` decodes a CreateAgent or AgentData
+    /// body's `height` through `json_f32` (`crates/ferroan-region/src/
+    /// simulation_client.rs`), which answers 0.0 for a body that omits the key,
+    /// and D208's `empty_appearance()` answers it for the bot create's fallback.
+    #[test]
+    fn a_stand_on_a_seat_with_a_zero_appearance_height_lifts_by_the_substituted_default() {
+        let mut scene = bare_scene();
+        let mut input = npc_input(
+            Some(Uuid::from_u128(62928)),
+            "Sitter",
+            "Npc",
+            [100.5, 100.0, 21.0],
+        );
+        input.appearance.height = 0.0;
+        let part = sit_part(
+            &mut scene,
+            0x6290_00B9,
+            119,
+            [100.0, 100.0, 20.0],
+            &Seat {
+                stand_offset: [0.3, -0.2, 0.05],
+                ..Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0)
+            },
+        );
+        let npc = create_npc(&mut scene, input).expect("the npc");
+        assert!(npc_sit(&mut scene, npc, part));
+
+        assert!(npc_stand(&mut scene, npc));
+
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [100.3, 99.8, 21.1],
         );
     }
 
