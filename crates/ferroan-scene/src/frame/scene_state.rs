@@ -641,6 +641,12 @@ pub(super) struct Scene {
     /// reporting `region.settings-saves` when it is full.
     pub(super) settings_save_tx:
         tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
+    /// The frame's half of an OAR object load's two queues (Q219b): the job
+    /// queue's writer, the event queue's reader, the load being drained and the
+    /// shared summary. One per scene and one load at a time, which is what
+    /// `oar.objects-concurrent` bounds; the handle keeps the job queue's other
+    /// end and the event queue's writer, to hand the region's reader once.
+    pub(super) oar_objects: oar_objects::OarObjectDriver,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     pub(super) backup: crate::persist::BackupPolicy,
     pub(super) backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
