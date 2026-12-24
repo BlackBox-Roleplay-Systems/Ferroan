@@ -705,6 +705,17 @@ mod tests {
         inventory: InventoryClient,
         assets: AssetClient,
     ) -> String {
+        one_job_with(frame, inventory, assets, job()).await
+    }
+
+    /// [`one_job`] over a snapshot this case builds itself, so a mask the
+    /// fixture's root does not carry can reach the fold and land on the wire.
+    async fn one_job_with(
+        frame: &Arc<TerrainFrame>,
+        inventory: InventoryClient,
+        assets: AssetClient,
+        save: AttachmentSave,
+    ) -> String {
         let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -713,7 +724,7 @@ mod tests {
         let _guard = ferroan_testkit::log_capture::set_default(subscriber);
 
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        tx.send(job()).await.unwrap();
+        tx.send(save).await.unwrap();
         // The frame's sender going away is what ends the drain, so the worker
         // is released only by having answered the job.
         drop(tx);
@@ -1303,6 +1314,68 @@ mod tests {
         assert!(
             assets[0].id != assets[1].id,
             "UUID.Random() at Scene.Inventory.cs 1650 gives each save its own asset"
+        );
+    }
+
+    /// 1082's Move force, which the fixture's masks hide. `item.NextPermissions`
+    /// is `permsBase & grp.RootPart.NextOwnerMask | (uint)PermissionMask.Move`
+    /// (1082), and the force is the one write in this fold that is not a
+    /// narrowing. `NEXT_OWNER_MASK` carries Move, so under it
+    /// `(PERMS_BASE & NEXT_OWNER_MASK) | PERM_MOVE` equals `PERMS_BASE &
+    /// NEXT_OWNER_MASK` and a fold that dropped 1079's and 1082's Move would
+    /// answer the same on every case above — no fixture then exercises a root
+    /// whose next-owner mask lacks Move. This is that root: the wire's
+    /// `NextPermissions` must carry the bit the mask omits, and the other four
+    /// words must not move, which is what says the case differs from the one
+    /// above only in the mask.
+    ///
+    /// Expectation source: `AttachmentsModule.cs` 1074–1084 at Pin10
+    /// `7dbaf74dd6` — 1079 `permsBase |= (uint)PermissionMask.Move`, then 1082
+    /// the narrowing and the second force.
+    #[tokio::test]
+    async fn the_fold_forces_move_onto_next_a_root_mask_omits() {
+        let (base, services) = mock_services(ItemAnswer::Worn, Answer::Admitted, false).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+
+        let mut save = job();
+        // Transfer and nothing else: no Move bit for 1082's force to find.
+        save.group.parts[0].next_owner_mask = PERM_TRANSFER;
+
+        one_job_with(&frame, inventory, assets, save).await;
+
+        let forms = services.forms();
+        let methods: Vec<String> = forms
+            .iter()
+            .map(|body| form_field(body, "METHOD"))
+            .collect();
+        assert_eq!(methods, ["GETITEM", "UPDATEITEM"], "one save ran");
+        let update = fields_of(&forms[1]);
+        let text = |key: &str| {
+            update
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| panic!("the update body carries no {key}"))
+        };
+        // Without 1082's `| PermissionMask.Move` the narrowing leaves Transfer
+        // alone and this reddens; with it the Move bit is there though the root
+        // never named it.
+        assert_eq!(
+            text("NextPermissions"),
+            ((PERMS_BASE & PERM_TRANSFER) | PERM_MOVE).to_string(),
+            "1082 narrows by the root's mask and forces Move on, which that mask omits"
+        );
+        assert_eq!(text("BasePermissions"), PERMS_BASE.to_string(), "1080");
+        assert_eq!(text("CurrentPermissions"), PERMS_BASE.to_string(), "1081");
+        assert_eq!(
+            text("EveryOnePermissions"),
+            (PERMS_BASE & EVERYONE_MASK).to_string(),
+            "1083"
+        );
+        assert_eq!(
+            text("GroupPermissions"),
+            (PERMS_BASE & GROUP_MASK).to_string(),
+            "1084"
         );
     }
 }
