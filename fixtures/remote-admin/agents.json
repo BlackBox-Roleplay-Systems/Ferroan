@@ -1,0 +1,1966 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "",
+  "group_separator": ",",
+  "decimal_separator": ".",
+  "regions": [
+    {
+      "name": "Ferroan Agents",
+      "id": "00000693-0000-4000-8000-000000000001",
+      "handle": "1099511628032000",
+      "scope_id": "00000000-0000-0000-0000-000000000000",
+      "root_agent": "00000693-0000-4000-8000-0000000000a1",
+      "root_name": "Admin Viewer",
+      "child_agent": "00000000-0000-0000-0000-000000000000",
+      "presences": [
+        {
+          "agent": "00000693-0000-4000-8000-0000000000a1",
+          "name": "Admin Viewer",
+          "first_name": "Admin",
+          "last_name": "Viewer",
+          "is_child_agent": false,
+          "presence_type": "User",
+          "parcel": "00000693-0000-4000-8000-000000000b00",
+          "position": [
+            128,
+            128,
+            25.96000099182129
+          ],
+          "look_at": [
+            0,
+            0,
+            0
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "flying": false,
+          "sit_on_ground": false,
+          "sit_on_object": false
+        }
+      ],
+      "grid_service": "OpenSim.Region.CoreModules.ServiceConnectorsOut.Grid.RegionGridServicesConnector",
+      "entity_transfer": "generatedProxy_1",
+      "controlling_client": "OpenSim.Tests.Common.TestClient"
+    },
+    {
+      "name": "Ferroan Neighbour",
+      "id": "00000693-0000-4000-8000-000000000002",
+      "handle": "1099511628032000",
+      "scope_id": "00000000-0000-0000-0000-000000000000",
+      "root_agent": "00000693-0000-4000-8000-0000000000a2",
+      "root_name": "Second Root",
+      "child_agent": "00000693-0000-4000-8000-0000000000c1",
+      "presences": [
+        {
+          "agent": "00000693-0000-4000-8000-0000000000a2",
+          "name": "Second Root",
+          "first_name": "Second",
+          "last_name": "Root",
+          "is_child_agent": false,
+          "presence_type": "User",
+          "parcel": "00000693-0000-4000-8000-000000000b00",
+          "position": [
+            128,
+            128,
+            25.96000099182129
+          ],
+          "look_at": [
+            0,
+            0,
+            0
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "flying": false,
+          "sit_on_ground": false,
+          "sit_on_object": false
+        },
+        {
+          "agent": "00000693-0000-4000-8000-0000000000c1",
+          "name": "Second Child",
+          "first_name": "Second",
+          "last_name": "Child",
+          "is_child_agent": true,
+          "presence_type": "User",
+          "parcel": "00000000-0000-0000-0000-000000000000",
+          "position": [
+            128,
+            128,
+            2
+          ],
+          "look_at": [
+            0,
+            0,
+            0
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "flying": false,
+          "sit_on_ground": false,
+          "sit_on_object": false
+        }
+      ],
+      "grid_service": "OpenSim.Region.CoreModules.ServiceConnectorsOut.Grid.RegionGridServicesConnector",
+      "entity_transfer": "generatedProxy_1",
+      "controlling_client": "OpenSim.Tests.Common.TestClient"
+    }
+  ],
+  "cases": [
+    {
+      "label": "no region parameter at all",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the region id names this region",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e41646d696e205669657765723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204167656e74733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAdmin Viewer\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a1"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Admin Viewer"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000001"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Agents"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region name names this region",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e41646d696e205669657765723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204167656e74733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAdmin Viewer\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a1"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Admin Viewer"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000001"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Agents"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region name differs only in case",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eferroan agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e20666572726f616e206167656e7473206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ferroan agents not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ferroan agents not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the region id names no region",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e2049442030303030303639332d303030302d343030302d383030302d303030303030303030306666206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ID 00000693-0000-4000-8000-0000000000ff not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ID 00000693-0000-4000-8000-0000000000ff not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the region id is not a uuid at all",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e496e76616c696420555549443c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EInvalid UUID\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Invalid UUID"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the region id is empty and the name names this region",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e41646d696e205669657765723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204167656e74733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAdmin Viewer\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a1"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Admin Viewer"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000001"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Agents"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the one root presence is listed",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e41646d696e205669657765723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204167656e74733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAdmin Viewer\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a1"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Admin Viewer"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000001"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Agents"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region with a child and include_children is true",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Neighbour",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Einclude_children\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Etrue\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e6420526f6f743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303063313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e64204368696c643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204e65696768626f75723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Root\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Child\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000002\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a2"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Root"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ],
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000000-0000-0000-0000-000000000000"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000c1"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Child"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "2"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000002"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Neighbour"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region with a child and include_children is TRUE",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Neighbour",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Einclude_children\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ETRUE\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e6420526f6f743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303063313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e64204368696c643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204e65696768626f75723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Root\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Child\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000002\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a2"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Root"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ],
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000000-0000-0000-0000-000000000000"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000c1"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Child"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "2"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000002"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Neighbour"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region with a child and include_children is surrounded by white space",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Neighbour",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Einclude_children\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E true \u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e6420526f6f743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303063313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e64204368696c643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204e65696768626f75723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Root\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Child\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000002\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a2"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Root"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ],
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000000-0000-0000-0000-000000000000"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000c1"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Child"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "2"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000002"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Neighbour"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region with a child and include_children is a text that does not parse",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Neighbour",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Einclude_children\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eyes\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e6420526f6f743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204e65696768626f75723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Root\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000002\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a2"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Root"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000002"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Neighbour"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region with a child and include_children is empty",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Neighbour",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Einclude_children\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e6420526f6f743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204e65696768626f75723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Root\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000002\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a2"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Root"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000002"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Neighbour"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region with a child and no include_children key",
+      "method": "XmlRpcGetAgentsMethod",
+      "region": "Ferroan Neighbour",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agents\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6167656e74733c2f6e616d653e3c76616c75653e3c61727261793e3c646174613e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e63757272656e745f70617263656c5f69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030306230303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303061323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f666c79696e673c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f67726f756e643c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69735f7361745f6f6e5f6f626a6563743c2f6e616d653e3c76616c75653e3c737472696e673e46616c73653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6c6f6f6b61745f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5365636f6e6420526f6f743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f783c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f793c2f6e616d653e3c76616c75653e3c737472696e673e3132383c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e706f735f7a3c2f6e616d653e3c76616c75653e3c737472696e673e32352e3936303030313c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e747970653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f783c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f793c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76656c5f7a3c2f6e616d653e3c76616c75653e3c737472696e673e303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e69643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303639332d303030302d343030302d383030302d3030303030303030303030323c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e466572726f616e204e65696768626f75723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f646174613e3c2f61727261793e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eregions\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eagents\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecurrent_parcel_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000b00\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_flying\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_ground\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eis_sat_on_object\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond Root\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E128\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E25.960001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Etype\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Evel_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-000000000002\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ename\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "regions",
+          "type": "ArrayList",
+          "value": [
+            [
+              {
+                "name": "agents",
+                "type": "ArrayList",
+                "value": [
+                  [
+                    {
+                      "name": "current_parcel_id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-000000000b00"
+                    },
+                    {
+                      "name": "id",
+                      "type": "String",
+                      "value": "00000693-0000-4000-8000-0000000000a2"
+                    },
+                    {
+                      "name": "is_flying",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_ground",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "is_sat_on_object",
+                      "type": "String",
+                      "value": "False"
+                    },
+                    {
+                      "name": "lookat_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "lookat_z",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "name",
+                      "type": "String",
+                      "value": "Second Root"
+                    },
+                    {
+                      "name": "pos_x",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_y",
+                      "type": "String",
+                      "value": "128"
+                    },
+                    {
+                      "name": "pos_z",
+                      "type": "String",
+                      "value": "25.960001"
+                    },
+                    {
+                      "name": "type",
+                      "type": "String",
+                      "value": "User"
+                    },
+                    {
+                      "name": "vel_x",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_y",
+                      "type": "String",
+                      "value": "0"
+                    },
+                    {
+                      "name": "vel_z",
+                      "type": "String",
+                      "value": "0"
+                    }
+                  ]
+                ]
+              },
+              {
+                "name": "id",
+                "type": "String",
+                "value": "00000693-0000-4000-8000-000000000002"
+              },
+              {
+                "name": "name",
+                "type": "String",
+                "value": "Ferroan Neighbour"
+              }
+            ]
+          ]
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "no agent parameter at all",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4e6f206167656e745f6964206f72206167656e745f66697273745f6e616d6520616e64206167656e745f6c6173745f6e616d6520706172616d6574657273207370656369666965643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo agent_id or agent_first_name and agent_last_name parameters specified\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "No agent_id or agent_first_name and agent_last_name parameters specified"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the agent id is not a uuid",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6167656e745f6964206e6f742d612d7575696420646f6573206e6f7420686176652074686520636f727265637420696420666f726d61743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eagent_id not-a-uuid does not have the correct id format\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "agent_id not-a-uuid does not have the correct id format"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the agent id names no presence in this simulator",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4e6f206167656e742077697468206167656e745f69642030303030303639332d303030302d343030302d383030302d30303030303030303030666620666f756e6420696e20746869732073696d756c61746f723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo agent with agent_id 00000693-0000-4000-8000-0000000000ff found in this simulator\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "No agent with agent_id 00000693-0000-4000-8000-0000000000ff found in this simulator"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the agent id names the root presence",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [
+        "Teleport 00000693-0000-4000-8000-0000000000a1 1099511628032000 128 128 25.960001 0 0 0 16"
+      ],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the agent name matches",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_first_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAdmin\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_last_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EViewer\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [
+        "Teleport 00000693-0000-4000-8000-0000000000a1 1099511628032000 128 128 25.960001 0 0 0 16"
+      ],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the agent name differs in case",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_first_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EADMIN\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_last_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EVIEWER\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [
+        "Teleport 00000693-0000-4000-8000-0000000000a1 1099511628032000 128 128 25.960001 0 0 0 16"
+      ],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the agent name matches no presence",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_first_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENobody\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_last_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EHere\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4e6f206167656e7420666f756e642077697468206167656e745f66697273745f6e616d65204e6f626f647920616e64206167656e745f6c6173745f6e616d6520486572653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo agent found with agent_first_name Nobody and agent_last_name Here\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "No agent found with agent_first_name Nobody and agent_last_name Here"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "only the first name is given",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_first_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAdmin\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4e6f206167656e745f6964206f72206167656e745f66697273745f6e616d6520616e64206167656e745f6c6173745f6e616d6520706172616d6574657273207370656369666965643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo agent_id or agent_first_name and agent_last_name parameters specified\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "No agent_id or agent_first_name and agent_last_name parameters specified"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the child presence is not a root the teleport can take",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Neighbour",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_first_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESecond\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_last_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EChild\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4e6f206167656e7420666f756e642077697468206167656e745f66697273745f6e616d65205365636f6e6420616e64206167656e745f6c6173745f6e616d65204368696c643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo agent found with agent_first_name Second and agent_last_name Child\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "No agent found with agent_first_name Second and agent_last_name Child"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "pos_x is not a float",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eabc\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e706f735f7820616263206973206e6f7420612076616c696420666c6f61743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Epos_x abc is not a valid float\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "pos_x abc is not a valid float"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "lookat_y is a grouped double",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elookat_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E1,024\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [
+        "Teleport 00000693-0000-4000-8000-0000000000a1 1099511628032000 128 128 25.960001 0 1024 0 16"
+      ],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the position is given and the look is not",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Agents\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E10.5\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E20.25\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epos_z\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E30.125\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [
+        "Teleport 00000693-0000-4000-8000-0000000000a1 1099511628032000 10.5 20.25 30.125 0 0 0 16"
+      ],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "no region name at all",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4f626a656374207265666572656e6365206e6f742073657420746f20616e20696e7374616e6365206f6620616e206f626a6563742e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EObject reference not set to an instance of an object.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Object reference not set to an instance of an object."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "label": "the region name is another region\u0027s",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [
+        "Teleport 00000693-0000-4000-8000-0000000000a1 1099511628032000 128 128 25.960001 0 0 0 16"
+      ],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "label": "the region name is empty",
+      "method": "XmlRpcTeleportAgentMethod",
+      "region": "Ferroan Agents",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_teleport_agent\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000693-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "transfers": [],
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4f626a656374207265666572656e6365206e6f742073657420746f20616e20696e7374616e6365206f6620616e206f626a6563742e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EObject reference not set to an instance of an object.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Object reference not set to an instance of an object."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ]
+    }
+  ]
+}

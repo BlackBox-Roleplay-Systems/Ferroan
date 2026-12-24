@@ -272,13 +272,20 @@ impl TerrainFrame {
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        // The region's frame health (Q805), shared with the handle so a query
+        // outside the frame thread reads the stamps the loop writes without
+        // waiting on a frame, the shape `stats` and `time_dilation` already use.
+        let health = Arc::new(crate::frame_health::FrameHealth::new());
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
+        let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
@@ -312,6 +319,7 @@ impl TerrainFrame {
             dwell_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
+            environment: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -384,6 +392,9 @@ impl TerrainFrame {
             camera_supported: false,
             camera_out: Vec::new(),
             camera_waiting: Vec::new(),
+            sit_out: Vec::new(),
+            sit_waiting: Vec::new(),
+            physics_sit_gate: false,
             physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             #[cfg(test)]
@@ -391,7 +402,9 @@ impl TerrainFrame {
             #[cfg(test)]
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
+            health: Arc::clone(&health),
             script_rez_tx,
+            settings_save_tx,
             script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -426,6 +439,8 @@ impl TerrainFrame {
             pending_sync_reply: None,
             notecard_asset_tx,
             _notecard_asset_hold: None,
+            landmark_tx,
+            _landmark_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             delete_tx: Some(delete_tx),
@@ -494,12 +509,14 @@ impl TerrainFrame {
             board,
             watch,
             time_dilation,
+            health,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
+            landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             item_delete_rx: Mutex::new(Some(delete_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
@@ -507,6 +524,7 @@ impl TerrainFrame {
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
+            settings_save_rx: Mutex::new(Some(settings_save_rx)),
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
@@ -535,6 +553,16 @@ impl TerrainFrame {
     /// (DynamicTextureModule.cs 534).
     pub fn dynamic_assets(&self) -> Arc<crate::dynamic_texture::DynamicTextureAssets> {
         Arc::clone(&self.dynamic_assets)
+    }
+
+    /// The region's frame health (Q805): the handle side of the `Arc` the frame
+    /// thread's scene stamps. A query reads it without waiting on a frame, the
+    /// shape [`Self::stats_snapshot`] uses for the reporter's sums, and the
+    /// pin's caller is `Scene.GetHealth` (`Scene.cs` 6038–6115) through
+    /// `XmlRpcRegionQueryMethod` (`RemoteAdminPlugin.cs` 1950).
+    #[must_use]
+    pub fn health(&self) -> Arc<crate::frame_health::FrameHealth> {
+        Arc::clone(&self.health)
     }
 
     /// The region task takes this once and writes each queued batch.
@@ -594,6 +622,19 @@ impl TerrainFrame {
         &self,
     ) -> Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>> {
         self.notecard_asset_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's landmark worker takes this once and fetches each admitted
+    /// `llRequestInventoryData` asset the way the pin's queued read does
+    /// (`World.AssetService.Get`, `LSLSystemAPI.cs` 5916 at Pin10, Q448).
+    /// `None` when it was already taken.
+    pub fn landmark_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>> {
+        self.landmark_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()

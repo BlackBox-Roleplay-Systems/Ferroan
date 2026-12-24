@@ -76,7 +76,7 @@ internal static partial class Program
             RunDetectedIdentity(revision, yengine);
 
         public override IEnumerable<(string Name, string Text)> Inputs =>
-            new[] { ("detected-identity.lsl", IdentityScript) };
+            new[] { ("detected-identity.lsl", DetectedIdentityScript) };
     }
 
     // ── The row's own ids, none of them another set's ────────────────────────
@@ -146,7 +146,11 @@ internal static partial class Program
     /// three lines, and the cast changes no answer, since a key concatenated
     /// into a string is the key's text either way. The gap is the engine's and
     /// not this row's, and docs/found/Q493.md carries it with the measurement.
-    private const string IdentityScript =
+    //
+    // Named `DetectedIdentityScript`, not `IdentityScript`: every set is one
+    // `partial class Program`, and Q495's `Sets/IdentityGetters.cs` 313 holds a
+    // `IdentityScript(...)` method there, so the bare name is CS0102. Q810.
+    private const string DetectedIdentityScript =
         "IdentityRead(string tag, integer n)\n"
         + "{\n"
         + "    llSay(0, tag + \" name \" + llDetectedName(n));\n"
@@ -192,9 +196,9 @@ internal static partial class Program
 
     private static string RunDetectedIdentity(string revision, bool yengine)
     {
-        using var touch = IdentityHarness(yengine);
+        using var touch = DetectedIdentityHarness(yengine);
         string touched = RunIdentityTouchSection(touch);
-        using var collide = IdentityHarness(yengine);
+        using var collide = DetectedIdentityHarness(yengine);
         string collided = RunIdentityCollisionSection(collide);
         Require(touch.Engine.Name == collide.Engine.Name,
             "the detected-identity sections ran on different engines");
@@ -205,7 +209,7 @@ internal static partial class Program
         Line(sb, "pin " + revision);
         Line(sb, "engine " + collide.Engine.Name);
         Line(sb, "script identity "
-             + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(IdentityScript))));
+             + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(DetectedIdentityScript))));
         Line(sb, "toucher " + IdentityToucherId + " at " + V(IdentityToucherAt));
         sb.Append(touched);
         sb.Append(collided);
@@ -214,7 +218,12 @@ internal static partial class Program
 
     /// A harness for the identity run: the chat throttle off, as the touch and
     /// pose runs' are.
-    private static SchedulerHarness IdentityHarness(bool yengine)
+    ///
+    /// Named `DetectedIdentityHarness`, not `IdentityHarness`: every set is one
+    /// `partial class Program`, and Q495's `Sets/IdentityGetters.cs` 439 holds
+    /// an `IdentityHarness(bool)` method there, so the bare name is CS0111.
+    /// Q810.
+    private static SchedulerHarness DetectedIdentityHarness(bool yengine)
     {
         var h = new SchedulerHarness(
             cfg => cfg.Configs["InWorldz.Phlox"].Set("ChatThrottle", "false"),
@@ -249,7 +258,7 @@ internal static partial class Program
     /// carried a detect array.
     private static (UUID Item, EventTap Tap) IdentityStart(SchedulerHarness h, SceneObjectPart part)
     {
-        UUID item = h.RezScriptInto(part, IdentityScript);
+        UUID item = h.RezScriptInto(part, DetectedIdentityScript);
         var tap = new EventTap(h, item);
         if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.STATE_ENTRY)
                                && h.RunStateOf(item) == "Waiting", Cap))

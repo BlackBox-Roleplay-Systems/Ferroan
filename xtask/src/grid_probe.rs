@@ -136,23 +136,46 @@ fn online_matches(
         Some(Field::Str(value)) => vector(value),
         _ => None,
     };
-    // Pin8 installs the physics actor before ActivityDetector.SetLastPosition,
-    // then samples AbsolutePosition again for MoveAgentIntoRegion. Allow a
-    // vertical physics step on C# login (including upward ground correction).
-    // After the proxy drains we check all stored coordinates against the form.
-    // Ferroan reports and sends the same position.
+    // The position arm is the pin's own two samples of `AbsolutePosition`
+    // (`position_matches`), which allows a vertical physics step on a C#
+    // login and keeps a Ferroan one exact: Ferroan reports and sends the same
+    // position. After the proxy drains we check all stored coordinates against
+    // the form.
     text(grid, "Online", "True")
         && text(grid, "UserID", &arrival.agent_id.to_string())
         && text(presence, "UserID", &arrival.agent_id.to_string())
         && text(presence, "RegionID", &arrival.region_id.to_string())
         && text(grid, "LastRegionID", &arrival.region_id.to_string())
-        && position.is_some_and(|p| {
-            p == arrival.position
-                || (!ferroan
-                    && p[..2] == arrival.position[..2]
-                    && (p[2] - arrival.position[2]).abs() < 1.0)
-        })
+        && position.is_some_and(|p| position_matches(p, arrival.position, ferroan))
         && look == Some([0.0; 3])
+}
+
+/// The vertical step a C# login's stored row may differ from the observed
+/// arrival by, in metres. The value [`online_matches`] has always carried for
+/// its C# arm; [`verify_rust_login_position`] applies the same one, because
+/// both read the same pair and a check stricter than the settle that wrote the
+/// file would refuse a login the settle accepted.
+const LOGIN_Z_STEP: f32 = 1.0;
+
+/// Whether the row the grid-user service holds and the position the bot
+/// observed over UDP agree: every axis exact, or — on a C# region only — XY
+/// exact with Z inside [`LOGIN_Z_STEP`].
+///
+/// The pin samples `AbsolutePosition` twice on one login. `MakeRootAgent`
+/// installs the physics actor (`ScenePresence.cs` 1615–1633, `AddAvatar` at
+/// 5550) and then fires `TriggerOnMakeRootAgent` (1659), which
+/// `ActivityDetector` answers with `SetLastPosition(…, sp.AbsolutePosition,
+/// sp.Lookat)` (`ActivityDetector.cs` 90); `CompleteMovement` samples
+/// `AbsolutePosition` again for `MoveAgentIntoRegion` (2451). The actor is in
+/// the world between the two samples, so a ground correction can move Z and
+/// the stored row and the sent arrival differ by that step — the allowance is
+/// for exactly that, upward ground correction included. A Ferroan run reports
+/// and sends the same position, so its arm stays exact.
+fn position_matches(stored: [f32; 3], arrived: [f32; 3], ferroan: bool) -> bool {
+    stored == arrived
+        || (!ferroan
+            && stored[..2] == arrived[..2]
+            && (stored[2] - arrived[2]).abs() < LOGIN_Z_STEP)
 }
 
 pub(super) fn vector(text: &str) -> Option<[f32; 3]> {
@@ -1167,6 +1190,52 @@ pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), Strin
     )
 }
 
+/// The position check for a run whose GridUser service moved to
+/// `ferroan-robust` (Q36g2).
+///
+/// The region posts `setposition` at `GridUserServerURI`, which that run
+/// rewrites to the Rust listener, and no proxy of the run sits in front of
+/// it — so the request side [`verify_csharp_login_files`] compares is not on
+/// Robust's private proxy and the capture check has nothing to read. The two
+/// witnesses the run does capture are compared instead: `arrival_position`
+/// is the position the bot observed over UDP on the circuit the login
+/// opened, and `last_position` is the row the grid-user service holds for
+/// that principal, read after the arrival settled. They are the same claim
+/// the capture check makes — what the region stored is what the region
+/// sent — witnessed from the two ends instead of from one, and a run that
+/// sends a position the service does not hold reddens it.
+///
+/// The two are compared with [`position_matches`] and not for equality, so
+/// this check is no stricter than the settle that wrote the file: the pin
+/// samples `AbsolutePosition` twice on one login and the row can hold a Z the
+/// arrival does not, by less than [`LOGIN_Z_STEP`], on a C# region. The report
+/// line says which of the two arms answered, because a run whose Z matched
+/// exactly and a run whose Z differed by a ground correction are different
+/// observations and a reader must not take one for the other.
+///
+/// `--rust avatar` keeps the first login's file, because the relog appends
+/// another report and rewrites `root-arrival-online.json`; the caller names
+/// which one.
+pub(super) fn verify_rust_login_position(online_path: &Path) -> Result<String, String> {
+    let online = read(online_path)?;
+    let stored: [f32; 3] = serde_json::from_value(online["last_position"].clone())
+        .map_err(|e| format!("invalid observed GridUser LastPosition: {e}"))?;
+    let arrived: [f32; 3] = serde_json::from_value(online["arrival_position"].clone())
+        .map_err(|e| format!("invalid observed arrival position: {e}"))?;
+    if !position_matches(stored, arrived, false) {
+        return Err(format!(
+            "GridUser LastPosition {stored:?} differs from the observed arrival {arrived:?}"
+        ));
+    }
+    Ok(if stored == arrived {
+        "login position: GridUser LastPosition equals the observed arrival on all three axes; the region's setposition goes to the Rust listener, which this run does not proxy".to_string()
+    } else {
+        format!(
+            "login position: GridUser LastPosition {stored:?} matches the observed arrival {arrived:?} on XY and within the {LOGIN_Z_STEP} m vertical step the pin's two AbsolutePosition samples allow; the region's setposition goes to the Rust listener, which this run does not proxy"
+        )
+    })
+}
+
 /// `setposition` from one capture against one saved GridUser observation.
 /// `--rust avatar` keeps the first login's files, because the relog appends
 /// another report and rewrites `root-arrival-online.json`.
@@ -1194,7 +1263,10 @@ pub fn generate_root_arrival(directory: &Path) -> Result<String, String> {
             ));
         }
     }
-    let root_arrival = json!({"source":"csharp", "revision":pin,"channel_version":marker["channel_version"],"services":super::login_capture::root_arrival_exchanges(directory)?,"online":online});
+    // The C# baseline: both exchanges are in the private capture, because a
+    // C# run posts them to Robust's own port and binds no presence capture
+    // (Q36g2's proxy is a `--region ferroan --rust login` harness only).
+    let root_arrival = json!({"source":"csharp", "revision":pin,"channel_version":marker["channel_version"],"services":super::login_capture::root_arrival_exchanges(directory, None)?,"online":online});
     let target = crate::repo_root().join("fixtures/root-arrival");
     fs::create_dir_all(&target).map_err(|error| error.to_string())?;
     fs::write(
@@ -1770,6 +1842,161 @@ mod tests {
             .unwrap();
             let error = generate(&directory).unwrap_err();
             assert!(error.contains(reason), "{error}");
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_rust_login_position_check_reads_both_fields_and_refuses_a_difference() {
+        let directory = crate::repo_root()
+            .join(".scratch")
+            .join(format!("rust-login-position-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("root-arrival-online-first.json");
+
+        // The pair the run measures: the row the grid-user service holds and
+        // the position the bot observed over UDP on the circuit the login
+        // opened agree exactly, Z included. The line says so, because the
+        // other arm — a Z the ground correction moved — prints a different one
+        // and a reader must not take the two for each other.
+        fs::write(
+            &path,
+            br#"{"last_position":[128.0,128.0,26.0],"arrival_position":[128.0,128.0,26.0]}"#,
+        )
+        .unwrap();
+        let line = verify_rust_login_position(&path).unwrap();
+        assert!(
+            line.starts_with("login position: GridUser LastPosition equals the observed arrival on all three axes"),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(
+                "the region's setposition goes to the Rust listener, which this run does not proxy"
+            ),
+            "{line}"
+        );
+
+        // The step the pin's two `AbsolutePosition` samples leave: the actor is
+        // installed before `ActivityDetector` stores the row and
+        // `MoveAgentIntoRegion` samples it again, so a ground correction can
+        // move Z by less than a metre between the two. The settle that wrote
+        // this file accepted it (`online_matches`'s C# arm), so the check that
+        // reads it has to accept it too, and the line names the allowance
+        // rather than claiming equality.
+        fs::write(
+            &path,
+            br#"{"last_position":[128.0,128.0,26.0],"arrival_position":[128.0,128.0,25.4]}"#,
+        )
+        .unwrap();
+        let line = verify_rust_login_position(&path).unwrap();
+        assert!(
+            line.starts_with("login position: GridUser LastPosition [128.0, 128.0, 26.0] matches the observed arrival [128.0, 128.0, 25.4] on XY and within the 1 m vertical step"),
+            "{line}"
+        );
+        // Upward correction is the same step in the other direction.
+        fs::write(
+            &path,
+            br#"{"last_position":[128.0,128.0,25.4],"arrival_position":[128.0,128.0,26.0]}"#,
+        )
+        .unwrap();
+        verify_rust_login_position(&path).unwrap();
+
+        // A Z the service does not hold, by a step the pin's two samples cannot
+        // leave and by exactly the allowance's own boundary, which `<` refuses.
+        // The refusal names the stored row first and the observed arrival
+        // second, so a check that read the two fields the wrong way round, or
+        // that answered Ok on a difference, reddens here instead of letting the
+        // run's only witness pass.
+        for (stored, arrived) in [
+            ([128.0, 128.0, 26.0], [128.0, 128.0, 25.0]),
+            ([128.0, 128.0, 26.0], [128.0, 129.0, 26.0]),
+            ([128.0, 128.0, 26.0], [127.0, 128.0, 26.0]),
+        ] {
+            fs::write(
+                &path,
+                format!("{{\"last_position\":{stored:?},\"arrival_position\":{arrived:?}}}"),
+            )
+            .unwrap();
+            let error = verify_rust_login_position(&path).unwrap_err();
+            assert!(
+                error.starts_with(&format!("GridUser LastPosition {stored:?} differs")),
+                "{error}"
+            );
+            assert!(
+                error.ends_with(&format!("the observed arrival {arrived:?}")),
+                "{error}"
+            );
+        }
+
+        // A field the observation does not carry refuses with its own message
+        // rather than reading as a position, which is the shape a run whose
+        // report moved produces. The order follows the reads: the stored row
+        // first, then the observed arrival.
+        for (body, reason) in [
+            (
+                r#"{"last_position":[128.0,128.0,26.0]}"#,
+                "invalid observed arrival position",
+            ),
+            (
+                r#"{"arrival_position":[128.0,128.0,26.0]}"#,
+                "invalid observed GridUser LastPosition",
+            ),
+        ] {
+            fs::write(&path, body).unwrap();
+            let error = verify_rust_login_position(&path).unwrap_err();
+            assert!(error.contains(reason), "{error} does not name {reason}");
+        }
+
+        fs::remove_file(&path).unwrap();
+        assert!(verify_rust_login_position(&path).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_two_login_position_readers_share_one_vertical_allowance() {
+        // The settle that writes `root-arrival-online.json` and the check that
+        // reads it apply one predicate, so a run cannot be accepted by one and
+        // refused by the other. Every row is a pair the pin's two
+        // `AbsolutePosition` samples can leave, and the answer each `ferroan`
+        // value gives: every axis exact, or — on a C# region only — XY exact
+        // with Z inside `LOGIN_Z_STEP`. The last row is the one an XY difference
+        // with a step inside the allowance cannot buy.
+        let directory = crate::repo_root()
+            .join(".scratch")
+            .join(format!("login-position-allowance-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("root-arrival-online.json");
+        for (stored, arrived, csharp, ferroan) in [
+            ([128.0, 128.0, 26.0], [128.0, 128.0, 26.0], true, true),
+            ([128.0, 128.0, 26.0], [128.0, 128.0, 25.4], true, false),
+            ([128.0, 128.0, 25.4], [128.0, 128.0, 26.0], true, false),
+            ([128.0, 128.0, 26.0], [128.0, 128.0, 25.0], false, false),
+            ([128.0, 128.0, 26.0], [128.0, 128.0, 27.0], false, false),
+            ([128.0, 128.0, 26.0], [129.0, 128.0, 26.0], false, false),
+            ([128.0, 128.0, 26.0], [128.0, 129.0, 25.5], false, false),
+        ] {
+            let pair = format!("{stored:?} against {arrived:?}");
+            assert_eq!(
+                position_matches(stored, arrived, false),
+                csharp,
+                "the C# arm, {pair}"
+            );
+            assert_eq!(
+                position_matches(stored, arrived, true),
+                ferroan,
+                "the Ferroan arm, {pair}"
+            );
+            // The reader the C# login run calls answers the same over the file
+            // the settle wrote, so the pair it accepted is a pair this check
+            // accepts and the pair it refused is refused here with its own
+            // message rather than read as a difference of some other kind.
+            fs::write(
+                &path,
+                format!("{{\"last_position\":{stored:?},\"arrival_position\":{arrived:?}}}"),
+            )
+            .unwrap();
+            let answer = verify_rust_login_position(&path);
+            assert_eq!(answer.is_ok(), csharp, "{pair}: {answer:?}");
         }
         fs::remove_dir_all(directory).unwrap();
     }
