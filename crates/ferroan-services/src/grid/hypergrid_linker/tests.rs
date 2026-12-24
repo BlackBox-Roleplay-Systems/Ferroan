@@ -75,7 +75,7 @@ use super::super::gatekeeper_connector::{
     CONTACT_FAILED_LINK, ConnectorFuture, GatekeeperSender, SendFailure, map_image,
 };
 use super::HypergridLinker;
-use super::{DEFAULT_MAP_TILE_DIRECTORY, HYPERLINK_FLAGS, LinkError, SHORT_MAX_VALUE, map_xloc};
+use super::{HYPERLINK_FLAGS, LinkError, SHORT_MAX_VALUE, map_xloc};
 use crate::grid::wire::{region_to_world_loc, uints_to_long};
 use crate::grid::{GridRegion, HG_MAP_IMAGE, RegionUri};
 use crate::regions::{RegionData, RegionFlag, RegionFuture, RegionStore};
@@ -1319,7 +1319,10 @@ fn the_gate_and_the_four_keys() {
     )
     .expect("the gate is open")
     .expect("the linker was built");
-    assert_eq!(linker.map_tile_directory(), DEFAULT_MAP_TILE_DIRECTORY);
+    // 91's default is the literal and not the constant the code reads: a test
+    // that compares against `DEFAULT_MAP_TILE_DIRECTORY` moves with the value
+    // it is meant to pin, and the pin's own default is `"maptiles"`.
+    assert_eq!(linker.map_tile_directory(), "maptiles");
 }
 
 // # The host question and the map tile
@@ -1371,7 +1374,8 @@ async fn the_map_tile_is_the_sentinel() {
     assert_eq!(map_image().to_string(), HG_MAP_IMAGE);
     assert_eq!(
         linker.map_tile_path(id),
-        format!("{DEFAULT_MAP_TILE_DIRECTORY}/{id}.jpg")
+        format!("maptiles/{id}.jpg"),
+        "the default directory the pin's own ini example carries (91)"
     );
 
     let (tiles, _store, _recording) = build_on(&format!(
@@ -1396,17 +1400,21 @@ async fn the_map_tile_is_the_sentinel() {
 /// guarantee and the two overloads' different expressions agree.
 #[test]
 fn the_drawn_coordinate_clamps_and_shifts() {
+    // `short.MaxValue`, pinned as a literal: an expectation written in terms of
+    // the constant moves with it, and then the bound the pin names is witnessed
+    // by nothing.
+    assert_eq!(SHORT_MAX_VALUE, 32767);
     assert_eq!(map_xloc(0), 0);
     assert_eq!(map_xloc(1), 256);
-    assert_eq!(map_xloc(SHORT_MAX_VALUE - 1), (SHORT_MAX_VALUE - 1) << 8);
+    assert_eq!(map_xloc(32766), 32766 << 8);
     // The exclusive upper bound, and a draw that cannot happen, both clamp.
-    assert_eq!(map_xloc(SHORT_MAX_VALUE), (SHORT_MAX_VALUE - 1) << 8);
-    assert_eq!(map_xloc(i32::MAX), (SHORT_MAX_VALUE - 1) << 8);
+    assert_eq!(map_xloc(32767), 32766 << 8);
+    assert_eq!(map_xloc(i32::MAX), 32766 << 8);
     assert_eq!(map_xloc(-1), 0);
     // 140 draws `Util.RegionToWorldLoc((uint)Next(...))` and 159 draws
     // `Next(...) << 8`; both land on the same value for every draw either can
     // make, which is what lets one function serve both.
-    for draw in [0, 1, 255, 256, 16383, SHORT_MAX_VALUE - 1] {
+    for draw in [0, 1, 255, 256, 16383, 32766] {
         assert_eq!(region_to_world_loc(draw as u32), map_xloc(draw) as u32);
     }
 }

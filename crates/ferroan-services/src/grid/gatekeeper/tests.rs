@@ -575,6 +575,17 @@ async fn get_region_answers_the_row_and_the_message_with_it() {
         "the setter appends the slash the row's cell already carries"
     );
 
+    // 194: `regInfo.InternalEndPoint.Port`, which the pin's null endpoint throws
+    // on. A row carrying no `serverPort` cell leaves the port null, and the
+    // member is then the null `<value />` and not a zero the caller could read
+    // as a port.
+    let mut no_port = grid_a_region();
+    no_port.internal_end_point_port = None;
+    let XmlValue::Struct(members) = &get_region_reply(Some(&no_port), None) else {
+        panic!("a struct");
+    };
+    assert_eq!(members["internal_port"], XmlValue::Nil);
+
     let refusal = get_region_reply(None, Some("The teleport destination could not be found."));
     let XmlValue::Struct(members) = &refusal else {
         panic!("a struct");
@@ -590,6 +601,29 @@ async fn get_region_answers_the_row_and_the_message_with_it() {
     let names: Vec<&str> = members.keys().map(String::as_str).collect();
     assert_eq!(names.last(), Some(&"message"));
     assert_eq!(names.len(), 12);
+}
+
+/// The link reply's two size members are the two outs the handler was given and
+/// not one value written twice (132–139). Every region the fixture records is
+/// square, so a recorded reply cannot tell `sizeX` from `sizeY` and this is the
+/// only witness that can.
+#[test]
+fn the_link_reply_carries_both_sizes_as_it_was_given_them() {
+    let link = LocalLink {
+        region_id: Uuid::nil(),
+        handle: 0,
+        size_x: 256,
+        size_y: 512,
+        external_name: String::new(),
+        region_image: String::new(),
+        success: true,
+        reason: String::new(),
+    };
+    let XmlValue::Struct(members) = &link_region_reply(&link) else {
+        panic!("a struct");
+    };
+    assert_eq!(members["size_x"], XmlValue::Text("256".to_owned()));
+    assert_eq!(members["size_y"], XmlValue::Text("512".to_owned()));
 }
 
 /// The section list is the gatekeeper's own (114): `[GatekeeperService]
