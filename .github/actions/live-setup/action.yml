@@ -7,6 +7,17 @@ inputs:
   tranquillity-key:
     description: Exact cache key for the Tranquillity publish tree
     required: true
+  ngc12-key:
+    description: >-
+      Exact cache key for the NGC 1.2 cross leg's publish tree
+      (Q37a1c). Empty restores and saves nothing: only the job that runs the
+      hypergrid cross leg passes one, so no other job pays for a tree it
+      never starts. The description deliberately does not spell the command
+      out, because `tests::required_check_names_stay_put` in
+      `xtask/src/main.rs` reads this file's first occurrence of that command
+      as its first invocation and asserts the CMake step precedes it.
+    required: false
+    default: ""
   rust-key:
     description: Exact cache key for the Rust build
     required: true
@@ -221,19 +232,21 @@ runs:
             }
           ' docs/REFERENCES.md
         }
-        # The Jolt oracles build a second Tranquillity revision from the same
-        # checkout (D157). It is on the fork, not on the main row's
-        # repository, so it is fetched into that checkout from its own row's
-        # URL as a second promisor remote. Checking it out and back fetches
-        # the blobs its tree needs, so the task clone can check it out, and
-        # its version.json blobs are fetched as for the main revision.
+        # A second Tranquillity revision is built from the same checkout: the
+        # Jolt oracles (D157) and the hypergrid baselines' cross leg (Q37a1c).
+        # Each is fetched into that checkout from its own row's URL as a
+        # promisor remote under its own name, so two of them coexist and a
+        # revision on the fork and one on the main row's own repository are
+        # the same operation. Checking it out and back fetches the blobs its
+        # tree needs, so the task clone can check it out, and its
+        # version.json blobs are fetched as for the main revision.
         add_revision() {
-          local url="$1" dest="$2" rev="$3" main="$4"
-          git -C "$dest" remote add jolt "$url"
-          git -C "$dest" config remote.jolt.promisor true
-          git -C "$dest" config remote.jolt.partialclonefilter blob:none
-          retry "jolt fetch of $rev" git -C "$dest" fetch --no-tags --filter=blob:none jolt \
-            "+$rev:refs/ferroan/jolt"
+          local url="$1" dest="$2" rev="$3" main="$4" remote="$5"
+          git -C "$dest" remote add "$remote" "$url"
+          git -C "$dest" config remote.$remote.promisor true
+          git -C "$dest" config remote.$remote.partialclonefilter blob:none
+          retry "$remote fetch of $rev" git -C "$dest" fetch --no-tags --filter=blob:none "$remote" \
+            "+$rev:refs/ferroan/$remote"
           retry "checkout of $rev" git -C "$dest" checkout --detach "$rev"
           retry "version.json blobs of $rev" fetch_version_blobs "$dest"
           # Checking back out to the main revision fetches its tree's blobs
@@ -244,14 +257,18 @@ runs:
         }
         tranq="$(pin OpenSim-Tranquillity)"
         jolt="$(pin OpenSim-Tranquillity-jolt)"
+        ngc12="$(pin OpenSim-Tranquillity-ngc12)"
         meta="$(pin libopenmetaverse)"
         ferrobot="$(pin Ferrobot)"
-        test -n "$tranq" && test -n "$jolt" && test -n "$meta" && test -n "$ferrobot"
+        test -n "$tranq" && test -n "$jolt" && test -n "$ngc12" && test -n "$meta" \
+          && test -n "$ferrobot"
         root="${RUNNER_TEMP}/ferroan-ref"
         clone_at "$(repository OpenSim-Tranquillity)" \
           "$root/OpenSim-Tranquillity" "$tranq"
         add_revision "$(repository OpenSim-Tranquillity-jolt)" \
-          "$root/OpenSim-Tranquillity" "$jolt" "$tranq"
+          "$root/OpenSim-Tranquillity" "$jolt" "$tranq" jolt
+        add_revision "$(repository OpenSim-Tranquillity-ngc12)" \
+          "$root/OpenSim-Tranquillity" "$ngc12" "$tranq" ngc12
         clone_at "$(repository libopenmetaverse)" \
           "$root/libopenmetaverse" "$meta"
         clone_at "$(repository Ferrobot)" \
@@ -264,6 +281,20 @@ runs:
           .scratch/live/stamp
           .scratch/live/src
         key: ${{ inputs.tranquillity-key }}
+    # The cross leg's tree is its own (Q37a1c): a separate clone under
+    # .scratch/live beside the pin's, carrying the one-file `sdk` override
+    # D-Q37a1c records, published into its own directories. Only the job
+    # that runs the cross leg passes a key, so no other job restores a tree
+    # it never starts. The key carries the revision, so a cache written at
+    # another one cannot serve this leg.
+    - name: Restore the NGC 1.2 cross-leg build
+      if: inputs.ngc12-key != ''
+      uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+      with:
+        path: |
+          .scratch/live/stamp-ngc12
+          .scratch/live/src-ngc12
+        key: ${{ inputs.ngc12-key }}
     - name: Restore the Rust build
       if: inputs.rust-save != 'false'
       uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0

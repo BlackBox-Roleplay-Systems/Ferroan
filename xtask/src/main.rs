@@ -821,6 +821,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live agentprefs
        cargo xtask live experience [--db mysql]
        cargo xtask live hg-pair [--write]   (the Pin10-to-Pin10 hypergrid baselines, Q37a1b)
+       cargo xtask live hg-cross [--write]  (the same pair with grid b built from NGC 1.2, Q37a1c)
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client

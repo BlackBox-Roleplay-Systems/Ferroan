@@ -34,12 +34,12 @@ pub(crate) const SPAN: u16 = 32;
 /// grid. The slots that always exist are 0 to 17 (the last is
 /// [`Slot::OtelHttp`]); offsets 18 to 20 are the second grid's (Q37a1a) and
 /// are taken only under `--hg`, and 21 to 23 are the hypergrid pair's partner
-/// grid's (Q37a1b), taken only by `cargo xtask live hg-pair`. A run that does
-/// not take them keeps the whole tail — the fourteen offsets 18 to 31 — for
-/// dynamic allocation. That is the room the widest command needs: the default
-/// `live compare presence` allocates twelve dynamic ports in one process
-/// (`form_compare.rs`: the SQLite prelude's two plus five for each of the
-/// MySQL and PostgreSQL engines).
+/// grid's (Q37a1b), taken only by `cargo xtask live hg-pair` and `hg-cross`.
+/// A run that does not take them keeps the whole tail — the fourteen offsets
+/// 18 to 31 — for dynamic allocation. That is the room the widest command
+/// needs: the default `live compare presence` allocates twelve dynamic ports
+/// in one process (`form_compare.rs`: the SQLite prelude's two plus five for
+/// each of the MySQL and PostgreSQL engines).
 const DYNAMIC_FREE_TAIL: u8 = Slot::OtelHttp as u8 + 1;
 
 /// Where dynamic allocations start once the second grid's slots (offsets 18 to
@@ -94,8 +94,8 @@ pub(crate) enum Slot {
     /// The second grid's region port, HTTP and UDP alike (Q37a1a).
     HGRegion = 20,
     /// The hypergrid pair's partner grid's HG Robust public port (Q37a1b).
-    /// `cargo xtask live hg-pair` starts two HG grids from the one
-    /// `grid_hg.rs` template: the harness's second grid on the three slots
+    /// `cargo xtask live hg-pair` and `hg-cross` start two HG grids from the
+    /// one `grid_hg.rs` template: the harness's second grid on the three slots
     /// above, and this partner on these three. Added after every slot that
     /// existed before; no existing offset moved.
     HGPairRobustPublic = 21,
@@ -456,11 +456,11 @@ pub(crate) fn alloc_second_grid() -> Result<Vec<u16>, String> {
 
 /// The hypergrid pair's six slots (Q37a1b): the harness's second grid's three
 /// (18 to 20) and its partner's three (21 to 23), allocated together by
-/// `cargo xtask live hg-pair`, which starts both grids from the one template.
-/// Taking all six moves the dynamic floor past them to the eight offsets 24 to
-/// 31; the pair run allocates two dynamic ports of its own (the stalled
-/// listener and the dead port its refusal cases record), so this floor is the
-/// one run that reaches it. A run that starts neither grid never calls this.
+/// `cargo xtask live hg-pair` and `hg-cross`, which each start both grids from
+/// the one template. Taking all six moves the dynamic floor past them to the
+/// eight offsets 24 to 31; the pair run allocates two dynamic ports of its own
+/// (the stalled listener and the dead port its refusal cases record), so this
+/// floor is the one run that reaches it. A run with neither grid never calls it.
 pub(crate) fn alloc_hg_pair() -> Result<Vec<u16>, String> {
     let ports = alloc_slots(&[
         Slot::HGRobustPublic,
