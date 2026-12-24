@@ -40,13 +40,13 @@ const READY: Duration = Duration::from_secs(120);
 
 /// The engine the command replays on, with everything that differs by it.
 #[derive(Clone, Copy)]
-enum Engine {
+pub(crate) enum Engine {
     Mysql,
     Postgres,
 }
 
 impl Engine {
-    fn parse(name: &str) -> Option<Self> {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
         match name {
             "mysql" => Some(Self::Mysql),
             "postgres" => Some(Self::Postgres),
@@ -54,21 +54,21 @@ impl Engine {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Mysql => "mysql",
             Self::Postgres => "postgres",
         }
     }
 
-    fn schema(self) -> &'static str {
+    pub(crate) fn schema(self) -> &'static str {
         match self {
             Self::Mysql => SCHEMA.0,
             Self::Postgres => SCHEMA.1,
         }
     }
 
-    fn image(self) -> &'static str {
+    pub(crate) fn image(self) -> &'static str {
         match self {
             Self::Mysql => "mysql:8.4",
             Self::Postgres => "postgres:16",
@@ -76,7 +76,7 @@ impl Engine {
     }
 
     /// The port the server listens on inside the container.
-    fn inside(self) -> &'static str {
+    pub(crate) fn inside(self) -> &'static str {
         match self {
             Self::Mysql => "3306",
             Self::Postgres => "5432",
@@ -85,7 +85,7 @@ impl Engine {
 
     /// The three environment variables the image takes its user, password and
     /// database from.
-    fn environment(self) -> [(&'static str, &'static str); 3] {
+    pub(crate) fn environment(self) -> [(&'static str, &'static str); 3] {
         match self {
             Self::Mysql => [
                 ("MYSQL_USER", "ferroan"),
@@ -103,21 +103,22 @@ impl Engine {
     /// The Tranquillity connection string the open reads, on the container's
     /// published port. Both stores parse this spelling, and it is the one the
     /// pin's own plugins take.
-    fn connection(self, port: u16) -> String {
+    pub(crate) fn connection(self, port: u16) -> String {
         format!("Server=127.0.0.1;Port={port};Database=ferroan;User ID=ferroan;Password=ferroan")
     }
 
     /// The container's name, which carries the port base so two runs do not
-    /// share one, as `inventory_pg.rs` does.
-    fn container(self, base: u16) -> String {
-        format!("ferroan-inventory-replay-{}-{base}", self.label())
+    /// share one, as `inventory_pg.rs` does, and the family so two commands'
+    /// containers never share one either.
+    pub(crate) fn container(self, base: u16, family: &str) -> String {
+        format!("ferroan-{family}-replay-{}-{base}", self.label())
     }
 
     /// Start the container, wait for it to answer queries over the published
     /// port and load the schema into it. The returned guard removes the
     /// container when it goes out of scope, whether the replay passed or not.
-    fn serve(self, base: u16) -> Result<Container, String> {
-        let name = self.container(base);
+    pub(crate) fn serve(self, base: u16, family: &str) -> Result<Container, String> {
+        let name = self.container(base, family);
         let _ = Command::new("docker")
             .args(["rm", "-f", "-v", &name])
             .stdout(Stdio::null())
@@ -169,7 +170,7 @@ impl Engine {
             return Err(format!("docker run exited with {status}"));
         }
         let container = Container { name: name.clone() };
-        if !self.wait_ready(base) {
+        if !self.wait_ready(base, family) {
             return Err(format!(
                 "the {} container did not become ready",
                 self.label()
@@ -185,14 +186,14 @@ impl Engine {
     /// container starts, and a schema load inside that window fails with "the
     /// database system is shutting down" — the measurement `inventory_pg.rs`
     /// records.
-    fn wait_ready(self, port: u16) -> bool {
+    pub(crate) fn wait_ready(self, port: u16, family: &str) -> bool {
         let deadline = Instant::now() + READY;
         loop {
             let probe = match self {
                 Self::Mysql => Command::new("docker")
                     .args([
                         "exec",
-                        &self.container(port),
+                        &self.container(port, family),
                         "mysqladmin",
                         "ping",
                         "--protocol=TCP",
@@ -207,7 +208,7 @@ impl Engine {
                 Self::Postgres => Command::new("docker")
                     .args([
                         "exec",
-                        &self.container(port),
+                        &self.container(port, family),
                         "pg_isready",
                         "-h",
                         "127.0.0.1",
@@ -234,7 +235,7 @@ impl Engine {
 
     /// Pipe the committed schema fixture into the container, stopping at the
     /// first statement the server refuses.
-    fn load_schema(self, name: &str) -> Result<(), String> {
+    pub(crate) fn load_schema(self, name: &str) -> Result<(), String> {
         let path = crate::repo_root().join(self.schema());
         let file = File::open(&path)
             .map_err(|error| format!("could not open {}: {error}", path.display()))?;
@@ -302,7 +303,7 @@ fn remove(name: &str) {
 }
 
 /// The container, removed when it goes out of scope.
-struct Container {
+pub(crate) struct Container {
     name: String,
 }
 
@@ -318,38 +319,74 @@ pub fn replay(backend: &str) -> ExitCode {
         eprintln!("{LABEL}: unknown backend {backend}; expected mysql or postgres");
         return ExitCode::FAILURE;
     };
+    replay_on(&Leg {
+        engine,
+        family: "inventory",
+        prefix: "FERROAN_INVENTORY",
+        label: LABEL,
+        target: "inventory_service",
+        test: TEST,
+    })
+}
+
+/// What one replay leg is: the engine it runs on and the names it carries.
+///
+/// `cargo xtask inventory service-replay` and `cargo xtask useraccount
+/// service-replay` differ in nothing but these six, so both go through
+/// [`replay_on`]: the throwaway container, the schema load, the child `cargo test`
+/// and the verdict parser are one implementation. The family is part of the
+/// container's name and the prefix part of the two variables the gated test reads,
+/// so neither leg can reach the other's container or database.
+pub(crate) struct Leg {
+    pub engine: Engine,
+    pub family: &'static str,
+    pub prefix: &'static str,
+    pub label: &'static str,
+    pub target: &'static str,
+    pub test: &'static str,
+}
+
+/// Start the engine's container, run the one gated test against it, and remove the
+/// container whether the leg passed or not.
+pub(crate) fn replay_on(leg: &Leg) -> ExitCode {
     let base = port_base();
-    let container = match engine.serve(base) {
+    let container = match leg.engine.serve(base, leg.family) {
         Ok(container) => container,
         Err(error) => {
-            eprintln!("{LABEL}: {error}");
+            eprintln!("{}: {error}", leg.label);
             return ExitCode::FAILURE;
         }
     };
     let mut command = Command::new("cargo");
     command
         .current_dir(crate::repo_root())
-        .env("FERROAN_INVENTORY_SQL_REPLAY", engine.label())
-        .env("FERROAN_INVENTORY_SQL_CONNECTION", engine.connection(base))
+        .env(format!("{}_SQL_REPLAY", leg.prefix), leg.engine.label())
+        .env(
+            format!("{}_SQL_CONNECTION", leg.prefix),
+            leg.engine.connection(base),
+        )
         .args([
             "test",
             "-p",
             "ferroan-services",
             "--test",
-            "inventory_service",
-            TEST,
+            leg.target,
+            leg.test,
             "--",
             "--nocapture",
             "--test-threads=1",
         ]);
-    println!("$ cargo test -p ferroan-services --test inventory_service {TEST}");
+    println!(
+        "$ cargo test -p ferroan-services --test {} {}",
+        leg.target, leg.test
+    );
     let output = command.output();
     // The container goes whether the replay passed or not.
     drop(container);
     let output = match output {
         Ok(output) => output,
         Err(error) => {
-            eprintln!("{LABEL}: could not run cargo: {error}");
+            eprintln!("{}: could not run cargo: {error}", leg.label);
             return ExitCode::FAILURE;
         }
     };
@@ -358,7 +395,7 @@ pub fn replay(backend: &str) -> ExitCode {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     print!("{text}");
     if let Some(reason) = verdict_reason(output.status.success(), &text, &stderr) {
-        eprintln!("{LABEL}: the {backend} {reason}");
+        eprintln!("{}: the {} {reason}", leg.label, leg.engine.label());
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -378,7 +415,7 @@ pub fn replay(backend: &str) -> ExitCode {
 /// by its tests there, and it has to be exactly the one test this command means.
 /// A filter that matches nothing exits 0 and reports no test, which the count
 /// refuses.
-fn verdict_reason(succeeded: bool, stdout: &str, stderr: &str) -> Option<String> {
+pub(crate) fn verdict_reason(succeeded: bool, stdout: &str, stderr: &str) -> Option<String> {
     if !succeeded {
         return Some("replay child failed".to_string());
     }
@@ -400,7 +437,7 @@ fn verdict_reason(succeeded: bool, stdout: &str, stderr: &str) -> Option<String>
 /// not name the same container. The derived base can collide with another run's
 /// and then `docker run` fails on the port; the name carries the base, so the
 /// `rm -f` above only ever removes a container this base named.
-fn port_base() -> u16 {
+pub(crate) fn port_base() -> u16 {
     std::env::var(crate::ports::ENV)
         .ok()
         .and_then(|text| text.parse::<u16>().ok())
