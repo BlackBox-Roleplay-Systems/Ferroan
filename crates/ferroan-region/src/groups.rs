@@ -5226,20 +5226,32 @@ mod tests {
     // `fixtures/db/sqlite/os_groups_Store.db`, with the rows the seed does not
     // carry added by the test.
 
-    /// `GETBANS` on the remote arm over the three recorded shapes: the list,
-    /// the refusal and the empty group. The three steps differ only in the two
-    /// keys the connector posts, so one stub keys its reply on them.
+    /// `GETBANS` on the remote arm over the four shapes: the list, the refusal,
+    /// the empty group and an `OK` that carries no `BANS` key. The steps differ
+    /// only in the two keys the connector posts, so one stub keys its reply on
+    /// them.
     #[tokio::test]
-    async fn the_ban_list_reply_reads_the_pins_two_keys_and_its_three_shapes() {
+    async fn the_ban_list_reply_reads_the_pins_two_keys_and_its_four_shapes() {
         let east = pin_id(10);
         let west = pin_id(11);
+        let north = pin_id(12);
         let owner = pin_id(2);
         let member = pin_id(1);
         let listed = recorded("bans owner");
         let denied = recorded("bans member denied");
         let empty = recorded("bans empty group");
+        // 377 is a `TryGetValue` and an `is`, so an `OK` with no `BANS` key at
+        // all falls through to 385's list and not to 374's null. No recorded
+        // step answers that shape, because the pin's handler writes `BANS`
+        // beside every `OK`, so the case is the recorded empty-group reply with
+        // its one element taken out and the expectation is 385's, not the
+        // reply's.
+        let keyless = empty.replace("<BANS type=\"List\" />", "");
+        assert_ne!(keyless, empty, "the substitution took nothing out");
         let (client, posts, task) = stub_robust(move |body| {
-            if body.contains(&format!("GroupID={west}")) {
+            if body.contains(&format!("GroupID={north}")) {
+                keyless.clone()
+            } else if body.contains(&format!("GroupID={west}")) {
                 empty.clone()
             } else if body.contains(&format!("RequestingAgentID={member}")) {
                 denied.clone()
@@ -5272,9 +5284,16 @@ mod tests {
             client.group_bans(owner, west).await.unwrap(),
             Some(Vec::new())
         );
+        // An `OK` with the key absent entirely is the same answer as the empty
+        // dictionary: 377's guard declines and 385's list is returned, so the
+        // difference between the two is in the reply, not in the reading.
+        assert_eq!(
+            client.group_bans(owner, north).await.unwrap(),
+            Some(Vec::new())
+        );
 
         let posts = posts.lock().unwrap();
-        assert_eq!(posts.len(), 3);
+        assert_eq!(posts.len(), 4);
         assert_eq!(
             posts[0],
             format!("GroupID={east}&RequestingAgentID={owner}&METHOD=GETBANS")
@@ -5286,6 +5305,10 @@ mod tests {
         assert_eq!(
             posts[2],
             format!("GroupID={west}&RequestingAgentID={owner}&METHOD=GETBANS")
+        );
+        assert_eq!(
+            posts[3],
+            format!("GroupID={north}&RequestingAgentID={owner}&METHOD=GETBANS")
         );
         task.abort();
     }
