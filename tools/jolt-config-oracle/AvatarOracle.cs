@@ -228,6 +228,52 @@ static partial class RecordOracle
         return first;
     }
 
+    // Q174 (P3.26): the constant force a wearer carries and the hover, both
+    // applied through the character. These run the pin harness's own scenarios —
+    // AvatarForceScenarios.cs, registered at Harness.cs 1596 — so no scenario is
+    // added here. avatar-force-across and avatar-force-weight each set one
+    // constant force through JoltCharacter.SetConstantForce once at setup and let
+    // it act for the run; avatar-hover arms, walks under and cancels a PID hover.
+    // As every avatar channel is, each is read twice and the two reads must agree.
+    // The hover scenario declares two slopes, so it is recorded flat and at 15
+    // degrees the way avatar-stand is: the bare name takes the scenario's first
+    // slope and the -15 name asks for the second.
+    static string AvatarForceAcrossText()
+    {
+        string first = CaptureAvatar("avatar-force-across");
+        string second = CaptureAvatar("avatar-force-across");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-force-across recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarForceWeightText()
+    {
+        string first = CaptureAvatar("avatar-force-weight");
+        string second = CaptureAvatar("avatar-force-weight");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-force-weight recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarHoverText()
+    {
+        string first = CaptureAvatar("avatar-hover");
+        string second = CaptureAvatar("avatar-hover");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-hover recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarHoverSlopeText()
+    {
+        string first = CaptureAvatar("avatar-hover", slopeDeg: 15f);
+        string second = CaptureAvatar("avatar-hover", slopeDeg: 15f);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-hover-15 recording differed between two reads");
+        return first;
+    }
+
     /// <summary>Q574's channel recordings: the fixture name, the harness
     /// scenario it runs and the speed modifier under it. The manifest and the
     /// write blocks both read this list, so the two cannot drift apart, and the
@@ -2220,16 +2266,33 @@ static partial class RecordOracle
             // included; the gate's own verdicts are the loose-gate probe's
             // below. The stick-to-floor sweep takes the pin's own condition
             // at 4249, `!hovering && (rec.Flying || gz < 0f)`, with `gz` the
-            // pin's buoyancy scale at 4118 and no hover set in any scenario
-            // here. Buoyancy 1 scales gravity to zero, `gz < 0f` is false, and
-            // the pin hands the controller no sweep at all — which is what
-            // holds the avatar level as it walks off the ledge, where sticking
-            // would draw it down round the corner (4247-4248).
+            // pin's gravity at 4118 — `Gravity.Z * (1f - rec.Buoyancy)` — plus
+            // a vertical constant force's acceleration the way 4130-4134 adds
+            // it while walking or in the air. The capture is taken at attach,
+            // before the first step, so a hover scenario has not armed its
+            // hover yet (`HoverAt` is null) and no scenario hovers at this
+            // step, but `hovering` is the pin's own term and reads it. Buoyancy
+            // 1 scales gravity to zero, `gz < 0f` is false, and the pin hands
+            // the controller no sweep at all — which is what holds the avatar
+            // level as it walks off the ledge, where sticking would draw it
+            // down round the corner (4247-4248).
             object backendSettings = Member(Backend!, "_settings");
             float stepHeight = (float)Member(record, "StepHeight");
             float buoyancy = (float)Member(record, "Buoyancy");
             Num.Vector3 gravity = (Num.Vector3)Member(backendSettings, "Gravity");
-            bool stick = (bool)Member(record, "Flying") || gravity.Z * (1f - buoyancy) < 0f;
+            bool flying = (bool)Member(record, "Flying");
+            // `HoverAt` is a nullable delegate and `Member` refuses a null value,
+            // so it is read directly, the way 977 reads `MarkerRecord`; the pin's
+            // own test is `rec.HoverAt != null` (4122), and a scenario arms its
+            // hover in Input, after this capture, so it is null here.
+            bool hovering = record.GetType().GetField("HoverAt", Inst)?.GetValue(record) != null;
+            float gz = gravity.Z * (1f - buoyancy);
+            Num.Vector3 force = (Num.Vector3)Member(record, "ForceAcceleration");
+            Num.Vector3 forceCarry = (Num.Vector3)Member(record, "ForceCarry");
+            bool forced = force != Num.Vector3.Zero || forceCarry != Num.Vector3.Zero;
+            if (forced && !hovering && !flying && force.Z != 0f)
+                gz += force.Z;
+            bool stick = !hovering && (flying || gz < 0f);
             var ext = new JoltPhysicsSharp.ExtendedUpdateSettings
             {
                 WalkStairsStepUp = new Num.Vector3(0f, 0f, MathF.Max(0f, stepHeight)),

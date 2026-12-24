@@ -35003,6 +35003,12 @@ mod tests {
         push: Option<AvatarPush>,
 
         walk_target: Option<[f32; 3]>,
+        /// Q174 (P3.26): the constant force the attachment sets once, after the
+        /// create and before any step, or `None` for a scenario that sets none.
+        force: Option<AvatarForce>,
+        /// Q174 (P3.26): the hover the attachment arms, walks under and cancels,
+        /// or `None` for a scenario with no hover.
+        hover: Option<AvatarHover>,
     }
 
     /// One avatar push channel's request (Q149).
@@ -35037,6 +35043,48 @@ mod tests {
         /// The force in newtons, which the backend divides by the avatar's
         /// mass (`Harness.cs` 1292).
         Newtons([f32; 3]),
+    }
+
+    /// Q174 (P3.26): the constant force a worn attachment's `llSetForce` leaves
+    /// on its wearer. The scenario hands `SetConstantForce` the avatar's own mass
+    /// times an acceleration in the region axes (`local: false`,
+    /// `AvatarForceScenarios.cs` 127), and `PushConstantForce`
+    /// (`JoltCharacter.cs` 491-497) divides that force by the actor's mass before
+    /// the backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459). The
+    /// product and the quotient are not one float, so — as the push's asked speed
+    /// is not the speed — the driver forms the product and divides it back.
+    #[derive(Clone, Copy)]
+    struct AvatarForce {
+        /// The newtons per kilogram the attachment asks for, in the region axes:
+        /// east `ForceAcross` (2 m/s²) for `avatar-force-across`, up the avatar's
+        /// own weight (`9.80665` m/s²) for `avatar-force-weight`.
+        per_mass: [f32; 3],
+    }
+
+    /// Q174 (P3.26): the hover an attachment arms, walks under and cancels
+    /// (`AvatarForceScenarios.cs` 76-105). Each transition fires once, on the
+    /// harness's `r.Now = k * r.Dt` clock the push hook reads, before the
+    /// heartbeat the recording stepped (Harness.cs 1908-1916). The scenario sets
+    /// the four hover properties in order at `HoverAt`; only the last push, with
+    /// `PIDHoverActive` true, forwards a height, so the driver makes that one
+    /// call and the earlier off-pushes leave the state they found.
+    #[derive(Clone, Copy)]
+    struct AvatarHover {
+        /// The height above the base the attachment sets (`HoverHeight`, 3 m).
+        height: f32,
+        /// The spring's timescale (`HoverTau`, 0.5 s).
+        tau: f32,
+        /// The base the height reads (`PIDHoverType.Ground`).
+        kind: crate::HoverKind,
+        /// The arm time in seconds (`HoverAt`, 0.5).
+        arm: f64,
+        /// The walk time in seconds (`HoverWalkAt`, 4).
+        walk_at: f64,
+        /// The stop time in seconds (`HoverStopAt`, 16).
+        stop_at: f64,
+        /// The target velocity the walk asks for in ScenePresence's request
+        /// units: east `WalkRequest` (4.096) on level ground, north up the ramp.
+        walk_target: [f32; 3],
     }
 
     /// What the replay measured on the Rust side.
@@ -35249,6 +35297,25 @@ mod tests {
         physics
             .set_scene_character_buoyancy(handle, spec.buoyancy)
             .expect("buoyancy");
+        // Q174 (P3.26): the attachment's constant force, set once after the create
+        // and before any step, as the scenario's Setup does
+        // (`AvatarForceScenarios.cs` 126-127). The force is the avatar's mass
+        // times an acceleration in the region axes; `PushConstantForce`
+        // (`JoltCharacter.cs` 491-497) divides it by the actor's own mass and the
+        // backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459), so the
+        // driver forms the product and divides it back rather than passing the
+        // acceleration — the two are not the same float at this descriptor's mass.
+        if let Some(force) = spec.force {
+            let mass = desc.mass;
+            let acceleration = [
+                (mass * force.per_mass[0]) / mass,
+                (mass * force.per_mass[1]) / mass,
+                (mass * force.per_mass[2]) / mass,
+            ];
+            physics
+                .set_scene_character_constant_force(handle, acceleration)
+                .expect("constant force");
+        }
         let factors = crate::SpeedFactors {
             walk: jolt.avatar_walk_speed_factor,
             run: jolt.avatar_run_speed_factor,
@@ -35281,6 +35348,19 @@ mod tests {
         let walk_desired = spec.walk_target.map(|target| {
             crate::desired_velocity(crate::Intent {
                 target,
+                flying: false,
+                always_run: false,
+                factors,
+            })
+        });
+        // Q174 (P3.26): the target the hover's walk asks for, scaled the way the
+        // fly-off's is. The hover scenario sets `TargetVelocity` to `WalkRequest`
+        // directly with no speed modifier (`AvatarForceScenarios.cs` 97), so the
+        // request is the scenario's own and the factor scales it as ScenePresence
+        // would.
+        let hover_walk_desired = spec.hover.map(|hover| {
+            crate::desired_velocity(crate::Intent {
+                target: hover.walk_target,
                 flying: false,
                 always_run: false,
                 factors,
@@ -35350,6 +35430,10 @@ mod tests {
         let mut velocities = Vec::with_capacity(rec.frames);
         // The scenario's own `Released` flag: a push it makes once is made once.
         let mut pushed = false;
+        // Q174 (P3.26): the hover scenario's stage. It steps 0 -> 1 -> 2 -> 3 as
+        // the arm, walk and stop transitions fire (`AvatarForceScenarios.cs`
+        // 87-105), each on the first heartbeat at or after its time and only once.
+        let mut hover_stage = 0;
 
         let mut times = Vec::with_capacity(rec.frames);
         for beat in 0..rec.frames {
@@ -35403,6 +35487,56 @@ mod tests {
                         .add_scene_character_impulse(handle, impulse)
                         .expect("push");
                     pushed = true;
+                }
+            }
+            if let Some(hover) = spec.hover {
+                // Q174 (P3.26): the harness's Input fires the scenario's stages
+                // before each heartbeat on `r.Now = k * r.Dt` (Harness.cs
+                // 1908-1916), and the scenario reads `r.Now >= <time> - 1e-9`
+                // (`AvatarForceScenarios.cs` 87, 95, 100): arm the hover, walk
+                // under it, then stop the hover and the walk with it. The clock
+                // is the push's and the epsilon is the scenario's own, so the
+                // beats land where the pin's do. The four hover properties are
+                // set in order at the arm; only the last push, with
+                // `PIDHoverActive` true, forwards a height
+                // (`JoltCharacter.cs` 522-562), so the driver makes that one call.
+                let now = (beat as f64) * (1.0 / HEARTBEAT_HZ);
+                if hover_stage == 0 && now >= hover.arm - 1e-9 {
+                    physics
+                        .set_scene_character_hover(
+                            handle,
+                            Some(crate::HoverRequest {
+                                height: crate::clamp_hover_height(hover.height),
+                                kind: hover.kind,
+                            }),
+                            hover.tau,
+                        )
+                        .expect("hover arm");
+                    hover_stage = 1;
+                }
+                if hover_stage == 1 && now >= hover.walk_at - 1e-9 {
+                    physics
+                        .set_scene_character_movement(
+                            handle,
+                            hover_walk_desired.expect("the hover walk has its request"),
+                            false,
+                            false,
+                        )
+                        .expect("hover walk");
+                    hover_stage = 2;
+                }
+                if hover_stage == 2 && now >= hover.stop_at - 1e-9 {
+                    // `llStopHover` ends the hover and the walk with it
+                    // (`AvatarForceScenarios.cs` 102-104): the height delegate
+                    // goes null at the stored tau and the target back to the
+                    // stand's zero, and the avatar falls from where it was held.
+                    physics
+                        .set_scene_character_hover(handle, None, hover.tau)
+                        .expect("hover stop");
+                    physics
+                        .set_scene_character_movement(handle, desired, false, false)
+                        .expect("hover stop movement");
+                    hover_stage = 3;
                 }
             }
 
@@ -35555,6 +35689,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35576,6 +35712,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35597,6 +35735,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35664,6 +35804,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35694,6 +35836,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35825,6 +35969,284 @@ mod tests {
         assert!(
             travel > 1.0,
             "the flood moved the avatar {travel} m, which is nothing"
+        );
+    }
+
+    /// Q174 (P3.26): the constant-force scenarios' own numbers
+    /// (`AvatarForceScenarios.cs` 111-141). Both put the avatar over level
+    /// ground at (60, 60), not flying; `ForceAcross` is the east acceleration in
+    /// m/s² and the weight force is the avatar's mass times standard gravity up,
+    /// so it reads the actor's own mass (`9.80665`).
+    const FORCE_X: f32 = 60.0;
+    const FORCE_Y: f32 = 60.0;
+    const FORCE_ACROSS_HEIGHT: f32 = 100.0;
+    const FORCE_WEIGHT_HEIGHT: f32 = 20.0;
+    const FORCE_ACROSS: f32 = 2.0;
+    const FORCE_WEIGHT: f32 = 9.80665;
+
+    /// Q174 (P3.26): the hover scenario's numbers (`AvatarForceScenarios.cs`
+    /// 38, 76-105) — a 3 m ground hover with tau 0.5 s, armed at 0.5 s, walked
+    /// from 4 s and stopped at 16 s.
+    const HOVER_HEIGHT: f32 = 3.0;
+    const HOVER_TAU: f32 = 0.5;
+    const HOVER_ARM: f64 = 0.5;
+    const HOVER_WALK_AT: f64 = 4.0;
+    const HOVER_STOP_AT: f64 = 16.0;
+
+    /// Q174 (P3.26): the harness's `avatar-force-across`
+    /// (`AvatarForceScenarios.cs` 137-141) — an avatar put 100 m over level
+    /// ground at (60, 60), not flying, whose attachment's `llSetForce` pushes it
+    /// east with its own mass times [`FORCE_ACROSS`] in the region axes
+    /// (`local: false`, 127), and which falls for 4 s.
+    fn force_across_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-force-across",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-force-across.txt"),
+            spawn: Some(FORCE_ACROSS_HEIGHT + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: FORCE_X,
+            y: FORCE_Y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: Some(AvatarForce {
+                per_mass: [FORCE_ACROSS, 0.0, 0.0],
+            }),
+            hover: None,
+        }
+    }
+
+    /// Q174 (P3.26): the harness's `avatar-force-weight` (132-136) — the same
+    /// avatar put 20 m up, its attachment pushing it up with its own weight
+    /// (`mass x 9.80665 N`, region axes) for 12 s, so the run hangs.
+    fn force_weight_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-force-weight",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-force-weight.txt"),
+            spawn: Some(FORCE_WEIGHT_HEIGHT + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: FORCE_X,
+            y: FORCE_Y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: Some(AvatarForce {
+                per_mass: [0.0, 0.0, FORCE_WEIGHT],
+            }),
+            hover: None,
+        }
+    }
+
+    /// Q174 (P3.26): the harness's `avatar-hover` on level ground
+    /// (`AvatarForceScenarios.cs` 76-105). The scenario declares two slopes; the
+    /// bare name takes the first, level, where the avatar stands at (60, 60) and
+    /// walks east.
+    fn hover_spec() -> AvatarSpec<'static> {
+        hover_fixture_spec(
+            "avatar-hover",
+            include_str!("../../../fixtures/jolt-record/avatar-hover.txt"),
+            60.0,
+            60.0,
+            [WALK_REQUEST, 0.0, 0.0],
+        )
+    }
+
+    /// Q174 (P3.26): the same hover on the 15 degree slope, the scenario's
+    /// second slope, where the avatar stands at (128, 24) and walks north up the
+    /// ramp.
+    fn hover_slope_spec() -> AvatarSpec<'static> {
+        hover_fixture_spec(
+            "avatar-hover",
+            include_str!("../../../fixtures/jolt-record/avatar-hover-15.txt"),
+            128.0,
+            24.0,
+            [0.0, WALK_REQUEST, 0.0],
+        )
+    }
+
+    /// The hover scenario at one of its two slopes: the avatar on the ground by
+    /// the harness's own rule, the attachment arming a [`HOVER_HEIGHT`] m ground
+    /// hover at [`HOVER_ARM`] s, walking the given target from [`HOVER_WALK_AT`]
+    /// s and stopping the hover and the walk at [`HOVER_STOP_AT`] s.
+    fn hover_fixture_spec(
+        name: &'static str,
+        fixture: &'static str,
+        x: f32,
+        y: f32,
+        walk_target: [f32; 3],
+    ) -> AvatarSpec<'static> {
+        AvatarSpec {
+            name,
+            fixture,
+            spawn: None,
+            x,
+            y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: None,
+            hover: Some(AvatarHover {
+                height: HOVER_HEIGHT,
+                tau: HOVER_TAU,
+                kind: crate::HoverKind::Ground,
+                arm: HOVER_ARM,
+                walk_at: HOVER_WALK_AT,
+                stop_at: HOVER_STOP_AT,
+                walk_target,
+            }),
+        }
+    }
+
+    /// Q174 (P3.26): the across force. Every state line and every sample of the
+    /// harness's `avatar-force-across` run — the east push, the fall under
+    /// gravity and the projectile the two together make — closes bit for bit,
+    /// which is what proves the force reached the record, `PushConstantForce`
+    /// divided it by the actor's mass, `StepCharacter` added its part to gravity
+    /// and the carry folded it into the step. As on the push channel the compare
+    /// is the detector: an implementation that dropped the force, passed the
+    /// acceleration without forming the mass product, or applied it in the wrong
+    /// axes would still match a recording of a run with no force. So the
+    /// replay's own eastward travel and its fall are asserted as a backstop — a
+    /// statement of what the run is, not the thing that reddens on a wrong port.
+    #[test]
+    fn avatar_force_across_matches_the_recording() {
+        let replay = run_avatar_channel(force_across_spec());
+        let last = replay.positions.len() - 1;
+        let east = replay.positions[last][0] - replay.positions[0][0];
+        assert!(
+            east > 1.0,
+            "the across force moved the avatar {east} m east, which is nothing"
+        );
+        let fell = replay.positions[0][2] - replay.positions[last][2];
+        assert!(
+            fell > 1.0,
+            "gravity still fell the avatar {fell} m under the east push"
+        );
+    }
+
+    /// Q174 (P3.26): the weight force. The attachment pushes up with the
+    /// avatar's own weight, so the run hangs: every state and sample closes bit
+    /// for bit against a recording of an avatar that never leaves its seat. The
+    /// compare is the detector, and the backstop says the hang is the avatar's
+    /// own — an implementation that dropped the upward force would fall and one
+    /// that doubled it would rise, and neither matches a recording of a hang.
+    #[test]
+    fn avatar_force_weight_matches_the_recording() {
+        let replay = run_avatar_channel(force_weight_spec());
+        let seat = replay.positions[0][2];
+        let highest = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        let lowest = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MAX, f32::min);
+        assert!(
+            (highest - seat).abs() < 0.01 && (seat - lowest).abs() < 0.01,
+            "the weight force was meant to hang the avatar, which moved {} m up and {} m down",
+            highest - seat,
+            seat - lowest
+        );
+    }
+
+    /// Q174 (P3.26): the hover on level ground. Every state and sample of the
+    /// harness's `avatar-hover` run — the lift to three metres over the terrain,
+    /// the hold, the east walk under it and the fall `llStopHover` ends it with
+    /// — closes bit for bit, which is what proves the height delegate resolved
+    /// against the terrain each step and the spring reached the held height over
+    /// `tau`. The compare is the detector; the lift, the walk and the fall-back
+    /// are a backstop, for an implementation that never armed the hover, armed it
+    /// at the wrong height or never stopped it would still match a recording of
+    /// a run with no hover only if it also never moved, which these three rules
+    /// out.
+    #[test]
+    fn avatar_hover_matches_the_recording() {
+        let replay = run_avatar_channel(hover_spec());
+        let seat = replay.positions[0][2];
+        let peak = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            peak > seat + 1.0,
+            "the hover lifted the avatar {peak} against its {seat} seat"
+        );
+        let east = replay
+            .positions
+            .iter()
+            .map(|position| position[0])
+            .fold(f32::MIN, f32::max)
+            - replay.positions[0][0];
+        assert!(
+            east > 1.0,
+            "the hover walk moved the avatar {east} m east, which is nothing"
+        );
+        let last = replay.positions.len() - 1;
+        assert!(
+            replay.positions[last][2] < peak - 1.0,
+            "the avatar fell back after the hover stopped: {} against its {peak} hold",
+            replay.positions[last][2]
+        );
+    }
+
+    /// Q174 (P3.26): the hover on the 15 degree slope, where the height
+    /// delegate reads the rising terrain and the walk goes north up the ramp.
+    /// The same three backstops as the level hover, on the axis this slope
+    /// walks.
+    #[test]
+    fn avatar_hover_slope_matches_the_recording() {
+        let replay = run_avatar_channel(hover_slope_spec());
+        let seat = replay.positions[0][2];
+        let peak = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            peak > seat + 1.0,
+            "the hover lifted the avatar {peak} against its {seat} seat on the ramp"
+        );
+        let north = replay
+            .positions
+            .iter()
+            .map(|position| position[1])
+            .fold(f32::MIN, f32::max)
+            - replay.positions[0][1];
+        assert!(
+            north > 1.0,
+            "the hover walk moved the avatar {north} m north up the ramp"
+        );
+        let last = replay.positions.len() - 1;
+        assert!(
+            replay.positions[last][2] < peak - 1.0,
+            "the avatar fell back down the ramp after the hover stopped: {} against its {peak} hold",
+            replay.positions[last][2]
         );
     }
 
@@ -36405,6 +36827,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -36559,6 +36983,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37207,6 +37633,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37304,6 +37732,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         };
         // The pin's two runs differ in the recorded buoyancy and nowhere else.
         let with: Vec<&str> = WITH.lines().collect();
@@ -37390,6 +37820,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37415,6 +37847,8 @@ mod tests {
             steady_path: false,
             vertical: true,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37440,6 +37874,8 @@ mod tests {
             steady_path: false,
             vertical: true,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37465,6 +37901,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: Some([WALK_REQUEST, 0.0, 0.0]),
+            force: None,
+            hover: None,
         }
     }
 
@@ -39644,6 +40082,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -39698,6 +40138,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -39768,6 +40210,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -39888,6 +40332,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
