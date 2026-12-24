@@ -22,7 +22,12 @@
 //! for `DeleteAllSceneObjects`, and while it has roots left the drain deletes
 //! and places nothing: the pin's clear runs to completion at 556 and only then
 //! places, so an object placed under a clear that has not reached it would
-//! survive the load. [`Scene::delete_without_trash`] is the same immediate
+//! survive the load. Its candidate set is every live root the region holds —
+//! the stored spans an admit built and the runtime layer's,
+//! [`StoredScene::live_roots`] — because the pin's walk over `Entities` reaches
+//! a group the region loaded from storage as readily as one it added at
+//! runtime, and a region that opened from the store holds nothing in the
+//! runtime layer at all. [`Scene::delete_without_trash`] is the same immediate
 //! delete without trash every other removal path uses, a bounded
 //! [`OAR_OBJECTS_CLEARED_PER_TICK`] roots per tick, because the pin's clear is
 //! synchronous and a region holding most of its object cap would otherwise spend
@@ -185,8 +190,9 @@ pub(super) struct OarObjectDriver {
     /// A load is admitted and its tail has not arrived. Set by the admission,
     /// cleared by the tail or by the queue closing under it.
     busy: bool,
-    /// Roots an admitted clear has left to delete, in the order the scene held
-    /// them. Front-pop, so the drain is not quadratic over a full region.
+    /// Roots an admitted clear has left to delete, in the order
+    /// [`StoredScene::live_roots`] answers them, which is by local id.
+    /// Front-pop, so the drain is not quadratic over a full region.
     clear_pending: VecDeque<u32>,
     /// Whether this load already reported spending its per-frame budget. Once
     /// per load and not once per tick: the fact worth a readout is that this
@@ -287,8 +293,8 @@ impl Scene {
         // `DeleteAllSceneObjects()` runs on that one (`556`), a scene being
         // matched only where the host already runs a region at the archive's
         // grid location (`DearchiveScenesGroup.cs` 153-159, 195-225). This
-        // frame's store carries no scene identity — `runtime_roots`
-        // (`stored_scene.rs` 4900-4908) walks the one runtime layer — so a
+        // frame's store carries no scene identity — `live_roots` walks the one
+        // region's stored spans and its one runtime layer — so a
         // second scene's `Clear` would collect the roots the first scene's
         // `Place` events already committed and delete them, leaving the region
         // holding the last scene alone while the tail counted every load. The
@@ -492,19 +498,38 @@ impl Scene {
         }
     }
 
-    /// Every root the clear may delete: the runtime layer's roots, minus the
-    /// groups an avatar is wearing.
+    /// Every root the clear may delete: the live roots the region holds — the
+    /// stored spans and the runtime layer's — minus the groups an avatar is
+    /// wearing.
     ///
     /// `Scene.DeleteAllSceneObjects` (`Scene.cs` 2885-2913) walks `Entities`,
     /// which answers one entity per group, and deletes every group whose
     /// `IsAttachment` is false — its own doc comment says so at 2883 — so a worn
     /// group survives a non-merge `load oar` at the pin and must survive here.
-    /// The runtime layer holds no worn group's live state after an admit moves
-    /// it out, but a group worn *after* the region started is runtime and is
-    /// exactly what this filter is for.
+    ///
+    /// The walk is over every group the scene graph holds and not over the
+    /// runtime layer alone. A group the region admitted from storage is one of
+    /// those entities at the pin too: `LoadPrimsFromStorage` (`Scene.cs`
+    /// 2466-2487) hands every row it read to `AddRestoredSceneObject(group,
+    /// true, true)` at 2477, which reaches `Entities.Add` at `SceneGraph.cs`
+    /// 501, and Ferroan's admitted groups are stored spans with no runtime part
+    /// until something moves them out. A clear that read
+    /// [`StoredScene::runtime_roots`] would therefore delete nothing in a region
+    /// that opened from the store and place the archive beside what it should
+    /// have removed, leaving the old rows standing because
+    /// [`Scene::delete_without_trash`] is what queues the storage delete.
+    /// [`StoredScene::live_roots`] is the enumeration, and the delete path
+    /// already reaches a stored root: `parts_of` resolves `by_local_id` and
+    /// `remove_group`'s stored branch marks the group removed and answers true.
+    ///
+    /// The worn filter is the pin's `IsAttachment` and reads the wear registry,
+    /// which answers for an admitted group as well as a runtime one. The runtime
+    /// layer holds no worn group's live state after an admit moves it out, but a
+    /// group worn *after* the region started is runtime and is exactly what this
+    /// filter is for.
     fn oar_object_roots(&self) -> Vec<u32> {
         self.objects
-            .runtime_roots()
+            .live_roots()
             .into_iter()
             .filter(|root| !self.objects.is_attachment(*root))
             .collect()

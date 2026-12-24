@@ -633,6 +633,96 @@ fn the_clear_deletes_what_the_scene_held_before_the_load_places() {
     assert_placed(&frame, &second);
 }
 
+/// A non-merge load clears the groups the region admitted from storage as well
+/// as the ones it holds at runtime.
+///
+/// `Scene.DeleteAllSceneObjects` walks `Entities.GetEntities()` (`Scene.cs`
+/// 2890 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and a group the
+/// pin loaded from the store is one of those entities: `LoadPrimsFromStorage`
+/// (`Scene.cs` 2466-2487) hands every row it read to
+/// `AddRestoredSceneObject(group, true, true)` at 2477, which reaches
+/// `Entities.Add` at `SceneGraph.cs` 501. Ferroan's stored spans are the same
+/// objects and they have no runtime part — `StoredScene::admit` leaves
+/// `runtime.parts` empty — so a clear that read the runtime layer alone would
+/// delete nothing in a region that opened from the store and place the archive
+/// beside what it should have removed, leaving the old rows standing because
+/// `delete_without_trash` is what queues the storage delete.
+///
+/// The oracle's own run cannot witness this, because the scene it drives
+/// `LoadObjects` on starts empty; the seed below is what a region open leaves,
+/// and the mutation that puts `oar_object_roots` back on `runtime_roots` reddens
+/// this test alone with `applied.cleared` at 0.
+#[test]
+fn the_clear_deletes_a_group_the_region_admitted_from_storage() {
+    let _limits = crate::parcels::limits_lock();
+    let fixture = fixture();
+    let case = fixture_case(&fixture, "plain");
+
+    // The document the store holds, parsed the way a stored row is parsed, so
+    // the seed is a group `admit` builds a span for and not one the load places.
+    let text = fixture["objects"]["linkset"]
+        .as_str()
+        .expect("the fixture records the linkset document");
+    let seeded = crate::from_xml2(text).expect("the recorded document parses");
+    let archived = uuid(
+        fixture["archived"]["linkset"]["parts"][0]["uuid"]
+            .as_str()
+            .expect("the fixture records the archived root uuid"),
+    );
+
+    let frame = link_test_frame(link_parcels(OWNER), vec![seeded]);
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
+    let inbox = frame
+        .oar_object_inbox()
+        .expect("the region holds the OAR job queue");
+    runtime.spawn(drive::run(inbox.jobs, inbox.events, || Known));
+
+    let stored_root = frame
+        .objects
+        .root_of_uuid(archived)
+        .expect("the store's group stands before the load");
+    assert!(
+        frame.objects.runtime_roots().is_empty(),
+        "and it is not a runtime root, which is the half of the pin's walk the \
+         runtime layer alone cannot reach"
+    );
+    assert!(
+        frame.objects.live_roots().contains(&stored_root),
+        "the enumeration the clear reads does hold it"
+    );
+
+    assert_eq!(admit(&frame, &fixture, &case), Ok(()));
+    let after = drained(&frame);
+    assert_eq!(
+        after.applied.cleared, 1,
+        "the clear deleted the group the region admitted from storage"
+    );
+    assert_eq!(
+        after.applied.refused, 0,
+        "and it crossed no gate, so the count above is the clear's"
+    );
+    assert_eq!(
+        after.applied.placed, 6,
+        "the load then placed the six its own archive holds, beside nothing the \
+         clear missed"
+    );
+    assert!(
+        frame.objects.is_removed(stored_root),
+        "the admitted group is marked, which is `SceneObjectGroup.IsDeleted` \
+         (`Scene.cs` 3009) after the pin's delete"
+    );
+    // Not `assert_placed`: that helper reads the cases whose placed objects are
+    // all single-part, and this one drives the six-member archive.
+    assert_eq!(
+        frame.objects.runtime_roots().len(),
+        case["expected"]["entityCount"]
+            .as_u64()
+            .expect("the pin counted entities") as usize,
+        "and the scene holds the entity count the pin counted, the admitted group \
+         having been deleted rather than standing beside them"
+    );
+}
+
 /// A member that will not parse leaves what the pin leaves: the objects the walk
 /// decided before the throw are placed and stay placed, the tail carries the
 /// catch's own line, and the pin's tail line is not written.
@@ -773,8 +863,8 @@ fn a_load_with_no_reader_is_refused_and_reports_nothing() {
 /// by construction. A region the host does not run never reaches it: the file is
 /// skipped at `460-461` (`DearchiveScenesGroup.cs` 153-159, 195-225).
 ///
-/// This frame owns one region's store and its runtime layer carries no scene
-/// identity (`runtime_roots`, `../../stored_scene.rs` 4900-4908), while the
+/// This frame owns one region's store and the roots its clear enumerates carry
+/// no scene identity (`live_roots`, `../../stored_scene.rs`), while the
 /// walk pushes one `Clear` per scene it walks into that one queue
 /// (`../../oar/objects.rs` 433, 444-445). The second scene's clear would
 /// therefore collect the roots the first scene's placements already committed,
@@ -1027,25 +1117,26 @@ fn admit_bytes(
 /// (`Scene.cs` 2885-2913, called at `ArchiveReadRequest.cs` 556) and so has
 /// neither a budget nor anything to report — and no recorded case can reach it,
 /// for the reason `bulk_archive` gives. The expectation is therefore the bound's
-/// own contract beside the pin's rule that the clear takes every runtime root the
+/// own contract beside the pin's rule that the clear takes every live root the
 /// scene holds: 257 roots give 257 deletions across two frames, the placement
 /// budget is untouched, and the id reports once rather than once per tick.
 ///
 /// The 257 roots are placed by a merge load and not handed to the frame as
-/// stored objects, and that is a measurement rather than a preference. A group
-/// passed to `link_test_frame` goes to `StoredScene::admit`, which builds the
-/// runtime layer empty (`stored_scene.rs` 2465) and then fills from the stored
-/// layer only the linkset overlay (2497-2510), so a stored group is not a
-/// runtime root and the clear — which reads `runtime_roots()` — never sees one:
-/// seeding 257 of them left `applied.cleared` at 0. A merge load is what puts
-/// roots there, because `oar/objects.rs` 444 pushes `ObjectEvent::Clear` only
-/// under `!options.merge`. The recorded `merge-duplicate-archived-id` case
-/// supplies those options and its own live state — `merge`, no replace, an empty
-/// `seedLive` — so neither of the pin's merge outcomes, replacing a collision
-/// (`ArchiveReadRequest.cs` 703-704) or skipping it (705-706), can fire against
-/// the fresh ids `bulk_archive` derives, and no flag here is invented. The case
-/// differs from `plain` in that one field and in nothing else, so the seeding
-/// load places exactly what the placement bound's load places.
+/// stored objects, because that is the one step that builds 257 distinct
+/// objects out of one recorded document: `bulk_archive` substitutes a fresh
+/// identity into each copy, and `oar/objects.rs` 444 pushes `ObjectEvent::Clear`
+/// only under `!options.merge`, so the seeding load leaves them standing for
+/// this one to count. Both layers are roots the clear reaches —
+/// `oar_object_roots` reads `StoredScene::live_roots`, the stored spans and the
+/// runtime layer together — and the stored half is witnessed on one group by
+/// `the_clear_deletes_a_group_the_region_admitted_from_storage`. The recorded
+/// `merge-duplicate-archived-id` case supplies those options and its own live
+/// state — `merge`, no replace, an empty `seedLive` — so neither of the pin's
+/// merge outcomes, replacing a collision (`ArchiveReadRequest.cs` 703-704) or
+/// skipping it (705-706), can fire against the fresh ids `bulk_archive`
+/// derives, and no flag here is invented. The case differs from `plain` in that
+/// one field and in nothing else, so the seeding load places exactly what the
+/// placement bound's load places.
 #[test]
 fn a_clear_past_its_bound_deletes_across_frames_and_reports_once() {
     use crate::frame::oar_objects::OAR_OBJECTS_CLEARED_PER_TICK;
