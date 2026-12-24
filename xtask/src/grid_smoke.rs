@@ -728,10 +728,7 @@ mod tests {
         // Q816: the grid-info surface moved with the login in this form, and the
         // plain fixture still keeps it with C# Robust, so both directions are
         // witnessed by one fixture pair and not by a constant.
-        assert_eq!(
-            serves_owner(&table, "gridinfo").unwrap(),
-            "ferroan-robust"
-        );
+        assert_eq!(serves_owner(&table, "gridinfo").unwrap(), "ferroan-robust");
         let plain = Report::parse(&report()).unwrap();
         let plain_table = serves_table(&plain.serves).unwrap();
         assert_eq!(
