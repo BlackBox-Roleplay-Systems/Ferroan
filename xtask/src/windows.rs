@@ -505,14 +505,13 @@ fn failing_packages(text: &str) -> Vec<String> {
             let Some((quoted, _)) = rest.split_once('`') else {
                 continue;
             };
-            // A build-script line carries a version: "ring v0.17.14". The
-            // version goes with it, so that the name this reports is the name
-            // the coverage line counts and the two can be read against each
-            // other. The fallback below is the word already taken, not the
-            // whole quoted run: a name with no space in it is the same either
-            // way, and a name with one is not.
-            let head = quoted.split([' ', '(']).next().unwrap_or(quoted);
-            let name = head.split_once(" v").map_or(head, |(name, _)| name);
+            // A build-script line carries a version and a path after the name:
+            // "ring v0.17.14". Both go with it, so that the name this reports
+            // is the name the coverage line counts and the two can be read
+            // against each other. Splitting on the space and the parenthesis
+            // takes the name; a name with no space in it is the same either
+            // way, and one with a space is not.
+            let name = quoted.split([' ', '(']).next().unwrap_or(quoted);
             if !names.iter().any(|seen| seen == name) {
                 names.push((*name).to_owned());
             }
@@ -924,6 +923,36 @@ mod tests {
         assert!(!fixture.exists("libx.so"));
     }
 
+    /// Every flag the stand-in's `is_link_flag` names, each one alone in a
+    /// command that is otherwise a compile, so the refusal can only come from
+    /// that flag. The list is written out here rather than read from
+    /// `STANDIN_SOURCE`: read from there it would agree with whatever the
+    /// stand-in says, and a flag dropped from the list would leave this green.
+    #[test]
+    fn the_standin_refuses_every_flag_that_names_a_linker() {
+        let fixture = Fixture::new();
+        for flag in [
+            "-shared",
+            "/LD",
+            "/LDd",
+            "--shared",
+            "-dynamiclib",
+            "-fuse-ld=lld",
+        ] {
+            let output = fixture.invoke(CC_NAME, &["-c", flag, "src/a.c"]);
+            assert!(
+                !output.status.success(),
+                "{CC_NAME} took a compile carrying {flag}"
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(flag),
+                "the reason for refusing {flag} does not name it: {stderr}"
+            );
+            assert!(!fixture.exists("a.c.o"));
+        }
+    }
+
     #[test]
     fn the_standin_answers_a_probe_without_writing() {
         let fixture = Fixture::new();
@@ -1019,18 +1048,29 @@ mod tests {
 
     #[test]
     fn the_report_counts_the_members_the_run_reached() {
-        let members: BTreeSet<String> = ["alpha", "beta", "gamma"]
+        let members: BTreeSet<String> = ["alpha", "beta", "gamma", "delta"]
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
+        // `delta` is announced with `Compiling`, the word Cargo uses for a
+        // member whose build script ran and the one a build-script failure is
+        // reported under, so a member of that family missing from the count is
+        // the hole this test exists to close. `a dependency` is not a member,
+        // so its line is counted under neither word.
         let text = "   Checking alpha v0.1.0 (/repo/crates/alpha)\n\
                     warning: unused\n\
                     Checking gamma v0.1.0 (/repo/crates/gamma)\n\
+                    Compiling delta v0.1.0 (/repo/crates/delta)\n\
                     Compiling a dependency v1.0.0\n";
-        let reached = reached_members(text, &members);
-        assert!(reached.contains("alpha"));
-        assert!(reached.contains("gamma"));
-        assert!(!reached.contains("beta"), "beta was never announced");
+        let expected: BTreeSet<String> = ["alpha", "gamma", "delta"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            reached_members(text, &members),
+            expected,
+            "beta was never announced, and a dependency is not a member"
+        );
     }
 
     #[test]
