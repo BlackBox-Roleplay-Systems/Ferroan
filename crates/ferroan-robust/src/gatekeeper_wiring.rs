@@ -4,7 +4,7 @@
 //! The gatekeeper's seat on the root dispatch, out of `main.rs` where no test
 //! reaches it: the section gate that decides whether
 //! `GatekeeperServiceInConnector` is built at all, and the two methods
-//! `GatekeeperServiceInConnector.cs` 89–90 register when it is.
+//! `GatekeeperServerConnector.cs` 89–90 register when it is.
 //! `tests/gatekeeper_registration.rs` spawns the binary from one ini carrying
 //! the section and one without it.
 

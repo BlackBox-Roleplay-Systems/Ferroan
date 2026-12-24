@@ -621,8 +621,9 @@ async fn open_refuses_the_spellings_the_pins_get_boolean_throws_on() {
     // of reading them as true (yes/on) or swallowing them to a default
     // (the section keys, which previously never failed at all).
     // `AllowHypergridMapSearch` is in the list because `open.rs` reads it the
-    // same way and then drops it (D201): the refusal is the pin's, the dropping
-    // is the ruling, and a true value does not refuse the open.
+    // same way and keeps it
+    // (D-Q37a2a-the-map-search-turns-on-with-the-linker): the refusal is the
+    // pin's, and a well-formed value reaches `GridSettings`.
     for value in ["yes", "on", "1", ""] {
         let mut config = null_open_config();
         config.set("GridService", "AllowHypergridMapSearch", value);
@@ -668,10 +669,11 @@ async fn open_accepts_the_pins_get_boolean_spellings() {
     }
 }
 
-/// The other half of the D201 ruling: `open.rs` reads
-/// `AllowHypergridMapSearch` the pin's way and then drops it, so a
-/// well-formed `true` warns and opens and a well-formed `false` opens
-/// without warning. The refusal test above names the ruling in its
+/// The other half of the ruling: `open.rs` reads
+/// `AllowHypergridMapSearch` the pin's way and keeps it, so a
+/// well-formed `true` opens and a well-formed `false` opens too. What
+/// the kept value does once it is kept is the grid service's to
+/// answer. The refusal test above names the ruling in its
 /// comment; this test is that comment's promise, asserted.
 #[tokio::test]
 async fn open_accepts_a_true_allow_hypergrid_map_search() {

@@ -56,9 +56,11 @@
 //! registration's answer, as with the pin's absent service
 //! (docs/found/Q29c.md). `SuppressConsoleCommands` (67–85) gates the console
 //! command registration in `ferroan-robust` and `SetExtraServiceURLs` (137),
-//! which this opener runs for the extra features the service carries; the
-//! linker keys belong to P1.14 and `AllowHypergridMapSearch` stays the
-//! recorded Q29d decision (docs/DECISIONS.md, D201).
+//! which this opener runs for the extra features the service carries;
+//! `AllowHypergridMapSearch` (55 and 81) and the four keys `HypergridLinker`'s
+//! constructor reads (69–95) are P1.14a2a's, and the gate at 69–72 decides
+//! whether this opener builds a transport at all
+//! (D-Q37a2a-the-map-search-turns-on-with-the-linker).
 //!
 //! `SetExtraServiceURLs` (144–233) builds the extra-features dictionary the
 //! constructor holds and `GetExtraFeatures` (1149–1152) answers. The pin's
@@ -74,8 +76,10 @@ use ferroan_db::Pool;
 use crate::dotnet::parse_i32;
 use crate::regions::{MySqlRegionData, NullRegionData, RegionStore};
 
+use super::gatekeeper_connector::connector_http;
 use super::host_name::check_host_name;
 use super::http::GridHttp;
+use super::hypergrid_linker::HypergridLinker;
 use super::service::{GridService, GridSettings, SystemClock};
 
 /// The realm the pin defaults to.
@@ -157,12 +161,29 @@ impl GridHttp {
         } else {
             extra_features(config)
         };
-        let service = GridService::<dyn RegionStore, SystemClock>::new(
-            store,
+        let mut service = GridService::<dyn RegionStore, SystemClock>::new(
+            Arc::clone(&store),
             Arc::new(SystemClock),
             settings,
             extra_features,
         );
+        // `GridService.cs` 140: the linker is built from the same config and the
+        // same store the service holds, and is not gated on
+        // `SuppressConsoleCommands`. The transport is built only when the
+        // gate at `HypergridLinker.cs` 69–72 is open, so a grid that never links
+        // builds no HTTP client it would never send through. The pin has no
+        // failure here — its constructor throws, and 545 dereferences the field
+        // without a test — so a refusal from `HasHGConfig` (93–95) is this
+        // opener's own, and the throw the pin's readers would make is recorded
+        // under docs/tranquillity-bugs.
+        if HypergridLinker::<dyn RegionStore>::enabled(config).map_err(GridError::Message)? {
+            let http = connector_http().map_err(|error| GridError::Message(error.to_string()))?;
+            if let Some(linker) = HypergridLinker::open(config, Arc::clone(&store), Arc::new(http))
+                .map_err(GridError::Message)?
+            {
+                service = service.with_linker(Arc::new(linker));
+            }
+        }
         Ok(Self::with_pool(Arc::new(service), !allow_shard, pool))
     }
 }
@@ -175,20 +196,11 @@ fn settings(config: &Config) -> Result<GridSettings, GridError> {
         }
     }
 
-    // `AllowHypergridMapSearch` (`GridService.cs` 55 and 81). The pin's map
-    // search and `HypergridLinker.LinkRegion` (566–585, 688–723) need a
-    // hypergrid linker this build does not have before P1.14, so the value is
-    // read for the `GetBoolean` refusal it would earn and then dropped: a
-    // configuration that asks for it is warned about and hypergrid map search
-    // stays off, which is the recorded decision for Q29d (docs/DECISIONS.md).
-    // A host-bearing URI answers as C# answers a non-local host either way.
-    if section_bool(config, "AllowHypergridMapSearch", false)? {
-        tracing::warn!(
-            "grid: AllowHypergridMapSearch is set, but hypergrid map search stays off until P1.14"
-        );
-    }
-
     Ok(GridSettings {
+        // `AllowHypergridMapSearch` (`GridService.cs` 55 and 81), which
+        // `GetRegionByURI` (566) and `GetRegionsByURI` (688) test before they
+        // search a remote map and link a region across.
+        allow_hypergrid_map_search: section_bool(config, "AllowHypergridMapSearch", false)?,
         delete_on_unregister: section_bool(config, "DeleteOnUnregister", true)?,
         allow_duplicate_names: section_bool(config, "AllowDuplicateNames", false)?,
         default_region_flags: config

@@ -1762,3 +1762,20 @@ pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
 /// baselines.json` records is 807 bytes, so every captured case is far under the
 /// bound. [D249](../../../docs/DECISIONS.md).
 pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
+
+/// Seconds one outbound hypergrid DNS lookup may take — the `ResolveDNS` a
+/// host-bearing `RegionURI` runs before `GridService` asks the hypergrid linker
+/// whether that host is this grid's (`GridService.cs` 542, 597 and 641;
+/// `RegionURI.cs` 474–487). The pin gives `Dns.GetHostEntry` no deadline of its
+/// own (`Util.cs` 1794), so a resolver that never answers holds the
+/// grid-service request open for as long as the operating system's resolver
+/// takes; Ferroan bounds the lookup at the same ten seconds the gatekeeper call
+/// is bounded at and reports the refusal under this id, so a host a remote grid
+/// names cannot hold a request open longer than a link that one starts. The
+/// readout's observed value is the elapsed milliseconds. A refusal answers what
+/// a failed resolution answers: `ResolveDNS` returns false and all three
+/// callers answer null or the empty list, which is the pin's own answer when
+/// `GetHostFromDNS` catches the socket exception at 1795–1797. The figure is the
+/// pin's own 10 s and not a Ferroan choice, but unlike that deadline it bounds
+/// work the pin leaves unbounded, so it carries an id here.
+pub const HYPERGRID_DNS_SECONDS: &str = "hypergrid.dns-seconds";

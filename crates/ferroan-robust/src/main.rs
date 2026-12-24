@@ -632,7 +632,7 @@ fn run() -> Result<(), String> {
             root = root.with_xml_rpc(status::grid_info_root_table(config));
         }
         if gatekeeper {
-            // `GatekeeperServiceInConnector.cs` 89-90's two registrations, into
+            // `GatekeeperServerConnector.cs` 89-90's two registrations, into
             // the one table. The pin's `[ServiceList]` lists the connector after
             // the grid info and the login connectors (122, 127 and 154), so the
             // arm is last of the three; no other connector names either method,

@@ -25,6 +25,8 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/RegionURI.cs
+//   Source/OpenSim.Framework/Util.cs (buildHGRegionURI 528-641,
+//     GetHostFromDNS 1774-1818)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
 // The byte buffer this parser reads through is `osUTF8Slice`,
 //   OpenMetaverse.Types/OSUTF8Slice.cs
@@ -75,10 +77,15 @@
 //! * The schema check trims *every* trailing `s` after testing the last one
 //!   (138–142), so `hgss://` is a secure `hg`.
 //!
-//! `ResolveDNS` is not ported. The pin calls it only on the host-bearing path
-//! (543–546, 601–604, 642–645), and Ferroan answers a host-bearing URI as C#
-//! answers a non-local host until P1.14 brings the linker, so the call has no
-//! answer to feed (docs/DECISIONS.md, D201). The
+//! `ResolveDNS` is ported as [`RegionUri::resolve_dns`], which goes through the
+//! [`DnsResolver`] the grid service holds and which the pin calls on the
+//! host-bearing path only (543–546, 601–604 and 642–645). Its
+//! `Util.GetHostFromDNS` (`Util.cs` 1774–1818) answers a literal from its text,
+//! caches for five minutes and runs a lookup with no deadline of its own;
+//! Ferroan bounds every lookup under `hypergrid.dns-seconds` and keeps no
+//! cache, and a host nothing resolves answers the pin's null, which
+//! `ResolveDNS` reads as false
+//! (D-Q37a2a-the-map-search-turns-on-with-the-linker). The
 //! `RegionURI(string, GridInfo)` constructor at 77–104, `HostUrlEndSlash` (511)
 //! and `RegionUrlAndName` (516) belong to the linker and login, not to this
 //! row.
@@ -99,7 +106,13 @@
 //! reaches the caller as that document and never as a Rust error of its own.
 
 use std::fmt;
+use std::future::Future;
+use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ferroan_diag::{self, HYPERGRID_DNS_SECONDS, Kind};
 
 use crate::grid::host_name::check_host_name;
 
@@ -641,6 +654,11 @@ pub struct RegionUri {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    /// `IP` (58): the address [`RegionUri::resolve_dns`] found, and `None`
+    /// until it runs. The pin's field is an `IPAddress`, whose null is Rust's
+    /// `None`; nothing in the linker path reads it, and the teleport rows that
+    /// do read it are Q37b's.
+    pub ip: Option<IpAddr>,
 }
 
 impl RegionUri {
@@ -668,6 +686,7 @@ impl RegionUri {
             x: DEFAULT_X,
             y: DEFAULT_Y,
             z: DEFAULT_Z,
+            ip: None,
         }
     }
 
@@ -1051,6 +1070,248 @@ impl RegionUri {
             self.flags |= FLAG_IS_LOCAL_GRID;
         }
     }
+
+    /// `ResolveDNS()` (474–487): with a host, look it up and store the address;
+    /// the answer is the pin's `bool`, which every caller in `GridService.cs`
+    /// (541, 597, 641) tests before it goes on. `false` when there is no host,
+    /// when the host is not a valid address text and the lookup fails, or when
+    /// the lookup is refused.
+    ///
+    /// The pin's own five-minute `dnscache` (`Util.cs` 1779) is not ported: it
+    /// caches for the process and a cached address outlives the config that
+    /// named it. Every call goes to the resolver, which is where the deadline
+    /// is charged.
+    pub async fn resolve_dns(&mut self, resolver: &dyn DnsResolver) -> bool {
+        if self.flags & FLAG_HAS_HOST == 0 {
+            return false;
+        }
+        match resolver.lookup(&self.host).await {
+            Ok(Some(address)) => {
+                self.ip = Some(address);
+                self.flags |= FLAG_HAS_RESOLVED_HOST;
+                true
+            }
+            // `Ok(None)` is the pin's `return null` from `GetHostFromDNS`: an
+            // empty name, an address that is `Any`, or a host nothing resolves.
+            Ok(None) => false,
+            Err(()) => false,
+        }
+    }
+}
+
+/// The lookup [`RegionUri::resolve_dns`] goes through, so a test can answer it
+/// without a resolver on the host. [`SystemDns`] is the production one.
+pub trait DnsResolver: Send + Sync {
+    /// `Util.GetHostFromDNS` (`Util.cs` 1774–1817): the address, or `None`
+    /// where the pin returns null. `Err(())` is the pin's `catch` at 1793–1797
+    /// and the deadline behind it, both of which the callers read as `false`.
+    fn lookup<'a>(&'a self, host: &'a str) -> DnsFuture<'a, Option<IpAddr>>;
+}
+
+/// The future [`DnsResolver::lookup`] answers with.
+pub type DnsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ()>> + Send + 'a>>;
+
+/// The deadline `RegionURI.ResolveDNS` runs under.
+///
+/// A departure, and reported under `hypergrid.dns-seconds` (docs/LIMITS.md).
+/// The pin gives `Dns.GetHostEntry` no deadline of its own (`Util.cs` 1794), so
+/// a resolver that never answers holds the grid-service request open for as
+/// long as the OS resolver takes; Ferroan bounds it at the same ten seconds the
+/// gatekeeper call is bounded at, so a hung lookup cannot outlast a link.
+pub const DNS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// [`DnsResolver`] over the system resolver.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemDns;
+
+impl DnsResolver for SystemDns {
+    fn lookup<'a>(&'a self, host: &'a str) -> DnsFuture<'a, Option<IpAddr>> {
+        Box::pin(async move {
+            // 1776–1789: the text is answered before any resolver is asked.
+            if let Some(answer) = literal_host(host) {
+                return Ok(answer);
+            }
+            let started = Instant::now();
+            let looked =
+                match tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, 0))).await {
+                    Ok(looked) => looked.map_err(|_| ())?,
+                    // `hypergrid.dns-seconds` (docs/LIMITS.md). The pin gives
+                    // `Dns.GetHostEntry` no deadline of its own (`Util.cs`
+                    // 1794), so this is the one refusal here with no
+                    // counterpart at the pin, and the readout's observed value
+                    // is the elapsed milliseconds.
+                    Err(_) => {
+                        ferroan_diag::refuse(
+                            HYPERGRID_DNS_SECONDS,
+                            Kind::Hard,
+                            u64::try_from(DNS_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                            "grid",
+                        );
+                        return Err(());
+                    }
+                };
+            // `foreach (IPAddress Adr in IPH.AddressList) { ia ??= Adr; if
+            // (Adr.AddressFamily == InterNetwork) { ia = Adr; break; } }`
+            // (1804–1812): the first IPv4 wins, and the first address of any
+            // family stands in when no IPv4 is there.
+            let mut first: Option<IpAddr> = None;
+            for found in looked {
+                let address = found.ip();
+                if first.is_none() {
+                    first = Some(address);
+                }
+                if address.is_ipv4() {
+                    return Ok(Some(address));
+                }
+            }
+            Ok(first)
+        })
+    }
+}
+
+/// `Util.GetHostFromDNS` (1774–1789) before it reaches the resolver: a null or
+/// whitespace name is null, and an address text that is already a literal is
+/// answered from the text without a lookup — except `IPAddress.Any` and
+/// `IPAddress.IPv6Any`, which 1785–1786 refuse.
+///
+/// `Some(None)` is "answered from the text, and the answer is null"; this is
+/// the half of the function that touches no I/O, so the tests can hold it to
+/// the pin without a resolver on the host.
+pub fn literal_host(host: &str) -> Option<Option<IpAddr>> {
+    if host.trim().is_empty() {
+        return Some(None);
+    }
+    let Ok(address) = host.trim().parse::<IpAddr>() else {
+        return None;
+    };
+    if address.is_unspecified() {
+        return Some(None);
+    }
+    Some(Some(address))
+}
+
+/// `Util.buildHGRegionURI(string inputName, out string serverURI, out string
+/// regionName)` (`Util.cs` 528–641): the four descriptor forms the map search
+/// and the `link-region` console command accept, split into an address and a
+/// region name, then canonicalised through .NET's `Uri`.
+///
+/// `None` is the pin's `return false`, and the sanity check at 621–630 is the
+/// only part that reaches it: `String.Split` never answers an empty array, so
+/// the two `Length == 0` guards at 549 and 601 cannot fire. An address no `Uri`
+/// accepts is one refusal, and an address whose scheme .NET has no default port
+/// for is the other — there `uri.Port` at 634 throws `InvalidOperationException`
+/// into the same empty `catch`, and `port_or_known_default` answers `None` for
+/// it. `"httpfoo://grid.example.org"` reaches the second: it starts with
+/// `"http"`, so 534 sends it to the `Split()` branch and the parse accepts it.
+///
+/// Two differences from the pin, both recorded rather than papered over. The
+/// cuts at 553–559, 570–578 and 585–586 are C# string indices, which count
+/// UTF-16 code units, and this reads bytes, so a descriptor carrying a
+/// character outside ASCII cuts at a different place than the pin does; every
+/// recorded case is ASCII. And `Url::parse`'s `as_str` stands in for
+/// `Uri.AbsoluteUri`: both lower-case the scheme and the host and escape what
+/// must be escaped, and they disagree only on an input .NET's `Uri` accepts and
+/// the `url` crate does not, which 621–630 refuses either way.
+pub fn build_hg_region_uri(input: &str) -> Option<(String, String)> {
+    let text = input.trim();
+    let mut region_name = String::new();
+
+    // 534–618, behind 534's own test. The pin writes `serverURI` in every arm
+    // of both, so the `string.Empty` at 530 never reaches the sanity check.
+    let server_uri = if text.starts_with("http") || text.starts_with("https") {
+        // 592–618: `inputName.Split()`, which drops the empty entries, then the
+        // last slash in the address decides where the name starts.
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        let head = *parts.first()?;
+        match head.rfind('/').filter(|at| *at > 10) {
+            Some(at) => {
+                if at + 2 < text.len() {
+                    region_name = text[at + 1..].to_owned();
+                }
+                text[..at + 1].to_owned()
+            }
+            None => {
+                // 611–614: the address is still `parts[0]` here, which is what
+                // the pin cuts `inputName` at.
+                if parts.len() >= 2 {
+                    region_name = text[head.len()..].to_owned();
+                }
+                head.to_owned()
+            }
+        }
+    } else {
+        // 536–591: `grid.example.com:8002:region name`, `…:8002`, `…` and the
+        // slash forms of the first two.
+        let parts: Vec<&str> = text.split(':').collect();
+        if parts.len() == 1 {
+            match text.find('/') {
+                None => format!("http://{text}/"),
+                Some(at) => {
+                    if at + 2 < text.len() {
+                        region_name = text[at + 1..].to_owned();
+                    }
+                    format!("http://{}", &text[..at + 1])
+                }
+            }
+        } else {
+            let host = parts[0];
+            let mut port: i32 = DEFAULT_PORT;
+            if parts.len() >= 2 {
+                match parts[1].find('/') {
+                    // "If it's a number then assume it's a port. Otherwise,
+                    // it's a region name." (565–572)
+                    None => match parse_port(parts[1]) {
+                        Some(found) => port = found,
+                        None => {
+                            port = DEFAULT_PORT;
+                            region_name = parts[1].to_owned();
+                        }
+                    },
+                    Some(at) => {
+                        if at + 2 < parts[1].len() {
+                            region_name = parts[1][at + 1..].to_owned();
+                        }
+                        port = parse_port(&parts[1][..at]).unwrap_or(DEFAULT_PORT);
+                    }
+                }
+            }
+            // "always take the last one" (583–587).
+            if parts.len() >= 3 {
+                region_name = parts[2].to_owned();
+            }
+            format!("http://{host}:{port}/")
+        }
+    };
+
+    // 621–630: the sanity check, then the name's trim.
+    let parsed = url::Url::parse(&server_uri).ok()?;
+    if !region_name.is_empty() {
+        region_name = region_name
+            .trim_matches(|c| matches!(c, '"' | ' '))
+            .to_owned();
+    }
+    // 632–639: `uri.AbsoluteUri`, and the port the address ends up carrying.
+    let absolute = parsed.as_str();
+    let port = i32::from(parsed.port_or_known_default()?);
+    if port == DEFAULT_PORT || port == 443 {
+        Some((
+            format!(
+                "{}:{port}/",
+                absolute.trim_matches(|c| matches!(c, '/' | ' '))
+            ),
+            region_name,
+        ))
+    } else {
+        Some((absolute.to_owned(), region_name))
+    }
+}
+
+/// `int.TryParse(parts[1], out port)` (568, 576): the pin's `int`, so a value
+/// outside `u16` is still accepted here and the sanity check at 621–630 is what
+/// refuses it, as a negative port is refused there too.
+fn parse_port(text: &str) -> Option<i32> {
+    text.trim().parse::<i32>().ok()
 }
 
 /// `++indx; tmpSlice.SubUTF8Self(indx);` after an `IndexOf('/')` (329–333,
@@ -1196,5 +1457,112 @@ mod tests {
                 "{name:?} coordinates keep their values and the default Z"
             );
         }
+    }
+
+    /// `Util.buildHGRegionURI` (`Util.cs` 528–641), the four descriptor forms
+    /// the map search and the `link-region` console command accept, and the
+    /// canonicalisation at 632–639: `Uri.AbsoluteUri`, then `:80/` or `:443/`
+    /// written back onto it when the port is a default one. Every case here is
+    /// ASCII, because the cuts at 553–559, 570–578 and 585–586 are C# string
+    /// indices, which count UTF-16 code units, and this reads bytes.
+    #[test]
+    fn the_descriptor_forms_split_into_an_address_and_a_name() {
+        let cases = [
+            // 549–559: one colon-separated part, with and without a slash.
+            ("grid.example.org", "http://grid.example.org:80/", ""),
+            ("grid.example.org/", "http://grid.example.org:80/", ""),
+            (
+                "grid.example.org/Ferroan",
+                "http://grid.example.org:80/",
+                "Ferroan",
+            ),
+            // 561–592: the port is a number, a region name, or absent.
+            ("grid.example.org:8002", "http://grid.example.org:8002/", ""),
+            (
+                "grid.example.org:region name",
+                "http://grid.example.org:80/",
+                "region name",
+            ),
+            (
+                "grid.example.org:8002/region name",
+                "http://grid.example.org:8002/",
+                "region name",
+            ),
+            // 587–589: "always take the last one".
+            (
+                "grid.example.org:8002:region name",
+                "http://grid.example.org:8002/",
+                "region name",
+            ),
+            // 601–618: the http forms, where the last slash past 10 decides and
+            // a descriptor with no slash takes its name from the rest of the
+            // text after the address.
+            ("http://grid.example.org", "http://grid.example.org:80/", ""),
+            (
+                "http://grid.example.org region name",
+                "http://grid.example.org:80/",
+                "region name",
+            ),
+            (
+                "http://grid.example.org/region name",
+                "http://grid.example.org:80/",
+                "region name",
+            ),
+            (
+                "http://grid.example.org:8002/region name",
+                "http://grid.example.org:8002/",
+                "region name",
+            ),
+            // 637–638: https carries 443 the way 80 carries itself.
+            (
+                "https://grid.example.org/region name",
+                "https://grid.example.org:443/",
+                "region name",
+            ),
+        ];
+        for (input, address, name) in cases {
+            assert_eq!(
+                build_hg_region_uri(input),
+                Some((address.to_owned(), name.to_owned())),
+                "{input:?}"
+            );
+        }
+    }
+
+    /// 621–630 is the only part that reaches the pin's `return false`, and it
+    /// does so two ways: an address no `Uri` accepts, and an address whose
+    /// scheme .NET has no default port for — there `uri.Port` at 634 throws
+    /// `InvalidOperationException` into the same empty `catch`.
+    /// `"httpfoo://grid.example.org"` reaches the second: it starts with
+    /// `"http"`, so 534 sends it to the `Split()` branch and the parse accepts
+    /// it. An empty descriptor reaches the first, as `http:///`.
+    #[test]
+    fn the_sanity_check_refuses_an_unparseable_and_a_portless_address() {
+        for input in ["", "   ", "httpfoo://grid.example.org"] {
+            assert_eq!(build_hg_region_uri(input), None, "{input:?}");
+        }
+    }
+
+    /// `Util.GetHostFromDNS` (`Util.cs` 1774–1789) before it reaches the
+    /// resolver: the half that touches no I/O. `Some(None)` is the pin's
+    /// `return null` — an empty name, or an address `IPAddress.Any` and
+    /// `IPAddress.IPv6Any` refuse at 1785–1786 — and `None` is "not a literal,
+    /// go and look it up".
+    #[test]
+    fn the_literal_address_is_answered_from_the_text() {
+        assert_eq!(literal_host(""), Some(None));
+        assert_eq!(literal_host("   "), Some(None));
+        assert_eq!(literal_host("0.0.0.0"), Some(None));
+        assert_eq!(literal_host("::"), Some(None));
+        assert_eq!(
+            literal_host("127.0.0.1"),
+            Some(Some("127.0.0.1".parse().expect("a literal")))
+        );
+        assert_eq!(
+            literal_host("::1"),
+            Some(Some("::1".parse().expect("a literal")))
+        );
+        assert_eq!(literal_host("grid.example.org"), None);
+        assert_eq!(literal_host(" localhost "), None);
     }
 }

@@ -48,9 +48,10 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The region's grid identity (Q544, P4.G22.1): the four values the six
-//! `osGet*` grid getters read off the pin's `Scene.SceneGridInfo`, resolved
-//! from the region config the way `GridInfo`'s constructor resolves them.
+//! The region's grid identity (Q544, P4.G22.1), and from Q37a2a the grid's as
+//! well: the four values the six `osGet*` grid getters read off the pin's
+//! `Scene.SceneGridInfo`, resolved from the region config the way `GridInfo`'s
+//! constructor resolves them.
 //!
 //! The pin builds `SceneGridInfo` once in the `Scene` constructor
 //! (`Scene.cs` 948, `SceneGridInfo = new GridInfo(config,
@@ -476,8 +477,9 @@ impl GridInfo {
     /// refused answers `0` for every valid argument, because the pin's
     /// `Equals` needs both sides' `ValidHost` flag and the refused one has
     /// none. The pin's second form, which resolves the argument through DNS and
-    /// can answer `-2`, is not ported: `RegionURI::ResolveDNS` belongs to the
-    /// linker row and the linker's own call reads the one-argument form
+    /// can answer `-2`, is not ported: the resolution it would need is
+    /// `RegionUri::resolve_dns`, which lives a crate up in `ferroan-services`,
+    /// and the linker's own call reads the one-argument form
     /// (`HypergridLinker.cs` 248).
     pub fn is_local_grid(&self, other: &str) -> i32 {
         let found = match HostUri::parse(other) {

@@ -1,0 +1,1412 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The hypergrid linker's tests (Q37a2a).
+//!
+//! # What the recording witnesses
+//!
+//! `fixtures/hg-baseline/baselines.json` records each grid of the pair three
+//! ways, and this module reads all three.
+//!
+//! Its `console` steps are the `link-region` commands the harness ran on that
+//! grid with the pin's own answer to each: `Failed to link region: <reason>` or
+//! `Hyperlink established`. `RunLinkRegionCommand` (562–578) prints those two
+//! texts from `TryCreateLink`'s `out reason`, and
+//! [`HypergridLinker::link_region_coords`] is the port of
+//! `TryLinkRegionToCoords` (253–271), which reaches the same
+//! `TryCreateLinkImpl` tail and passes its `reason` through unchanged. A test
+//! that drives it and compares the printed line against the recording is
+//! therefore comparing two records of the pin, not a port against a string
+//! typed here. What the two entries differ in is the *answered* name, which the
+//! recording witnesses nowhere: the dump is written at 240, before 266 runs.
+//!
+//! Its `regions` is the `regions` table after those commands, so a grid's dump
+//! holds its own region and the hyperlink row the recorded command stored. The
+//! two grids mirror each other: grid a's dump carries the row grid a stored
+//! when it linked to grid b.
+//!
+//! Its `gatekeeper` probes are the three `link_region` requests posted to that
+//! grid's root and the pin's reply to each, which is what a link to that grid
+//! reads. The reply grid a's linker read for its recorded command is the one
+//! grid b's gatekeeper recorded for that name, and this module looks it up by
+//! the name in the recorded request rather than by an index.
+//!
+//! Together those give the stored row cell for cell, the reason strings, and
+//! the seven outs. The handle a reply carries is also `uints_to_long` of the
+//! remote region's own `locX`/`locY` in the other grid's dump, so that
+//! arithmetic is witnessed by two independent records and not by this module
+//! alone.
+//!
+//! # What the recording does not witness
+//!
+//! The `regionMapTexture` cell. The pin's
+//! `GatekeeperServiceConnector.GetMapImage` downloaded the tile and stored it
+//! under `UUID.Random()`, which the dump folds to `random-uuid`; Ferroan holds
+//! no asset service, so it stores the `m_HGMapImage` sentinel every time. That
+//! one cell is asserted as the divergence and compared against the recording
+//! nowhere.
+//!
+//! The coordinate the `RegionURI` form draws. `LinkRegion(UUID, RegionURI)`
+//! draws `xloc` from `Random.Shared` (`HypergridLinker.cs` 159), so a link
+//! through that entry has no recorded position: its row is compared against
+//! the recording on every cell but `locX`, `locY` and the `regionHandle`
+//! derived from them, and the handle's arithmetic is asserted on the drawn
+//! values instead.
+//!
+//! The wall-clock band. Two of grid a's recorded commands answer
+//! `Error contacting remote server`, one against a listener that never answers
+//! and one against a port nothing listens on, and the recording labels the
+//! first `caller-timeout` and the second `immediate`. Both reach this module as
+//! the same `SendFailure::Transport`; the difference is the harness's own
+//! measurement of the ten-second client, which no unit test here can make.
+//!
+//! The request body. The connector's own tests compare all six recorded bodies
+//! against `serialize_call`; what is new here is only that the linker derives
+//! the body and the URL from the recorded command, so the URL is asserted and
+//! the reply is the one the partner recorded for that name.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use ferroan_config::Config;
+use uuid::Uuid;
+
+use super::super::gatekeeper_connector::{
+    CONTACT_FAILED_LINK, ConnectorFuture, GatekeeperSender, SendFailure, map_image,
+};
+use super::HypergridLinker;
+use super::{DEFAULT_MAP_TILE_DIRECTORY, HYPERLINK_FLAGS, LinkError, SHORT_MAX_VALUE, map_xloc};
+use crate::grid::wire::{region_to_world_loc, uints_to_long};
+use crate::grid::{GridRegion, HG_MAP_IMAGE, RegionUri};
+use crate::regions::{RegionData, RegionFlag, RegionFuture, RegionStore};
+
+/// Grid a's own region, as the fixture names it.
+const OWN_A: &str = "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4";
+/// Grid b's own region.
+const OWN_B: &str = "b7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5";
+/// `Constants.RegionSize`, which is what the console command's region
+/// coordinates are multiplied by (`HypergridLinker.cs` 567–568).
+const REGION_SIZE: i32 = 256;
+/// The cells a link writes, as the dump names them. `regionMapTexture` is not
+/// among them and is asserted as the divergence on its own; `ScopeID` is a
+/// column the row's own fields carry and is not a data cell.
+const WRITTEN: [&str; 17] = [
+    "uuid",
+    "regionHandle",
+    "regionName",
+    "regionSecret",
+    "serverIP",
+    "serverPort",
+    "serverURI",
+    "locX",
+    "locY",
+    "serverHttpPort",
+    "sizeX",
+    "sizeY",
+    "flags",
+    "owner_uuid",
+    "access",
+    "Token",
+    "parcelMapTexture",
+];
+
+// # The fixture
+
+/// The fixture, which must name the pin this crate builds.
+fn fixture() -> serde_json::Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/hg-baseline/baselines.json"
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture"))
+            .expect("the fixture is JSON");
+    assert_eq!(
+        value["pin"].as_str(),
+        Some(ferroan_http::REFERENCE_TRANQUILLITY_REVISION),
+        "the fixture is recorded at the pin this crate builds"
+    );
+    assert_eq!(value["suite"].as_str(), Some("hg-baselines"));
+    value
+}
+
+/// One of the pair's two ports, by the fixture's own `a`/`b` key and field.
+fn port(grid: usize, name: &str) -> u16 {
+    let side = if grid == 0 { "a" } else { "b" };
+    fixture()["ports"][side][name]
+        .as_u64()
+        .expect("a port")
+        .try_into()
+        .expect("a port fits")
+}
+
+/// The gatekeeper a grid's own `[Hypergrid] GatekeeperURI` names, read out of
+/// the fixture's `ini` rather than out of the ports, because the URI text is
+/// what `GridInfo` parses.
+fn gatekeeper_uri(grid: usize) -> String {
+    fixture()["grids"][grid]["ini"]
+        .as_array()
+        .expect("the grid's ini")
+        .iter()
+        .find(|entry| {
+            entry[0].as_str() == Some("Hypergrid") && entry[1].as_str() == Some("GatekeeperURI")
+        })
+        .and_then(|entry| entry[2].as_str())
+        .unwrap_or_else(|| panic!("grid {grid}'s ini names a gatekeeper"))
+        .to_owned()
+}
+
+/// The fixture's lowercase hex, back to bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("a hex pair"), 16).expect("hex")
+        })
+        .collect()
+}
+
+/// The request body one grid's gatekeeper recorded for probe `index`.
+fn recorded_body(grid: usize, index: usize) -> String {
+    String::from_utf8_lossy(&unhex(
+        fixture()["grids"][grid]["gatekeeper"][index]["body"]
+            .as_str()
+            .expect("a recorded body"),
+    ))
+    .into_owned()
+}
+
+/// The reply one grid's gatekeeper recorded for probe `index`.
+fn recorded_reply(grid: usize, index: usize) -> Vec<u8> {
+    unhex(
+        fixture()["grids"][grid]["gatekeeper"][index]["reply"]
+            .as_str()
+            .expect("a recorded reply"),
+    )
+}
+
+/// The `region_name` member one recorded request body carries.
+fn body_name(grid: usize, index: usize) -> String {
+    member(&recorded_body(grid, index), "region_name")
+}
+
+/// The `uuid` member one recorded reply carries, as a UUID.
+fn reply_uuid(grid: usize) -> Uuid {
+    Uuid::parse_str(&reply_member(grid, 0, "uuid")).expect("the fixture's uuid")
+}
+
+/// The `handle` member one recorded reply carries.
+fn reply_handle(grid: usize) -> String {
+    reply_member(grid, 0, "handle")
+}
+
+/// One string member of a recorded reply.
+fn reply_member(grid: usize, index: usize, name: &str) -> String {
+    let reply = recorded_reply(grid, index);
+    let document = String::from_utf8_lossy(&reply);
+    member(&document, name)
+}
+
+/// The text of one `<string>` member of an XML-RPC document.
+fn member(document: &str, name: &str) -> String {
+    let open = format!("<name>{name}</name><value><string>");
+    document
+        .split_once(&open)
+        .unwrap_or_else(|| panic!("the document carries a {name} member"))
+        .1
+        .split_once("</string>")
+        .expect("and it is closed")
+        .0
+        .to_owned()
+}
+
+/// The probe of `grid` whose recorded request asked for `name`. A name the grid
+/// never answered is a panic rather than a silent skip.
+fn probe_asking(grid: usize, name: &str) -> usize {
+    (0..3)
+        .find(|index| body_name(grid, *index) == name)
+        .unwrap_or_else(|| panic!("grid {grid} recorded a link_region for {name:?}"))
+}
+
+// # The recorded console commands
+
+/// One recorded console step: the command, its output and its band.
+struct Step {
+    command: String,
+    output: String,
+    band: String,
+}
+
+/// The console steps one grid's recording carries, in order.
+fn steps(grid: usize) -> Vec<Step> {
+    fixture()["grids"][grid]["console"]
+        .as_array()
+        .expect("the grid's console steps")
+        .iter()
+        .map(|step| Step {
+            command: step["command"].as_str().expect("a command").to_owned(),
+            output: step["output"].as_str().expect("an output").to_owned(),
+            band: step["band"].as_str().expect("a band").to_owned(),
+        })
+        .collect()
+}
+
+/// A recorded `link-region` command, split the way `RunLinkRegionCommand`
+/// (562–578) splits it: the two region coordinates, the address at
+/// `cmdparams[2]`, and the remote name joined from the rest with the console's
+/// own quotes gone.
+///
+/// The coordinates come back in world coordinates, which is what
+/// `Util.RegionToWorldLoc` (567–568) hands `TryCreateLink` and what the dump's
+/// `locX`/`locY` cells hold.
+fn recorded_command(grid: usize, index: usize) -> (i32, i32, String, String) {
+    let command = steps(grid)[index].command.clone();
+    let tail = command
+        .strip_prefix("link-region ")
+        .expect("the step is a link-region command");
+    let mut fields = tail.split(' ');
+    let x: i32 = fields.next().expect("an x").parse().expect("a number");
+    let y: i32 = fields.next().expect("a y").parse().expect("a number");
+    let address = fields.next().expect("an address");
+    let name: Vec<String> = fields
+        .map(|field| field.trim_matches('"').to_owned())
+        .filter(|field| !field.is_empty())
+        .collect();
+    let name = name.join(" ");
+    let descriptor = if name.is_empty() {
+        address.to_owned()
+    } else {
+        format!("{address} {name}")
+    };
+    (x * REGION_SIZE, y * REGION_SIZE, descriptor, name)
+}
+
+/// The index of the step whose output is the pin's success text, which is the
+/// command that stored the row the dump records.
+fn success_step(grid: usize) -> usize {
+    steps(grid)
+        .iter()
+        .position(|step| step.output == "Hyperlink established")
+        .unwrap_or_else(|| panic!("grid {grid} recorded a successful link"))
+}
+
+// # The recorded regions dump
+
+/// The 38 columns of the fixture's `regions` dump, in the order
+/// `xtask/src/hg_pair.rs`'s `DUMP_SQL` selects them. Restated here because the
+/// test reads the recording and the xtask is a different crate; a shift would
+/// read as a cell that does not match rather than as a silent pass, since every
+/// assertion below names its column.
+const COLUMNS: [&str; 38] = [
+    "uuid",
+    "regionHandle",
+    "regionName",
+    "regionRecvKey",
+    "regionSendKey",
+    "regionSecret",
+    "regionDataURI",
+    "serverIP",
+    "serverPort",
+    "serverURI",
+    "locX",
+    "locY",
+    "locZ",
+    "eastOverrideHandle",
+    "westOverrideHandle",
+    "southOverrideHandle",
+    "northOverrideHandle",
+    "regionAssetURI",
+    "regionAssetRecvKey",
+    "regionAssetSendKey",
+    "regionUserURI",
+    "regionUserRecvKey",
+    "regionUserSendKey",
+    "regionMapTexture",
+    "serverHttpPort",
+    "serverRemotingPort",
+    "owner_uuid",
+    "originUUID",
+    "access",
+    "ScopeID",
+    "sizeX",
+    "sizeY",
+    "flags",
+    "last_seen",
+    "PrincipalID",
+    "Token",
+    "parcelMapTexture",
+    "viewerLocalAddress",
+];
+
+/// One row of a grid's recorded dump, by column name.
+struct DumpRow(Vec<String>);
+
+impl DumpRow {
+    fn cell(&self, name: &str) -> &str {
+        let at = COLUMNS
+            .iter()
+            .position(|column| *column == name)
+            .expect("a column this test names");
+        self.0
+            .get(at)
+            .unwrap_or_else(|| panic!("the row is short of column {name}"))
+    }
+
+    fn uuid(&self) -> &str {
+        self.cell("uuid")
+    }
+}
+
+/// One grid's dump, every row of it.
+fn dump(grid: usize) -> Vec<DumpRow> {
+    fixture()["grids"][grid]["regions"]
+        .as_str()
+        .expect("the grid's regions dump")
+        .lines()
+        .map(|line| DumpRow(line.split('\t').map(str::to_owned).collect()))
+        .collect()
+}
+
+/// The one row of `grid`'s dump that is not that grid's own region: the
+/// hyperlink the recorded command stored.
+fn hyperlink_row(grid: usize) -> DumpRow {
+    let own = if grid == 0 { OWN_A } else { OWN_B };
+    dump(grid)
+        .into_iter()
+        .find(|row| row.uuid() != own)
+        .unwrap_or_else(|| panic!("grid {grid}'s dump holds a hyperlink row"))
+}
+
+/// The same seventeen cells as a map, from a recorded row.
+fn recorded_cells(row: &DumpRow) -> BTreeMap<String, String> {
+    WRITTEN
+        .iter()
+        .map(|name| ((*name).to_owned(), row.cell(name).to_owned()))
+        .collect()
+}
+
+// # The doubles
+
+/// What one programmed send answers.
+enum Answer {
+    /// The reply's bytes.
+    Reply(Vec<u8>),
+    /// A send that could not complete, which is what the pin's
+    /// `XmlRpcRequest.Send` throwing into the connector's `catch` at 101–106 is.
+    Fail(SendFailure),
+}
+
+/// A sender that records the URL and the body of every request and answers the
+/// programmed replies in order.
+struct Recording {
+    answers: Mutex<VecDeque<Answer>>,
+    sent: Mutex<Vec<(String, Vec<u8>)>>,
+}
+
+impl Recording {
+    fn new(answers: Vec<Answer>) -> Self {
+        Self {
+            answers: Mutex::new(answers.into()),
+            sent: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The requests the call made, in order.
+    fn sends(&self) -> Vec<(String, Vec<u8>)> {
+        self.sent.lock().expect("the recording").clone()
+    }
+}
+
+impl GatekeeperSender for Recording {
+    fn send<'a>(
+        &'a self,
+        url: &'a str,
+        body: &'a [u8],
+    ) -> ConnectorFuture<'a, Result<Vec<u8>, SendFailure>> {
+        Box::pin(async move {
+            self.sent
+                .lock()
+                .expect("the recording")
+                .push((url.to_owned(), body.to_vec()));
+            match self
+                .answers
+                .lock()
+                .expect("the programmed replies")
+                .pop_front()
+            {
+                Some(Answer::Reply(bytes)) => Ok(bytes),
+                Some(Answer::Fail(failure)) => Err(failure),
+                None => panic!("the linker made a send no answer was programmed for"),
+            }
+        })
+    }
+}
+
+/// A `RegionStore` double holding its rows to itself, so no test in this binary
+/// races another and no test constructs the Null provider's process instance.
+///
+/// `get_at` answers the first row that contains the point, which is what
+/// `MySQLRegionData.cs` 105–137 narrows to after its box query; the box itself
+/// cannot change which row contains the point, so the double need not widen.
+#[derive(Default)]
+struct RowStore(Mutex<Vec<Arc<RegionData>>>);
+
+impl RowStore {
+    /// Plant a row at a position, for the occupied-coordinate refusals.
+    fn plant(&self, id: Uuid, x: i32, y: i32, name: &str) {
+        self.push(RegionData::new(
+            id,
+            Uuid::nil(),
+            name.to_owned(),
+            x,
+            y,
+            REGION_SIZE,
+            REGION_SIZE,
+            BTreeMap::from([("flags".to_owned(), Some("4".to_owned()))]),
+        ));
+    }
+
+    fn push(&self, row: RegionData) {
+        self.0.lock().expect("the rows").push(Arc::new(row));
+    }
+
+    /// Every row the store holds, in the order it was given.
+    fn rows(&self) -> Vec<Arc<RegionData>> {
+        self.0.lock().expect("the rows").clone()
+    }
+}
+
+impl RegionStore for RowStore {
+    fn store(&self, row: Arc<RegionData>) -> RegionFuture<'_, bool> {
+        let mut rows = self.0.lock().expect("the rows");
+        match rows
+            .iter()
+            .position(|held| held.region_id() == row.region_id())
+        {
+            Some(at) => rows[at] = row,
+            None => rows.push(row),
+        }
+        Box::pin(async { Ok(true) })
+    }
+
+    fn get_by_id(
+        &self,
+        region_id: Uuid,
+        _scope: Uuid,
+    ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+        let found = self
+            .0
+            .lock()
+            .expect("the rows")
+            .iter()
+            .find(|row| row.region_id() == region_id)
+            .cloned();
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn get_by_name<'a>(
+        &'a self,
+        _pattern: &'a str,
+        _scope: Uuid,
+    ) -> RegionFuture<'a, Option<Vec<Arc<RegionData>>>> {
+        // The linker never calls it: the map search that does belongs to
+        // `GridService`, whose tests are in `service.rs`.
+        Box::pin(async { Ok(None) })
+    }
+
+    fn get_specific<'a>(
+        &'a self,
+        _name: &'a str,
+        _scope: Uuid,
+    ) -> RegionFuture<'a, Option<Arc<RegionData>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn get_at(
+        &self,
+        pos_x: i32,
+        pos_y: i32,
+        _scope: Uuid,
+    ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+        let found = self
+            .0
+            .lock()
+            .expect("the rows")
+            .iter()
+            .find(|row| {
+                let fields = row.fields();
+                pos_x >= fields.pos_x
+                    && pos_x < fields.pos_x.wrapping_add(fields.size_x)
+                    && pos_y >= fields.pos_y
+                    && pos_y < fields.pos_y.wrapping_add(fields.size_y)
+            })
+            .cloned();
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn get_range(
+        &self,
+        _start_x: i32,
+        _start_y: i32,
+        _end_x: i32,
+        _end_y: i32,
+        _scope: Uuid,
+    ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn delete(&self, _region_id: Uuid) -> RegionFuture<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn get_flagged(
+        &self,
+        flag: RegionFlag,
+        _scope: Uuid,
+    ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+        let bit = i64::from(flag.as_bits());
+        Box::pin(async move {
+            Ok(self
+                .0
+                .lock()
+                .expect("the rows")
+                .iter()
+                .filter(|row| {
+                    row.data()
+                        .get("flags")
+                        .and_then(|value| value.as_deref())
+                        .and_then(|value| value.parse::<i64>().ok())
+                        .is_some_and(|bits| bits & bit != 0)
+                })
+                .cloned()
+                .collect())
+        })
+    }
+}
+
+// # Building one
+
+/// One grid's linker over a store and a recording sender, on the config the
+/// fixture's own grid carries: the gate open and the gatekeeper URI its
+/// `[Hypergrid]` section names.
+fn build(
+    grid: usize,
+    answers: Vec<Answer>,
+) -> (HypergridLinker<RowStore>, Arc<RowStore>, Arc<Recording>) {
+    let config = Config::parse(&format!(
+        "[GridService]\nHypergridLinker = true\n[Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(grid)
+    ))
+    .expect("the config parses");
+    let store = Arc::new(RowStore::default());
+    let recording = Arc::new(Recording::new(answers));
+    let sender: Arc<dyn GatekeeperSender> = recording.clone();
+    let linker = HypergridLinker::<RowStore>::open(&config, Arc::clone(&store), sender)
+        .expect("the gate is open and the config names a gatekeeper")
+        .expect("the linker was built");
+    (linker, store, recording)
+}
+
+/// A linker over a config written here rather than read from the fixture, for
+/// the tests that need a gatekeeper the recording does not name.
+fn build_on(ini: &str) -> (HypergridLinker<RowStore>, Arc<RowStore>, Arc<Recording>) {
+    let config = Config::parse(ini).expect("the config parses");
+    let store = Arc::new(RowStore::default());
+    let recording = Arc::new(Recording::new(Vec::new()));
+    let sender: Arc<dyn GatekeeperSender> = recording.clone();
+    let linker = HypergridLinker::<RowStore>::open(&config, Arc::clone(&store), sender)
+        .expect("the gate is open and the config names a gatekeeper")
+        .expect("the linker was built");
+    (linker, store, recording)
+}
+
+/// The reply a link to `partner` for `name` reads, found by the name the
+/// partner's gatekeeper recorded for it.
+fn answer_for(partner: usize, name: &str) -> Answer {
+    Answer::Reply(recorded_reply(partner, probe_asking(partner, name)))
+}
+
+/// A recorded command's link, driven through
+/// [`HypergridLinker::link_region_coords`]: the scope and the owner both zero,
+/// the coordinates already in world coordinates, and the descriptor the command
+/// spelled.
+///
+/// `RunLinkRegionCommand` (562–578) hands `TryCreateLink` the address at
+/// `cmdparams[2]` and the joined name from the rest as two arguments and never
+/// splits a descriptor; `build_hg_region_uri` splits one back into those same
+/// two for every text this recording carries, so the `reason` either entry
+/// reaches the tail with is the same. The answered name is the difference: 266
+/// overwrites it on this entry and not on the console's.
+async fn console_link(
+    linker: &HypergridLinker<RowStore>,
+    descriptor: &str,
+    x: i32,
+    y: i32,
+) -> Result<(Option<GridRegion>, String), LinkError> {
+    linker
+        .link_region_coords(Uuid::nil(), descriptor, x, y, Uuid::nil())
+        .await
+}
+
+/// The text the pin's console printed for one result (`HypergridLinker.cs`
+/// 574–577).
+fn printed(linked: Option<&GridRegion>, reason: &str) -> String {
+    match linked {
+        Some(_) => "Hyperlink established".to_owned(),
+        None => format!("Failed to link region: {reason}"),
+    }
+}
+
+// # The recorded console commands
+
+/// Every `link-region` command either grid's recording carries, driven through
+/// the linker with the reply that grid's partner recorded for the name asked
+/// for, against the pin's own recorded answer.
+///
+/// This is the console half of the item at the linker's level: the four commands
+/// grid a recorded and the one grid b recorded, all answering the text the pin
+/// printed. A command aimed at the partner reads the reply the partner recorded
+/// for that name; the two aimed at the harness's stall and dead listeners reach
+/// no gatekeeper that recorded a reply and so fail the send.
+///
+/// What is witnessed is the tail both entries reach — the reason and the stored
+/// row — and not the entry itself, whose wiring is Q37a2b's; see [`console_link`].
+#[tokio::test]
+async fn every_recorded_console_command_answers_what_the_pin_answered() {
+    for grid in 0..2 {
+        let partner = 1 - grid;
+        let partner_gatekeeper = format!("http://127.0.0.1:{}/", port(partner, "robustPublic"));
+        for (index, step) in steps(grid).into_iter().enumerate() {
+            let (x, y, descriptor, name) = recorded_command(grid, index);
+            let answer = if descriptor.starts_with(&partner_gatekeeper) {
+                answer_for(partner, &name)
+            } else {
+                Answer::Fail(SendFailure::Transport)
+            };
+            let (linker, store, recording) = build(grid, vec![answer]);
+            let (linked, reason) = console_link(&linker, &descriptor, x, y)
+                .await
+                .expect("the double answers");
+            assert_eq!(
+                printed(linked.as_ref(), &reason),
+                step.output,
+                "grid {grid}'s recorded command {:?} (band {})",
+                step.command,
+                step.band
+            );
+            assert!(
+                recording.sends().len() <= 1,
+                "one command makes at most one send"
+            );
+            assert_eq!(
+                store.rows().len(),
+                usize::from(linked.is_some()),
+                "grid {grid}'s command {:?} stored a row exactly when it \
+                 established the hyperlink",
+                step.command
+            );
+        }
+    }
+}
+
+// # The recorded hyperlink row
+
+/// The row each grid's recorded command stored, cell for cell against the
+/// recording's own `regions` dump.
+///
+/// The seventeen cells are the ones a link writes; the eighteenth,
+/// `regionMapTexture`, is the divergence this module names and asserts
+/// separately. The seven the `RegionData` constructor takes are read off the
+/// row's own fields, since the dump reads them from there and not from the data.
+#[tokio::test]
+async fn the_recorded_hyperlink_row_is_the_row_the_linker_stores() {
+    for grid in 0..2 {
+        let partner = 1 - grid;
+        let (x, y, descriptor, name) = recorded_command(grid, success_step(grid));
+        let (linker, store, recording) = build(grid, vec![answer_for(partner, &name)]);
+
+        let (linked, reason) = console_link(&linker, &descriptor, x, y)
+            .await
+            .expect("the double answers");
+        assert!(
+            linked.is_some(),
+            "grid {grid}'s recorded command {:?} established the hyperlink, \
+             but answered {reason:?}",
+            steps(grid)[success_step(grid)].command
+        );
+        let linked = linked.expect("asserted above");
+
+        let sends = recording.sends();
+        assert_eq!(sends.len(), 1, "grid {grid}'s link made exactly one send");
+        // The address the recorded command named, which is the row's own
+        // `serverURI` cell and the URL the pin posted to.
+        assert_eq!(
+            sends[0].0,
+            format!("http://127.0.0.1:{}/", port(partner, "robustPublic")),
+            "grid {grid} linked to its partner's gatekeeper"
+        );
+        // The request the connector wrote, byte for byte against the one the
+        // partner's gatekeeper recorded for that name. The connector's own
+        // tests prove the recorded bodies are `serialize_call`'s; what is new
+        // here is that the linker derived this one from the recorded command.
+        assert_eq!(
+            String::from_utf8_lossy(&sends[0].1),
+            recorded_body(partner, probe_asking(partner, &name)),
+            "grid {grid}'s linker wrote the request its partner recorded for {name:?}"
+        );
+
+        let rows = store.rows();
+        assert_eq!(rows.len(), 1, "grid {grid}'s link stored one row");
+        let stored = rows[0].clone();
+        let recorded = hyperlink_row(grid);
+
+        // The columns the dump reads off the row rather than off its data.
+        let fields = stored.fields();
+        assert_eq!(
+            recorded.uuid(),
+            fields.region_id.to_string(),
+            "grid {grid}'s row is the remote region the reply named"
+        );
+        assert!(fields.scope_id.is_nil(), "the console passes UUID.Zero");
+        assert_eq!(
+            recorded.cell("regionName"),
+            fields.region_name,
+            "the row's name column and its data cell agree"
+        );
+        assert_eq!(recorded.cell("locX"), fields.pos_x.to_string());
+        assert_eq!(recorded.cell("locY"), fields.pos_y.to_string());
+        assert_eq!(recorded.cell("sizeX"), fields.size_x.to_string());
+        assert_eq!(recorded.cell("sizeY"), fields.size_y.to_string());
+        drop(fields);
+
+        let data = stored.data();
+        assert_eq!(
+            data.len(),
+            WRITTEN.len() + 1,
+            "the sixteen wire cells and the handle and flags the linker adds, \
+             and nothing else: {:?}",
+            data.keys().collect::<Vec<_>>()
+        );
+        let written: BTreeMap<String, String> = WRITTEN
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    data.get(*name)
+                        .unwrap_or_else(|| panic!("the stored row carries {name}"))
+                        .clone()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            recorded_cells(&recorded),
+            "grid {grid}'s stored row against the recorded one"
+        );
+
+        // The one cell the recording cannot witness, asserted as the divergence.
+        let sentinel = map_image().to_string();
+        assert_eq!(
+            data.get("regionMapTexture")
+                .and_then(|value| value.as_deref()),
+            Some(sentinel.as_str()),
+            "grid {grid}: Ferroan has no asset service, so the tile is the \
+             sentinel and the recording's random asset is not reproduced"
+        );
+        assert_eq!(recorded.cell("regionMapTexture"), "random-uuid");
+
+        // The name the link answers is 266's concatenation, and it is not the
+        // recorded cell: the row is stored at 240 before 266 runs, so the dump
+        // holds the reply's `external_name`, which
+        // `GatekeeperService.LinkLocalRegion` (234–240) built as the gatekeeper
+        // URI with its slash plus a space plus the name. The two differ by that
+        // one space, and the recording witnesses only the stored one.
+        let address = format!("http://127.0.0.1:{}/", port(partner, "robustPublic"));
+        assert_eq!(
+            linked.region_name.as_deref(),
+            Some(format!("{address}{name}").as_str()),
+            "266: serverURI + regionName, with no separator"
+        );
+        assert_ne!(
+            linked.region_name.as_deref(),
+            Some(recorded.cell("regionName")),
+            "the answered name is not the stored cell, which carries the space \
+             the remote gatekeeper put between its URI and the name"
+        );
+    }
+}
+
+/// The handle a reply carries is `uints_to_long` of the remote region's own
+/// position, read from the other grid's dump — two records of the pin agreeing
+/// on the arithmetic the linker stores as `regionSecret`.
+#[test]
+fn the_replys_handle_is_the_remote_regions_own_coordinates() {
+    for grid in 0..2 {
+        let partner = 1 - grid;
+        let handle = reply_handle(partner);
+        let id = reply_uuid(partner);
+        let own = dump(partner)
+            .into_iter()
+            .find(|row| row.uuid() == id.to_string())
+            .unwrap_or_else(|| panic!("the partner's own row is in its dump"));
+        let x: i32 = own.cell("locX").parse().expect("a position");
+        let y: i32 = own.cell("locY").parse().expect("a position");
+        assert_eq!(
+            handle,
+            uints_to_long(x, y).to_string(),
+            "grid {partner}'s handle is its own <{x}, {y}>"
+        );
+    }
+}
+
+/// The flags cell is the three bits and nothing else: 524, as the recording's
+/// two hyperlink rows carry it, against a grid's own row's 4.
+#[test]
+fn the_flags_cell_is_the_three_bits() {
+    assert_eq!(HYPERLINK_FLAGS, 524);
+    for grid in 0..2 {
+        let own_id = if grid == 0 { OWN_A } else { OWN_B };
+        let rows = dump(grid);
+        let linked = rows
+            .iter()
+            .find(|row| row.uuid() != own_id)
+            .expect("the hyperlink row");
+        assert_eq!(
+            linked.cell("flags"),
+            HYPERLINK_FLAGS.to_string(),
+            "grid {grid}'s recorded hyperlink row"
+        );
+        let own = rows
+            .iter()
+            .find(|row| row.uuid() == own_id)
+            .expect("the grid's own row");
+        assert_eq!(
+            own.cell("flags"),
+            (RegionFlag::RegionOnline as i32).to_string(),
+            "grid {grid}'s own region is online and is not a hyperlink"
+        );
+    }
+}
+
+// # The refusals
+
+/// A reply that answers true and names no region is the zero-id refusal, and
+/// the text is the pin's at 369 — which is what grid a's recorded "No Such
+/// Region" command printed.
+#[tokio::test]
+async fn a_zero_id_reply_is_the_zero_id_refusal() {
+    let grid = 0;
+    let partner = 1 - grid;
+    let name = "No Such Region";
+    let index = steps(grid)
+        .iter()
+        .position(|step| step.command.contains(name))
+        .expect("grid a recorded a command for that name");
+    let (x, y, descriptor, asked) = recorded_command(grid, index);
+
+    let (linker, store, recording) = build(grid, vec![answer_for(partner, &asked)]);
+    let (linked, reason) = console_link(&linker, &descriptor, x, y)
+        .await
+        .expect("the double answers");
+    assert!(linked.is_none(), "a zero id links nothing");
+    assert_eq!(
+        reason, "Remote region could not be found",
+        "the text at 369"
+    );
+    assert_eq!(
+        format!("Failed to link region: {reason}"),
+        steps(grid)[index].output,
+        "the recording's own text for that command"
+    );
+    assert_eq!(recording.sends().len(), 1);
+    assert!(store.rows().is_empty(), "nothing is stored on a refusal");
+}
+
+/// The `RegionURI` form has no `out reason`, so the same zero-id reply leaves
+/// nothing to read (205–209 passes `None`), where the string form's tail
+/// replaces whatever the connector wrote with the text at 369.
+#[tokio::test]
+async fn the_region_uri_form_drops_the_reason() {
+    let descriptor = "http://127.0.0.1:9013/ No Such Region";
+
+    let (linker, store, recording) = build(0, vec![Answer::Reply(recorded_reply(1, 1))]);
+    let uri = RegionUri::parse(descriptor).expect("the parse answers");
+    assert!(uri.is_valid());
+    assert!(
+        linker
+            .link_region(Uuid::nil(), &uri)
+            .await
+            .expect("the double answers")
+            .is_none(),
+        "a zero id links nothing"
+    );
+    assert_eq!(recording.sends().len(), 1, "the call was made");
+    assert!(store.rows().is_empty());
+
+    // The same reply through the string form, which answers the text.
+    let (linker, _store, _recording) = build(0, vec![Answer::Reply(recorded_reply(1, 1))]);
+    let (linked, reason) = linker
+        .link_region_coords(Uuid::nil(), descriptor, 256000, 256000, Uuid::nil())
+        .await
+        .expect("the double answers");
+    assert!(linked.is_none());
+    assert_eq!(
+        reason, "Remote region could not be found",
+        "the text at 369, which the other form never writes"
+    );
+}
+
+/// A send that could not complete answers the contact text, which is what both
+/// of grid a's listener commands printed.
+#[tokio::test]
+async fn a_contact_failure_is_the_contact_text() {
+    let index = steps(0)
+        .iter()
+        .position(|step| step.band == "caller-timeout")
+        .expect("the recording carries a caller-timeout band");
+    let (x, y, descriptor, _name) = recorded_command(0, index);
+
+    let (linker, store, _recording) = build(0, vec![Answer::Fail(SendFailure::Transport)]);
+    let (linked, reason) = console_link(&linker, &descriptor, x, y)
+        .await
+        .expect("the double answers");
+    assert!(linked.is_none());
+    assert_eq!(reason, CONTACT_FAILED_LINK);
+    assert_eq!(
+        printed(None, &reason),
+        steps(0)[index].output,
+        "the recording's own text for the command that never reached an answer"
+    );
+    assert!(store.rows().is_empty());
+}
+
+/// A host that is this grid's own is refused at 328–334, before the coordinate
+/// is taken and before any send.
+#[tokio::test]
+async fn the_same_grid_is_refused_before_the_call() {
+    let (linker, store, recording) = build_on(&format!(
+        "[GridService]\nHypergridLinker = true\n[Hypergrid]\nGatekeeperURI = http://127.0.0.1:{}\n",
+        port(0, "robustPublic")
+    ));
+    let (linked, reason) = console_link(
+        &linker,
+        &format!(
+            "http://127.0.0.1:{}/ Ferroan HG Partner",
+            port(0, "robustPublic")
+        ),
+        256000,
+        256000,
+    )
+    .await
+    .expect("the double answers");
+    assert!(linked.is_none());
+    assert_eq!(reason, "Cannot hyperlink to regions on the same grid");
+    assert!(
+        recording.sends().is_empty(),
+        "the refusal is before the call"
+    );
+    assert!(store.rows().is_empty());
+}
+
+/// A coordinate already taken is refused at 337–347, after the row is built and
+/// before the call.
+#[tokio::test]
+async fn the_occupied_coordinates_are_refused_before_the_call() {
+    let (linker, store, recording) = build(0, vec![Answer::Reply(recorded_reply(1, 0))]);
+    store.plant(reply_uuid(0), 256000, 256000, OWN_A);
+
+    let (linked, reason) = console_link(
+        &linker,
+        &format!(
+            "http://127.0.0.1:{}/ Ferroan HG Partner",
+            port(1, "robustPublic")
+        ),
+        256000,
+        256000,
+    )
+    .await
+    .expect("the double answers");
+    assert!(linked.is_none());
+    assert_eq!(reason, "Coordinates are already in use");
+    assert!(recording.sends().is_empty());
+    assert_eq!(store.rows().len(), 1, "the planted row is untouched");
+}
+
+/// A row already stored under the id the reply named wins (211–219 and
+/// 373–381): the row this call built is discarded and the stored one is
+/// answered, and no second row is written.
+#[tokio::test]
+async fn a_row_already_stored_under_the_replys_id_wins() {
+    let (linker, store, _recording) = build(0, vec![Answer::Reply(recorded_reply(1, 0))]);
+    store.push(RegionData::new(
+        reply_uuid(1),
+        Uuid::nil(),
+        "already here".to_owned(),
+        1024,
+        4352,
+        REGION_SIZE,
+        REGION_SIZE,
+        BTreeMap::from([("flags".to_owned(), Some("4".to_owned()))]),
+    ));
+
+    let (linked, _reason) = console_link(
+        &linker,
+        &format!(
+            "http://127.0.0.1:{}/ Ferroan HG Partner",
+            port(1, "robustPublic")
+        ),
+        256000,
+        256000,
+    )
+    .await
+    .expect("the double answers");
+    let linked = linked.expect("the stored row is the answer");
+    assert_eq!(linked.region_id, reply_uuid(1), "the reply's own id");
+    assert_eq!(linked.region_loc_x, 1024, "the stored row's own position");
+    assert_eq!(linked.region_loc_y, 4352);
+    // 266 overwrites the name even on this path, so the answer is not the name
+    // the row stores; the row itself is untouched, which is what makes the pin's
+    // shared `GridRegion` reference harmless where its provider hands back a
+    // fresh object per read.
+    assert_eq!(
+        linked.region_name.as_deref(),
+        Some(
+            format!(
+                "http://127.0.0.1:{}/Ferroan HG Partner",
+                port(1, "robustPublic")
+            )
+            .as_str()
+        ),
+        "266: serverURI + regionName"
+    );
+    assert_eq!(
+        store.rows()[0].region_name(),
+        "already here",
+        "the stored row keeps its own name"
+    );
+    assert_eq!(store.rows().len(), 1, "no second row was written");
+}
+
+// # The RegionURI form
+
+/// The `RegionURI` form's row, against the recording on every cell but the
+/// drawn coordinate and the handle derived from it.
+///
+/// `LinkRegion(UUID, RegionURI)` (145–161) draws `xloc`, so `locX`, `locY` and
+/// `regionHandle` have no recorded value; the handle is asserted against the
+/// drawn coordinates instead, which is the same arithmetic the recording
+/// witnesses above.
+#[tokio::test]
+async fn the_region_uri_form_stores_the_same_cells() {
+    for grid in 0..2 {
+        let partner = 1 - grid;
+        let name = fixture()["grids"][partner]["regionName"]
+            .as_str()
+            .expect("a region name")
+            .to_owned();
+        let descriptor = format!("http://127.0.0.1:{}/ {name}", port(partner, "robustPublic"));
+        let (linker, store, _recording) = build(grid, vec![answer_for(partner, &name)]);
+        let uri = RegionUri::parse(&descriptor).expect("the parse answers");
+        assert!(uri.is_valid() && !uri.is_local_grid());
+
+        let linked = linker
+            .link_region(Uuid::nil(), &uri)
+            .await
+            .expect("the double answers")
+            .expect("the link answered a region");
+
+        let recorded = hyperlink_row(grid);
+        let stored = store.rows()[0].clone();
+        let data = stored.data();
+        for column in WRITTEN {
+            if matches!(column, "locX" | "locY" | "regionHandle") {
+                continue;
+            }
+            assert_eq!(
+                data.get(column).and_then(|value| value.as_deref()),
+                Some(recorded.cell(column)),
+                "grid {grid}'s {column} cell"
+            );
+        }
+        let fields = stored.fields();
+        assert_eq!(linked.region_loc_x, fields.pos_x);
+        assert_eq!(linked.region_loc_y, fields.pos_y);
+        assert!(
+            fields.pos_x % REGION_SIZE == 0 && fields.pos_y % REGION_SIZE == 0,
+            "the drawn coordinate is on the region grid, got <{}, {}>",
+            fields.pos_x,
+            fields.pos_y
+        );
+        let drawn = uints_to_long(fields.pos_x, fields.pos_y).to_string();
+        drop(fields);
+        assert_eq!(
+            data.get("regionHandle").and_then(|value| value.as_deref()),
+            Some(drawn.as_str()),
+            "the handle is the row's own drawn coordinates"
+        );
+        assert_eq!(
+            linked.region_name.as_deref(),
+            Some(recorded.cell("regionName")),
+            "grid {grid}: the reply's external name"
+        );
+    }
+}
+
+/// An invalid URI and a local grid both answer null at 147–154 without a send.
+#[tokio::test]
+async fn the_region_uri_form_refuses_before_the_call() {
+    let (linker, _store, recording) = build(0, vec![Answer::Reply(recorded_reply(1, 0))]);
+
+    let blank = RegionUri::parse("   ").expect("the parse answers");
+    assert!(!blank.is_valid());
+    assert!(
+        linker
+            .link_region(Uuid::nil(), &blank)
+            .await
+            .expect("the double answers")
+            .is_none()
+    );
+
+    // A host this grid owns, with the flag the caller writes at `GridService.cs`
+    // 546 and 645.
+    let mut own = RegionUri::parse(&format!(
+        "http://127.0.0.1:{}/ Ferroan HG Partner",
+        port(0, "robustPublic")
+    ))
+    .expect("the parse answers");
+    own.set_is_local_grid(true);
+    assert!(
+        linker
+            .link_region(Uuid::nil(), &own)
+            .await
+            .expect("the double answers")
+            .is_none()
+    );
+
+    assert!(recording.sends().is_empty(), "neither refusal calls out");
+}
+
+/// `LinkRegion(UUID, string)` (138–142) draws a coordinate and answers the
+/// region, dropping the `out reason`.
+#[tokio::test]
+async fn the_descriptor_form_answers_the_region_and_drops_the_reason() {
+    let descriptor = format!(
+        "http://127.0.0.1:{}/ Ferroan HG Partner",
+        port(1, "robustPublic")
+    );
+    let (linker, _store, _recording) = build(0, vec![Answer::Reply(recorded_reply(1, 0))]);
+    assert!(
+        linker
+            .link_region_descriptor(Uuid::nil(), &descriptor)
+            .await
+            .expect("the double answers")
+            .is_some()
+    );
+
+    let (linker, _store, _recording) = build(0, vec![Answer::Reply(recorded_reply(1, 1))]);
+    assert!(
+        linker
+            .link_region_descriptor(Uuid::nil(), "http://127.0.0.1:9013/ No Such Region")
+            .await
+            .expect("the double answers")
+            .is_none()
+    );
+}
+
+// # The constructor's gate
+
+/// The gate at 65–72 and the four keys at 78–95, read the way the constructor
+/// reads them.
+#[test]
+fn the_gate_and_the_four_keys() {
+    let closed = Config::parse("[GridService]\n").expect("parses");
+    assert!(!HypergridLinker::<RowStore>::enabled(&closed).expect("a boolean"));
+
+    for (text, expected) in [("true", true), ("True", true), ("false", false)] {
+        let config =
+            Config::parse(&format!("[GridService]\nHypergridLinker = {text}\n")).expect("parses");
+        assert_eq!(
+            HypergridLinker::<RowStore>::enabled(&config).expect("a boolean"),
+            expected,
+            "HypergridLinker = {text}"
+        );
+    }
+
+    let garbage = Config::parse("[GridService]\nHypergridLinker = maybe\n").expect("parses");
+    assert!(HypergridLinker::<RowStore>::enabled(&garbage).is_err());
+
+    // The gate open with no hypergrid configuration is the throw at 93–95.
+    let no_hg = Config::parse("[GridService]\nHypergridLinker = true\n").expect("parses");
+    let refused = HypergridLinker::<RowStore>::open(
+        &no_hg,
+        Arc::new(RowStore::default()),
+        Arc::new(Recording::new(Vec::new())),
+    );
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("missing HyperGrid configuration")
+    );
+
+    // The gate closed answers None even where a hypergrid configuration is
+    // present, which is the early return at 67–72.
+    let off = Config::parse(&format!(
+        "[GridService]\nHypergridLinker = false\n[Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(0)
+    ))
+    .expect("parses");
+    assert!(
+        HypergridLinker::<RowStore>::open(
+            &off,
+            Arc::new(RowStore::default()),
+            Arc::new(Recording::new(Vec::new()))
+        )
+        .expect("the gate is closed")
+        .is_none()
+    );
+
+    // The four keys, on a config that carries all of them.
+    let full = Config::parse(&format!(
+        "[GridService]\n\
+         HypergridLinker = true\n\
+         AssetService = OpenSim.Services.AssetService.dll\n\
+         ScopeID = 3f2b1c40-9d5e-4a71-8c26-0b9e4d7f1a55\n\
+         MapTileDirectory = tiles\n\
+         [Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(0)
+    ))
+    .expect("parses");
+    let linker = HypergridLinker::<RowStore>::open(
+        &full,
+        Arc::new(RowStore::default()),
+        Arc::new(Recording::new(Vec::new())),
+    )
+    .expect("the gate is open")
+    .expect("the linker was built");
+    assert_eq!(
+        linker.scope_id(),
+        Uuid::parse_str("3f2b1c40-9d5e-4a71-8c26-0b9e4d7f1a55").expect("a uuid")
+    );
+    assert_eq!(linker.map_tile_directory(), "tiles");
+
+    // 85–87: `UUID.TryParse` leaves the zero standing on a failure, and 91's
+    // default is `maptiles` while an empty key stays empty.
+    let defaults = Config::parse(&format!(
+        "[GridService]\nHypergridLinker = true\nScopeID = not-a-uuid\n\
+         MapTileDirectory = \n[Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(0)
+    ))
+    .expect("parses");
+    let linker = HypergridLinker::<RowStore>::open(
+        &defaults,
+        Arc::new(RowStore::default()),
+        Arc::new(Recording::new(Vec::new())),
+    )
+    .expect("the gate is open")
+    .expect("the linker was built");
+    assert!(linker.scope_id().is_nil());
+    assert_eq!(linker.map_tile_directory(), "");
+
+    let plain = Config::parse(&format!(
+        "[GridService]\nHypergridLinker = true\n[Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(0)
+    ))
+    .expect("parses");
+    let linker = HypergridLinker::<RowStore>::open(
+        &plain,
+        Arc::new(RowStore::default()),
+        Arc::new(Recording::new(Vec::new())),
+    )
+    .expect("the gate is open")
+    .expect("the linker was built");
+    assert_eq!(linker.map_tile_directory(), DEFAULT_MAP_TILE_DIRECTORY);
+}
+
+// # The host question and the map tile
+
+/// `IsLocalGrid(string)` (248–251) as a boolean: this grid's own gatekeeper or
+/// an alias of it, and the empty string the pin's `Empty` flag counts as local;
+/// another host, another port and a text the parse refuses are not.
+#[tokio::test]
+async fn the_host_question_answers_as_the_pins_readout() {
+    let (linker, _store, _recording) = build(0, vec![]);
+    let own = format!("127.0.0.1:{}", port(0, "robustPublic"));
+    assert!(linker.is_local_grid(&format!("http://{own}/")));
+    assert!(linker.is_local_grid(&own));
+    // The scheme never enters `OSHHTPHost.Equals` (`GridInfo.cs` 338–345).
+    assert!(linker.is_local_grid(&format!("https://{own}")));
+    // 1: the empty argument is local through the `Empty` flag.
+    assert!(linker.is_local_grid(""));
+    // The partner's gatekeeper, and this host on another port.
+    assert!(!linker.is_local_grid(&format!("http://127.0.0.1:{}/", port(1, "robustPublic"))));
+    assert!(!linker.is_local_grid(&format!("127.0.0.1:{}", port(0, "robustPrivate"))));
+    // -1 answers false too.
+    assert!(!linker.is_local_grid("not a host"));
+
+    let (alias, _store, _recording) = build_on(&format!(
+        "[GridService]\nHypergridLinker = true\n\
+         [Hypergrid]\nGatekeeperURI = {}\nGatekeeperURIAlias = hg.example.org:{}\n",
+        gatekeeper_uri(0),
+        port(0, "robustPublic")
+    ));
+    assert!(
+        alias.is_local_grid(&format!(
+            "http://hg.example.org:{}/",
+            port(0, "robustPublic")
+        )),
+        "an alias of this grid's gatekeeper is this grid"
+    );
+}
+
+/// `GetMapImage` (507–510) always takes the connector's first arm, so the tile
+/// is the sentinel and the path in the log line is the directory and the id.
+#[tokio::test]
+async fn the_map_tile_is_the_sentinel() {
+    let (linker, _store, _recording) = build(0, vec![]);
+    let id = reply_uuid(0);
+    assert_eq!(
+        linker.get_map_image(id, "http://127.0.0.1:9015/tile.jpg"),
+        map_image()
+    );
+    assert_eq!(map_image().to_string(), HG_MAP_IMAGE);
+    assert_eq!(
+        linker.map_tile_path(id),
+        format!("{DEFAULT_MAP_TILE_DIRECTORY}/{id}.jpg")
+    );
+
+    let (tiles, _store, _recording) = build_on(&format!(
+        "[GridService]\nHypergridLinker = true\nMapTileDirectory = tiles\n\
+         [Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(0)
+    ));
+    assert_eq!(tiles.map_tile_path(id), format!("tiles/{id}.jpg"));
+
+    let (bare, _store, _recording) = build_on(&format!(
+        "[GridService]\nHypergridLinker = true\nMapTileDirectory = \n\
+         [Hypergrid]\nGatekeeperURI = {}\n",
+        gatekeeper_uri(0)
+    ));
+    assert_eq!(bare.map_tile_path(id), format!("{id}.jpg"));
+}
+
+// # The drawn coordinate
+
+/// `Random.Shared.Next(0, short.MaxValue) << 8` (141, 156): the draw is
+/// `[0, 32766]` and the shift cannot leave `i32`, so the clamp is the
+/// guarantee and the two overloads' different expressions agree.
+#[test]
+fn the_drawn_coordinate_clamps_and_shifts() {
+    assert_eq!(map_xloc(0), 0);
+    assert_eq!(map_xloc(1), 256);
+    assert_eq!(map_xloc(SHORT_MAX_VALUE - 1), (SHORT_MAX_VALUE - 1) << 8);
+    // The exclusive upper bound, and a draw that cannot happen, both clamp.
+    assert_eq!(map_xloc(SHORT_MAX_VALUE), (SHORT_MAX_VALUE - 1) << 8);
+    assert_eq!(map_xloc(i32::MAX), (SHORT_MAX_VALUE - 1) << 8);
+    assert_eq!(map_xloc(-1), 0);
+    // 140 draws `Util.RegionToWorldLoc((uint)Next(...))` and 159 draws
+    // `Next(...) << 8`; both land on the same value for every draw either can
+    // make, which is what lets one function serve both.
+    for draw in [0, 1, 255, 256, 16383, SHORT_MAX_VALUE - 1] {
+        assert_eq!(region_to_world_loc(draw as u32), map_xloc(draw) as u32);
+    }
+}
