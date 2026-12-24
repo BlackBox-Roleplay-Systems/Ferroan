@@ -1239,6 +1239,27 @@ async fn a_failure_status_answers_the_contact_failure() {
             let Ok((mut stream, _)) = socket.accept().await else {
                 return;
             };
+            // The whole request is read before the answer goes out. A server
+            // that answers and closes without reading it leaves the client's
+            // post reset, so the call ends at the transport and never reaches
+            // the status this test is about.
+            let mut raw = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let done = match raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                    Some(end) => {
+                        raw.len() >= end + 4 + content_length(&String::from_utf8_lossy(&raw[..end]))
+                    }
+                    None => raw.len() > 8192,
+                };
+                if done {
+                    break;
+                }
+                match tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buffer[..n]),
+                }
+            }
             let body = b"no".to_vec();
             let mut response = format!(
                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

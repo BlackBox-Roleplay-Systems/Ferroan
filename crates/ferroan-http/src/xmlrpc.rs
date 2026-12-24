@@ -952,6 +952,36 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_shape_needs_exactly_two_members() {
+        // TB257 records the two members `xmlrpc.dll` writes for a fault. The
+        // count is the shape test's own, so a third member leaves the value a
+        // parameter and the connector reads it as a table.
+        let envelope = |members: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>{members}</struct></value></param></params></methodResponse>"
+            )
+        };
+        let member = |name: &str, value: &str| {
+            format!("<member><name>{name}</name><value>{value}</value></member>")
+        };
+        let two = member("faultCode", "<i4>-32603</i4>")
+            + &member("faultString", "<string>boom</string>");
+        let three = two.clone() + &member("extra", "<i4>1</i4>");
+
+        match parse_response(envelope(&two).as_bytes()).expect("a fault") {
+            ReplyBody::Fault { code, message } => {
+                assert_eq!(code, -32603);
+                assert_eq!(message, "boom");
+            }
+            other => panic!("not a fault: {other:?}"),
+        }
+        match parse_response(envelope(&three).as_bytes()).expect("a parameter") {
+            ReplyBody::Param(XmlValue::Struct(members)) => assert_eq!(members.len(), 3),
+            other => panic!("not a parameter: {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_call_decodes_its_members_and_types() {
         let body = b"<?xml version=\"1.0\"?><methodCall><methodName>login_to_simulator</methodName><params><param><value><struct><member><name>first</name><value><string>F</string></value></member><member><name>n</name><value><i4>7</i4></value></member><member><name>opts</name><value><array><data><value><string>a</string></value></data></array></value></member></struct></value></param></params></methodCall>";
         let call = parse_call(body).expect("call");
@@ -1438,7 +1468,12 @@ mod tests {
             other => panic!("not a fault: {other:?}"),
         }
 
-        assert!(parse_response(b"<methodCall />").is_err());
+        // A root that is not `methodResponse` fails on its own: the body below
+        // would parse if the root were not checked.
+        assert!(parse_response(
+            b"<methodCall><params><param><value><i4>1</i4></value></param></params></methodCall>"
+        )
+        .is_err());
         assert!(parse_response(b"<?xml version=\"1.0\"?><methodResponse />").is_err());
     }
 }
