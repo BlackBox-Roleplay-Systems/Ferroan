@@ -86,6 +86,28 @@
 // and close, and a child agent — the raw `IsChildAgent` flag (1001) flipped
 // after the login — is left (1141).
 //
+// The allow rows (Q619, P5.16a) run the estate module's user add (960-993)
+// and user remove (995-1013) branches through the same handler, worker and
+// flush, on the same seed harness the ban rows use — which Q619 renames
+// `RunSeededDelta`, because the two branches share it whole and a method
+// named for one would read as a mistake on the other's rows. Neither allow
+// branch reads a permission of its own, so what the rows record is where the
+// worker's recheck (927-933) stands the actor and what the branches commit:
+// the cap's alert at 500 seeded ids and the 499-id add that commits the
+// 500th, the zero-id skip (`EstateSettings.cs` 326-327), the duplicate the
+// `!Contains` test (328-329) turns into a no-op that still queues, the ban
+// rows `RemoveBan` (448-452) takes with the add and takes every one of, the
+// miss `RemoveEstateUser` (333-336) answers silently, the reply bit (919) on
+// each branch, both bits in one delta, and the allow-and-ban combination
+// whose two branches undo each other in the pin's order (987 against 1134).
+// A sixth scene carries the grid-god rows: `allow_grid_gods=true` (157)
+// turns on `IsGridAdministrator`'s presence-and-account read (648-656), the
+// scene has no presence for the actor, and the account arm is reached through
+// a stub set on `Scene.m_UserAccountService` directly — the registry cannot
+// be steered, because `SceneHelpers` adds its connector to the scene before
+// this constructor runs and `RegisterModuleInterface` does not replace an
+// interface already registered (`SceneBase.cs` 407-419).
+//
 // generate writes fixtures/estate-delta/{cases.txt,digest.txt,revision.txt};
 // verify recomputes and compares. The culture is pinned to en-US, as the
 // region-write oracle pins it.
@@ -135,6 +157,11 @@ public static class Program
     static readonly UUID BanTargetB = UUID.Parse("00000000-0000-0000-0000-000000000031");
     static readonly UUID BanTargetC = UUID.Parse("00000000-0000-0000-0000-000000000032");
     static readonly UUID BanTargetD = UUID.Parse("00000000-0000-0000-0000-000000000033");
+    // The allow rows' seed word (Q619, 0x400 upward) and the grid-god actor:
+    // the one id the account stub answers a level for, clear of every fixed
+    // id and of the 0x100, 0x200 and 0x300 runs.
+    static readonly UUID GridGodId = UUID.Parse("00000000-0000-0000-0000-000000000034");
+    const int AccessIdSeed = 0x400;
 
     public static int Main(string[] args)
     {
@@ -160,30 +187,44 @@ public static class Program
             "# the permissions gates, the client-stack conversions and the reply",
             "# bytes. en-US culture pinned.",
             $"# pin {revision}",
-            $"# roles: owner={OwnerId} manager={ManagerId} stranger={StrangerId} added={AddedId} invoice={InvoiceId} zero={UUID.Zero} reply={ReplyAgentId} reply-session={ReplySessionId} ban-a={BanTargetA} ban-b={BanTargetB} ban-c={BanTargetC} ban-d={BanTargetD}",
+            $"# roles: owner={OwnerId} manager={ManagerId} stranger={StrangerId} added={AddedId} invoice={InvoiceId} zero={UUID.Zero} reply={ReplyAgentId} reply-session={ReplySessionId} ban-a={BanTargetA} ban-b={BanTargetB} ban-c={BanTargetC} ban-d={BanTargetD} gridgod={GridGodId}",
             "# estate-list ids: `base=<12 hex digits>,count=<n>` names the n ids",
             "# 00000000-0000-0000-0000-<base plus i>, i from 0 - the seeded manager",
             "# words, so a row names a 127-id batch without writing 127 uuids.",
-            "# ban rows: seed_bans=none|stranger|500 seeds the estate's ban list -",
-            "#   `none` empty, `stranger` one row the stranger id, `500` the ids",
-            "#   000000000300 upward - every seeded row carries banner=owner,",
-            "#   stamp=1000, hosts 0.0.0.0, the shape the store's load writes;",
-            "#   `seed_access=none|stranger` the access list; the deny bits the",
-            "#   stored DenyAnonymous/DenyMinors, the two DoDeny factors true (the",
-            "#   scene never runs RegionLoaded, 118-124). A result's `bans=` carries",
-            "#   the live ban list - four rows or fewer as the raw <banned>by<banner>/",
-            "#   <host>/<mask> entries, above four as base=/count= over the ids after",
-            "#   the zero-id drop - and `users=` the access list. The handler's own",
-            "#   rows stamp the wall clock (1132), which no recording pins, so the",
-            "#   forms exclude the stamp.",
+            "# ban rows: seed_bans=none|stranger|stranger-twice|500 seeds the",
+            "#   estate's ban list - `none` empty, `stranger` one row the stranger",
+            "#   id, `stranger-twice` two rows for that one id, which only",
+            "#   `RemoveBan`'s copy-and-remove-every-match loop (448-452) takes both",
+            "#   of, `500` the ids 000000000300 upward - every seeded row carries",
+            "#   banner=owner, stamp=1000, hosts 0.0.0.0, the shape the store's load",
+            "#   writes; `seed_access=none|stranger|499|500` the access list; the",
+            "#   deny bits the stored DenyAnonymous/DenyMinors, the two DoDeny factors",
+            "#   true (the scene never runs RegionLoaded, 118-124). A result's `bans=`",
+            "#   carries the live ban list - four rows or fewer as the raw",
+            "#   <banned>by<banner>/<host>/<mask> entries, above four as base=/count=",
+            "#   over the ids after the zero-id drop - and `users=` the access list.",
+            "#   The handler's own rows stamp the wall clock (1132), which no",
+            "#   recording pins, so the forms exclude the stamp.",
+            "# access rows (Q619): the same seed fields and the same five result",
+            "#   fields, without the two deny bits - neither allow branch reads them.",
+            "#   `user=seeded-next` is the word after the 499-id access seed's run",
+            "#   (000000000400 plus 499), so that row's add commits the 500th and the",
+            "#   list stays the uniform run `users=`'s base names; it carries the",
+            "#   reply bit clear because the flush's reply would then write 500 uuids",
+            "#   on one line. `users=` takes the estate-list base=/count= form above",
+            "#   four ids and the raw uuids at four or fewer. `actor=gridgod` is the",
+            "#   id the grid-god world's account stub answers level 200 for - the one",
+            "#   actor that reaches the worker's recheck (927-933) through",
+            "#   `IsGridAdministrator`'s account arm (654-656).",
         };
-        World enforce, bypass, nomodule, god, presence;
+        World enforce, bypass, nomodule, god, gridgod, presence;
         try
         {
             enforce = new World("enforce");
             bypass = new World("bypass");
             nomodule = new World("nomodule");
             god = new World("enforce-god");
+            gridgod = new World("enforce-grid-god");
             presence = new World("enforce");
         }
         catch (Exception error)
@@ -201,6 +242,10 @@ public static class Program
         GodWorldCases(cases, god);
         BanListCases(cases);
         PresenceCases(cases, presence);
+        // Q619's rows go last, so the fixture grows by an append and every
+        // line the Q617 and Q618 rows wrote stays where it was.
+        AccessDeltaCases(cases, enforce, bypass, nomodule);
+        GridGodAccessCases(cases, gridgod);
 
         string text = string.Join("\n", cases) + "\n";
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -281,7 +326,7 @@ public static class Program
                         Stored.Add($"managers={IdList(((EstateSettings)args[0]).EstateManagers)}");
                         StoredLists.Add(
                             $"bans={BanListText(((EstateSettings)args[0]).EstateBans)} " +
-                            $"users={IdList(((EstateSettings)args[0]).EstateAccess)}");
+                            $"users={AccessListText(((EstateSettings)args[0]).EstateAccess)}");
                         return null;
                     case "GetEstatesByOwner":
                         return new List<int>();
@@ -290,6 +335,41 @@ public static class Program
                 }
             });
             Scene.RegisterModuleInterface<IEstateDataService>(service);
+
+            // The grid-god world's account service (Q619). `IsGridAdministrator`'s
+            // account arm (PermissionsModule.cs 654-656) reads
+            // `Scene.UserAccountService`, which lazily asks
+            // `RequestModuleInterface<IUserAccountService>()` and caches the
+            // answer in the protected field (`Scene.cs` 344, 731-738). The
+            // registry cannot be steered from here: `SceneHelpers` builds a
+            // `LocalUserAccountServicesConnector` over the Null storage provider
+            // (SceneHelpers.cs 73, 90, 291-301, the provider at 297) and adds it
+            // to the scene (193), whose `AddRegion` registers the inner service
+            // for the interface (`LocalUserAccountServiceConnector.cs` 121-130,
+            // line 128) before this constructor's body runs — and
+            // `RegisterModuleInterface` returns without replacing an interface
+            // already registered (`SceneBase.cs` 407-419, whose own comment asks
+            // "is this the best behaviour?"). So the field is set directly, the
+            // way the worker's `m_isRunning` and the module's `runnigDeltaExec`
+            // are below. The stub answers level 200 for the grid-god id and null
+            // for everyone else, which is what makes the owner, the manager and
+            // the stranger fall through to `IsEstateManager` (674-680) and the
+            // refusal, and what makes the grid god's own row a route of its own.
+            if (mode == "enforce-grid-god")
+            {
+                var accounts = RecorderProxy.For<IUserAccountService>((method, args) =>
+                    method.Name != "GetUserAccount" || args.Length != 2 || args[1] is not UUID id
+                        ? DefaultValue(method)
+                        : id == GridGodId
+                            ? new UserAccount(id) { ScopeID = (UUID)args[0], UserLevel = 200 }
+                            : null);
+                FieldInfo accountField = typeof(Scene).GetField(
+                    "m_UserAccountService", BindingFlags.NonPublic | BindingFlags.Instance)
+                    ?? throw new InvalidOperationException("Scene.m_UserAccountService is gone");
+                accountField.SetValue(Scene, accounts);
+                if (!ReferenceEquals(Scene.UserAccountService, accounts))
+                    throw new InvalidOperationException("the account stub did not take");
+            }
 
             if (mode != "nomodule")
             {
@@ -322,9 +402,16 @@ public static class Program
 
         /// The permissions module's config: the empty source is enforcement
         /// (`serverside_object_permissions` defaults true, 158), the false
-        /// value is the bypass the console reaches (483), and the god key is
+        /// value is the bypass the console reaches (483), the god key is
         /// enforcement with the estate manager an administrator (164-165,
-        /// read under the `Permissions` section the other keys come from).
+        /// read under the `Permissions` section the other keys come from), and
+        /// the grid-gods key is enforcement with a grid administrator read
+        /// that consults the presence or the account service (157, 648-656).
+        /// The last leaves `force_grid_gods_only` false, so `region_owner_is_god`
+        /// and `region_manager_is_god` stay at their defaults and the owner and
+        /// the manager reach the gate through `IsEstateManager` (674-680) and
+        /// not through the administrator fold — which is what keeps the grid
+        /// god's own row a different route (Q619).
         static IniConfigSource Config(string mode)
         {
             var source = new IniConfigSource();
@@ -332,6 +419,8 @@ public static class Program
                 source.AddConfig("Permissions").Set("serverside_object_permissions", "false");
             if (mode == "enforce-god")
                 source.AddConfig("Permissions").Set("region_manager_is_god", "true");
+            if (mode == "enforce-grid-god")
+                source.AddConfig("Permissions").Set("allow_grid_gods", "true");
             return source;
         }
 
@@ -394,7 +483,7 @@ public static class Program
                    $"managers={IdList(Scene.RegionInfo.EstateSettings.EstateManagers)}";
         }
 
-        /// One ban delta case (Q618): reset the estate to the seeded shape —
+        /// One seeded delta case: reset the estate to the seeded shape —
         /// owner, the one manager, the ban list, the access list, the two
         /// stored deny bits, and the two DoDeny factors back at their
         /// initialisers (307-308; the scene never runs the estate module's
@@ -402,7 +491,14 @@ public static class Program
         /// DenyAnonymous getter (156-159) answers the stored bit alone) —
         /// clear the recordings, run the outer gate and the handler, and read
         /// the result after the worker's flush finished.
-        public string RunBanDelta(string name, UUID actor, int bits, UUID user,
+        ///
+        /// Q618 wrote this for the ban branches and Q619's allow rows reuse
+        /// it under its new name: the two branches share the harness, the
+        /// estate's seed and the result's five fields, and neither reads
+        /// anything the other does not reset. The deny bits are the ban
+        /// branches' and the allow rows pass false for both, which is the
+        /// shape the estate starts in.
+        public string RunSeededDelta(string name, UUID actor, int bits, UUID user,
             UUID[] seedBans, UUID[] seedAccess, bool denyAnonymous, bool denyMinors)
         {
             var estate = Scene.RegionInfo.EstateSettings;
@@ -428,7 +524,7 @@ public static class Program
 
             return $"alerts=[{string.Join("|", Alerts)}] lists=[{string.Join("|", Lists)}] " +
                    $"stored=[{string.Join("|", StoredLists)}] " +
-                   $"bans={BanListText(estate.EstateBans)} users={IdList(estate.EstateAccess)}";
+                   $"bans={BanListText(estate.EstateBans)} users={AccessListText(estate.EstateAccess)}";
         }
 
         /// The send-home leg's reading beside the ban result (Q618): the
@@ -443,7 +539,7 @@ public static class Program
             lock (target.TeleportFailedReasons)
                 target.TeleportFailedReasons.Clear();
             target.CloseCalls = 0;
-            string result = RunBanDelta(name, actor, bits, user, seedBans, seedAccess,
+            string result = RunSeededDelta(name, actor, bits, user, seedBans, seedAccess,
                 denyAnonymous, denyMinors);
             if (result == "gate=false")
                 return result;
@@ -858,7 +954,7 @@ public static class Program
     /// The ban cases (Q618): the add branch (1067-1157) and the remove
     /// branch (1159-1200) in the three worlds, one row per shape the two
     /// branches carry. The table's fields are the row's seed fields: the
-    /// estate each case resets to, in the order `RunBanDelta` reads them.
+    /// estate each case resets to, in the order `RunSeededDelta` reads them.
     /// The rows the worlds answer differently are the interesting ones —
     /// the administrator read at 1068 (enforce commits the manager target,
     /// bypass and no-module refuse everyone), the recheck at 927-933 (the
@@ -905,7 +1001,7 @@ public static class Program
             {
                 cases.Add(BanRow(world, name, actor, bits, user, seedBans, seedAccess,
                     denyAnonymous, denyMinors,
-                    run.RunBanDelta(name, Actor(actor), bits, Target(user),
+                    run.RunSeededDelta(name, Actor(actor), bits, Target(user),
                         SeedBans(seedBans), SeedAccess(seedAccess), denyAnonymous, denyMinors)));
             }
         }
@@ -920,12 +1016,107 @@ public static class Program
     {
         cases.Add(BanRow("enforce-god", "owner-adds-manager-god", "owner", 64, "manager",
             "none", "none", false, false,
-            god.RunBanDelta("owner-adds-manager-god", OwnerId, 64, ManagerId,
+            god.RunSeededDelta("owner-adds-manager-god", OwnerId, 64, ManagerId,
                 SeedBans("none"), SeedAccess("none"), false, false)));
         cases.Add(BanRow("enforce-god", "owner-adds-stranger-control", "owner", 64, "stranger",
             "none", "none", false, false,
-            god.RunBanDelta("owner-adds-stranger-control", OwnerId, 64, StrangerId,
+            god.RunSeededDelta("owner-adds-stranger-control", OwnerId, 64, StrangerId,
                 SeedBans("none"), SeedAccess("none"), false, false)));
+    }
+
+    /// The allow cases (Q619): the add branch (960-993) and the remove
+    /// branch (995-1013) in the three gate worlds, through the same handler,
+    /// worker, flush and seed harness the ban rows use. Neither branch reads
+    /// a permission of its own — that is the difference from the ban add's
+    /// administrator read at 1068 — so the table's interest is where the
+    /// worker's recheck (927-933) stands the actor and what the two branches
+    /// commit: the cap and its alert, the zero-id skip (`EstateSettings.cs`
+    /// 326-327) and the duplicate the `!Contains` test (328-329) turns into a
+    /// no-op that still queues, the ban rows `RemoveBan` (448-452) takes with
+    /// the add and takes every one of, the miss `RemoveEstateUser` (333-336)
+    /// answers silently, the reply bit (919) on each branch, both bits in one
+    /// delta, and the allow-and-ban combination whose two branches undo each
+    /// other in the pin's order (987 against 1134).
+    ///
+    /// No row sets bits 1 or 2: the other-estates fan-out (920, 935-957) is
+    /// Q719's, and the estate data stub answers `GetEstatesByOwner` with an
+    /// empty list, so the fan-out has nothing to walk even when asked.
+    static void AccessDeltaCases(
+        List<string> cases,
+        World enforce,
+        World bypass,
+        World nomodule)
+    {
+        (string Name, string Actor, int Bits, string User, string SeedBans, string SeedAccess)[] table =
+        {
+            ("owner-adds-new", "owner", 4, "added", "none", "none"),
+            ("owner-adds-duplicate", "owner", 4, "stranger", "none", "stranger"),
+            ("owner-adds-zero", "owner", 4, "zero", "none", "none"),
+            ("owner-adds-staff-target", "owner", 4, "manager", "none", "none"),
+            ("owner-adds-full", "owner", 4, "added", "none", "500"),
+            ("owner-adds-at-boundary-no-reply", "owner", 1028, "seeded-next", "none", "499"),
+            ("owner-adds-takes-the-ban", "owner", 4, "stranger", "stranger", "none"),
+            ("owner-adds-takes-every-ban", "owner", 4, "stranger", "stranger-twice", "none"),
+            ("owner-removes-existing", "owner", 8, "stranger", "none", "stranger"),
+            ("owner-removes-absent", "owner", 8, "added", "none", "none"),
+            ("owner-removes-nil", "owner", 8, "zero", "none", "none"),
+            ("owner-adds-no-reply", "owner", 1028, "added", "none", "none"),
+            ("owner-removes-no-reply", "owner", 1032, "stranger", "none", "stranger"),
+            ("owner-both-allow-bits", "owner", 12, "added", "none", "none"),
+            ("owner-both-allow-bits-on-seeded", "owner", 12, "stranger", "none", "stranger"),
+            ("access-and-ban-add", "owner", 68, "added", "none", "none"),
+            ("access-and-ban-add-over-a-ban", "owner", 68, "stranger", "stranger", "none"),
+            ("manager-adds-access", "manager", 4, "added", "none", "none"),
+            ("manager-removes-access", "manager", 8, "stranger", "none", "stranger"),
+            ("stranger-adds-access", "stranger", 4, "added", "none", "none"),
+            ("nil-actor-adds-access", "nil", 4, "added", "none", "none"),
+            ("nil-actor-removes-access", "nil", 8, "stranger", "none", "stranger"),
+        };
+        (string World, World Run)[] worlds =
+        {
+            ("enforce", enforce), ("bypass", bypass), ("nomodule", nomodule),
+        };
+        foreach ((string world, World run) in worlds)
+        {
+            foreach ((string name, string actor, int bits, string user, string seedBans,
+                string seedAccess) in table)
+            {
+                cases.Add(AccessRow(world, name, actor, bits, user, seedBans, seedAccess,
+                    run.RunSeededDelta(name, Actor(actor), bits, Target(user),
+                        SeedBans(seedBans), SeedAccess(seedAccess), false, false)));
+            }
+        }
+    }
+
+    /// The grid-god world's rows (Q619): `allow_grid_gods=true` (157) turns on
+    /// `IsGridAdministrator`'s presence-and-account read (648-656), and the
+    /// scene has no presence for the actor, so the account arm (654-656) is
+    /// the one the grid-god id reaches through — a route the other worlds
+    /// cannot take, the bypass answering its stored value at 643 and the
+    /// enforcing world's fold never consulting an account at all. The world
+    /// leaves `region_owner_is_god` and `region_manager_is_god` at their
+    /// defaults (164-165), so the owner and the manager rows record the
+    /// `IsEstateManager` route (674-680) beside it and the stranger row
+    /// records the refusal the world's own administrator read does not give
+    /// it: the stub answers null for every id but the grid god's.
+    static void GridGodAccessCases(List<string> cases, World gridgod)
+    {
+        (string Name, string Actor, int Bits, string User, string SeedBans, string SeedAccess)[] table =
+        {
+            ("grid-god-adds-access", "gridgod", 4, "added", "none", "none"),
+            ("grid-god-removes-access", "gridgod", 8, "stranger", "none", "stranger"),
+            ("grid-god-adds-full", "gridgod", 4, "added", "none", "500"),
+            ("owner-adds-in-gridgod", "owner", 4, "added", "none", "none"),
+            ("manager-adds-in-gridgod", "manager", 4, "added", "none", "none"),
+            ("stranger-adds-in-gridgod", "stranger", 4, "added", "none", "none"),
+        };
+        foreach ((string name, string actor, int bits, string user, string seedBans,
+            string seedAccess) in table)
+        {
+            cases.Add(AccessRow("enforce-grid-god", name, actor, bits, user, seedBans, seedAccess,
+                gridgod.RunSeededDelta(name, Actor(actor), bits, Target(user),
+                    SeedBans(seedBans), SeedAccess(seedAccess), false, false)));
+        }
     }
 
     /// The ban list's packet rows: the pin's `SendBannedUserList` on the
@@ -1044,6 +1235,11 @@ public static class Program
     /// the estate-list base/count convention's spelling (0x300 upward).
     static UUID SeededBanId(int index) => UUID.Parse($"00000000-0000-0000-0000-{(BanIdSeed + index):x12}");
 
+    /// A seeded allow-list id for the cap rows (Q619): the same base/count
+    /// convention's spelling, from 0x400 upward, so a 499-id seed plus
+    /// `SeededAccessId(499)` commits the 500th and the run stays uniform.
+    static UUID SeededAccessId(int index) => UUID.Parse($"00000000-0000-0000-0000-{(AccessIdSeed + index):x12}");
+
     /// A seeded ban row: the store's load shape — the host columns the pin's
     /// read hardcodes (`SQLiteEstateData.cs` 291-292), the owner as banner,
     /// a fixed stamp the rows never record.
@@ -1081,36 +1277,71 @@ public static class Program
             $"{ban.BannedUserID}by{ban.BanningUserID}@{ban.BannedHostAddress}/{ban.BannedHostIPMask}"));
     }
 
+    /// The allow list's recorded form (Q619): `BanListText`'s convention
+    /// applied to bare ids, because the allow list carries none — four ids or
+    /// fewer as the raw comma-separated uuids, above four as the estate-list
+    /// `base=<12 hex digits>,count=<n>` run over the ids the viewer receives.
+    /// The base names the first id and the count names the run's length, so
+    /// the form only rebuilds when the list is the uniform run it claims; the
+    /// seeds are (`SeedAccess`'s 499 and 500 from 0x400 upward) and the one
+    /// word a committed add appends continues the run (`seeded-next` is
+    /// `SeededAccessId(499)`), which is why the cap rows record in this form
+    /// and no other row of the table does.
+    static string AccessListText(UUID[] ids) =>
+        ids.Length <= 4 ? IdList(ids)
+        : $"base={ids[0].ToString().Replace("-", "")[20..]},count={ids.Length}";
+
+    /// The estate's seeded ban list. `stranger-twice` is the allow rows'
+    /// (Q619): two rows for one id, which only `RemoveBan`'s copy-and-remove-
+    /// every-match loop (448-452) takes both of, so the row witnesses that
+    /// the add at 987 clears every row and not the first.
     static UUID[] SeedBans(string which) => which switch
     {
         "none" => new UUID[0],
         "stranger" => new[] { StrangerId },
+        "stranger-twice" => new[] { StrangerId, StrangerId },
         "500" => Enumerable.Range(0, 500).Select(SeededBanId).ToArray(),
         _ => throw new InvalidOperationException($"unknown ban seed '{which}'"),
     };
 
+    /// The estate's seeded allow list. The two cap seeds (Q619) are the
+    /// uniform runs `AccessListText`'s base/count form names: 499 leaves one
+    /// slot, so the add commits, and 500 is already at `Constants.EstateAccess-
+    /// Limits.AllowedAccess` (101, `MaxEstateAccessIds` 37), so the add is
+    /// refused with the alert.
     static UUID[] SeedAccess(string which) => which switch
     {
         "none" => new UUID[0],
         "stranger" => new[] { StrangerId },
+        "499" => Enumerable.Range(0, 499).Select(SeededAccessId).ToArray(),
+        "500" => Enumerable.Range(0, 500).Select(SeededAccessId).ToArray(),
         _ => throw new InvalidOperationException($"unknown access seed '{which}'"),
     };
 
+    /// The delta's actor. `gridgod` is the allow rows' (Q619): the id the
+    /// grid-god world's account stub answers level 200 for, so it reaches the
+    /// worker's recheck (927-933) through `IsGridAdministrator`'s account arm
+    /// (654-656) and not through the owner or manager arms (622, 625).
     static UUID Actor(string name) => name switch
     {
         "owner" => OwnerId,
         "manager" => ManagerId,
         "stranger" => StrangerId,
         "nil" => UUID.Zero,
+        "gridgod" => GridGodId,
         _ => throw new InvalidOperationException($"unknown actor '{name}'"),
     };
 
+    /// The delta's target. `seeded-next` is the allow rows' (Q619): the word
+    /// the 499-id access seed's run ends at, so the add commits the 500th and
+    /// the list stays the uniform run `AccessListText`'s base names.
     static UUID Target(string name) => name switch
     {
         "stranger" => StrangerId,
         "added" => AddedId,
         "manager" => ManagerId,
         "zero" => UUID.Zero,
+        "seeded-next" => SeededAccessId(499),
         _ => throw new InvalidOperationException($"unknown target '{name}'"),
     };
 
@@ -1131,6 +1362,23 @@ public static class Program
         $"seed_bans={seedBans} seed_access={seedAccess} " +
         $"deny_anonymous={denyAnonymous.ToString().ToLowerInvariant()} " +
         $"deny_minors={denyMinors.ToString().ToLowerInvariant()} -> {result}";
+
+    /// One allow row (Q619): the world and case names, the seed fields the
+    /// estate was reset to, and the result the flush left. The two deny bits
+    /// the ban rows carry are not here — neither allow branch reads them, and
+    /// `RunSeededDelta` takes false for both on these rows, the shape the
+    /// estate starts in (`EstateSettings.cs` 155, 235).
+    static string AccessRow(
+        string world,
+        string name,
+        string actor,
+        int bits,
+        string user,
+        string seedBans,
+        string seedAccess,
+        string result) =>
+        $"access {world} {name} actor={actor} bits={bits} user={user} " +
+        $"seed_bans={seedBans} seed_access={seedAccess} -> {result}";
 
     static string IdList(UUID[] ids) => string.Join(",", ids.Select(id => id.ToString()));
 

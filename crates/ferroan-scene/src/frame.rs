@@ -353,6 +353,10 @@ mod scene_bot_identity;
 // busy-file rule while Q795c splits this file's `impl Scene` banner groups
 // into `frame/scene_<area>.rs`.
 mod scene_estate_bans;
+// Q619: the estate allow list delta's frame half, beside the ban branch's for
+// the same rule and the same reason — the two branches are one worker's
+// 960–993 and 1067–1157 and one delta can carry both.
+mod scene_estate_access;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -9717,34 +9721,57 @@ fn answer(
             let _ = reply.send(scene.environment_region_day_length());
         }
         Request::EstateAccessDelta { agent, send, reply } => {
-            // The pin's worker sends the ban branch's alerts inline (1067
-            // onward, Q618) and the owner-only gate's (1208) before it
-            // reaches the flush, and the flush answers the allow-and-ban
-            // lists (877–884) before the manager list (886–889): the same
-            // order on the viewer's feed. The ban branch runs against the
-            // live estate model in `scene_estate_bans.rs` and answers its
-            // alerts and the two lists; the mirror takes the changed manager
-            // list, so the parcel edits' `IsEstateManagerOrOwner` read sees
-            // the new manager; the pin's single live `EstateSettings` needs
-            // no mirror because every read goes through the one object.
-            let ban = send
+            // The pin's worker sends the allow branch's alert inline (967,
+            // Q619), the ban branch's (1067 onward, Q618) and the owner-only
+            // gate's (1208) before it reaches the flush, and the flush answers
+            // the allow-and-ban lists (877–884) before the manager list
+            // (886–889): the same order on the viewer's feed. The two list
+            // branches run against the live estate model in
+            // `scene_estate_access.rs` and `scene_estate_bans.rs`, in the
+            // pin's order — the allow branch at 960 before the ban branch at
+            // 1067 — and each answers its own alerts and the flag for the
+            // flush's pair. The mirror takes the changed manager list, so the
+            // parcel edits' `IsEstateManagerOrOwner` read sees the new
+            // manager; the pin's single live `EstateSettings` needs no mirror
+            // because every read goes through the one object.
+            let invoice = send.invoice();
+            let mut alerts = Vec::new();
+            let mut queued = false;
+            if let Some(access) = &send.access {
+                let sends = scene.estate_access_list_delta(access);
+                alerts.extend(sends.alerts);
+                queued |= sends.queued;
+            }
+            let bans = send
                 .bans
                 .as_ref()
                 .map(|bans| scene.estate_ban_delta(agent, bans));
-            if let Some(ban) = &ban {
-                for text in &ban.alerts {
-                    scene.send(&agent, AvatarPacket::Alert(text.clone()));
-                }
+            if let Some(bans) = &bans {
+                alerts.extend(bans.alerts.iter().cloned());
+                queued |= bans.queued;
+            }
+            for text in &alerts {
+                scene.send(&agent, AvatarPacket::Alert(text.clone()));
             }
             if let Some(text) = send.alert {
                 scene.send(&agent, AvatarPacket::Alert(text));
             }
-            if let Some(ban) = &ban {
-                for packet in &ban.replies {
-                    scene.send(
-                        &agent,
-                        AvatarPacket::EstateAccessList(Box::new(packet.clone())),
-                    );
+            // The pair the flush sends once per client (845, 877–884), built
+            // here and not in either branch: the second branch changes the
+            // lists the pair reads, and the pin's dictionary entry holds the
+            // client and not the packets. `queued` cannot be true without a
+            // payload, and every payload carries the request's one invoice.
+            if let Some(invoice) = queued.then_some(invoice).flatten() {
+                let estate = &scene.region_info.estate;
+                let packets = crate::estate::estate_allowed_or_ban_packets(
+                    agent,
+                    invoice,
+                    estate.estate_id,
+                    &estate.allowed,
+                    &estate.bans,
+                );
+                for packet in packets {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
             if let Some(list) = send.managers {
@@ -9803,13 +9830,17 @@ fn answer(
         }
         Request::ForcedBackup { reply } => {
             scene.backup_stopped = true;
-            // Q648: the pending default-parcel write goes on the channel when
-            // there is room. A full channel keeps it, and the answer carries
-            // it: the region's blocking sends then put it on the channel ahead
-            // of the finish message — the writer exits on finish and never
-            // sees the frame's pending slot (docs/found/Q648.md).
+            // Q648: the pending writes go on the channel when there is room. A
+            // full channel keeps them, and the answer carries them: the region's
+            // blocking sends then put them on the channel ahead of the finish
+            // message — the writer exits on finish and never sees the frame's
+            // pending list (docs/found/Q648.md). The answer carries the whole
+            // list and not Q648's one slot, because a divide leaves two stores
+            // pending at once and an answer that carried one would drop the
+            // other on the path that exists to lose nothing (Q224).
             scene.flush_pending_land();
-            let land = scene.land_queue.pending.take();
+            let land = std::mem::take(&mut scene.land_queue.pending);
+            let removals = std::mem::take(&mut scene.land_queue.removals);
             scene.note_occupancy();
             let mut clock = crate::viewer_cache::utc_ticks;
             let prepared = scene.objects.collect_backup(
@@ -9826,6 +9857,7 @@ fn answer(
             let _ = reply.send(crate::persist::ForcedBackupAnswer {
                 batch: prepared.batch,
                 land,
+                removals,
             });
         }
         Request::Frames { reply } => {
@@ -16924,7 +16956,7 @@ impl Scene {
         // Q648: the stored edit reaches the store the way the pin's
         // `UpdateLandObject` does — through the event chain to
         // `StoreLandObject` — for the default parcel, D39's ordinary path.
-        let queued = Self::default_parcel_store_write(&next, local_id);
+        let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
         if let Some(land) = queued {
             self.queue_land_write(land);
@@ -17260,7 +17292,7 @@ impl Scene {
             // Q648: `SetParcelOtherCleanTime` stores the one field and then
             // calls `UpdateLandObject` (LandManagementModule.cs 2387-2389),
             // which reaches the store the same way the properties edit does.
-            let queued = Self::default_parcel_store_write(&next, local_id);
+            let queued = Self::stored_land_write(&next, local_id);
             self.parcels = Some(Arc::new(next));
             if let Some(land) = queued {
                 self.queue_land_write(land);
@@ -17385,7 +17417,27 @@ impl Scene {
         };
         let created = outcome.created.local_id;
         let parent = outcome.parent.local_id;
-        self.parcels = Some(Arc::new(outcome.map));
+        let next = Arc::new(outcome.map);
+        self.parcels = Some(Arc::clone(&next));
+        // Q224: `Subdivide` stores two parcels and in one order. `UpdateLandObject`
+        // for the parent whose area shrank runs at 1313, then `AddLandObject` for
+        // the cut at 1316, and each fires an event `Scene.cs` 953 wires to
+        // `StoreLandObject` — `UpdateLandObject` reaching
+        // `TriggerLandObjectAdded` (`EventManager.cs` 2015) exactly as the join's
+        // master does. Both stores go here, parent first, and the order is the
+        // point: [`Self::queue_land_write`] appends to the pending list and
+        // [`Self::flush_pending_land`] drains it front first, so the two leave as
+        // two messages in the pin's order whether or not the writer's channel has
+        // room. Q648's single slot could not say that — behind a full channel the
+        // second store replaced the first, so the parent's whole-region row went
+        // on overlapping the cut's until a reload dropped one — which is what the
+        // list and [`crate::persist::MAX_PENDING_LAND_STORES`] are for
+        // (D-Q224).
+        for local_id in [parent, created] {
+            if let Some(land) = Self::stored_land_write(&next, local_id) {
+                self.queue_land_write(land);
+            }
+        }
         self.send_land_update_over(created);
         self.send_land_update_over(parent);
         for (agent, _local) in self.viewer_order() {
@@ -32523,6 +32575,7 @@ impl Scene {
         match self.backup_tx.try_send(crate::persist::QueuedBackup {
             batch: prepared.batch,
             land: None,
+            removals: Vec::new(),
             done: None,
             finish: false,
         }) {
@@ -32534,72 +32587,194 @@ impl Scene {
         }
     }
 
-    /// Queue one stored edit of the default parcel for the store (Q648): the
-    /// pin's `UpdateLandObject` reaches `StoreLandObject` through
+    /// Queue one stored parcel's `StoreLandObject` (Q648, opened to every
+    /// parcel by Q224): the pin's `UpdateLandObject` reaches it through
     /// `TriggerLandObjectUpdated` (LandObject.cs 719, LandManagementModule.cs
-    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring). D39's
-    /// ordinary path writes the default parcel only — the rule
-    /// [`crate::parcels::ParcelMap::default_local_id`] states — so a stored
-    /// edit of another parcel queues nothing and waits on P2.0e4.w1. The frame
-    /// posts; the region task writes (D6, Q74).
+    /// 274, EventManager.cs 2057-2060, the `Scene.cs` 953 wiring), and
+    /// `AddLandObject`'s `TriggerLandObjectAdded` (825, 1977) reaches the same
+    /// handler through `Scene.cs` 953. The frame posts; the region task writes
+    /// (D6, Q74).
+    ///
+    /// The store **appends** to the pending list rather than replacing it
+    /// (Q224). Q648's one slot was right for two edits of a single parcel, where
+    /// the newer row already carries the older edit's fields and the upsert is
+    /// idempotent, and wrong for the two parcels one mutation stores: a divide
+    /// queues the parent's shrunken row and then the cut's, and behind a full
+    /// channel the slot kept the cut's and dropped the parent's, so the parent's
+    /// whole-region row went on overlapping the cut's until the next load's
+    /// `ParcelMap::insert` dropped one of the two.
+    /// [`crate::persist::MAX_PENDING_LAND_STORES`] bounds the list and
+    /// [`crate::persist::land_stores_accepted`] refuses the excess through
+    /// `region.land-stores`; [`Self::flush_pending_land`] drains it a store at a
+    /// time, so the two still leave as the pin's two events. The drain comes
+    /// first: a store the writer can take now is not refused by the bound, and
+    /// the list is only ever full behind a channel that has not moved.
     fn queue_land_write(&mut self, land: crate::persist::StoredLand) {
-        self.land_queue.pending = Some(land);
+        self.flush_pending_land();
+        if crate::persist::land_stores_accepted(self.land_queue.pending.len(), 1) > 0 {
+            self.land_queue.pending.push(land);
+            self.flush_pending_land();
+        }
+    }
+
+    /// Queue the `RemoveLandObject` calls for parcels that left the region's map
+    /// (Q224): `Scene.cs` 954 wires `OnLandObjectRemoved` to
+    /// `simDataService.RemoveLandObject`, and `LandManagementModule` fires that
+    /// event from `removeLandObject` (866) and from `Clear` for every old parcel
+    /// (894). A join removes its slaves this way (`parcels/join.rs`'s `Join::removed`,
+    /// the local ids `removeLandObject` 916 dropped).
+    ///
+    /// The ids come from the mutation's own record of what it dropped, not from a
+    /// difference of the two maps: Ferroan's `ParcelMap` is immutable and replaced
+    /// wholesale, so the pin's per-parcel events have no site to hang on, and a
+    /// removed parcel keeps its slot in the new map's vector with its local id
+    /// zeroed. `Join::removed` is that record, in the order `performFinalLandJoin`
+    /// ran it.
+    ///
+    /// The list is bounded by [`crate::persist::MAX_LAND_REMOVALS`] and the
+    /// excess is refused through `region.land-removals`: a removal the writer
+    /// never runs leaves a `land` row the next load reads back as a parcel the
+    /// region no longer holds. The pin's own list is unbounded
+    /// (`LandManagementModule.cs` 876-895), so this is Ferroan's bound and not a
+    /// reproduction of one.
+    fn queue_land_removals(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        let incoming: Vec<Uuid> = ids.into_iter().collect();
+        // A store already pending for a parcel this mutation removes was queued
+        // **before** the removal, and `flush_pending_land` drains one store per
+        // message while gluing the whole removal list to the first, so the list's
+        // later siblings would reach the writer *after* the message that deletes
+        // them: a divide behind a full channel leaves `[parent, cut]`, a join of
+        // the cut then queues `removals = [cut]`, and the second message would
+        // write the cut's `land` row back after the first removed it (Q224).
+        //
+        // Dropping the superseded store leaves the same net state the pin's own
+        // sequence does — `Subdivide` stores the cut at 1316 and
+        // `performFinalLandJoin` removes it at 916. The pairing is across
+        // messages and not the order inside one: `write_land` runs a message's
+        // removals before its store, which no later message reaches back into.
+        // A parcel would have to be stored *after* its own removal to need the
+        // store kept, and neither mutation re-adds a parcel it removed.
+        self.land_queue
+            .pending
+            .retain(|land| !incoming.contains(&land.parcel.id));
+        self.requeue_removals(incoming);
         self.flush_pending_land();
     }
 
-    /// Try the pending default-parcel write. A full channel keeps it for the
-    /// next flush — the heartbeat and `ForcedBackup` both flush, the latest
-    /// edit has already replaced anything older, the row upsert being
-    /// idempotent, and `ForcedBackup` hands back whatever is still pending in
-    /// its answer (Q648) so the region's blocking sends deliver it before the
-    /// finish message. A closed channel drops it once with a warning: no writer
-    /// is left to take it, and C#'s synchronous store has no window like this
-    /// one (docs/found/Q648.md records the difference).
-    fn flush_pending_land(&mut self) {
-        let Some(land) = self.land_queue.pending.take() else {
+    /// Append removals to the pending list, keeping as many as
+    /// [`crate::persist::MAX_LAND_REMOVALS`] admits and letting
+    /// [`crate::persist::land_removals_accepted`] report the excess. The
+    /// writer's full channel hands its own list back here, so both doors share
+    /// the one bound.
+    fn requeue_removals(&mut self, incoming: Vec<Uuid>) {
+        if incoming.is_empty() {
             return;
-        };
-        match self.backup_tx.try_send(crate::persist::QueuedBackup {
-            batch: crate::persist::BackupBatch::default(),
-            land: Some(land),
-            done: None,
-            finish: false,
-        }) {
-            Ok(()) => {}
-            Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
-                self.land_queue.pending = queued.land;
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
-                if !self.land_queue.dropped_warned {
-                    self.land_queue.dropped_warned = true;
-                    log::warn!(
-                        "ferroan-scene: dropped the pending land write for parcel {}: the backup writer is gone",
-                        queued
-                            .land
-                            .as_ref()
-                            .map_or(Uuid::nil(), |land| land.parcel.id)
-                    );
+        }
+        let accepted =
+            crate::persist::land_removals_accepted(self.land_queue.removals.len(), incoming.len());
+        self.land_queue
+            .removals
+            .extend(incoming.into_iter().take(accepted));
+    }
+
+    /// Try the pending land writes. A full channel keeps them for the next
+    /// flush — the heartbeat and `ForcedBackup` both flush, and `ForcedBackup`
+    /// hands back whatever is still pending in its answer (Q648, removals
+    /// included, and the whole store list since Q224) so the region's blocking
+    /// sends deliver them before the finish message. A closed channel drops them
+    /// once with a warning: no writer is left to take them, and C#'s synchronous
+    /// store and removal have no window like this one (docs/found/Q648.md
+    /// records the difference).
+    ///
+    /// **One message per store, front first** (Q224). Q648's one slot could hold
+    /// a single store, so behind a full channel the second of a divide's two
+    /// replaced the first and the parent's row never reached the database. A list
+    /// drained a store at a time keeps both, in the order the pin fires them
+    /// (1313 then 1316), and the removals ride the first message as they always
+    /// have — the frame queues a mutation's removals and its stores through
+    /// separate flushes, so the pairing `write_land`'s doc rules out cannot
+    /// arise. The loop is bounded by the list, which never grows while it runs,
+    /// and a store the channel refuses goes back to the **front**, not the back:
+    /// the order the pin gives is the order the writer must run them in.
+    fn flush_pending_land(&mut self) {
+        if self.land_queue.pending.is_empty() && self.land_queue.removals.is_empty() {
+            return;
+        }
+        loop {
+            let land = if self.land_queue.pending.is_empty() {
+                None
+            } else {
+                Some(self.land_queue.pending.remove(0))
+            };
+            let removals = std::mem::take(&mut self.land_queue.removals);
+            match self.backup_tx.try_send(crate::persist::QueuedBackup {
+                batch: crate::persist::BackupBatch::default(),
+                land,
+                removals,
+                done: None,
+                finish: false,
+            }) {
+                Ok(()) => {
+                    if self.land_queue.pending.is_empty() && self.land_queue.removals.is_empty() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Full(queued)) => {
+                    let crate::persist::QueuedBackup { land, removals, .. } = queued;
+                    if let Some(land) = land {
+                        self.land_queue.pending.insert(0, land);
+                    }
+                    self.requeue_removals(removals);
+                    return;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
+                    let crate::persist::QueuedBackup { land, removals, .. } = queued;
+                    let stores = self.land_queue.pending.len() + usize::from(land.is_some());
+                    let removals = removals.len();
+                    if !self.land_queue.dropped_warned {
+                        self.land_queue.dropped_warned = true;
+                        log::warn!(
+                            "ferroan-scene: dropped {stores} pending land write(s) and {removals} removal(s): the backup writer is gone"
+                        );
+                    }
+                    // The writer is gone, so nothing left on the list can ever
+                    // reach it: clear the list rather than hand it to a
+                    // `ForcedBackup` answer that would only fail to send it.
+                    self.land_queue.pending.clear();
+                    return;
                 }
             }
         }
     }
 
-    /// The default parcel's store write for one stored edit, when the edit
-    /// landed on the parcel D39's ordinary path covers. The payload is the
-    /// stored parcel as the map now holds it plus the `Bitmap` bytes its land
-    /// row arrived with (Q648); `None` for another parcel, which waits on
-    /// P2.0e4.w1.
-    fn default_parcel_store_write(
+    /// One parcel's store write for a stored edit (Q648, opened to every parcel
+    /// by Q224). The payload is the stored parcel as the map now holds it plus
+    /// its `Bitmap` bytes: the ones its land row arrived with, or for a parcel
+    /// `fill_unclaimed` generated the encoding of the cells it owns. `None` when
+    /// the map holds no parcel at that local id.
+    ///
+    /// Q648 gated this on D39's ordinary path, which writes the default
+    /// whole-region parcel only. The pin has no such gate: `Scene.cs` 953 wires
+    /// `OnLandObjectAdded` to `simDataService.StoreLandObject` for every parcel
+    /// the land module adds or updates, and `StoreLandObject`
+    /// (`SQLiteSimulationData.cs` 1073-1125) finds its row by `GlobalID` and
+    /// upserts it whatever the parcel is. P2.0e4.w1 removes the gate.
+    fn stored_land_write(
         map: &crate::parcels::ParcelMap,
         local_id: i32,
     ) -> Option<crate::persist::StoredLand> {
-        if map.default_local_id() != Some(local_id) {
-            return None;
-        }
         let parcel = map.by_local_id(local_id)?.clone();
+        // The row's bytes when a row arrived, and the encoding of the parcel's
+        // own cells when none did — the generated remainder has no row, and a
+        // `None` payload would go out as the writer's 512-byte whole-region
+        // `0xFF` claim over cells its neighbours own, which the next load's
+        // `ParcelMap::insert` answers by dropping one of the two rows.
+        let bitmap = map
+            .stored_bitmap(local_id)
+            .map_or_else(|| map.cells_bitmap(local_id), <[u8]>::to_vec);
         Some(crate::persist::StoredLand {
             parcel,
-            bitmap: map.stored_bitmap(local_id).map(<[u8]>::to_vec),
+            bitmap: Some(bitmap),
         })
     }
 
@@ -34364,6 +34539,7 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
     mod frame_names_replay;
@@ -57412,6 +57588,7 @@ mod tests {
         let added = Uuid::from_u128(10);
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Estate Managers list is full".to_owned()),
+            access: None,
             managers: Some(crate::estate::EstateManagersReply {
                 invoice,
                 managers: vec![manager, added],
@@ -57482,6 +57659,7 @@ mod tests {
         // answer is read by variant, the way `packet_kinds` reads it.
         let send = crate::estate::EstateDeltaSend {
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
+            access: None,
             managers: None,
             bans: None,
         };
@@ -61280,6 +61458,31 @@ mod tests {
         }
     }
 
+    /// The west half of a 256 m region as the store holds it: 64 cells a side,
+    /// eight bytes a row, Y outer and X inner with the low bit of each byte
+    /// first — the layout `ConvertLandBitmapToBytes` (LandObject.cs 1621)
+    /// writes — so bytes 0-3 of every row are the west half's and bytes 4-7 the
+    /// east half's.
+    fn west_half() -> Vec<u8> {
+        (0..512)
+            .map(|i| if i % 8 < 4 { 0xff } else { 0x00 })
+            .collect()
+    }
+
+    /// The east half, the west half's complement.
+    fn east_half() -> Vec<u8> {
+        (0..512)
+            .map(|i| if i % 8 < 4 { 0x00 } else { 0xff })
+            .collect()
+    }
+
+    /// Every cell claimed. This is also what `store_land_object` writes when a
+    /// payload carries no bytes, which is why a test that means to tell the two
+    /// apart seeds the parcel it starts from.
+    fn whole_region() -> Vec<u8> {
+        vec![0xff; 512]
+    }
+
     /// One parcel covering the 256 m region, owned by `owner`, whose estate is
     /// that same agent. Q649's frame tests start from it.
     fn divide_cover(owner: Uuid) -> Arc<crate::parcels::ParcelMap> {
@@ -61436,6 +61639,426 @@ mod tests {
         // A cell inside the cut did not: its west neighbour is the same parcel.
         let inside = 16 * 64 + 16;
         assert_eq!(after[inside / 1024].1[inside % 1024], 3);
+    }
+
+    /// Q224: the divide stores both parcels it changes, in the pin's order.
+    /// `Subdivide` runs `UpdateLandObject` for the parent whose area shrank
+    /// (LandManagementModule.cs 1313) and then `AddLandObject(newLand)` for the
+    /// cut (1316), and each fires an event `Scene.cs` 953 wires to
+    /// `StoreLandObject` — `UpdateLandObject` reaching `TriggerLandObjectAdded`
+    /// (`EventManager.cs` 2015) as the join's master does. The two stores leave
+    /// as two messages, parent first, which is what the pin's own order is; a
+    /// single message could not carry them, because `write_land` takes one
+    /// store and a list of removals, so two stores never share a message.
+    ///
+    /// Each payload carries that parcel's own cells. `SetLandBitmap` at 1284
+    /// builds the cut's array over the selection and at 1295 takes the selection
+    /// out of the parent's, and each ends in `ForceUpdateLandInfo`, which writes
+    /// `ConvertLandBitmapToBytes` into `LandData.Bitmap` — so 1313 and 1316
+    /// store the two halves, not the bytes the parent arrived with and not the
+    /// writer's whole-region fallback for a parcel that has no row.
+    #[tokio::test]
+    async fn a_parcel_divide_stores_the_parent_then_the_cut() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the refusal test below does.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        // Q224: the cover arrives claiming the whole region. Seeding the bytes
+        // it arrived with is what makes the two assertions below mean anything:
+        // a payload that carried the load's bytes, or none at all and so the
+        // writer's whole-region fallback, would read as `0xff` throughout.
+        let cover = divide_cover(owner);
+        let mut arrived = cover.by_local_id(1).expect("the cover").clone();
+        arrived.stored_bitmap = Some(Arc::from(whole_region()));
+        let parcels = Arc::new(cover.replaced(1, arrived).expect("the seeded cover"));
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        // Two halves of one 256 m region: the parent's stored area is the
+        // shrunken one, not the whole region it arrived as.
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            ((parent.id, parent.area), (created.id, created.area))
+        };
+        assert_ne!(parent.0, created.0, "UUID.Random (1275)");
+
+        // 1313 first: the parent's shrunken row, before the cut's.
+        let first = take_queued(&mut scene).expect("the divide stores the parent");
+        assert!(first.removals.is_empty(), "a divide removes no parcel");
+        let land = first.land.expect("the parent is stored");
+        assert_eq!(land.parcel.id, parent.0, "the first store names the parent");
+        assert_eq!(
+            land.parcel.area, parent.1,
+            "and the area the map now holds, not the whole region"
+        );
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some(east_half().as_slice()),
+            "Q224: 1295 takes the selection out of the parent's bitmap and \
+             ForceUpdateLandInfo re-encodes it into LandData.Bitmap before \
+             1313 stores the row"
+        );
+
+        // 1316 second: the cut.
+        let second = take_queued(&mut scene).expect("the divide stores the cut");
+        assert!(second.removals.is_empty());
+        let land = second.land.expect("the cut is an add event and is stored");
+        assert_eq!(land.parcel.id, created.0, "the second store names the cut");
+        assert_eq!(land.parcel.area, created.1);
+        assert_eq!(
+            land.bitmap.as_deref(),
+            Some(west_half().as_slice()),
+            "Q224: 1284 builds the cut's bitmap over the selection alone, so \
+             the row carries the cut's cells and not the whole region"
+        );
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "two parcels stored by Subdivide, two messages, and nothing else"
+        );
+    }
+
+    /// Q224, the same divide under a **full** writer channel. Both stores are
+    /// handed back, and the frame's pending list holds **both** of them in the
+    /// order the pin fires them, so the next flush delivers the parent's shrunken
+    /// row and then the cut's — two messages, 1313 before 1316 — and neither is
+    /// dropped.
+    ///
+    /// This is the window Q648's one slot could not carry, and the reason the
+    /// list exists (D-Q224). The slot kept the latest store and dropped the
+    /// first, so the parent's `land` row went on holding the whole-region claim
+    /// it arrived with while the cut's row was written with the selection's
+    /// cells: the two overlap, and the next load's `ParcelMap::insert` keeps the
+    /// first and drops the second with `ignoring overlapping parcel`, so the
+    /// region comes back either undivided or as the cut alone. The coalescing
+    /// that rule was right about holds for two edits of **one** parcel, where the
+    /// newer row already carries the older edit's fields; a divide's two parcels
+    /// are not one parcel, and `queue_land_write` appending and
+    /// `flush_pending_land` draining front first is what carries both.
+    ///
+    /// What the test pins is the mechanism, so a divide that ever queues a third
+    /// parcel, one that reverses the order, a flush that drops a store behind a
+    /// full channel rather than keeping it, or a return to one slot reddens here.
+    #[tokio::test]
+    async fn a_full_channel_keeps_a_divide_s_both_stores_in_the_pin_s_order() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the test above does.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        // The four-slot channel is full before the divide runs, so both of its
+        // stores are handed back rather than delivered.
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            (parent.id, created.id)
+        };
+        // Nothing reached the channel: the divide queued two stores and both
+        // were refused by a full one. The receiver is reached through the scene
+        // at each use rather than held in a binding, so the flush below can take
+        // `&mut scene`. Draining the four here is what makes the next assertion
+        // read: each is a filler and not a store, and the fifth receive finds an
+        // empty channel, so neither of the divide's got in.
+        for _ in 0..4 {
+            let held = scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .expect("the fillers are still there");
+            assert!(held.land.is_none(), "no store sneaked past a full channel");
+        }
+        assert!(
+            scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .is_err(),
+            "the channel held its four fillers and nothing else"
+        );
+        assert!(
+            scene.land_queue.removals.is_empty(),
+            "a divide removes no parcel, full channel or not"
+        );
+
+        // The list holds both stores, the parent's first, each carrying its own
+        // re-encoded cells. A return to one slot reddens the length.
+        let held = scene.land_queue.pending.clone();
+        assert_eq!(
+            held.len(),
+            2,
+            "the full channel kept both of the divide's stores, not the latest alone"
+        );
+        assert_eq!(held[0].parcel.id, parent, "1313 before 1316");
+        assert_eq!(held[1].parcel.id, created, "and the cut second");
+        assert_eq!(
+            held[0].bitmap.as_deref(),
+            Some(east_half().as_slice()),
+            "the parent's own cells, re-encoded at 1295 — the shrunken row the \
+             one slot used to drop"
+        );
+        assert_eq!(
+            held[1].bitmap.as_deref(),
+            Some(west_half().as_slice()),
+            "Q224: and the cut's own cells, re-encoded at 1284 rather than the \
+             whole-region fallback a `None` payload would have taken"
+        );
+
+        // The channel is drained, so the flush delivers both, parent first.
+        scene.flush_pending_land();
+        let first = take_queued(&mut scene).expect("the flush delivers the parent");
+        assert!(first.removals.is_empty(), "a divide removes no parcel");
+        assert_eq!(first.land.expect("the parent is stored").parcel.id, parent);
+        let second = take_queued(&mut scene).expect("and then the cut");
+        assert!(second.removals.is_empty());
+        assert_eq!(second.land.expect("the cut is stored").parcel.id, created);
+        assert!(
+            take_queued(&mut scene).is_none(),
+            "two stores, two messages, and nothing else"
+        );
+        assert!(scene.land_queue.pending.is_empty());
+    }
+
+    /// Q224: a removal a later mutation queues must not be written over by a
+    /// store an earlier mutation left pending. `flush_pending_land` drains one
+    /// store per message and glues the whole removal list to the first, so a
+    /// divide behind a full channel leaves both of its stores on the list and a
+    /// join of the two halves then queues the removal of whichever the map kept
+    /// as the slave: the first message runs the surviving store and the removal,
+    /// and the second — the store of the parcel that was removed — would write
+    /// its `land` row back after the message that deleted it. That is the stale
+    /// row `region.land-removals`'s own file and `write_land`'s doc both say the
+    /// queue cannot produce, and the next load's `ParcelMap::insert` answers two
+    /// overlapping rows by keeping the first and dropping the second.
+    ///
+    /// The witness is the drained sequence rather than any one message, because
+    /// the property is an order: every id the join removes reaches a message's
+    /// removals and appears in no message's store.
+    #[tokio::test]
+    async fn a_full_channel_does_not_rewrite_a_parcel_a_later_join_removed() {
+        // Serialises the cell walk against `parcels::divide`'s readout test, as
+        // the tests above do.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        // The four-slot channel is full before the divide runs, so nothing below
+        // reaches the writer until the fillers are drained.
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        // The join takes both halves back into one parcel. Which of the two is
+        // the master 917 stores and which the slave 916 removes is the map's own
+        // answer — a tie on area keeps the first sample, and after a divide that
+        // is the cut — so the test reads the removal off the queue rather than
+        // assuming it, and the divide's two stores are both on the list behind a
+        // full channel either way.
+        apply(
+            Inbound::ParcelJoin {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 256,
+                north: 256,
+            },
+            &mut scene,
+        );
+        let removed: Vec<Uuid> = scene.land_queue.removals.clone();
+        assert!(
+            !removed.is_empty(),
+            "the join removes the slave it does not keep, so the sequence is the              one under test"
+        );
+        assert!(
+            !scene
+                .land_queue
+                .pending
+                .iter()
+                .any(|land| removed.contains(&land.parcel.id)),
+            "and no store for a removed parcel is left pending behind the removal \
+             it supersedes"
+        );
+        for _ in 0..4 {
+            let filler = scene
+                ._backup_hold
+                .as_mut()
+                .expect("the test scene holds the receiver")
+                .try_recv()
+                .expect("the fillers are still there");
+            assert!(filler.land.is_none() && filler.removals.is_empty());
+        }
+        scene.flush_pending_land();
+
+        let mut held: Vec<(Option<Uuid>, Vec<Uuid>)> = Vec::new();
+        while let Ok(message) = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver")
+            .try_recv()
+        {
+            held.push((
+                message.land.map(|land| land.parcel.id),
+                message.removals.clone(),
+            ));
+        }
+
+        let drained: Vec<Uuid> = held
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        for id in &removed {
+            assert!(
+                drained.contains(id),
+                "the removal {} reached the writer across {} drained message(s)",
+                id,
+                held.len()
+            );
+            assert!(
+                !held.iter().any(|(land, _)| *land == Some(*id)),
+                "and no message writes parcel {}'s row after the one that removed \
+                 it, across {} drained message(s)",
+                id,
+                held.len()
+            );
+        }
+    }
+
+    /// Q224's store bound at the door the frame actually uses. A full writer
+    /// channel keeps every store the bound admits and refuses the next through
+    /// `region.land-stores` rather than growing the list: the pin holds no queue
+    /// here at all — its `StoreLandObject` is a synchronous call on the edit's
+    /// own thread (`Scene.cs` 953) — so the bound is Ferroan's, and
+    /// `the_store_queue_keeps_what_fits_and_refuses_the_rest` holds the
+    /// arithmetic this drives.
+    ///
+    /// The readout is held as well as the count, because a refusal that kept the
+    /// store and a refusal that kept no count are the two ways this bound can be
+    /// wrong while still looking bounded, and the log ring has no reader.
+    #[tokio::test]
+    async fn the_store_list_refuses_past_its_bound_and_keeps_what_fits() {
+        let parcels = loaded_region_parcels().await;
+        // After the await, not before: a `MutexGuard` held across an await point
+        // is `clippy::await_holding_lock`, and the lock's work is to serialise
+        // the counter delta below against the other readout tests.
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        let seed = crate::persist::StoredLand {
+            parcel: scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(1)
+                .expect("the cover's default parcel")
+                .clone(),
+            bitmap: None,
+        };
+        let before = crate::parcels::limit_hits("region.land-stores", "refuse");
+
+        for _ in 0..crate::persist::MAX_PENDING_LAND_STORES {
+            scene.queue_land_write(seed.clone());
+        }
+        assert_eq!(
+            scene.land_queue.pending.len(),
+            crate::persist::MAX_PENDING_LAND_STORES as usize,
+            "the full channel kept every store the bound admits"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.land-stores", "refuse"),
+            before,
+            "an admitted store reports nothing"
+        );
+
+        scene.queue_land_write(seed);
+        assert_eq!(
+            scene.land_queue.pending.len(),
+            crate::persist::MAX_PENDING_LAND_STORES as usize,
+            "the store past the bound is refused, not kept"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.land-stores", "refuse"),
+            before + 1,
+            "and the refusal is reported once; the depth it reported is not readable from here"
+        );
     }
 
     /// Q649: a selection the pin refuses stores nothing and sends nothing, and
@@ -63363,6 +63986,32 @@ mod tests {
             .ok()
     }
 
+    /// How many bits a `Bitmap` column's bytes set. Popcount does not depend on
+    /// the byte order, so a test that counts against it witnesses *how many*
+    /// cells a payload claims without restating the encoder that laid them out.
+    fn set_bits(bitmap: &[u8]) -> usize {
+        bitmap.iter().map(|byte| byte.count_ones() as usize).sum()
+    }
+
+    /// A store write for a parcel `fill_unclaimed` generated claims exactly the
+    /// cells the map gives it and not the writer's whole-region fallback: the
+    /// payload's set bits equal `area / 16`, and `fill_unclaimed` derives that
+    /// area from the same count of unclaimed cells it then hands this local id.
+    /// Under the fallback the payload would be `None`, and under an encoding of
+    /// another parcel's cells the two counts would differ.
+    fn a_generated_parcel_stores_only_its_own_cells(land: &crate::persist::StoredLand) {
+        let bitmap = land
+            .bitmap
+            .as_deref()
+            .expect("the generated parcel's own cells encode, not the writer's fallback");
+        assert_eq!(
+            set_bits(bitmap),
+            (land.parcel.area / 16) as usize,
+            "parcel {} claims its own cells and no neighbour's",
+            land.parcel.id
+        );
+    }
+
     /// Q648: a stored edit of the default parcel queues the store write the
     /// pin's `UpdateLandObject` reaches through `TriggerLandObjectUpdated`
     /// (LandObject.cs 719, LandManagementModule.cs 274, EventManager.cs
@@ -63461,11 +64110,16 @@ mod tests {
         assert!(take_queued(&mut scene).is_none());
     }
 
-    /// D39's ordinary path writes the default parcel only, so an edit that
-    /// landed on another parcel — here the generated remainder at local id 3,
-    /// which P2.0e4.w1 owns — stores in memory and queues nothing.
+    /// Q224 removed D39's gate: the pin wires `OnLandObjectAdded` to
+    /// `StoreLandObject` for every parcel (`Scene.cs` 953) and
+    /// `SQLiteSimulationData.StoreLandObject` (1073-1125) upserts the row its
+    /// `GlobalID` names whatever the parcel is, so an edit that landed on another
+    /// parcel — here the generated remainder at local id 3 — stores in memory
+    /// *and* queues the write. Q648 asserted the opposite and named this row.
+    /// The payload is the encoding of the remainder's own cells rather than
+    /// `None`, which the clean-time test below holds against the parcel's area.
     #[tokio::test]
-    async fn an_edit_of_a_non_default_parcel_queues_nothing() {
+    async fn an_edit_of_a_non_default_parcel_is_stored_too() {
         let parcels = loaded_region_parcels().await;
         let mut scene = scene_with(&parcels);
         let owner = default_parcel_owner();
@@ -63503,6 +64157,74 @@ mod tests {
         assert_eq!(
             stored.name, "Generated edit",
             "the in-memory edit stores as Q647 does"
+        );
+        let queued = take_queued(&mut scene).expect("the non-default edit queues its write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, stored.id, "the parcel the edit landed on");
+        assert_eq!(land.parcel.local_id, generated);
+        assert_eq!(land.parcel.name, "Generated edit");
+        a_generated_parcel_stores_only_its_own_cells(&land);
+        assert!(
+            queued.removals.is_empty(),
+            "an edit removes no parcel: one store, no removal"
+        );
+    }
+
+    /// The same gate on the other door. Q648 gated both edit paths on D39 and
+    /// Q224 opened both, but only the properties path had a non-default case
+    /// above: `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390)
+    /// reaches `StoreLandObject` through the same `UpdateLandObject` event, so
+    /// the clean time of the generated remainder queues a write of its own.
+    ///
+    /// The queued payload carries the encoding of the cells the generated
+    /// remainder owns and not `None`. `fill_unclaimed` gave it no `land` row, and
+    /// a `None` payload goes out as the writer's 512-byte whole-region `0xFF`
+    /// claim — the bytes Q74's initial write uses for the default parcel, which
+    /// owns the whole region — over the cells West and East own here, and the
+    /// next load's `ParcelMap::insert` answers two overlapping rows by keeping
+    /// the first and dropping the second. The assertion counts the payload's set
+    /// bits against the parcel's own area: `fill_unclaimed` sets
+    /// `area = 16 * unclaimed` and then gives every unclaimed cell that id, so
+    /// the two agree only when the bytes claim exactly its cells, and popcount
+    /// is order-independent, so the check does not restate the encoder.
+    #[tokio::test]
+    async fn a_clean_time_edit_of_a_non_default_parcel_is_stored_too() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let generated = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        assert_ne!(generated, 1, "the fixture's default is West");
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: owner,
+                local_id: generated,
+                seconds: 7331,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(generated)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.other_clean_time, 7331,
+            "the in-memory edit stores as Q647 does"
+        );
+        let queued = take_queued(&mut scene).expect("the non-default clean time queues its write");
+        let land = queued.land.expect("a land write");
+        assert_eq!(land.parcel.id, stored.id, "the parcel the edit landed on");
+        assert_eq!(land.parcel.local_id, generated);
+        assert_eq!(land.parcel.other_clean_time, 7331);
+        assert_eq!(land.parcel.name, stored.name, "the rest of the row");
+        a_generated_parcel_stores_only_its_own_cells(&land);
+        assert!(
+            queued.removals.is_empty(),
+            "a clean time removes no parcel: one store, no removal"
         );
         assert!(take_queued(&mut scene).is_none());
     }
@@ -63552,6 +64274,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -63567,7 +64290,7 @@ mod tests {
             &mut scene,
         );
         assert!(
-            scene.land_queue.pending.is_some(),
+            !scene.land_queue.pending.is_empty(),
             "the full channel kept the write pending"
         );
         let rx = scene
@@ -63585,14 +64308,16 @@ mod tests {
             queued.land.expect("the land write").parcel.other_clean_time,
             77
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(take_queued(&mut scene).is_none());
     }
 
     /// The shutdown answer carries a write the full channel kept pending
     /// (Q648): the region's blocking sends then put it on the channel before
     /// the finish message — the writer exits on finish and never sees the
-    /// frame's pending slot.
+    /// frame's pending list. The answer carries the whole list rather than Q648's
+    /// one write, so a divide's two stores both reach the store on this path
+    /// (Q224, D-Q224); the one store this test queues is what the list holds.
     #[tokio::test]
     async fn the_shutdown_answer_carries_a_pending_land_write() {
         let parcels = loaded_region_parcels().await;
@@ -63603,6 +64328,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
@@ -63618,7 +64344,7 @@ mod tests {
             &mut scene,
         );
         assert!(
-            scene.land_queue.pending.is_some(),
+            !scene.land_queue.pending.is_empty(),
             "the full channel kept the write pending"
         );
 
@@ -63639,13 +64365,14 @@ mod tests {
         assert_eq!(
             answer
                 .land
+                .first()
                 .expect("the answer carries the pending write")
                 .parcel
                 .other_clean_time,
             66
         );
         assert!(
-            scene.land_queue.pending.is_none(),
+            scene.land_queue.pending.is_empty(),
             "the answer took the pending write"
         );
         assert!(
@@ -63662,6 +64389,90 @@ mod tests {
             rx.try_recv().expect("the four fillers leave");
         }
         assert!(rx.try_recv().is_err(), "the land write did not sneak in");
+    }
+
+    /// The conjunction the finding is about: a divide under a full writer
+    /// channel, and then the shutdown. `ForcedBackupAnswer.land` carries
+    /// **both** stores in the order the pin fires them, so
+    /// `send_shutdown_backup`'s blocking sends put both on the channel ahead of
+    /// the finish message and the writer stores the parent's shrunken row as
+    /// well as the cut's. Q648's one slot could not: the answer carried one
+    /// write and the other was already gone, which is the loss that path exists
+    /// to prevent.
+    #[tokio::test]
+    async fn the_shutdown_answer_carries_a_divide_s_both_stores() {
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        feed.take_avatar_packets(usize::MAX);
+
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    removals: Vec::new(),
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        // Scoped, because this test awaits below and a `MutexGuard` held across
+        // an await point is `clippy::await_holding_lock`; the walk is the only
+        // part that needs serialising against the readout tests, and this
+        // divide is admissible, so it refuses nothing.
+        {
+            let _limits = crate::parcels::limits_lock();
+            apply(
+                Inbound::ParcelDivide {
+                    agent: owner,
+                    west: 0,
+                    south: 0,
+                    east: 128,
+                    north: 256,
+                },
+                &mut scene,
+            );
+        }
+        let (parent, created) = {
+            let map = scene.parcels.as_ref().unwrap();
+            let parent = map.by_local_id(1).expect("the parent");
+            let created = map.by_local_id(2).expect("the cut");
+            (parent.id, created.id)
+        };
+
+        let (reply, answer_rx) = pending();
+        assert!(answer(
+            Request::ForcedBackup { reply },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let answer = answer_rx
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        let held: Vec<Uuid> = answer.land.iter().map(|land| land.parcel.id).collect();
+        assert_eq!(
+            held,
+            vec![parent, created],
+            "the answer carries both stores, 1313 before 1316"
+        );
+        assert!(
+            scene.land_queue.pending.is_empty(),
+            "the answer took the whole list, leaving nothing behind"
+        );
+        assert!(
+            answer.batch.save.is_empty() && answer.batch.delete.is_empty(),
+            "a divide dirties no group"
+        );
     }
 
     /// A closed channel — the writer is gone, as on a store the backup does
@@ -63681,7 +64492,7 @@ mod tests {
             },
             &mut scene,
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(scene.land_queue.dropped_warned);
 
         apply(
@@ -63692,16 +64503,21 @@ mod tests {
             },
             &mut scene,
         );
-        assert!(scene.land_queue.pending.is_none());
+        assert!(scene.land_queue.pending.is_empty());
         assert!(scene.land_queue.dropped_warned);
     }
 
     /// The generated default parcel of a fresh region — the map Q74's initial
-    /// write covers before any row exists — queues a write with no bitmap
-    /// bytes, and the writer supplies the 256 m whole-region bitmap that
-    /// initial write uses (persist.rs `StoredLand`).
+    /// write covers before any row exists — queues a write carrying the encoding
+    /// of the cells it owns, and for a parcel that owns the whole region those
+    /// bytes are byte for byte what the writer's fallback supplies
+    /// (persist.rs `StoredLand`, `DEFAULT_BITMAP_LEN`). Q224's second self-review
+    /// drawing found the door answering `None` here and at the two remainder
+    /// doors, where the fallback claims cells the rows beside it own. This is the
+    /// case where the two agree, and holding it is what shows the fix changes no
+    /// row Q74's initial write writes.
     #[tokio::test]
-    async fn the_generated_default_parcel_queues_a_write_without_bitmap_bytes() {
+    async fn the_generated_default_parcel_queues_a_write_of_the_whole_region_bitmap() {
         let owner = Uuid::from_u128(77);
         let map = crate::parcels::test_parcel_cover(owner, 0);
         let mut scene = scene_with(&Arc::new(map));
@@ -63730,9 +64546,19 @@ mod tests {
         let queued = take_queued(&mut scene).expect("the edit queued a land write");
         let land = queued.land.expect("a land write");
         assert_eq!(land.parcel.name, "Fresh region");
+        a_generated_parcel_stores_only_its_own_cells(&land);
+        let bitmap = land
+            .bitmap
+            .as_deref()
+            .expect("the parcel's own cells encode, not the writer's fallback");
         assert_eq!(
-            land.bitmap, None,
-            "a generated parcel has no stored row bytes"
+            bitmap.len(),
+            crate::persist::DEFAULT_BITMAP_LEN,
+            "the region's whole grid, which is the length that fallback is"
+        );
+        assert!(
+            bitmap.iter().all(|byte| *byte == 0xff),
+            "and a parcel that owns the whole region encodes to exactly the bytes it supplies, so Q74's initial write is unchanged"
         );
     }
 
@@ -63765,6 +64591,7 @@ mod tests {
                 .try_send(crate::persist::QueuedBackup {
                     batch: crate::persist::BackupBatch::default(),
                     land: None,
+                    removals: Vec::new(),
                     done: None,
                     finish: false,
                 })
