@@ -364,7 +364,7 @@ mod tests {
             .finish();
         // This thread's default, set before the worker spawns; the
         // current-thread runtime polls the worker on this thread.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let worker = spawn(rx, store.clone(), region);
         // The file does not exist yet: Ferroan never creates a store (the
         // pool opens with `create_if_missing(false)`), so job1's open fails

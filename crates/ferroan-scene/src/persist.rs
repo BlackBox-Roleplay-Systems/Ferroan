@@ -62,7 +62,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ferroan_db::{Backend, Pool};
 use ferroan_diag::{
-    Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
+    Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LAND_REMOVALS, REGION_LAND_STORES,
+    REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
 };
 use uuid::Uuid;
 
@@ -131,11 +132,23 @@ pub struct BackupBatch {
 /// One backup the region task writes, in queue order. `done` is the shutdown
 /// ack. A periodic backup leaves it empty. `finish` tells the writer to exit
 /// after this batch, while the circuit may still hold a sender. `land` is a
-/// default-parcel store write (Q648) riding the same channel: the writer runs
-/// it before the batch, and an edit queues it alone.
+/// parcel store write (Q648, opened to every parcel by Q224) riding the same
+/// channel: the writer runs it before the batch, and an edit queues it alone.
+/// It stays **one store per message** though [`LandQueue::pending`] became a
+/// list (Q224): the frame drains that list a store at a time, so a mutation that
+/// stores two parcels still leaves the pin's two events as two messages.
+/// `removals` are the `RemoveLandObject` calls (Q224) for parcels that left the
+/// region's map in the same pass, and the writer runs **them before the store**:
+/// that is `performFinalLandJoin`'s order (916 then 917), and a master's union
+/// bitmap committed over slave rows still standing is the state the next load
+/// reads back as the older slave. A removal list cannot coalesce the way a
+/// store upsert does, so it is a list and not one slot, and
+/// [`crate::parcels::ParcelMap`] — bounded by `region.parcels` — is what bounds
+/// its length.
 pub struct QueuedBackup {
     pub batch: BackupBatch,
     pub land: Option<StoredLand>,
+    pub removals: Vec<Uuid>,
     pub done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     pub finish: bool,
 }
@@ -156,32 +169,130 @@ pub struct StoredLand {
 }
 
 /// The `Backup(true)` answer (Q648): the batch the frame collected and the
-/// default-parcel store write that was still pending when the shutdown flush
-/// found the writer's channel full. The region task writes the batch and
-/// carries `land` on that same message: its blocking send puts the write on
-/// the channel before the finish message, and the writer exits on finish
-/// without ever seeing the frame's pending slot. When the flush had room, the
-/// write is already on the channel ahead of the batch and `land` is `None`.
+/// parcel store writes that were still pending when the shutdown flush found
+/// the writer's channel full. The region task puts each one on its own message
+/// ahead of the batch: its blocking sends put the writes on the channel before
+/// the finish message, and the writer exits on finish without ever seeing the
+/// frame's pending list. When the flush had room the writes are already on the
+/// channel ahead of the batch and `land` is empty. It is a list and not Q648's
+/// one slot because a divide leaves two stores pending at once (Q224), and an
+/// answer that carried one would drop the other on the one path whose whole
+/// purpose is to lose nothing.
 #[derive(Debug)]
 pub struct ForcedBackupAnswer {
     pub batch: BackupBatch,
-    pub land: Option<StoredLand>,
+    pub land: Vec<StoredLand>,
+    /// The removals still pending when the shutdown flush found the channel
+    /// full (Q224), carried on that same message ahead of the finish message.
+    pub removals: Vec<Uuid>,
 }
 
-/// The frame's one pending default-parcel store write (Q648). The frame holds
-/// at most this: while the writer's channel is full the latest edit replaces
-/// the pending one — a row upsert is idempotent and the newer parcel already
-/// carries the older edit's fields — and a closed channel drops it once, with
-/// the warning [`dropped_warned`] records, because no writer is left to take
-/// it. C#'s `StoreLandObject` is the synchronous call on the edit's own thread;
-/// the frame runs no SQL (D39, Q74), so the write trails the edit by however
-/// long the writer takes. At shutdown the flush either puts the write on the
-/// channel ahead of the region's messages, or — channel full — hands it back
-/// in the [`ForcedBackupAnswer`] the region carries before the finish message.
+/// The frame's pending land writes (Q648, extended by Q224). The frame holds a
+/// bounded list of stores and a bounded removal list. The store list is **not**
+/// a coalescing slot. Q648's single slot let the latest edit replace the pending
+/// store, which is right for two edits of **one** parcel — a row upsert is
+/// idempotent and the newer parcel already carries the older edit's fields — and
+/// wrong for the two parcels one mutation stores. A divide stores the parent and
+/// then the cut (`LandManagementModule.cs` 1313 then 1316), and under a full
+/// channel the slot kept the cut's and dropped the parent's, so the parent's
+/// whole-region row went on overlapping the cut's until the next load's
+/// `ParcelMap::insert` dropped one of the two. `queue_land_write` now appends,
+/// [`MAX_PENDING_LAND_STORES`] bounds the list and `land_stores_accepted`
+/// refuses the excess through `region.land-stores`, and `flush_pending_land`
+/// drains it a store at a time, front first, so the two leave as the pin's two
+/// events do and in their order. A closed channel drops them once, with the
+/// warning [`dropped_warned`] records, because no writer is left to take them.
+/// The removal list is not coalesced either: a removal the writer never runs
+/// leaves a `land` row the next load reads back as a parcel the region no longer
+/// holds, so `queue_land_removals` refuses past [`MAX_LAND_REMOVALS`] and
+/// reports it through `region.land-removals` instead of growing without bound.
+/// C#'s `StoreLandObject` and `RemoveLandObject` are synchronous calls on the
+/// edit's own thread; the frame runs no SQL (D39, Q74), so the writes trail the
+/// edit by however long the writer takes. At shutdown the flush either puts the
+/// writes on the channel ahead of the region's messages, or — channel full —
+/// hands them back in the [`ForcedBackupAnswer`] the region carries before the
+/// finish message.
 #[derive(Debug, Default)]
 pub struct LandQueue {
-    pub pending: Option<StoredLand>,
+    pub pending: Vec<StoredLand>,
+    pub removals: Vec<Uuid>,
     pub dropped_warned: bool,
+}
+
+/// [`LandQueue::removals`]' depth, the same 65,536 `region.parcels` puts on a
+/// region's stored parcels: one pass removes no parcel the region does not hold.
+pub const MAX_LAND_REMOVALS: u64 = 65_536;
+
+/// How many of `count` removals a queue already holding `pending` accepts
+/// (Q224). The excess is refused through `region.land-removals` with the
+/// observed count, and the caller drops it: a removal the writer never runs
+/// leaves a `land` row the next load reads back as a parcel the region no longer
+/// holds. The pin places no bound here — `LandManagementModule.Clear`
+/// (`LandManagementModule.cs` 874-897) collects every parcel's `GlobalID` and
+/// fires `TriggerLandObjectRemoved` for each — so this is Ferroan's own, and the
+/// region's parcel count is what makes it reachable.
+pub fn land_removals_accepted(pending: usize, count: usize) -> usize {
+    let pending = u64::try_from(pending).unwrap_or(u64::MAX);
+    let incoming = u64::try_from(count).unwrap_or(u64::MAX);
+    let room = MAX_LAND_REMOVALS.saturating_sub(pending);
+    if incoming <= room {
+        return count;
+    }
+    // The readout names the depth the list would have reached, not the depth of
+    // the batch offered: the frame's two doors hand back what the channel
+    // refused, so a batch can be one entry against a list already holding the
+    // bound, and reporting the batch alone read `configured = 65536` beside
+    // `observed = 1` (Q224's review NIT).
+    let observed = pending.saturating_add(incoming);
+    refuse(
+        REGION_LAND_REMOVALS,
+        Kind::Hard,
+        MAX_LAND_REMOVALS,
+        observed,
+        "land removal",
+    );
+    usize::try_from(room).unwrap_or(0)
+}
+
+/// [`LandQueue::pending`]'s depth (Q224). One entry is one parcel's store write
+/// waiting for the region task to run the pin's `StoreLandObject`. The pin holds
+/// no such queue — its store is a synchronous call on the edit's own thread
+/// (`Scene.cs` 953 wiring `OnLandObjectAdded` to `simDataService.StoreLandObject`)
+/// — so the bound is Ferroan's, and it is small because the list only grows
+/// while the writer's channel is full: that channel is four deep
+/// (`backup_channel`), so 64 pending stores means 60 land edits queued behind a
+/// writer that has taken no message. A divide is the only mutation that stores
+/// two parcels at once, so the bound is 32 divides' worth, and each entry holds
+/// one `Parcel` plus at most the 512-byte whole-region `Bitmap`. The excess is
+/// refused through `region.land-stores` with the observed count and dropped, as
+/// a refused removal is: the parcel's `land` row keeps the bytes it arrived
+/// with, and a divide whose cut is refused leaves the region coming back
+/// undivided rather than overlapping.
+pub const MAX_PENDING_LAND_STORES: u64 = 64;
+
+/// How many of `count` stores a queue already holding `pending` accepts (Q224),
+/// the same shape as [`land_removals_accepted`] and for the same reason: the
+/// excess is refused through `region.land-stores` with the observed count and
+/// the caller drops it rather than growing the list without bound.
+pub fn land_stores_accepted(pending: usize, count: usize) -> usize {
+    let pending = u64::try_from(pending).unwrap_or(u64::MAX);
+    let incoming = u64::try_from(count).unwrap_or(u64::MAX);
+    let room = MAX_PENDING_LAND_STORES.saturating_sub(pending);
+    if incoming <= room {
+        return count;
+    }
+    // As [`land_removals_accepted`]: the depth the list would have reached. The
+    // frame's store door always offers one, so reporting the offer alone put
+    // `observed = 1` beside `configured = 64` (Q224's review NIT).
+    let observed = pending.saturating_add(incoming);
+    refuse(
+        REGION_LAND_STORES,
+        Kind::Hard,
+        MAX_PENDING_LAND_STORES,
+        observed,
+        "land store",
+    );
+    usize::try_from(room).unwrap_or(0)
 }
 
 /// What [`crate::stored_scene::StoredScene::collect_backup`] selected.
@@ -641,10 +752,11 @@ pub async fn store_default_parcel_if_absent(
     Ok(())
 }
 
-/// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) for one stored parcel,
-/// and the write a default-parcel edit reaches through the pin's event chain:
-/// `LandObject.UpdateLandProperties` ends at `m_scene.LandChannel.UpdateLandObject`
-/// (LandObject.cs 719), `LandManagementModule.UpdateLandObject` (252-275) fires
+/// `StoreLandObject` for one stored parcel — the default whole-region parcel or
+/// any other (Q224) — and the write an edit reaches through the pin's event
+/// chain: `LandObject.UpdateLandProperties` ends at
+/// `m_scene.LandChannel.UpdateLandObject` (LandObject.cs 719),
+/// `LandManagementModule.UpdateLandObject` (252-275) fires
 /// `TriggerLandObjectUpdated`, which fires `TriggerLandObjectAdded`
 /// (EventManager.cs 2057-2060), and `Scene.cs` 953 wires that to
 /// `simDataService.StoreLandObject`.
@@ -664,13 +776,50 @@ pub async fn store_default_parcel_if_absent(
 /// the store is always integral, and no parcel edit on this row's paths moves
 /// it (the UDP args carry none; `SetParcelOtherCleanTime` stores the clean
 /// time), so the rounding is only ever exact.
+///
+/// **The three backends do not do the same thing, and this port follows each.**
+/// MySQL runs `MySQLSimulationData.StoreLandObject` (779-837): a
+/// `REPLACE INTO land` of `FillLandCommand`'s 44 values, then the access delete,
+/// then one insert per entry of a **four**-column list that carries `Expires`,
+/// with **no** deduplication. PostgreSQL runs `PGSQLSimulationData.StoreLandObject`
+/// (819-863): `RemoveLandObject` first, then its `INSERT INTO land` with
+/// `CreateLandParameters`' 45 values on one connection, then one
+/// `INSERT INTO landaccesslist` per entry — also four columns, also no dedup —
+/// on a second. SQLite is the only one of the three whose `landaccesslist` has
+/// no `Expires` column at all (`RegionStore.migrations` 195-198: `LandUUID`,
+/// `AccessUUID`, `Flags string`), the only one that deduplicates, and the only
+/// one whose load reads the column back as zero (`buildLandAccessData` 2195-2202
+/// assigns `entry.Expires = 0`). [`crate::persist_mysql`] and
+/// [`crate::persist_pgsql`] carry those two arms.
+///
+/// **The list survives a round trip on all three, and what each one loses is a
+/// different thing** (Q224's review NIT, which found this paragraph claiming the
+/// opposite for SQLite). The SQLite arm below inserts the entries, so they come
+/// back; what does not is `Expires`, for which its schema has no column and whose
+/// load reads zero. On PostgreSQL the pin stores **no** list at all:
+/// `CreateLandAccessParameters` types the `AccessList` enum as `Varchar`, Npgsql
+/// refuses it, and the throw lands after the `land` insert has committed on its
+/// own connection —
+/// [TB98](../../../docs/tranquillity-bugs/tb98-a-postgres-parcel-access.md). This
+/// branch binds the flags as an integer and so stores what the pin cannot, which
+/// is the recorded departure rather than a reproduction of it, and the oracle
+/// compares the pin's empty list. MySQL is the one of the three that reproduces
+/// the pin exactly, list and `Expires` both.
 pub async fn store_land_object(
     pool: &Pool,
     region: Uuid,
     land: &StoredLand,
 ) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::store_land_object(pool, region, land).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::store_land_object(pool, region, land).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
     };
     let parcel = &land.parcel;
     let region_text = uuid_text(region);
@@ -747,6 +896,61 @@ pub async fn store_land_object(
             .await
             .map_err(store)?;
     }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// `RemoveLandObject` for one parcel (Q224), the call `Scene.cs` 954 wires to
+/// `EventManager.OnLandObjectRemoved` and `LandManagementModule` fires from
+/// `removeLandObject` (866) and from `Clear` (894) for every old parcel.
+///
+/// **The three backends differ, and this port follows each.** SQLite
+/// (`SQLiteSimulationData.cs` 1029-1067) deletes the `land` row by primary key
+/// and then every `landaccesslist` row whose `LandUUID` matches, in one
+/// `Commit()` whose adapter updates run `landDa` before `landAccessListDa`.
+/// PostgreSQL (`PGSQLSimulationData.cs` 869-887) deletes the same two, on two
+/// separate connections with no transaction. **MySQL
+/// (`MySQLSimulationData.cs` 759-777) deletes the `land` row only** — it has no
+/// access delete at all, so a removed parcel's access rows stay behind as
+/// orphans on that backend and on no other. [`crate::persist_mysql`] carries
+/// that arm and the difference is recorded there and in
+/// [docs/found/Q224.md](../../../docs/found/Q224.md).
+///
+/// The orphan state is loadable on all three: every backend's
+/// `LoadLandObjects` selects the region's `land` rows first and reads access
+/// rows only for a parcel that is there (`SQLiteSimulationData.cs` 1132-1156,
+/// `MySQLSimulationData.cs` 1008-1053, `PGSQLSimulationData.cs` 771-813), so a
+/// standing access row is never read and the next `StoreLandObject` for that
+/// parcel deletes it. Ferroan still wraps each backend's deletes in one
+/// transaction, where the pin's are atomic on none of the three; the divergence
+/// and the reason for it are
+/// [D-Q224-the-parcel-write-is-one-transaction](../../../docs/decisions/D-Q224-the-parcel-write-is-one-transaction.md).
+pub async fn remove_land_object(pool: &Pool, parcel: Uuid) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::remove_land_object(pool, parcel).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::remove_land_object(pool, parcel).await;
+    }
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
+    };
+    let parcel_text = uuid_text(parcel);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    // `Commit()` updates `landDa` before `landAccessListDa` (1170-1173), so the
+    // land row goes first here too.
+    sqlx::query("DELETE FROM land WHERE UUID = ?1")
+        .bind(&parcel_text)
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM landaccesslist WHERE LandUUID = ?1")
+        .bind(&parcel_text)
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
     tx.commit().await.map_err(store)?;
     Ok(())
 }
@@ -1821,6 +2025,187 @@ mod tests {
         .unwrap();
         assert_eq!(flags, vec![1, 2, 2], "the exact duplicate is dropped once");
         pool.close().await;
+    }
+
+    /// Q224: `RemoveLandObject` on SQLite (`SQLiteSimulationData.cs` 1029-1067)
+    /// takes the parcel's `land` row and every `landaccesslist` row whose
+    /// `LandUUID` matches, in one `Commit()` whose adapter updates run `landDa`
+    /// before `landAccessListDa` (1170-1173). The witness stores a parcel with a
+    /// duplicate access pair first, so the delete has rows of both kinds to take.
+    #[tokio::test]
+    async fn the_removal_takes_the_parcels_land_row_and_its_access_list() {
+        let (dir, pool) = open_copy("land-remove").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let mut parcel = {
+            let map = seeded_land(&connection, region).await;
+            map.default_parcel().cloned().expect("the seeded row")
+        };
+        // Three entries, the first repeated exactly, so the dedup at 1114-1118
+        // leaves two rows: the delete has a pair of them to take, and the count
+        // before it proves the dedup ran rather than assuming it.
+        parcel.access = vec![
+            crate::parcels::LandAccess {
+                agent,
+                flags: 1,
+                expires: 0,
+            },
+            crate::parcels::LandAccess {
+                agent,
+                flags: 2,
+                expires: 0,
+            },
+            crate::parcels::LandAccess {
+                agent,
+                flags: 1,
+                expires: 0,
+            },
+        ];
+        let parcel_id = parcel.id;
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE",
+        )
+        .bind(uuid_text(parcel_id))
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded, 2,
+            "three entries in, two rows: the exact duplicate is dropped once, \
+             as the pin's HashSet drops it"
+        );
+
+        remove_land_object(&pool, parcel_id).await.unwrap();
+
+        let rows: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM land WHERE UUID = ?1 COLLATE NOCASE), \
+             (SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE)",
+        )
+        .bind(uuid_text(parcel_id))
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            (0, 0),
+            "the land row and the access rows both go, as the pin's two deletes do"
+        );
+        pool.close().await;
+    }
+
+    /// A removal reaches only the parcel it names: the pin's two deletes match on
+    /// the `UUID`/`LandUUID` alone, with no region predicate, so a second
+    /// parcel's rows in the same file stand.
+    #[tokio::test]
+    async fn a_removal_leaves_another_parcels_rows_alone() {
+        let (dir, pool) = open_copy("land-remove-other").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let seeded = {
+            let map = seeded_land(&connection, region).await;
+            map.default_parcel().cloned().expect("the seeded row")
+        };
+        let gone = seeded.id;
+        let mut kept = seeded.clone();
+        kept.id = uuid::uuid!("00000000-0000-0000-0000-0000000000c2");
+        for parcel in [&seeded, &kept] {
+            let mut parcel = parcel.clone();
+            parcel.access = vec![crate::parcels::LandAccess {
+                agent: uuid::uuid!("00000000-0000-0000-0000-0000000000a1"),
+                flags: 2,
+                expires: 0,
+            }];
+            store_land_object(
+                &pool,
+                region,
+                &StoredLand {
+                    parcel,
+                    bitmap: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        remove_land_object(&pool, gone).await.unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let left: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(uuid_text(kept.id))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        let access: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE",
+        )
+        .bind(uuid_text(kept.id))
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!((left, access), (1, 1), "the other parcel is untouched");
+        pool.close().await;
+    }
+
+    /// Q224's removal bound. The pin's list is unbounded
+    /// (`LandManagementModule.cs` 876-895); Ferroan refuses past
+    /// [`MAX_LAND_REMOVALS`] and keeps what fits, reporting the observed count
+    /// through `region.land-removals`.
+    #[test]
+    fn the_removal_queue_keeps_what_fits_and_refuses_the_rest() {
+        // The last case reports a refusal, so this test moves a process-global
+        // counter. Every test that reads one holds `crate::parcels::limits_lock`
+        // across its delta, and this one holds it too: without it a refusal here
+        // can land inside another test's read window and redden it.
+        let _limits = crate::parcels::limits_lock();
+        assert_eq!(
+            land_removals_accepted(0, crate::persist::MAX_LAND_REMOVALS as usize),
+            crate::persist::MAX_LAND_REMOVALS as usize
+        );
+        assert_eq!(land_removals_accepted(3, 2), 2);
+        assert_eq!(
+            land_removals_accepted(crate::persist::MAX_LAND_REMOVALS as usize, 1),
+            0,
+            "a full queue refuses everything it is offered"
+        );
+    }
+
+    /// Q224's store bound, the same shape and for the same reason. The pin holds
+    /// no queue here at all — its `StoreLandObject` is a synchronous call on the
+    /// edit's own thread (`Scene.cs` 953) — so [`MAX_PENDING_LAND_STORES`] is
+    /// Ferroan's, and the excess is refused through `region.land-stores` with the
+    /// observed count rather than growing the list without bound.
+    /// `the_store_list_refuses_past_its_bound_and_keeps_what_fits` drives the
+    /// door the frame uses. Both hold the readout's lock: this test reports a
+    /// refusal and that one asserts a delta on the one counter.
+    #[test]
+    fn the_store_queue_keeps_what_fits_and_refuses_the_rest() {
+        // As the removal test above: the last case reports a refusal, so the
+        // counter is moved under the lock every counter-reading test takes.
+        let _limits = crate::parcels::limits_lock();
+        assert_eq!(
+            land_stores_accepted(0, crate::persist::MAX_PENDING_LAND_STORES as usize),
+            crate::persist::MAX_PENDING_LAND_STORES as usize
+        );
+        assert_eq!(land_stores_accepted(3, 2), 2);
+        assert_eq!(
+            land_stores_accepted(crate::persist::MAX_PENDING_LAND_STORES as usize, 1),
+            0,
+            "a full list refuses everything it is offered"
+        );
     }
 
     /// A row the file never held: the pin's `Rows.Find` answers null and the

@@ -296,6 +296,10 @@ impl TerrainFrame {
         let buy_waiting = Arc::new(AtomicUsize::new(0));
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
+        let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        let name_places = Arc::new(AtomicUsize::new(0));
+        let name_waiters = Arc::new(AtomicUsize::new(0));
+        let name_entered = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
         let scene = Scene {
             presences: HashMap::new(),
@@ -437,6 +441,14 @@ impl TerrainFrame {
             notecard_cache: NotecardCache::new(),
             scene_reply_slot: None,
             pending_sync_reply: None,
+            pending_name_reply: None,
+            account_names: None,
+            account_tx: account_tx.clone(),
+            _account_hold: None,
+            name_places: Arc::clone(&name_places),
+            name_waiters: Arc::clone(&name_waiters),
+            name_entered: Arc::clone(&name_entered),
+            name_queue: std::collections::VecDeque::new(),
             notecard_asset_tx,
             _notecard_asset_hold: None,
             landmark_tx,
@@ -454,6 +466,7 @@ impl TerrainFrame {
             // section. (Q613)
             sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
+            perms_questions: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -515,6 +528,7 @@ impl TerrainFrame {
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
+            account_rx: Mutex::new(Some(account_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
@@ -533,6 +547,9 @@ impl TerrainFrame {
             take_waiting,
             buy_waiting,
             notecard_waiting,
+            name_places,
+            name_waiters,
+            name_entered,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
@@ -612,6 +629,38 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
+    }
+
+    /// The region's account worker takes this once and runs each admitted
+    /// lookup (Q484b). `None` when it was already taken.
+    pub fn account_inbox(&self) -> Option<AccountInbox> {
+        self.account_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(AccountInbox::new)
+    }
+
+    /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places
+    /// held for their outstanding account lookups, the requests waiting for one,
+    /// the lookups handed to the region's account worker, and the sessions with
+    /// a lookup outstanding. The frame thread writes all four and no production
+    /// reader takes them; a replay reads three of them to compare the recording's
+    /// `async-cap` section against the cap it describes, which is the same
+    /// reason [`Self::wall_override`] exists on this side. The fourth is the one
+    /// the section's `parked` line would need and no frame observable carries it,
+    /// so the line is left unmatched — `crates/ferroan-scene/src/name_requests.rs`
+    /// records why, and `docs/found/Q273.md` records the round.
+    pub fn name_request_stats(&self) -> crate::name_requests::NameRequestStats {
+        use std::sync::atomic::Ordering;
+        let places = self.name_places.load(Ordering::Acquire);
+        let waiters = self.name_waiters.load(Ordering::Acquire);
+        crate::name_requests::NameRequestStats {
+            places,
+            waiters,
+            entered: self.name_entered.load(Ordering::Acquire),
+            outstanding: places.saturating_add(waiters),
+        }
     }
 
     /// The region's asset worker takes this once and stores each admitted

@@ -174,22 +174,18 @@
 //!     that caller to this row and `avatar-run-mod-4.txt` is the channel that
 //!     reaches the edge.
 //!
+//! Q814 (P3.14c2) lands the producer this paragraph used to name as missing:
+//! `PushCharacterBodyContact` (3195-3216) from both `OnContactRemoved`'s `End`
+//! (3152-3153) and `FinishCharacterContacts`'s per-note call (3410),
+//! `PushCharacterCharacterContact` (3718-3739), and the `_charVsChar`
+//! registration (1054, 3157-3161) with the resize re-wire (3927-3931). The
+//! scene's ring carries the avatar side now — `SceneContactPhase::End`, and the
+//! four user-data fields `JoltScene.cs` 3351-3362 reads to tell an avatar from a
+//! body and one avatar from another — and `scene_contacts()` delivers them.
+//! What the frame does with a report (the collision plane, the feet, the script
+//! collision events) is P3.15c (Q153c) and is not here.
+//!
 //! What is still left to its own row, and why it is inert here:
-//!   - `PushCharacterBodyContact` (3195-3216), `PushCharacterCharacterContact`
-//!     (3718-3739), the `_charVsChar` registration (1054, 3157-3161) and
-//!     `OnContactRemoved`'s `End` phase — the ring's avatar side, unlanded.
-//!     This paragraph named P3.18c (Q152) as its owner. That row landed as
-//!     `fbc56a1bf7` and built the consumer half only: `ActorSets::dispatch`'s
-//!     avatar block, `Actor.avatar` and `collision_plane` in `collision.rs`,
-//!     touching no file of the native layer. The producer is what is missing,
-//!     and the contact row named above (P3.14c, Q149) owns it. The scene's
-//!     contact ring carries a `body1`/`body2` scene-handle pair and only
-//!     `Begin` and `Persist` phases (`native.rs` 2398-2403, 2419-2434), and a
-//!     `CharacterVirtual` is not in the broad phase, so no avatar pair reaches
-//!     it; a report carrying `BodyId.Invalid` for the avatar has nowhere to
-//!     go. The listener registers only `OnContactAdded` and
-//!     `OnContactPersisted`, and its other nine procs are null, as
-//!     [`new_character_contact_listener`] records.
 //!   - `SweepCharacterAgainstSensors` (the sensor rows): the scene holds no
 //!     sensor.
 //!   - the hover spring and the constant force (`SetCharacterHover`,
@@ -317,6 +313,37 @@ const LEVEL_MIN_LENGTH: f32 = 1e-3;
 /// cap does.
 const AVATAR_CONTACT_CAP: usize = 256;
 
+/// Q814 (P3.14c2) — the contact reports one character may queue in one step,
+/// the `physics.avatar-contact-reports` bound.
+///
+/// A standing avatar re-reports its floor every step, which is the pin's own
+/// comment at 3130-3131 and what the Persist gate exists to suppress, so the
+/// per-step count is the bound this row adds. The pin caps nothing per avatar
+/// and leaves the whole scene to its ring (`MaxContactConstraints * 2`,
+/// reported as `physics.contacts`), so this is tighter than the pin on purpose
+/// and the difference is recorded in `docs/found/Q814.md`.
+///
+/// The value is [`AVATAR_CONTACT_CAP`], Jolt's own `CharacterVirtual::
+/// mMaxNumHits` default, for the same reason it is that value: one noted
+/// contact makes one report from `FinishCharacterContacts` (3410), the same
+/// contact can make an `End` from `OnContactRemoved` (3152-3153), and an
+/// avatar-vs-avatar contact makes one of its own (3718-3739), so the note cap
+/// is the count Jolt itself puts under one character update and the bound is
+/// not tighter than what the engine hands the listener.
+///
+/// **What is dropped first is the report that arrives past the cap**, in
+/// arrival order within the step. The `End`s and the avatar-vs-avatar reports
+/// of an update that met its note cap go first, then the tail of
+/// `FinishCharacterContacts`'s own per-note reports, which is the last source
+/// to run. A dropped report is a collision event that step does not raise, and
+/// the loss is one step of a prim's event set rather than a stuck collision:
+/// the reader keeps a contact that is missing only because neither body is
+/// awake (`JoltScene.cs` 3365-3369), and a contact the engine stopped
+/// reporting ends there for everyone. Every drop is counted and leaves a
+/// readout through `physics.avatar-contact-reports`, at the step's end, beside
+/// the note cap's own.
+const AVATAR_REPORT_CAP: usize = AVATAR_CONTACT_CAP;
+
 /// `StrikeAvatarInTheWay`'s own cast bound. The pin asks
 /// `CollisionCollectorType.ClosestHit` (3669-3670), returns on an empty list
 /// and reads exactly `_avatarCastHits[0]` (3671-3673), so one hit is all it
@@ -392,6 +419,45 @@ pub(crate) struct CharacterSlot {
     /// Notes dropped at [`AVATAR_CONTACT_CAP`] since the last drain, reported
     /// through `physics.avatar-contacts`. The pin's list does not cap.
     contact_drops: u64,
+    /// The scene's contact law, copied at create: where the three character
+    /// reports go (`PushCharacterBodyContact` 3195-3216 and
+    /// `PushCharacterCharacterContact` 3718-3739 push into the ring through
+    /// it) and where the touched body's `WantsContactEvents` is read for the
+    /// Persist gate (3198). The ring mutex is the only shared state the
+    /// callbacks take, as [`super::ContactLaw::push_report`] records, so the
+    /// pointer is a copy of an address and not a borrow of the scene: the
+    /// scene is mutably borrowed by `step_character` while this callback runs.
+    /// Boxed once by `RegionScene::new` and never moved, so the address holds
+    /// for the scene's life.
+    law: *const super::ContactLaw,
+    /// `rec.WantsContactEvents` (3069): the avatar's own half of the Persist
+    /// gate at 3198-3200. It lives here and not on [`CharacterEntry`] because
+    /// the callback that reads it cannot reach the entry, and one writer per
+    /// flag is the rule `CharacterSlot`'s own doc states for `Placed`:
+    /// `add_character` writes it from the descriptor and
+    /// `set_character_wants_contact_events` (3810-3818) is its only other
+    /// writer, to both at once.
+    wants: bool,
+    /// `rec.StepVelocity`: the velocity this character's step asked for, which
+    /// `PushCharacterCharacterContact` (3724) subtracts from the other
+    /// controller's live velocity to get the report's relative speed. The step
+    /// writes it beside the entry's own copy, as it writes `Placed`'s; the
+    /// callback cannot reach the entry, and the avatar-vs-avatar report is
+    /// raised from inside the extended update, before the step has returned.
+    step_velocity: [f32; 3],
+    /// Reports this character has queued in the step now running, against
+    /// [`AVATAR_REPORT_CAP`]. `step_character` zeroes it before the extended
+    /// update, so the bound is per step and per avatar, as the row's brief
+    /// asks; the ring's own cap is the scene-wide backstop beside it.
+    queued: u32,
+    /// Reports dropped at [`AVATAR_REPORT_CAP`] in the step now running,
+    /// reported through `physics.avatar-contact-reports` by
+    /// [`report_step_report_drops`], which `finish_character_contacts` calls
+    /// after its per-note report loop and not before it. Unlike [`Self::queued`],
+    /// which `step_character` resets, nothing else clears this: a drop is
+    /// reported once. The read covers the step's first two sources and not its
+    /// third — the post-loop `RefreshContacts` pass, which waits a step.
+    report_drops: u64,
 }
 
 impl CharacterSlot {
@@ -418,34 +484,33 @@ impl CharacterSlot {
     }
 }
 
-/// The process's one character-contact-procs table (Q149, P3.14c).
+/// The process's one character-contact-procs table (Q149, P3.14c; the five
+/// character reports are Q814, P3.14c2).
 ///
 /// joltc keeps one table for the process, as it does for the body contact
 /// listener (`native.rs` 12656), so every character listener in the crate
 /// calls the same procs and each carries its own [`CharacterSlot`].
 ///
-/// Three of the pin's eleven slots stay empty, each because the path that
-/// fills it belongs to a later row and nothing in this one reads it:
-///   - `OnContactRemoved` (3153) pushes an `End` report into the scene's
-///     contact ring. The ring carries no avatar side and no `End` phase
-///     (`native.rs` 2398-2403, 2419-2434): avatar contact reporting is
-///     unlanded, and Q152 (P3.18c) — the row that owns the feet threshold, the
-///     two recipients and the wire plane — landed its consumer half in
-///     `collision.rs` and no file of the native layer.
-///     `PushCharacterBodyContact` (3195) is therefore not ported, and
-///     with it `SetCharacterWantsContactEvents`'s observable half (3810) —
-///     the flag rides the record and the gate reads it, as the pin's does.
-///   - `OnCharacterContactAdded` and `OnCharacterContactPersisted` (3162-3165)
-///     push an avatar-vs-avatar report through `PushCharacterCharacterContact`
-///     (3718). No recording holds two avatars, and the report is the same
-///     unwired ring, so the avatar-pair registration
-///     (`CharacterVsCharacterCollisionSimple`, 1054 and 3157-3161) is left to
-///     that row too. One avatar registers nothing to collide with, so nothing
-///     this row can reach differs.
-///   - `OnAdjustBodyVelocity`, `OnContactValidate`,
-///     `OnCharacterContactValidate`, `OnContactSolve` and
-///     `OnCharacterContactSolve` (3143-3160): the pin does not subscribe to
-///     any of them.
+/// Five of the pin's eleven slots are set, exactly the five `WireCharacter`
+/// (3143-3166) subscribes to:
+///   - `OnContactAdded` and `OnContactPersisted` (3150-3151) note the contact
+///     for `FinishCharacterContacts` and write the loose body's push terms
+///     (`NoteCharacterBodyContact` 3223-3250).
+///   - `OnContactRemoved` (3152-3153) pushes an `End` report through
+///     `PushCharacterBodyContact` (3195-3216), from inside the callback.
+///   - `OnCharacterContactAdded` and `OnCharacterContactPersisted`
+///     (3162-3165) push the avatar-vs-avatar report through
+///     `PushCharacterCharacterContact` (3718-3739), which needs the
+///     `_charVsChar` registration at 3157-3161 to fire at all.
+///
+/// The other six stay empty because the pin subscribes to none of them:
+/// `OnAdjustBodyVelocity`, `OnContactValidate`, `OnCharacterContactValidate`,
+/// `OnCharacterContactRemoved`, `OnContactSolve` and
+/// `OnCharacterContactSolve`. `WireCharacter` is the pin's only writer of a
+/// character listener, so an empty slot here is the pin's own null, and a
+/// validation slot left empty is what makes joltc accept every contact without
+/// converting the collide result, as `CONTACT_PROCS`'s own doc records for the
+/// body listener.
 static CHARACTER_CONTACT_PROCS: JPH_CharacterContactListener_Procs =
     JPH_CharacterContactListener_Procs {
         OnAdjustBodyVelocity: None,
@@ -453,9 +518,9 @@ static CHARACTER_CONTACT_PROCS: JPH_CharacterContactListener_Procs =
         OnCharacterContactValidate: None,
         OnContactAdded: Some(on_character_contact_added),
         OnContactPersisted: Some(on_character_contact_persisted),
-        OnContactRemoved: None,
-        OnCharacterContactAdded: None,
-        OnCharacterContactPersisted: None,
+        OnContactRemoved: Some(on_character_contact_removed),
+        OnCharacterContactAdded: Some(on_character_vs_character_contact_added),
+        OnCharacterContactPersisted: Some(on_character_vs_character_contact_persisted),
         OnCharacterContactRemoved: None,
         OnContactSolve: None,
         OnCharacterContactSolve: None,
@@ -630,6 +695,402 @@ unsafe fn note_character_contact(
     });
 }
 
+/// `WireCharacter`'s `OnContactRemoved` (3152-3153): a contact this character's
+/// update was carrying has ended, so push the `End` report. The pin passes
+/// `default` for the point and the normal and takes `relativeSpeed`'s `0f`
+/// default, and the Persist gate at 3198-3200 does not reach an `End`.
+///
+/// # Safety
+/// joltc's arguments for this listener, live for this call: `user` is the user
+/// data of a listener made by [`new_character_contact_listener`], `character`
+/// the controller the listener is registered on, and the two ids the contact
+/// Jolt dropped.
+unsafe extern "C" fn on_character_contact_removed(
+    user: *mut c_void,
+    character: *const JPH_CharacterVirtual,
+    body: JPH_BodyID,
+    sub_shape: JPH_SubShapeID,
+) {
+    if user.is_null() || character.is_null() {
+        return;
+    }
+    // SAFETY:
+    // Ownership: `user` is the address of this scene's boxed slot; the listener
+    // that carries it was created from that same address and is destroyed
+    // before the slot is freed.
+    // Lifetime: the slot outlives the call — the controller it is registered
+    // on is alive until `remove_character` or `Drop`, and this callback only
+    // runs from that controller's `ExtendedUpdate`.
+    // Threading: the callback runs on the thread that called
+    // `JPH_CharacterVirtual_ExtendedUpdate`, the physics thread, under
+    // `system_lock`, so no step, create or destroy runs during it. This is the
+    // case the row's brief singles out — a character removed or resized while a
+    // callback runs — and both are answered by that same ordering: the slot is
+    // freed only by `remove_character` and by `Drop`, which run on this thread
+    // outside any `ExtendedUpdate`, so no callback can be inside one when the
+    // slot goes; and `replace_character_for_support_radius` keeps the slot,
+    // takes the old controller out of the avatar-vs-avatar registry, destroys
+    // it and re-attaches this listener to the replacement, so a resize cannot
+    // leave `user` pointing at a controller being destroyed nor a registry
+    // holding one.
+    // Bounds: one slot, of at most `REGION_MAX_CHARACTERS` characters; the
+    // report it queues is counted against [`AVATAR_REPORT_CAP`].
+    let slot = unsafe { &mut *user.cast::<CharacterSlot>() };
+    // SAFETY:
+    // Ownership: the read copies one 64-bit value out and takes no ownership.
+    // Lifetime: `character` is live for this call.
+    // Threading: as above; this thread holds `system_lock`.
+    // Bounds: one controller.
+    let user_data =
+        u32::try_from(unsafe { JPH_CharacterVirtual_GetUserData(character.cast_mut()) })
+            .unwrap_or(0);
+    // SAFETY: as this function's own; `slot.law` is the scene's boxed law and
+    // the phase is the one the pin's subscription at 3152-3153 names.
+    unsafe {
+        push_character_body_contact(
+            slot,
+            body,
+            sub_shape,
+            user_data,
+            CharacterReportGeometry::NONE,
+            ContactPhase::End,
+        );
+    }
+}
+
+/// `WireCharacter`'s `OnCharacterContactAdded` (3162-3163).
+///
+/// # Safety
+/// joltc's arguments for this listener, live for this call, as for
+/// [`on_character_contact_removed`]; the settings pointer is one Jolt writes
+/// back and this report does not read.
+unsafe extern "C" fn on_character_vs_character_contact_added(
+    user: *mut c_void,
+    character: *const JPH_CharacterVirtual,
+    contact: *const JPH_CharacterContact,
+    _settings: *mut JPH_CharacterContactSettings,
+) {
+    // SAFETY: as this function's own; the phase is the one the pin's
+    // subscription at 3162 names.
+    unsafe { push_character_character_contact(user, character, contact, ContactPhase::Begin) }
+}
+
+/// `WireCharacter`'s `OnCharacterContactPersisted` (3164-3165).
+///
+/// # Safety
+/// As for [`on_character_vs_character_contact_added`].
+unsafe extern "C" fn on_character_vs_character_contact_persisted(
+    user: *mut c_void,
+    character: *const JPH_CharacterVirtual,
+    contact: *const JPH_CharacterContact,
+    _settings: *mut JPH_CharacterContactSettings,
+) {
+    // SAFETY: as above; the phase is the one the pin's subscription at 3164
+    // names.
+    unsafe { push_character_character_contact(user, character, contact, ContactPhase::Persist) }
+}
+
+/// The ring's phase byte for a [`ContactPhase`]. `PHASE_END` is the byte the
+/// body listener already writes, so one ring carries one encoding.
+fn phase_byte(phase: ContactPhase) -> u8 {
+    match phase {
+        ContactPhase::Begin => super::PHASE_BEGIN,
+        ContactPhase::Persist => super::PHASE_PERSIST,
+        ContactPhase::End => super::PHASE_END,
+    }
+}
+
+/// Queue one character report in the scene's ring, against
+/// [`AVATAR_REPORT_CAP`]. A report past the cap is counted and not held, as
+/// the ring's own `Push` counts one past [`super::CONTACT_RING_CAP`]: the
+/// per-avatar bound is the tighter of the two for one avatar, and the ring's is
+/// the scene-wide backstop. [`AVATAR_REPORT_CAP`] records what is dropped
+/// first.
+///
+/// # Safety
+/// `slot.law` is this scene's boxed contact law, alive for the scene's life.
+unsafe fn queue_character_report(slot: &mut CharacterSlot, report: super::StoredReport) {
+    if slot.queued >= AVATAR_REPORT_CAP as u32 {
+        slot.report_drops = slot.report_drops.saturating_add(1);
+        return;
+    }
+    slot.queued = slot.queued.saturating_add(1);
+    // SAFETY:
+    // Ownership: `push_report` takes the report by value, and the ring mutex is
+    // the only shared state it takes, as its own doc records.
+    // Lifetime: `slot.law` is boxed once by `RegionScene::new` and never moved,
+    // so the address holds until the scene drops it — after every controller
+    // and therefore after every callback.
+    // Threading: the physics thread, inside one of this scene's own
+    // `ExtendedUpdate` or just outside it; the mutex excludes the body
+    // listener's callbacks, which run on the job workers inside `Update2`.
+    // Bounds: one report, of at most `AVATAR_REPORT_CAP` per avatar per step.
+    unsafe { &*slot.law }.push_report(report);
+}
+
+/// Read and zero the step's report drops, and report them through
+/// `physics.avatar-contact-reports` in the same shape as the note cap's
+/// `physics.avatar-contacts` readout — the configured cap and the observed
+/// count past it, under its own id, so a standing avatar that re-reports its
+/// floor every step leaves a countable trace of what the bound dropped and
+/// which of the two bounds it was.
+///
+/// Where this is called from is the whole reason it is its own function.
+/// `finish_character_contacts` calls it once on each of its two exits, and only
+/// after every report the extended update and that loop queue: the `End`s and
+/// the avatar-vs-avatar reports the update raised from inside its callbacks, and
+/// then the per-note report it makes for each contact at 3410 — which
+/// `docs/limits/physics.avatar-contact-reports.md` names as "the last of the
+/// three sources to run". A read above that loop would report a count that does
+/// not describe the step it was raised for, and leave the loop's own drops for
+/// the next step's readout to report as its own, or lose them when
+/// `remove_character` frees the slot first. The step's third source — the
+/// `RefreshContacts` pass after this function — is a recorded gap, not covered.
+fn report_step_report_drops(slot: &mut CharacterSlot) {
+    let report_drops = slot.report_drops;
+    slot.report_drops = 0;
+    if report_drops > 0 {
+        ferroan_diag::drop_bound(
+            ferroan_diag::PHYSICS_AVATAR_CONTACT_REPORTS,
+            ferroan_diag::Kind::Hard,
+            AVATAR_REPORT_CAP as u64,
+            (AVATAR_REPORT_CAP as u64).saturating_add(report_drops),
+            "physics.avatar-contact-reports",
+        );
+    }
+}
+
+/// The geometry one character report carries: the contact point, the normal
+/// from the avatar into what it touches, and how fast the two close along that
+/// normal. Kept as one value because the `End` report has none of the three —
+/// `OnContactRemoved`'s call passes `default` for the point and the normal and
+/// takes `relativeSpeed`'s `0f` default (3152-3153) — and [`CharacterReportGeometry::NONE`]
+/// is that call's argument.
+#[derive(Clone, Copy)]
+struct CharacterReportGeometry {
+    point: [f32; 3],
+    normal: [f32; 3],
+    relative_speed: f32,
+}
+
+impl CharacterReportGeometry {
+    /// The `End` report's geometry: no point, no normal, no speed.
+    const NONE: Self = Self {
+        point: [0.0; 3],
+        normal: [0.0; 3],
+        relative_speed: 0.0,
+    };
+
+    /// One noted contact's geometry, with the relative speed
+    /// `FinishCharacterContacts` computed at 3360 from the two point velocities
+    /// and the contact normal.
+    fn of(contact: &CharacterBodyContact, v_body: [f32; 3], v_char: [f32; 3]) -> Self {
+        Self {
+            point: contact.point,
+            normal: contact.normal,
+            relative_speed: dot(
+                [
+                    v_body[0] - v_char[0],
+                    v_body[1] - v_char[1],
+                    v_body[2] - v_char[2],
+                ],
+                contact.normal,
+            ),
+        }
+    }
+}
+
+/// `PushCharacterBodyContact` (3195-3216): push an avatar-vs-BODY contact into
+/// the ring. Side A is the avatar — `BodyId.Invalid`, because a character is
+/// not a solver body, with its own id on `UserDataA` **and** on
+/// `ChildUserDataA`, since a character has no sub-shapes and is itself the
+/// struck part (3205-3206) — and side B is the touched body. `Persist` is
+/// forwarded only if the avatar or the other body wants events (3198-3200);
+/// `Begin` and `End` are never gated.
+///
+/// Side B's own user data and struck part are left to the drain
+/// (`RegionScene::struck_part`), which resolves both from the scene's handle
+/// table: the only path that calls this from inside a callback is
+/// `OnContactRemoved`, whose body may already be gone, and a native read of a
+/// possibly-freed body is what the pin's reverse map exists to avoid.
+///
+/// # Safety
+/// `user_data` is this character's own id, read from its controller. `slot` is
+/// the boxed block the listener's user data carries, alive and not being freed,
+/// and `slot.law` is the scene's boxed contact law.
+unsafe fn push_character_body_contact(
+    slot: &mut CharacterSlot,
+    body: u32,
+    sub_shape: u32,
+    user_data: u32,
+    geometry: CharacterReportGeometry,
+    phase: ContactPhase,
+) {
+    // SAFETY:
+    // Ownership: `wants` reads one map entry and takes no ownership.
+    // Lifetime: as `queue_character_report`'s for `slot.law`.
+    // Threading: the map is a `RwLock` the physics thread writes outside
+    // `Update2` and a callback reads inside it, as `ContactLaw::wants` records.
+    // Bounds: one body id, looked up in a map that answers false for an absent
+    // body, and one slot.
+    let other_wants = unsafe { &*slot.law }.wants(body);
+    if phase == ContactPhase::Persist && !(slot.wants || other_wants) {
+        return;
+    }
+    // SAFETY: as this function's own; the report names this character on side
+    // A and the touched body on side B, and side B's user data is the drain's.
+    unsafe {
+        queue_character_report(
+            slot,
+            super::StoredReport {
+                a: INVALID_BODY,
+                b: body,
+                phase: phase_byte(phase),
+                point: geometry.point,
+                normal: geometry.normal,
+                relative_speed: geometry.relative_speed,
+                // A controller-resolved contact; no solver impulse (3211).
+                impulse: 0.0,
+                user_a: user_data,
+                child_user_a: user_data,
+                user_b: 0,
+                child_user_b: 0,
+                sub_shape,
+            },
+        );
+    }
+}
+
+/// `PushCharacterCharacterContact` (3718-3739): push an avatar-vs-AVATAR
+/// contact. Both sides are avatars and carry no body, so `a` and `b` are both
+/// [`INVALID_BODY`] and the two user-data pairs name them; the reader tells the
+/// pair apart at `JoltScene.cs` 3359 by both sides being invalid and both being
+/// avatars it knows.
+///
+/// The gate is this avatar's own flag alone (3721-3722). The pin's note
+/// beside it claims the other avatar reports its own side symmetrically; the
+/// recording's pair case and the port's pair scene each show one side only.
+///
+/// # Safety
+/// As [`push_character_body_contact`], and `character` must be the controller
+/// this slot's listener is registered on, with `contact` the avatar-vs-avatar
+/// contact Jolt collected for it.
+unsafe fn push_character_character_contact(
+    user: *mut c_void,
+    character: *const JPH_CharacterVirtual,
+    contact: *const JPH_CharacterContact,
+    phase: ContactPhase,
+) {
+    if user.is_null() || character.is_null() || contact.is_null() {
+        return;
+    }
+    // SAFETY: as [`on_character_contact_removed`]'s for the slot: the same
+    // boxed block, the same ordering against a remove or a resize, and the same
+    // physics thread under `system_lock`.
+    let slot = unsafe { &mut *user.cast::<CharacterSlot>() };
+    if phase == ContactPhase::Persist && !slot.wants {
+        return;
+    }
+    // SAFETY:
+    // Ownership: the reads copy values out and take no ownership; `characterB`
+    // is the other controller, which Jolt keeps alive for the update that
+    // reports the contact.
+    // Lifetime: `contact` is live for this call and both controllers outlive
+    // it; this thread holds `system_lock`, so no controller is destroyed during
+    // the reads.
+    // Threading: the physics thread inside `ExtendedUpdate`, as above. The
+    // `cast_mut` hands joltc a `*mut` for two calls that write nothing: the
+    // velocity out-param and the user-data read, the same shape
+    // `note_character_contact`'s ground reads use.
+    // Bounds: one controller, one vector and one slot.
+    let (other_user_data, relative_speed) = unsafe {
+        let other = (*contact).characterB;
+        if other.is_null() {
+            (0, 0.0)
+        } else {
+            let user_data =
+                u32::try_from(JPH_CharacterVirtual_GetUserData(other.cast_mut())).unwrap_or(0);
+            let mut other_velocity = zero_vec();
+            JPH_CharacterVirtual_GetLinearVelocity(other.cast_mut(), &mut other_velocity);
+            // This avatar moves with the velocity of its step; the other with
+            // the one it last stepped with (3723-3724).
+            let closing = [
+                other_velocity.x - slot.step_velocity[0],
+                other_velocity.y - slot.step_velocity[1],
+                other_velocity.z - slot.step_velocity[2],
+            ];
+            (user_data, dot(closing, character_normal(contact)))
+        }
+    };
+    // SAFETY:
+    // Ownership: the read copies one 64-bit value out of the controller and
+    // takes no ownership.
+    // Lifetime: `character` is live for this call.
+    // Threading: as above.
+    // Bounds: one controller.
+    let user_data =
+        u32::try_from(unsafe { JPH_CharacterVirtual_GetUserData(character.cast_mut()) })
+            .unwrap_or(0);
+    // SAFETY: as this function's own; `contact` is live for this call and its
+    // three fields are copied out by value.
+    let (point, normal) = unsafe { (contact_points(contact), character_normal(contact)) };
+    // SAFETY: as this function's own; the report names both avatars on sides
+    // with no body, and the pin's `relativeSpeed` is the one computed above.
+    unsafe {
+        queue_character_report(
+            slot,
+            super::StoredReport {
+                a: INVALID_BODY,
+                b: INVALID_BODY,
+                phase: phase_byte(phase),
+                point,
+                normal,
+                relative_speed,
+                // A controller-resolved contact; no solver impulse (3735).
+                impulse: 0.0,
+                user_a: user_data,
+                // Avatars have no sub-shapes; each side is its own part (3731).
+                child_user_a: user_data,
+                user_b: other_user_data,
+                child_user_b: other_user_data,
+                sub_shape: 0,
+            },
+        );
+    }
+}
+
+/// `WireCharacter`'s normal for a character contact (3150, 3162-3165): Jolt 5.6
+/// hands the listener `mContactNormal` pointing toward the character, so the
+/// module's normal — from the avatar into what it touches — is the negation.
+fn character_normal(contact: *const JPH_CharacterContact) -> [f32; 3] {
+    // SAFETY: `contact` is joltc's for this call and live; the three fields are
+    // copied out by value. Callers hold `system_lock` on the physics thread, as
+    // the two push functions' own SAFETY comments record.
+    unsafe {
+        [
+            -(*contact).contactNormal.x,
+            -(*contact).contactNormal.y,
+            -(*contact).contactNormal.z,
+        ]
+    }
+}
+
+/// The contact's world-space point (3149, 3151).
+///
+/// # Safety
+/// `contact` is joltc's for this call and live, on the physics thread under
+/// `system_lock`, as the callers record.
+unsafe fn contact_points(contact: *const JPH_CharacterContact) -> [f32; 3] {
+    // SAFETY: as this function's own; the three fields are copied out by value.
+    unsafe {
+        [
+            (*contact).position.x,
+            (*contact).position.y,
+            (*contact).position.z,
+        ]
+    }
+}
+
 /// The `ExtendedUpdateSettings` defaults JoltPhysicsSharp 2.22.0's
 /// constructor gives (its `WalkStairsMinStepForward` and
 /// `WalkStairsStepForwardTest`; `StickToFloorStepDown`, `WalkStairsStepUp`
@@ -793,15 +1254,6 @@ pub(crate) struct CharacterEntry {
     pub(crate) jump_speed: f32,
     pub(crate) mass: f32,
     pub(crate) step_height: f32,
-    /// `rec.WantsContactEvents` (3069): the Persist gate
-    /// `PushCharacterBodyContact` (3199) reads. `SetCharacterWantsContactEvents`
-    /// (3810) writes it through `set_character_wants_contact_events`; its only
-    /// reader is that report, and the report is unlanded — Q152 (P3.18c) landed
-    /// its consumer half in `collision.rs` and no file of the native layer — so
-    /// the flag rides the record with no reader here and the field is gated out
-    /// of a production build until then.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) wants_contact_events: bool,
     /// `rec.Carry` (5560): the velocity an avatar arrived with, written by
     /// `SetCharacterCarry` (3989) and faded by `RelaxArrivalCarry` (4008).
     pub(crate) carry: [f32; 3],
@@ -926,6 +1378,15 @@ impl RegionScene {
         {
             return Err(NativeError::Bounds);
         }
+        // The scene's contact law, whose address the slot carries so a callback
+        // can push a character report into the ring without reaching the scene
+        // (`step_character` holds it mutably). `RegionScene::new` makes the sink
+        // a `ContactSink::Law` and never changes it, so this is always
+        // `Some`; the arm is the invariant's refusal, before any allocation.
+        let law: *const super::ContactLaw = match self.sink.law() {
+            Some(law) => law as *const super::ContactLaw,
+            None => return Err(NativeError::System),
+        };
         let push_allowance = at_least(0.0, self.settings.avatar_push_max_speed);
         let position = vec3(desc.position);
         let rotation = quat(desc.orientation);
@@ -936,7 +1397,9 @@ impl RegionScene {
         // Ownership: the capsule, the wrapper and the controller are created
         // here; on every failure path below the objects already created are
         // destroyed before the error returns, and the one that survives goes
-        // into the entry, whose destroys are `remove_character` and `Drop`.
+        // into the entry, whose destroys are `remove_character` and `Drop`. A
+        // controller already added to `self.char_vs_char` leaves that registry
+        // before it is destroyed, on every path that destroys one.
         // The marker body is created through the body interface and removed
         // the same way. `cook_standing_capsule` hands its pair over on the one
         // path that returns it and destroys both on every other.
@@ -981,6 +1444,13 @@ impl RegionScene {
                 struck_by: Vec::new(),
                 contacts: Vec::new(),
                 contact_drops: 0,
+                law,
+                // `rec.WantsContactEvents` (3069), from the descriptor: the
+                // avatar's half of the Persist gate.
+                wants: desc.wants_contact_events,
+                step_velocity: [0.0; 3],
+                queued: 0,
+                report_drops: 0,
             }));
             let listener = new_character_contact_listener(&mut *slot);
             if listener.is_null() {
@@ -1005,6 +1475,27 @@ impl RegionScene {
             // Bounds: one controller and one listener.
             JPH_CharacterVirtual_SetListener(character, listener);
             (*slot).listener = listener;
+            // `WireCharacter`'s avatar-vs-avatar half (3157-3161): register in
+            // the shared collision so the two capsules push and block, and point
+            // the controller at it so Jolt reports the pair's contacts to this
+            // listener. `RegionScene::new` refuses a scene whose registry is
+            // null, so the address is this scene's one and is alive until its
+            // `Drop`, after every controller.
+            // SAFETY:
+            // Ownership: neither call takes ownership of the controller; the
+            // registry holds a borrow of it and the scene holds the registry.
+            // Lifetime: `character` is the controller created above and
+            // `self.char_vs_char` the registry `new` made; both outlive this
+            // call, and `remove_character` takes the controller out of the
+            // registry before it destroys it.
+            // Threading: the caller is the physics thread and holds
+            // `system_lock`, so no step and no other registration runs during
+            // it.
+            // Bounds: one controller into one registry of at most
+            // `REGION_MAX_CHARACTERS`, the bound `add_character` checks at its
+            // head.
+            JPH_CharacterVsCharacterCollisionSimple_AddCharacter(self.char_vs_char, character);
+            JPH_CharacterVirtual_SetCharacterVsCharacterCollision(character, self.char_vs_char);
             let mut marker_id = 0u32;
             let mut marker_slot = 0u32;
             let creation = JPH_BodyCreationSettings_Create3(
@@ -1022,6 +1513,18 @@ impl RegionScene {
                 // — reporting it here would name a bound the attempted count
                 // had not reached. The controller and the two shapes leave
                 // together, controller first as `remove_character` orders them.
+                //
+                // The registry goes first of all, as `RemoveCharacter` orders
+                // it (3770-3771): the controller was added to `_charVsChar`
+                // above, and the registry holds a borrow of it that it reads
+                // when it collides the pair. Destroying the controller with
+                // the borrow left in place would leave the next step colliding
+                // against freed memory, and this is the one path in the
+                // function that destroys a controller already registered.
+                JPH_CharacterVsCharacterCollisionSimple_RemoveCharacter(
+                    self.char_vs_char,
+                    character,
+                );
                 JPH_CharacterBase_Destroy(base(character));
                 JPH_Shape_Destroy(wrapper);
                 JPH_Shape_Destroy(inner);
@@ -1068,7 +1571,6 @@ impl RegionScene {
                 jump_speed: desc.jump_speed,
                 mass: desc.mass,
                 step_height: desc.step_height,
-                wants_contact_events: desc.wants_contact_events,
                 carry: [0.0; 3],
                 resting: Vec::new(),
                 slot,
@@ -1410,7 +1912,12 @@ impl RegionScene {
             }
         }
         if at_least(0.01, radius) != entry.support_radius {
-            Self::replace_character_for_support_radius(entry, &self.settings, self.system);
+            Self::replace_character_for_support_radius(
+                entry,
+                &self.settings,
+                self.system,
+                self.char_vs_char,
+            );
         }
         Ok(())
     }
@@ -1427,13 +1934,19 @@ impl RegionScene {
     /// `void`. **D257** records the divergence and why the port cannot throw;
     /// docs/found/Q151.md carries it beside the row's measurements.
     ///
-    /// The avatar-vs-avatar registry and `WireCharacter`'s contact handlers
-    /// have no writer in this port (the module note), so there is nothing to
-    /// remove and nothing to re-wire. The caller holds `system_lock`.
+    /// `WireCharacter`'s re-wire is this function's last act (3927-3931): the
+    /// old controller leaves the avatar-vs-avatar registry, the listener goes
+    /// back on the replacement, and the replacement takes the old controller's
+    /// place in the registry. Q814 (P3.14c2) lands it; before that row the
+    /// resized avatar kept no listener at all, because
+    /// `CharacterVirtual::mListener` is a raw pointer the controller does not
+    /// own (`vendor/JoltPhysics/Jolt/Physics/Character/CharacterVirtual.h` 693)
+    /// and nothing re-attached it. The caller holds `system_lock`.
     fn replace_character_for_support_radius(
         entry: &mut CharacterEntry,
         scene: &super::SceneSettings,
         system: *mut JPH_PhysicsSystem,
+        char_vs_char: *mut JPH_CharacterVsCharacterCollision,
     ) {
         let old = entry.character;
         let mut position = zero_vec();
@@ -1492,17 +2005,35 @@ impl RegionScene {
         // SAFETY:
         // Ownership: the replacement was created here and the entry takes it;
         // `old` is destroyed once, after the replacement is fully wired, in
-        // the pin's order (3927-3929).
+        // the pin's order (3927-3929). The registry takes a borrow of each
+        // controller and owns neither: `old` leaves it before the destroy and
+        // `replacement` enters it after, so no borrow outlives what it names.
+        // `entry.slot` and the listener behind `(*entry.slot).listener` are
+        // untouched by this block — the listener is one object re-attached to a
+        // second controller, not a second listener — so the slot's own
+        // `listener` field stays correct and `remove_character` still destroys
+        // it exactly once.
         // Lifetime: `settings` is a local the create copies out of; the shape
-        // it points at is `entry.wrapper`, which outlives the call.
-        // Threading: the caller holds `system_lock`.
-        // Bounds: one controller, one slope angle, one user data and one
-        // vector.
+        // it points at is `entry.wrapper`, which outlives the call. `char_vs_char`
+        // is this scene's registry, alive until `Drop`. `character` is live for
+        // every call below: `old` until its destroy and `replacement` after it.
+        // Threading: the caller holds `system_lock`, so no `Update2`, no step,
+        // no destroy and no character callback runs during the block — which is
+        // what makes it safe to move a controller between the registry and the
+        // listener while the scene is live.
+        // Bounds: one controller, one slope angle, one user data, one vector,
+        // one listener and one registry, against at most `REGION_MAX_CHARACTERS`.
         unsafe {
             JPH_CharacterBase_SetMaxSlopeAngle(base(replacement), entry.max_slope_angle);
             JPH_CharacterVirtual_SetUserData(replacement, u64::from(entry.user_data));
             JPH_CharacterVirtual_SetLinearVelocity(replacement, &velocity);
+            JPH_CharacterVsCharacterCollisionSimple_RemoveCharacter(char_vs_char, old);
             JPH_CharacterBase_Destroy(base(old));
+            // `WireCharacter(rec, replacement)` (3931): the listener back on
+            // the replacement, and the replacement in the registry.
+            JPH_CharacterVirtual_SetListener(replacement, (*entry.slot).listener);
+            JPH_CharacterVsCharacterCollisionSimple_AddCharacter(char_vs_char, replacement);
+            JPH_CharacterVirtual_SetCharacterVsCharacterCollision(replacement, char_vs_char);
         }
         entry.character = replacement;
         entry.support_radius = at_least(0.01, entry.capsule_radius);
@@ -1580,6 +2111,25 @@ impl RegionScene {
         // `system_lock`.
         // Bounds: the ids are ones this scene created.
         unsafe {
+            // `_charVsChar.Remove(rec.Character)` (`JoltPhysicsBackend.cs`
+            // 3770-3771, Pin9), before the controller goes: the registry holds
+            // a borrow of it and reads that borrow when it collides the pair,
+            // so a character left in it is a dangling pointer the next step
+            // dereferences. The pin removes it from the list and the registry
+            // before it destroys the marker body, and this keeps that order.
+            // SAFETY:
+            // Ownership: the call drops the registry's borrow and takes none of
+            // the controller; `entry.character` is destroyed below, once.
+            // Lifetime: `self.char_vs_char` is this scene's registry, alive
+            // until `Drop`, which runs after this call.
+            // Threading: the caller is the physics thread and holds
+            // `system_lock`, so no step and no callback reads the registry
+            // during the removal.
+            // Bounds: one controller of at most `REGION_MAX_CHARACTERS`.
+            JPH_CharacterVsCharacterCollisionSimple_RemoveCharacter(
+                self.char_vs_char,
+                entry.character,
+            );
             if entry.marker != 0 {
                 JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, entry.marker);
             }
@@ -2199,6 +2749,18 @@ impl RegionScene {
         // emptied here.
         unsafe {
             (*slot).contacts.clear();
+            // `rec.StepVelocity` (4236's neighbour), the slot's copy: the
+            // avatar-vs-avatar report subtracts it from the other controller's
+            // live velocity (3724), and that report is raised from inside the
+            // extended update below, before this step has returned.
+            (*slot).step_velocity = new_vel;
+            // The step's report queue opens at zero, so [`AVATAR_REPORT_CAP`]
+            // bounds one step and one avatar, as the row's brief asks. This is
+            // the step's one unconditional reset; `finish_character_contacts`
+            // reads and zeroes the drop count in `report_step_report_drops`,
+            // after its per-note report loop and on its no-contact exit. The
+            // `RefreshContacts` pass below is a third source, recorded as a gap.
+            (*slot).queued = 0;
         }
         // The Z-up remap of the stair settings (4242-4254), behind the
         // step-up gate (4246): `LooseAtSide`, which `FinishCharacterContacts`
@@ -2474,24 +3036,34 @@ impl RegionScene {
         Ok(())
     }
 
-    /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's Persist gate.
-    /// The gate reads it in `PushCharacterBodyContact` (3199), which is
-    /// unlanded — Q152 (P3.18c) landed its consumer half in `collision.rs` and
-    /// no file of the native layer; the flag rides the record and this is its
-    /// writer.
+    /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the
+    /// Persist gate `PushCharacterBodyContact` (3198-3200) reads. Q814
+    /// (P3.14c2) lands that gate, so this is now its writer and the flag lives
+    /// on [`CharacterSlot`], the block the callback can reach; the entry keeps
+    /// no copy, as `CharacterSlot`'s own doc records for `Placed`.
     pub(crate) fn set_character_wants_contact_events(
         &mut self,
         handle: u32,
         wants: bool,
     ) -> Result<(), NativeError> {
-        let Some(entry) = self
-            .characters
-            .iter_mut()
-            .find(|entry| entry.handle == handle)
-        else {
+        let Some(entry) = self.characters.iter().find(|entry| entry.handle == handle) else {
             return Ok(());
         };
-        entry.wants_contact_events = wants;
+        // SAFETY:
+        // Ownership: `entry.slot` is this character's own allocation, created
+        // by `add_character` and freed by `remove_character` or `Drop`; this
+        // writes one field of it.
+        // Lifetime: the slot outlives the call — the entry holds it and the
+        // listener that carries its address is destroyed before the slot is
+        // freed.
+        // Threading: the caller is the physics thread. No `ExtendedUpdate` runs
+        // against this controller outside `step_character`, and this setter is
+        // not called from inside one, so the write cannot race a callback's
+        // read of the same field.
+        // Bounds: one field of one slot.
+        unsafe {
+            (*entry.slot).wants = wants;
+        }
         Ok(())
     }
 
@@ -2594,11 +3166,12 @@ impl RegionScene {
     /// and scaled by its `PushStrength`, and never faster than the avatar moves
     /// that way.
     ///
-    /// `PushCharacterBodyContact` (3195) is not ported: the report it pushes
-    /// carries an avatar side and a relative speed the scene's ring does not
-    /// model (`native.rs` 2398-2403, 2419-2434), and that reporting is
-    /// unlanded — Q152 (P3.18c) landed its consumer half in `collision.rs` and
-    /// no file of the native layer.
+    /// Q814 (P3.14c2) lands this function's last act, the
+    /// `PushCharacterBodyContact` (3195-3216) call it makes per note at 3410 —
+    /// the one that runs outside the callback, with the relative speed 3360
+    /// computed — and the two readouts at the step's end: the note cap's
+    /// `physics.avatar-contacts` and the report bound's
+    /// `physics.avatar-contact-reports`.
     fn finish_character_contacts(&mut self, index: usize, ch: *mut JPH_CharacterVirtual, dt: f32) {
         let push_per_momentum = self.settings.avatar_object_push_per_momentum;
         let push_max_force = self.settings.avatar_object_push_max_force;
@@ -2639,6 +3212,13 @@ impl RegionScene {
             self.wake_what_no_longer_rests(index, &contacts);
         }
         if contacts.is_empty() {
+            // Nothing for the loop below to push, so this read is of the whole
+            // step's queueing: the `End`s and the avatar-vs-avatar reports the
+            // extended update raised from inside its callbacks.
+            // SAFETY: `slot` is this character's own allocation, as above, and
+            // outlives the call; this thread is the physics thread and holds
+            // `system_lock`, so no callback is running.
+            unsafe { report_step_report_drops(&mut *slot) };
             return;
         }
         let v_char = self.characters[index].step_velocity;
@@ -2647,7 +3227,6 @@ impl RegionScene {
             unsafe { JPH_CharacterBase_GetGroundState(base(ch)) == JPH_GroundState_OnGround };
         let push_scale = at_least(0.0, self.characters[index].push_strength);
         let mass = self.characters[index].mass;
-        let handle = self.characters[index].handle;
         let (half_height, radius) = (
             self.characters[index].capsule_half_height,
             self.characters[index].capsule_radius,
@@ -2756,13 +3335,120 @@ impl RegionScene {
                     self.characters[index].resting.push(jid);
                 }
             }
-            // `PushCharacterBodyContact` (3195) is unlanded: the report it
-            // pushes carries an avatar side, a struck part and a relative speed
-            // the scene's ring does not model (`native.rs` 2398-2403,
-            // 2419-2434), so the speed this contact would have reported is not
-            // computed here.
-            let _ = handle;
+            // `PushCharacterBodyContact` (3195-3216), the call
+            // `FinishCharacterContacts` makes per note at 3410 — the one that
+            // runs outside the callback, carrying the relative speed this
+            // update computed at 3360 from the two point velocities and the
+            // contact normal.
+            // SAFETY:
+            // Ownership: the push takes the report by value, and the ring mutex
+            // is the only shared state it takes; `slot.law` is this scene's
+            // boxed contact law.
+            // Lifetime: `slot` is this character's own allocation and outlives
+            // the call; `ch`, its controller, is live.
+            // Threading: the physics thread holds `system_lock` and this
+            // controller's `ExtendedUpdate` has returned, so no callback is
+            // running — the same ordering the reads above this loop rely on.
+            // Bounds: one report per note, of at most `AVATAR_CONTACT_CAP`
+            // notes, and the queue counts against `AVATAR_REPORT_CAP`.
+            unsafe {
+                push_character_body_contact(
+                    &mut *slot,
+                    jid,
+                    contact.sub_shape,
+                    self.characters[index].user_data,
+                    CharacterReportGeometry::of(contact, v_body, v_char),
+                    contact.phase,
+                );
+            }
         }
+        // Every report this step queues has now been made: the `End`s and the
+        // avatar-vs-avatar reports inside the extended update, and then the
+        // per-note report this loop made for each contact — the last of the
+        // three sources `docs/limits/physics.avatar-contact-reports.md` names.
+        // The read goes here and not above the loop, where a drop this loop
+        // caused would be left in the slot for the next step's readout to
+        // report as its own, or lost outright when `remove_character` frees the
+        // slot before anything reads it again.
+        // SAFETY: `slot` is this character's own allocation and outlives the
+        // call, as above; the loop's `&mut *slot` reborrow ended with it, and
+        // this thread holds `system_lock`.
+        unsafe { report_step_report_drops(&mut *slot) };
+    }
+
+    /// Test-only: put one character's report queue at its cap, leave `drops`
+    /// drops already counted against it, note `notes` contacts, and run the
+    /// real [`Self::finish_character_contacts`] over that state.
+    ///
+    /// The state is the one an update that ended [`AVATAR_REPORT_CAP`] contacts
+    /// leaves the slot in, and only `OnContactRemoved`'s `End`s can reach it:
+    /// Jolt collects an update's body contacts and its avatar-vs-avatar contacts
+    /// through **one** `ContactCollector` — `CheckCollision` hands the registry
+    /// the same collector it was given (`CharacterVirtual.cpp` 411) and
+    /// `GetContactsAtPosition` builds it bounded by
+    /// `CharacterVirtual::mMaxNumHits` at 424 — and the collector stops adding
+    /// hits at that bound (258 and 303), which defaults to 256
+    /// (`CharacterVirtual.h` 53; the collector class is at 572, in
+    /// `oxijolt-sys` 1.6.0). The pin never overrides it: `MakeCharacterSettings`
+    /// 3172-3187 sets none. So those two sources together cannot queue more than
+    /// the cap on their own, while the `End`s are diffed against the active
+    /// contacts by `FinishTrackingContactChanges` (1403-1440) and not collected.
+    /// Standing that many bodies in a scene to reach the same state would turn
+    /// the test into a geometry experiment about Jolt's sweep, so this puts the
+    /// slot in the state and then runs the production function over it.
+    ///
+    /// `notes` is 1 for the case the report bound's own readout placement turns
+    /// on — the per-note report the loop makes is the report that arrives past
+    /// the cap — and 0 for the function's early return, which must report what
+    /// the callbacks dropped too.
+    #[cfg(test)]
+    pub(crate) fn finish_contacts_with_a_full_report_queue(
+        &mut self,
+        handle: u32,
+        dt: f32,
+        drops: u64,
+        notes: usize,
+    ) -> Result<(), NativeError> {
+        let index = self
+            .characters
+            .iter()
+            .position(|entry| entry.handle == handle)
+            .ok_or(NativeError::Body)?;
+        let slot = self.characters[index].slot;
+        let ch = self.characters[index].character;
+        // SAFETY:
+        // Ownership: `slot` is this character's own allocation, created by
+        // `add_character` and freed by `remove_character` or `Drop`; the test
+        // holds the scene for the length of the call and nothing else reaches
+        // the slot between here and the call below.
+        // Lifetime: the entry outlives the call and the slot outlives it.
+        // Threading: the caller is the physics thread and holds `system_lock`,
+        // as every caller of `finish_character_contacts` is, so no callback is
+        // running.
+        // Bounds: the queue is set to the cap it is bounded by, the drop count
+        // to a value `saturating_add` already absorbs, and the note list to at
+        // most [`AVATAR_CONTACT_CAP`] entries — `notes` is 0 or 1.
+        unsafe {
+            (*slot).queued = AVATAR_REPORT_CAP as u32;
+            (*slot).report_drops = drops;
+            (*slot).contacts.clear();
+            for _ in 0..notes {
+                (*slot).contacts.push(CharacterBodyContact {
+                    // A body id the scene does not hold, so the loop reads no
+                    // native body state: `find_held` answers `None` for it and
+                    // the note is not loose, which leaves the push as the one
+                    // act this loop performs on it.
+                    body_jolt_id: INVALID_BODY,
+                    sub_shape: 0,
+                    point: [64.0, 64.0, 26.0],
+                    normal: [0.0, 0.0, -1.0],
+                    phase: ContactPhase::Begin,
+                    loose: false,
+                });
+            }
+        }
+        self.finish_character_contacts(index, ch, dt);
+        Ok(())
     }
 
     /// `WakeWhatNoLongerRests` (3300-3311): a body let fall asleep on the
@@ -4272,7 +4958,6 @@ mod tests {
                     jump_speed: 0.0,
                     mass: 0.0,
                     step_height: 0.0,
-                    wants_contact_events: false,
                     carry: [0.0; 3],
                     resting: Vec::new(),
                     // Never touched: `apply_pushes` is the record's four
@@ -4342,7 +5027,6 @@ mod tests {
             jump_speed: 0.0,
             mass: 0.0,
             step_height: 0.0,
-            wants_contact_events: false,
             carry: [0.0; 3],
             resting: Vec::new(),
             slot: std::ptr::null_mut(),
@@ -4829,6 +5513,181 @@ mod tests {
             arr3(ext.walkStairsStepUp),
             [0.0f32; 3],
             "a loose side steps up"
+        );
+    }
+
+    /// Q814 (P3.14c2): the per-avatar, per-step report bound.
+    ///
+    /// A standing avatar re-reports its floor every step, which is the pin's own
+    /// comment at 3130-3131 and what the Persist gate exists to suppress, so
+    /// what one avatar may queue in one step is bounded and the report that
+    /// arrives past the cap is dropped and counted rather than held. The value
+    /// is Jolt's own `CharacterVirtual::mMaxNumHits` default, carried by
+    /// [`AVATAR_CONTACT_CAP`]; `docs/limits/physics.avatar-contact-reports.md`
+    /// records why it is that value and what is dropped first.
+    ///
+    /// The queue is the slot's and the ring is the law's, and a callback reaches
+    /// both through [`queue_character_report`], so this drives the two the way a
+    /// callback does and reads both back: the ring holds exactly the cap and the
+    /// slot counts every report past it. The ring's own cap is far above this
+    /// one, so a run that fills the per-avatar bound must leave the scene-wide
+    /// ring untouched — that is the difference between the two bounds and the
+    /// last assertion here.
+    ///
+    /// The value is pinned by a literal in the test and not only in the limit
+    /// file, and the loop and every expectation are driven from that literal
+    /// rather than from the constants under test: changing either cap fails this
+    /// test instead of being followed by it, which is what makes the number the
+    /// limit id documents a number something stands on.
+    #[test]
+    fn the_per_avatar_report_bound_drops_past_its_cap() {
+        // 256 is Jolt's own `CharacterVirtual::mMaxNumHits` default
+        // (`vendor/JoltPhysics/Jolt/Physics/Character/CharacterVirtual.h` 53 in
+        // `oxijolt-sys` 1.6.0), which the pin never overrides
+        // (`MakeCharacterSettings` 3172-3187 sets no `MaxNumHits`), and which
+        // `docs/limits/physics.avatar-contact-reports.md` names as the id's
+        // value. It is a literal here so that neither constant can move without
+        // this test going red.
+        const DOCUMENTED: usize = 256;
+        assert_eq!(
+            AVATAR_CONTACT_CAP, DOCUMENTED,
+            "the note cap is no longer Jolt's own mMaxNumHits default, which \
+             docs/limits/physics.avatar-contact-reports.md names"
+        );
+        assert_eq!(
+            AVATAR_REPORT_CAP, DOCUMENTED,
+            "the per-avatar report bound is no longer the value its own limit \
+             id documents"
+        );
+        let law = super::super::ContactLaw::new(
+            std::ptr::null_mut(),
+            super::super::GRAVITY_Z,
+            0.02,
+            0.36,
+        );
+        let mut slot = CharacterSlot {
+            bodies: std::ptr::null_mut(),
+            listener: std::ptr::null_mut(),
+            placed: false,
+            struck_by: Vec::new(),
+            contacts: Vec::new(),
+            contact_drops: 0,
+            law: &law as *const super::super::ContactLaw,
+            wants: false,
+            step_velocity: [0.0; 3],
+            queued: 0,
+            report_drops: 0,
+        };
+        let report = || super::super::StoredReport {
+            a: INVALID_BODY,
+            b: INVALID_BODY,
+            phase: super::super::PHASE_BEGIN,
+            point: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            relative_speed: 0.0,
+            impulse: 0.0,
+            user_a: 7,
+            child_user_a: 7,
+            user_b: 11,
+            child_user_b: 11,
+            sub_shape: 0,
+        };
+        for _ in 0..(DOCUMENTED + 5) {
+            // SAFETY:
+            // Ownership: this test owns both `law` and `slot`; the slot's `law`
+            // is that law's address and nothing else holds either.
+            // Lifetime: both outlive the loop and the reads below.
+            // Threading: one thread; no callback runs, so the ring mutex is
+            // uncontended.
+            // Bounds: one report at a time, `DOCUMENTED + 5` of them.
+            unsafe { queue_character_report(&mut slot, report()) };
+        }
+        let (held, dropped) = law.drain_reports();
+        assert_eq!(
+            held.len(),
+            DOCUMENTED,
+            "the per-avatar bound held more than the cap its limit id documents"
+        );
+        assert_eq!(
+            slot.report_drops, 5,
+            "the reports past the cap were not counted"
+        );
+        assert_eq!(
+            slot.queued, DOCUMENTED as u32,
+            "the queue counted past its own cap"
+        );
+        assert_eq!(
+            dropped, 0,
+            "the per-avatar bound filled the scene-wide ring, which it must not"
+        );
+        assert_eq!(held[0].user_a, 7, "the held report lost the avatar's id");
+        assert_eq!(held[0].user_b, 11, "the held report lost the other side");
+        // The queue opens again at the next step: `step_character` zeroes it at
+        // the step's one unconditional reset, and so does this.
+        slot.queued = 0;
+        // SAFETY: as the loop's; the law and the slot are still this test's.
+        unsafe { queue_character_report(&mut slot, report()) };
+        assert_eq!(
+            law.drain_reports().0.len(),
+            1,
+            "the next step's first report was still dropped"
+        );
+    }
+
+    /// The character listener's eleven slots mirror `WireCharacter`'s
+    /// subscriptions: the body's three and the pair's two —
+    /// `OnCharacterContactAdded` and `OnCharacterContactPersisted` (3162-3165)
+    /// — are `Some`, and the six the static's own doc names are `None`. The
+    /// pair's `Persisted` registration is a wiring fact no scene can witness:
+    /// a pair contact measures one-shot, so that callback never fires in a
+    /// two-avatar scene, and this test is what turns its deletion red.
+    #[test]
+    fn the_character_procs_mirror_what_wire_character_registers() {
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnAdjustBodyVelocity.is_none(),
+            "the pin subscribes to no OnAdjustBodyVelocity"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactValidate.is_none(),
+            "the pin subscribes to no OnContactValidate"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactValidate.is_none(),
+            "the pin subscribes to no OnCharacterContactValidate"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactAdded.is_some(),
+            "the pin registers OnContactAdded for the body"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactPersisted.is_some(),
+            "the pin registers OnContactPersisted for the body"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactRemoved.is_some(),
+            "the pin registers OnContactRemoved for the body"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactAdded.is_some(),
+            "the pin registers OnCharacterContactAdded (3162-3163)"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS
+                .OnCharacterContactPersisted
+                .is_some(),
+            "the pin registers OnCharacterContactPersisted (3164-3165)"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactRemoved.is_none(),
+            "the pin subscribes to no OnCharacterContactRemoved"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnContactSolve.is_none(),
+            "the pin subscribes to no OnContactSolve"
+        );
+        assert!(
+            CHARACTER_CONTACT_PROCS.OnCharacterContactSolve.is_none(),
+            "the pin subscribes to no OnCharacterContactSolve"
         );
     }
 }

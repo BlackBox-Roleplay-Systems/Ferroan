@@ -198,7 +198,7 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
             .with_ansi(false)
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let request = case["request"].as_str().expect("a request");
         let caller = "127.0.0.1".parse().expect("the recorded caller");
         let reply = admin.handle(request.as_bytes(), caller, false).await;
@@ -336,7 +336,7 @@ async fn a_region_without_a_frame_answers_the_reply_and_writes_nothing() {
     // here keeps every execution of these callsites under a live default, so
     // no registration can cache never for the whole binary.
     let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let _sink_guard = tracing::subscriber::set_default(
+    let _sink_guard = ferroan_testkit::log_capture::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(CapturedLines(Arc::clone(&sink)))

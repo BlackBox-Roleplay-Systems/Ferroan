@@ -487,15 +487,35 @@ fn remember(failure: &mut Option<String>, error: String) {
     });
 }
 
-/// The shutdown's two sends to the writer, in order (Q648): the `Backup(true)`
-/// answer's batch — carrying the pending default-parcel store write the frame's
-/// flush could not put on a full channel — and then the finish message the
-/// writer exits on. Both are blocking sends on the writer's channel, so the
-/// land write is on the channel ahead of the finish message and the writer
-/// stores it before it exits. `answer` is `None` when the frame produced no
-/// answer, and the finish message still goes out. A first failure does not stop
-/// the second: the pin's `StoreLandObject` and the object backup are separate
-/// calls and one failing never stops the other, so both errors are remembered.
+/// The shutdown's sends to the writer, in order (Q648, and reordered by the
+/// review FIX of Q224): **the answer's removals first**, on one message of their
+/// own, then every parcel store write it carries — each on its own message, in
+/// the order the frame queued them — then the answer's batch, then the finish
+/// message the writer exits on. All are blocking sends on the writer's channel,
+/// so the land writes are on the channel ahead of the finish message and the
+/// writer stores them before it exits. `answer` is `None` when the frame
+/// produced no answer, and the finish message still goes out. A first failure
+/// does not stop the next: the pin's `StoreLandObject` and the object backup are
+/// separate calls and one failing never stops the other, so every error is
+/// remembered.
+///
+/// **The removals precede the stores because the stores are on separate
+/// messages** (Q224's review FIX). A join behind a full channel leaves the frame
+/// an answer carrying the slaves' removals and the master's store, and sending
+/// the stores first commits the master's union bitmap over slave rows still
+/// standing — the state the next load reads back as the older slave, the cells
+/// only the master owned lost to `ParcelMap::insert` dropping the overlap. A
+/// removal that failed twice therefore skips the land stores, for the reason
+/// `write_land` skips its store: committing the master over a row still standing
+/// *is* that state. The skip is the whole pending list and not the one parcel
+/// the failed removal named, because the answer carries no pairing between them;
+/// it can drop a store that had nothing to do with the removal, and losing an
+/// edit at shutdown is the lesser bad of the two. The object batch still runs,
+/// the pin's object backup being a separate call.
+///
+/// The stores are a list and not Q648's one write because a divide leaves two
+/// parcels pending at once (Q224): an answer that carried one would drop the
+/// other on the one path whose purpose is to lose nothing.
 ///
 /// [`finish_object_backup`] and the full-channel shutdown test both call this,
 /// so the send that reads `answer.land` is the one the test drives rather than
@@ -509,15 +529,15 @@ pub async fn send_shutdown_backup(
 ) -> Result<(), String> {
     let mut failure = None;
     if let Some(answer) = answer
-        && let Err(error) = send_backup(&live.tx, answer.batch, answer.land, false, bound).await
+        && let Err(error) = send_answered_backup(&live.tx, answer, "shutdown", bound).await
     {
-        tracing::error!("ferroan-region: shutdown backup failed: {error}");
         remember(&mut failure, error);
     }
     if let Err(error) = send_backup(
         &live.tx,
         ferroan_scene::BackupBatch::default(),
         None,
+        Vec::new(),
         true,
         bound,
     )
@@ -532,13 +552,85 @@ pub async fn send_shutdown_backup(
     }
 }
 
-/// One send on a writer's queue, with its answer awaited. Shared by both seats:
-/// the process shutdown's two sends go through [`send_shutdown_backup`], and a
-/// runtime stop's one send through [`send_collected_backup`].
-async fn send_backup(
+/// The answer's own messages, in the order above and on whichever seat's queue,
+/// and without the finish message: the shutdown sends its own after this returns,
+/// and a runtime stop sends none at all, because the pin's `Close` ends at
+/// `Backup(true)` (`Scene.cs` 1616) and the process is still up.
+///
+/// Both seats run this one sequence, so the ordering Q224's review FIX put here
+/// is the ordering a runtime stop queues and not a copy of it that could drift.
+/// `seat` names the caller in the three lines below, which report on the writer
+/// that refused the message.
+async fn send_answered_backup(
+    tx: &tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
+    answer: ferroan_scene::ForcedBackupAnswer,
+    seat: &'static str,
+    bound: Option<Duration>,
+) -> Result<(), String> {
+    let mut failure = None;
+    // Every removal ahead of every store, the pin's order for a join and
+    // the one `write_land` runs inside a message carrying both. Guard and
+    // send share one condition: no removals puts no message on the channel.
+    let mut removals_failed = false;
+    if !answer.removals.is_empty()
+        && let Err(error) = send_backup(
+            tx,
+            ferroan_scene::BackupBatch::default(),
+            None,
+            answer.removals,
+            false,
+            bound,
+        )
+        .await
+    {
+        tracing::error!("ferroan-region: {seat} parcel removal failed: {error}");
+        remember(&mut failure, error);
+        removals_failed = true;
+    }
+    if removals_failed {
+        // Said once: the reason is one, and the list is one answer's.
+        tracing::error!("ferroan-region: {seat} parcel stores skipped: a removal failed");
+    } else {
+        for land in answer.land {
+            if let Err(error) = send_backup(
+                tx,
+                ferroan_scene::BackupBatch::default(),
+                Some(land),
+                Vec::new(),
+                false,
+                bound,
+            )
+            .await
+            {
+                tracing::error!("ferroan-region: {seat} parcel store failed: {error}");
+                remember(&mut failure, error);
+            }
+        }
+    }
+    if let Err(error) = send_backup(tx, answer.batch, None, Vec::new(), false, bound).await {
+        tracing::error!("ferroan-region: {seat} backup failed: {error}");
+        remember(&mut failure, error);
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// One message on the writer's queue — the batch, one land write, the removals
+/// and the finish flag — answered by the writer's ack, every wait under `bound`.
+/// Shared by both seats: the process shutdown's sends go through
+/// [`send_shutdown_backup`], and a runtime stop's through
+/// [`send_collected_backup`], whose seat is a sender and not a writer.
+///
+/// Public for the reason [`send_shutdown_backup`] is: `main.rs`'s shutdown tests
+/// drive it to put a message of its own past the writer's loop, so the send a
+/// test exercises is the one the shutdown path calls.
+pub async fn send_backup(
     tx: &tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
     batch: ferroan_scene::BackupBatch,
     land: Option<ferroan_scene::StoredLand>,
+    removals: Vec<Uuid>,
     finish: bool,
     bound: Option<Duration>,
 ) -> Result<(), String> {
@@ -546,6 +638,7 @@ async fn send_backup(
     let queued = ferroan_scene::QueuedBackup {
         batch,
         land,
+        removals,
         done: Some(done_tx),
         finish,
     };
@@ -560,7 +653,14 @@ async fn send_backup(
         None => return Err("the backup was not queued in time".to_owned()),
     }
     match within(bound, done_rx, "save-finish").await {
-        Some(Ok(answered)) => answered.map_err(|_| "the backup did not answer".to_owned()),
+        // The writer's own answer, and not a stand-in for it. The ack carries the
+        // reason the message failed — a refused land removal names itself and the
+        // store it skipped — and the shutdown path reports that name, so mapping
+        // it onto the string below would leave the caller unable to tell a
+        // refused removal from a writer that never answered at all. Q805's move
+        // into this module collapsed the two arms onto that one string; the base
+        // this branch forked from returned the ack as it came.
+        Some(Ok(answered)) => answered,
         // INFALLIBLE: the sender is dropped only when the writer task is gone,
         // which is the answer the original code gave the same case.
         Some(Err(_recv)) => Err("the backup did not answer".to_owned()),
@@ -568,7 +668,7 @@ async fn send_backup(
     }
 }
 
-/// A runtime stop's one send: the batch `Backup(true)` collected, queued on a
+/// A runtime stop's sends: the answer `Backup(true)` collected, queued on a
 /// writer the process still owns, with **no** finish message after it.
 ///
 /// The pin's `Close` ends at `Backup(true)` (`Scene.cs` 1616) — it never tells
@@ -577,9 +677,12 @@ async fn send_backup(
 /// the finish message because it runs on the shutdown's exit leg, which is the
 /// writer's last word; a stop that sent one here would leave the shutdown's own
 /// send answering "not queued" on a channel its writer had already closed. So
-/// the two differ in that second message and nothing else.
+/// the two differ in that one message and nothing else: the removals, the parcel
+/// stores and the batch go out through [`send_answered_backup`] in the order the
+/// pin's join runs them, because a stop's queue is as little lossy as the
+/// shutdown's.
 ///
-/// An uncollected batch is `Ok`: there is nothing to write, and the frame has
+/// An uncollected answer is `Ok`: there is nothing to write, and the frame has
 /// already committed what it collected — that is [`finish_object_backup`]'s own
 /// order, and the reason a `None` answer is not a failure here.
 async fn send_collected_backup(
@@ -590,7 +693,7 @@ async fn send_collected_backup(
     let Some(answer) = answer else {
         return Ok(());
     };
-    send_backup(tx, answer.batch, answer.land, false, bound).await
+    send_answered_backup(tx, answer, "runtime stop", bound).await
 }
 
 /// Await `future` under `bound`, or report the step that ran past it and answer
@@ -1058,7 +1161,9 @@ mod tests {
     use crate::simulation::SimulationState;
     use crate::simulation_client::RegionEnd;
 
-    use super::{BackupSink, LiveBackup, RegionStop, STOP_BOUND, StopAnswer};
+    use super::{
+        BackupSink, LiveBackup, RegionStop, STOP_BOUND, StopAnswer, send_collected_backup,
+    };
 
     /// A region config built the way `main.rs`'s shutdown-save test builds one:
     /// the ini shape [`RegionConfig::from_configs`] reads, with a listener port
@@ -2237,6 +2342,7 @@ mod tests {
             .send(ferroan_scene::QueuedBackup {
                 batch: ferroan_scene::BackupBatch::default(),
                 land: None,
+                removals: Vec::new(),
                 done: None,
                 finish: true,
             })
@@ -2244,6 +2350,82 @@ mod tests {
         assert!(
             queued.is_ok(),
             "the runtime stop closed the process's backup queue"
+        );
+    }
+
+    /// **A runtime stop queues the answer's removals ahead of its batch, and ends
+    /// no writer with either.** Q224 gave the answer a removal list and opened its
+    /// parcel list, so the stop's seat carries more than the one batch it used
+    /// to, and the sequence it runs is [`send_answered_backup`]'s — the shutdown's
+    /// own — because the queue a stop leaves behind is as little lossy as the one
+    /// the shutdown writes.
+    ///
+    /// The witness is the queue's own order and the removals riding the first
+    /// message. A stop that sent only the batch, which is what this function did
+    /// while the answer carried one land slot, puts one message here and reddens
+    /// it; so does one that sent the batch first, the order Q224's review FIX took
+    /// out of the shutdown, because a store committed over a row its removal was
+    /// refused is the state the next load reads back as the older parcel.
+    ///
+    /// No parcel store rides this answer: a stored parcel comes out of a land
+    /// store, and the per-store loop is the shutdown's own code, shared now and
+    /// witnessed by `main.rs`'s full-channel tests.
+    #[tokio::test]
+    async fn a_runtime_stop_queues_the_answers_removals_ahead_of_its_batch() {
+        let removed = vec![Uuid::from_u128(0x2240), Uuid::from_u128(0x2241)];
+        let deleted = vec![Uuid::from_u128(0x2242)];
+        let (tx, rx) = mpsc::channel::<ferroan_scene::QueuedBackup>(4);
+        // The queue is drained as the stop fills it and every message is answered
+        // the way the writer answers it, so the stop's own acks end.
+        let drained = tokio::spawn(async move {
+            let mut rx = rx;
+            let mut seen = Vec::new();
+            while let Some(job) = rx.recv().await {
+                seen.push((
+                    job.removals,
+                    job.batch.delete,
+                    job.land.is_some(),
+                    job.finish,
+                ));
+                if let Some(done) = job.done {
+                    let _ = done.send(Ok(()));
+                }
+            }
+            seen
+        });
+        let queued = send_collected_backup(
+            &tx,
+            Some(ferroan_scene::ForcedBackupAnswer {
+                batch: ferroan_scene::BackupBatch {
+                    save: Vec::new(),
+                    delete: deleted.clone(),
+                },
+                land: Vec::new(),
+                removals: removed.clone(),
+            }),
+            None,
+        )
+        .await;
+        assert!(queued.is_ok(), "{queued:?}");
+        drop(tx);
+        assert_eq!(
+            drained.await.expect("the drain task panicked"),
+            vec![
+                (removed, Vec::new(), false, false),
+                (Vec::new(), deleted, false, false),
+            ],
+            "the removals ride one message ahead of the batch and neither ends the writer"
+        );
+
+        // An uncollected answer is not a failure and queues nothing: the frame has
+        // already committed what it collected.
+        let (tx, mut rx) = mpsc::channel::<ferroan_scene::QueuedBackup>(4);
+        let queued = send_collected_backup(&tx, None, None).await;
+        assert!(queued.is_ok(), "{queued:?}");
+        drop(tx);
+        assert!(
+            rx.recv().await.is_none(),
+            "an uncollected answer queued a message"
         );
     }
 }

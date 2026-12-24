@@ -46,6 +46,11 @@
     <Compile Remove="TerrainSwapOracle.cs" />
     <Compile Remove="TerrainLiftOracle.cs" />
     <Compile Remove="ContactsOracle.cs" />
+    <!-- The character contact-report recorder (Q814). Same reason as the one
+         above: it drives JoltPhysicsBackend's characters directly and drains
+         the ContactReport ring, and only the record project references the
+         harness. -->
+    <Compile Remove="AvatarContactsOracle.cs" />
     <Compile Remove="LinksetOracle.cs" />
     <Compile Remove="LinksetCylOracle.cs" />
     <Compile Remove="PrimCellsOracle.cs" />
@@ -101,6 +106,10 @@
          Summary, the scene's gravity and the controller's effective parameter
          set. The pin's harness has no motorcycle scenario of its own. -->
     <Compile Remove="MotorcycleOracle.cs" />
+    <!-- The sled recorder (Q166). Same reason: it runs the harness's own sled
+         scenario and reads the run's Summary, the scene's gravity, the section's
+         two sled keys and the controller's effective parameter set. -->
+    <Compile Remove="SledOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

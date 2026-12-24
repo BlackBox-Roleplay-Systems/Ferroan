@@ -190,6 +190,14 @@
 // corrective commands, the motor schedule as it ran, the motor-height rule's own
 // state at every heartbeat, the drive figures measured off the pin's samples and
 // the pin's own summary figures (MotorcycleOracle.cs).
+// It also writes sled.txt (Q166, P3.22b): the harness's own `sled` scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz sled with
+// its own presets, let go at rest on the P3.2d slope facing down and no motor,
+// sliding to the region's edge on the section's stored sled contact friction,
+// which under InWorldz a sled's contacts take as the smaller of the two
+// surfaces - with the section's two sled keys read off the live settings, the
+// run's whole effective vehicle parameter set as the exact corrective commands,
+// the slide figures and the pin's own summary figures (SledOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -341,6 +349,7 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("avatar-contacts").Append('\n');
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
@@ -442,6 +451,11 @@ static partial class RecordOracle
         manifest.Append("mouselook-hold-out").Append('\n');
         manifest.Append("mouselook-bank").Append('\n');
         manifest.Append("motorcycle").Append('\n');
+        // Q166 (P3.22b): the sled recording - the stored friction, exact, and
+        // the slide speed while that friction is in contact: the harness's own
+        // `sled` scenario on the P3.2d slope, the section's two sled keys and
+        // the run's whole effective parameter set.
+        manifest.Append("sled").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -525,6 +539,9 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string avatarContacts = AvatarContactsText();
+        RejectMachinePaths(avatarContacts, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-contacts.txt"), avatarContacts);
         string linkset = LinksetText();
         RejectMachinePaths(linkset, reference);
         File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
@@ -761,6 +778,13 @@ static partial class RecordOracle
         string motorcycle = MotorcycleText();
         RejectMachinePaths(motorcycle, reference);
         File.WriteAllText(Path.Combine(directory, "motorcycle.txt"), motorcycle);
+        // Q166 (P3.22b): the sled channel, the stored friction exact and the
+        // slide speed while it is in contact. The pin's harness has the sled
+        // scenario of its own, so the recorder runs that one and reads the run's
+        // words off the live scene, the actor and the controller.
+        string sled = SledText();
+        RejectMachinePaths(sled, reference);
+        File.WriteAllText(Path.Combine(directory, "sled.txt"), sled);
     }
 
 
