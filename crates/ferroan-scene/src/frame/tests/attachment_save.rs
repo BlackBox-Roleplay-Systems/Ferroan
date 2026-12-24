@@ -1,0 +1,454 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q571h (P2.13f1) — the inventory detach's frame half: the three exits that
+//! hand a save over and the one that hands none, and the snapshot each save
+//! carries.
+//!
+//! The pin's bodies are
+//! `Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs`
+//! at Pin10 `7dbaf74dd6` — `DeRezAttachments` (546–574),
+//! `DeleteAttachmentsFromScene` (576–592), `DetachSingleAttachmentToInv`
+//! (916–977), `UpdateDetachedObject` (1242–1277) and the two client-event
+//! handlers `Client_OnObjectDetach` (1505–1516) and
+//! `Client_OnDetachAttachmentIntoInv` (1518–1534) — reached from packets 113 and
+//! 397 and from `Scene.RemoveClient`'s 4083 and `ScenePresence.HasMovedAway`'s
+//! 7590 and 7626. `UpdateKnownItem`'s own half is the region's worker
+//! (`crates/ferroan-region/src/attachment_save.rs`), which these tests stop at
+//! the queue door: what they pin is which exit posts, what it posts, and that
+//! the group has left the scene and the wearer's list by the time it does.
+//!
+//! The posts run through the frame's own inbound apply, which is what the
+//! circuit's arms reach through `SceneCall::ObjectDetach` and
+//! `SceneCall::DetachAttachmentIntoInv`, and the two presence exits through the
+//! frame's own doors, as Q571d's detach tests do for packet 114.
+
+use super::*;
+use crate::terse::ViewerFeed;
+
+/// This item's own uuid block, so an id that leaked from one case into another
+/// could not be the same id twice.
+fn fixture(n: u128) -> Uuid {
+    Uuid::from_u128(0x5710_0000_0000_4000_8000_0000_0000_0000 | n)
+}
+
+/// The wearer.
+fn agent_of_scene() -> Uuid {
+    fixture(1)
+}
+
+/// The worn item's id, the group's `FromItemID` and the job's item.
+fn worn_item() -> Uuid {
+    fixture(2)
+}
+
+/// An item no worn group carries, which packet 397 must not match.
+fn stranger_item() -> Uuid {
+    fixture(3)
+}
+
+/// The asset the appearance record carries for the worn item.
+fn worn_asset() -> Uuid {
+    Uuid::from_u128(0x9999_9999_9999_4333_8444_5555_5555_5555)
+}
+
+/// The point the fixture wears: the pin's own harness point,
+/// `AttachmentPoint.Chest` (1), as `AttachmentCameraTests.cs` 66 wears it.
+const WORN_POINT: u8 = 1;
+
+/// The root's attached position, which 1269 copies onto every part's group
+/// position. Set to something no default carries so the copy is observable.
+const ATTACHED_POS: [f32; 3] = [3.0, 4.0, 5.0];
+
+/// The wearer's local id in the root's parent word, which 1262 zeroes. Set to
+/// something no default carries so the zeroing is observable.
+const WORN_PARENT: u32 = 77;
+
+/// The module's resolved section, as Q571b's and Q571d's scenes install it.
+fn module_config() -> crate::attachments::AttachmentsModuleConfig {
+    crate::attachments::AttachmentsModuleConfig {
+        enabled: true,
+        wear_replaces_all: true,
+    }
+}
+
+/// A two-prim box attachment whose root carries the worn item's id, the
+/// wearer's local id in its parent word and a non-zero attached position, so
+/// both of the un-attach writes the snapshot carries are observable.
+fn fixture_group() -> crate::ObjectGroup {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5555);
+    root.name = "Box".to_owned();
+    root.parent_id = WORN_PARENT;
+    root.attached_pos = ATTACHED_POS;
+    root.shape.pcode = 9;
+    root.shape.scale = [1.0, 1.0, 1.0];
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(0x2222_2222_3333_4444_8555_6666_6666_6666);
+    child.name = String::new();
+    child.parent_id = 1;
+    child.shape.pcode = 9;
+    child.shape.scale = [1.0, 1.0, 1.0];
+    crate::ObjectGroup {
+        from_item_id: worn_item(),
+        rez_parameter: None,
+        parts: vec![root, child],
+    }
+}
+
+/// A cull setting with the viewer cache off, as Q571b's and Q571d's are.
+fn save_interest() -> crate::culling::CullSettings {
+    crate::culling::settings(false, false, 5000.0, 32.0)
+}
+
+/// The save scene: the given group admitted over land the wearer holds, one
+/// viewer seated, the attachments module installed and the group worn at
+/// `WORN_POINT` with the appearance record the login replay would have left.
+/// The save channel is handed out so a case can read the job the exit posts.
+fn save_scene(
+    group: crate::ObjectGroup,
+) -> (
+    Scene,
+    Uuid,
+    Arc<ViewerFeed>,
+    tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>,
+) {
+    let mut scene = object_scene(vec![group], save_interest());
+    let agent = agent_of_scene();
+    // The wearer owns the land under their own pose, as Q571d's seat does.
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(agent, 0)));
+    let (save_tx, save_rx) = attachment_save_channel();
+    scene.attachment_save_tx = Some(save_tx);
+    let feed = seat_viewer(&mut scene, agent);
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::AttachmentsConfig {
+            config: module_config(),
+            inventory_access: true,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let _ = done.blocking_wait().unwrap();
+    scene
+        .add_attachment(agent, 1, WORN_POINT)
+        .expect("the group seated");
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .appearance_attachments
+        .set_attachment(WORN_POINT as i32, worn_item(), worn_asset());
+    (scene, agent, feed, save_rx)
+}
+
+/// Seat one viewer presence and return its feed, as Q571d's detach seat does.
+fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+    );
+    let feed = Arc::new(ViewerFeed::with_objects(
+        scene.board.clone(),
+        Arc::clone(&scene.objects),
+    ));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(true)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: Arc::new(AvatarLook {
+            first_name: "Worn".to_owned(),
+            last_name: "Attachment".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: vec![4, 5],
+            height: 1.9,
+            hover: 0.0,
+        }),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::Attach { agent, link, reply },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let _ = done.blocking_wait().unwrap();
+    feed
+}
+
+/// The packet-113 post, the way the circuit's arm reaches it.
+fn detach_post(scene: &mut Scene, agent: Uuid, local_id: u32) {
+    apply(Inbound::ObjectDetach { agent, local_id }, scene);
+}
+
+/// The packet-397 post, the way the circuit's arm reaches it.
+fn detach_into_inv_post(scene: &mut Scene, agent: Uuid, item: Uuid) {
+    apply(Inbound::DetachAttachmentIntoInv { agent, item }, scene);
+}
+
+/// What the scene says about the worn root after an exit: gone from the scene,
+/// off the attachment registry, out of the wearer's list and out of the
+/// appearance record.
+fn assert_gone(scene: &Scene, agent: Uuid) {
+    assert!(
+        scene.objects.view(1).is_none(),
+        "the group has left the scene (DeleteSceneObject, 1257)"
+    );
+    assert!(
+        !scene.objects.is_attachment(1),
+        "the attachment registry has retired it (1263)"
+    );
+    assert_eq!(
+        scene.attachments_count(agent),
+        0,
+        "the presence's list is clear (572, 591, 974)"
+    );
+    let worn = scene
+        .presences
+        .get(&agent)
+        .expect("the presence")
+        .appearance_attachments
+        .get_attachments();
+    assert!(worn.is_empty(), "the appearance record is clear (970)");
+}
+
+/// The one job the exit posted, and that it is the only one.
+fn one_job(
+    save_rx: &mut tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>,
+) -> crate::attachment_save::AttachmentSave {
+    let job = save_rx
+        .try_recv()
+        .expect("the exit posted exactly one save job");
+    assert!(
+        save_rx.try_recv().is_err(),
+        "one exit posts one job per worn group, and one is worn here"
+    );
+    job
+}
+
+/// The snapshot the pin serializes at 1067, after `DeleteSceneObject` (1257)
+/// and the three field writes (1261–1263): the root's parent word back to 0 and
+/// every part's group position at the root's attached position (1269).
+fn assert_unattached(group: &crate::ObjectGroup) {
+    assert_eq!(
+        group.parts[0].parent_id, 0,
+        "1262's `SetParentLocalId(0)` landed on the snapshot"
+    );
+    for (index, part) in group.parts.iter().enumerate() {
+        assert_eq!(
+            part.group_position, ATTACHED_POS,
+            "1269's `GroupPosition = RootPart.AttachedPos` landed on part {index}"
+        );
+    }
+}
+
+/// `DetachSingleAttachmentToInv` (916–977) through packet 113: the worn group
+/// leaves the scene, the wearer's list and the appearance record, and one save
+/// job goes to the region carrying the item the group came from and the
+/// snapshot the pin would have serialized.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 916–977 and 1242–1277 — and `LLClientView.cs` 9424–9435 for the post's
+/// shape.
+#[test]
+fn a_packet_113_detach_saves_the_worn_group_and_leaves_the_scene() {
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+    detach_post(&mut scene, agent, 1);
+
+    let job = one_job(&mut save_rx);
+    assert_eq!(job.agent, agent, "the wearer the post named");
+    assert_eq!(job.item, worn_item(), "the group's `FromItemID`");
+    assert_eq!(job.group.parts.len(), 2, "the whole group rides the job");
+    assert_unattached(&job.group);
+    assert_gone(&scene, agent);
+}
+
+/// The same exit through a linkset member's local id: 1513's
+/// `GetGroupByPrim` resolves the member to its root, so the post names the root
+/// and the save carries both parts.
+#[test]
+fn a_packet_113_detach_of_a_child_resolves_to_the_root() {
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+    detach_post(&mut scene, agent, 2);
+
+    let job = one_job(&mut save_rx);
+    assert_eq!(
+        job.group.parts[0].uuid,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5555),
+        "the post named the child and the snapshot carries the root"
+    );
+    assert_eq!(job.item, worn_item());
+    assert_eq!(job.group.parts.len(), 2, "the root and its child");
+    assert_gone(&scene, agent);
+}
+
+/// `DetachSingleAttachmentToInv` through packet 397: 1525–1532 walk the
+/// presence's worn groups and detach the FIRST whose `FromItemID` equals the
+/// packet's and is not zero, then return. An item no worn group carries matches
+/// nothing and posts nothing, which is the nil test at 1528's other side.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 1518–1534 — and `LLClientView.cs` 9402–9412 for the post's shape.
+#[test]
+fn a_packet_397_detach_saves_the_group_the_item_names() {
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+    detach_into_inv_post(&mut scene, agent, stranger_item());
+    assert!(
+        save_rx.try_recv().is_err(),
+        "an item no worn group carries matches nothing (1528)"
+    );
+
+    detach_into_inv_post(&mut scene, agent, worn_item());
+    let job = one_job(&mut save_rx);
+    assert_eq!(job.agent, agent);
+    assert_eq!(job.item, worn_item(), "the item the packet named");
+    assert_unattached(&job.group);
+    assert_gone(&scene, agent);
+}
+
+/// A temp attachment — a group with no item id — leaves the appearance and the
+/// presence, and the scene object is deleted, and **nothing is written**: "If
+/// this didn't come from inventory, it also shouldn't go there on detach. It's
+/// likely a temp attachment." (930–931). 1045's guard in `UpdateKnownItem` is
+/// the same refusal read from the other side.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 932–950 and 1045–1049.
+#[test]
+fn a_temp_attachment_detaches_and_writes_nothing() {
+    let mut group = fixture_group();
+    group.from_item_id = Uuid::nil();
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(group);
+
+    detach_post(&mut scene, agent, 1);
+
+    assert!(
+        save_rx.try_recv().is_err(),
+        "a temp attachment stores no asset and writes no item (932–950)"
+    );
+    assert!(
+        scene.objects.view(1).is_none(),
+        "the scene object is still deleted (945)"
+    );
+    assert_eq!(scene.attachments_count(agent), 0, "the presence lift (942)");
+}
+
+/// `DeRezAttachments` (546–574) through `Request::Remove`, which is what
+/// `Scene.RemoveClient` raises at 4083 for every agent that is not a child:
+/// every worn group is saved and the list is cleared once, past the loop,
+/// because 572 sits outside its `foreach`.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 546–574 and `Scene.cs` 4081–4083.
+#[test]
+fn a_logout_derez_saves_the_worn_group_and_clears_the_list() {
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent,
+            owner: None,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let _ = done.blocking_wait().unwrap();
+
+    let job = one_job(&mut save_rx);
+    assert_eq!(job.agent, agent);
+    assert_eq!(job.item, worn_item());
+    assert_unattached(&job.group);
+    assert_eq!(scene.attachments_count(agent), 0, "572's clear");
+    assert!(scene.objects.view(1).is_none(), "1257's delete");
+}
+
+/// `DeleteAttachmentsFromScene` (576–592) through the far arm of
+/// `ScenePresence.HasMovedAway` (`ScenePresence.cs` 7626): every attachment
+/// leaves the scene and **nothing is written to the inventory** — 586–589's
+/// loop deletes and 591 clears, with no `UpdateDetachedObject` between them.
+/// The near arm (7590) raises the same call before the parcel-hide return, so
+/// both arms post nothing and this is the one exit of the three that does not.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 576–592 and `ScenePresence.cs` 7588–7594 and 7616–7627.
+#[test]
+fn a_moved_away_delete_writes_nothing_and_clears_the_list() {
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+
+    scene.moved_away(
+        agent,
+        &MovedAway {
+            near: false,
+            known_by: Vec::new(),
+        },
+    );
+
+    assert!(
+        save_rx.try_recv().is_err(),
+        "the moved-away delete writes no item and stores no asset (586–591)"
+    );
+    assert_eq!(scene.attachments_count(agent), 0, "591's clear");
+    assert!(scene.objects.view(1).is_none(), "588's delete");
+}
+
+/// 1250's first conjunct: an NPC's logout derez leaves the scene and clears the
+/// list and writes **nothing**. The pin's NPC branch (562–566) differs from the
+/// user's (567–571) only in the scripted state it passes, and Ferroan captures
+/// no scripted state at all, so one loop serves both — and `saveChanged`'s
+/// first conjunct then excludes the NPC from the write, which is what makes
+/// 1051's `sp.IsNPC` guard inside `UpdateKnownItem` unreachable rather than
+/// merely untested.
+///
+/// Expectation source: the C# at Pin10 `7dbaf74dd6` — `AttachmentsModule.cs`
+/// 562–571 and 1250–1251, recorded in
+/// [docs/found/Q571h.md](../../../../../docs/found/Q571h.md).
+#[test]
+fn an_npc_logout_derez_leaves_the_scene_and_writes_nothing() {
+    let (mut scene, agent, _feed, mut save_rx) = save_scene(fixture_group());
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .presence = crate::npc::PresenceType::Npc;
+
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent,
+            owner: None,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let _ = done.blocking_wait().unwrap();
+
+    assert!(
+        save_rx.try_recv().is_err(),
+        "1250 excludes an NPC from `saveChanged`, so 1271 never runs"
+    );
+    assert_eq!(scene.attachments_count(agent), 0, "572's clear");
+    assert!(scene.objects.view(1).is_none(), "1257's delete");
+}
