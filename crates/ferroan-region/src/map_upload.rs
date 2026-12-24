@@ -353,13 +353,22 @@ impl MapImageService {
     /// no `RefreshTime` leaves the timer off and the module loaded**, and
     /// uploads at registration only.
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
-        // 71-77: the `[Modules]` gate, and skipped whole when the section is
-        // absent, so a configuration with no `[Modules]` section at all still
-        // reaches the `[MapImageService]` gate below.
-        if let Some(name) = config.get("Modules", "MapImageService")
-            && name != "MapImageServiceModule"
-        {
-            return Ok(Self::off());
+        // 71-77: the `[Modules]` gate. The pin reads `source.Configs["Modules"]`
+        // and gates only when that section is present, then reads the key inside
+        // it with `GetString("MapImageService", "")` -- so a `[Modules]` section
+        // whose `MapImageService` key is absent reads "" and `"" != Name` returns
+        // the module off, exactly as a wrong value does. The gate is skipped whole
+        // only when the section itself is absent, so a configuration with no
+        // `[Modules]` section at all reaches the `[MapImageService]` gate below.
+        // `Config::get` answers `None` for an absent key within a present section
+        // as readily as for an absent section (parse.rs 175-183), so the section
+        // test is what tells the two apart and the key is read with an empty
+        // default, closing the gate the pin's does.
+        if config.section_names().any(|name| name == "Modules") {
+            let name = config.get("Modules", "MapImageService").unwrap_or("");
+            if name != "MapImageServiceModule" {
+                return Ok(Self::off());
+            }
         }
         // 79-81: no `[MapImageService]` section, no module.
         if !config.section_names().any(|name| name == "MapImageService") {
@@ -982,6 +991,17 @@ mod tests {
         )
         .unwrap();
         assert!(!MapImageService::from_config(&other).unwrap().enabled());
+        // 71-77: a `[Modules]` section present but without the `MapImageService`
+        // key at all. The pin's `GetString("MapImageService", "")` reads "" and
+        // `"" != Name` returns the module off, so an absent key closes the gate
+        // as a wrong value does -- it is not skipped whole the way an absent
+        // *section* is. `Config::get` answers `None` for both, which is why the
+        // gate tests the section and reads the key with an empty default.
+        let key_absent = Config::parse(
+            "[Modules]\nExperienceModule = ExperienceModule\n[MapImageService]\nLocalServiceModule = MapImageService\nMapImageServerURI = http://127.0.0.1:9\n",
+        )
+        .unwrap();
+        assert!(!MapImageService::from_config(&key_absent).unwrap().enabled());
         // No `[Modules]` section at all: the gate is skipped and the next one
         // fires, so the module is off either way.
         let no_modules = Config::parse("[Network]\nhttp_listener_port=9100\n").unwrap();
