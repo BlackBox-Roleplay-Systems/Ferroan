@@ -352,7 +352,7 @@ pub fn numbered(prefix: &str, index: usize) -> String {
 // ------------------------------------------------------------- the record readers
 //
 // The four `GroupsDataUtils` readers the other grid's client calls on a reply
-// (`GroupsServiceHGConnector.cs` 105, 129, 152 and 176, Q37f1). Each is the
+// (`GroupsServiceHGConnector.cs` 116, 139, 166 and 194, Q37f1). Each is the
 // inverse of the writer above it, and the round trip is what proves it: the
 // writers are exercised by `fixtures/groups/service.json` through the pinned
 // handler, the readers by `fixtures/groups/hg-groups.json` through
@@ -431,8 +431,8 @@ fn uuid_field(fields: &FieldMap, key: &str) -> Result<Option<uuid::Uuid>, ReadEr
 
 /// A text the reader assigns, through `Sanitize` where the pin calls it.
 /// `Sanitize` (103-106) is the identity on a non-null string and this reader
-/// only reaches it with one, so the two texts the pin assigns raw —
-/// `AgentID` (328) and `MemberID` (422) — come through here unchanged.
+/// only reaches it with one, so applying it always is free: the pin sanitizes
+/// `AgentID` at 328 and takes `MemberID` (422) raw, and both come through.
 /// `None` is the absent-or-null key, which the C# answers with the field's own
 /// default at the call site.
 fn text_field(fields: &FieldMap, key: &str) -> Option<String> {
@@ -796,7 +796,7 @@ mod tests {
     /// `InvalidCastException` from `UUID.Parse` — and its client lets the throw
     /// reach the caller, which the hypergrid service answers as one refusal. All
     /// of them are the same observable answer, so [`ReadError`] is one error and
-    /// not three (361-365). Each reader is asked with a text its field's parse
+    /// not three (363-367). Each reader is asked with a text its field's parse
     /// refuses, and with the one text the constructor takes where
     /// `UUID.TryParse` would not.
     #[test]

@@ -3897,7 +3897,7 @@ const HOME_URI: &str = "http://home.example/";
 /// through `AccountService` rather than answered by a second stub, because the
 /// store is what the port reads: `UserAccountService.GetUserAccount` looks the
 /// row up in the `PrincipalID` column and hands back that row's own id
-/// (`UserAccountService.cs` 285-305, 204-212), so the id asked for is the id
+/// (`UserAccountService.cs` 285-308, 204-260), so the id asked for is the id
 /// rendered, and a stub holding a second id per agent would record identifiers
 /// the pin never produces.
 ///

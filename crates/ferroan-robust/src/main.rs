@@ -84,8 +84,8 @@
 //! are reached by any grid that holds the group's `AccessToken`. An entry that
 //! names a port of its own is refused at the start, as the estate and Experience
 //! entries are: this build opens one listener, and `GridServer.HG.ini.example`
-//! names both groups lines on `${Const|PublicPort}` while `[Network] port` is
-//! `${Const|PrivatePort}`.
+//! puts `HGGroupsServiceConnector` on `${Const|PublicPort}` (162), where the
+//! Groups V2 line (140) and `[Network] port` (168) are `${Const|PrivatePort}`.
 //!
 //! The user profiles service (`ferroan_services::profiles`, Q34f) serves
 //! `POST /` — the JSON-RPC route `UserProfilesConnector` registers its

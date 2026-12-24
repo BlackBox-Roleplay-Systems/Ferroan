@@ -116,7 +116,7 @@ static class HgGroupsCases
     /// (HGGroupsService.cs 127-128).
     const string RequestingAgentUui = Member + ";" + HomeUri + ";Resident One";
     /// The spelling a universal user identifier does not take, and the one a
-    /// port that reads the doc comment on `Util.UniversalName` (4514-4526)
+    /// port that reads the doc comment on `Util.UniversalName` (4507-4513)
     /// would send: 24 characters, so `ParseUniversalUserIdentifier` refuses it
     /// at Util.cs 3940-3947 with every part empty and `UUID.Zero` out, and the
     /// inviter's name comes out ".@" at HGGroupsService.cs 128.
@@ -154,8 +154,8 @@ static class HgGroupsCases
             // by the id the membership row holds and builds the universal
             // identifier from the answer (HGGroupsService.cs 203, 232 and 363),
             // and the real service looks that id up in the `PrincipalID` column
-            // and returns the row it found (UserAccountService.cs 285-305,
-            // 204-212), so the id asked for is the id rendered. A stub holding a
+            // and returns the row it found (UserAccountService.cs 285-308,
+            // 204-260), so the id asked for is the id rendered. A stub holding a
             // second id per agent would record identifiers the pin never produces
             // and no port can reproduce.
             var accounts = new StubUserAccounts();
@@ -357,7 +357,7 @@ static class HgGroupsCases
         // before the origin check (HGGroupsService.cs 241-288). The origin check
         // is asked in the order the cases reach it, so the answers below are
         // "no", then a throw the service turns into a refusal of its own
-        // (270-281), then "yes" twice. A case that reaches it is recorded with
+        // (270-284), then "yes" twice. A case that reaches it is recorded with
         // what it was asked, and the seven that do not are recorded with
         // nothing.
         ("ADDNOTICE marker header", AddNotice(Proxy, NewNotice, false), MarkerHeader),
@@ -419,9 +419,9 @@ static class HgGroupsCases
     /// (ServerUtils.cs 295, 305, 313), so a raw space, ampersand or angle
     /// bracket ends the term and the value that arrives is not the value sent:
     /// `Subject=Welcome &amp; &lt;bye&gt;` would arrive as `Welcome` and a stray
-    /// `amp;`. `HasAttachment` is the string `bool.Parse` reads, and the four
-    /// attachment keys go out only when it is true, as the connector sends them
-    /// (HGGroupsServiceRobustConnector.cs 374-386). `RequestingAgentID` is the
+    /// `amp;`. `HasAttachment` is the string `bool.Parse` reads at
+    /// HGGroupsServiceRobustConnector.cs 373, and the four attachment keys go out
+    /// only when it is true, as GroupsServiceHGConnector.cs 211-217 gates them. `RequestingAgentID` is the
     /// seed's first member: the two lookups this method makes before the origin
     /// check ignore it, so what it is cannot change an answer, and sending a
     /// member is what tells a reader that it was considered. The keys go out in
@@ -939,7 +939,7 @@ static class HgGroupsCases
 
     /// What the connector took out of a record reply. A null reply, a reply with
     /// no RESULT and a reply whose RESULT is NULL all answer null, as the
-    /// connector's four early returns do (GroupsServiceHGConnector.cs 96-110).
+    /// connector's four early returns do (GroupsServiceHGConnector.cs 93-114).
     static JsonNode Answer(ExtendedGroupRecord record) => record == null
         ? null
         : JsonNode.Parse(JsonSerializer.Serialize(GroupsDataUtils.GroupRecord(record)));
@@ -999,8 +999,8 @@ static class HgGroupsCases
         /// Stores one account under one id: the key it is looked up by and the
         /// <c>PrincipalID</c> the caller renders out of it are the same value,
         /// which is what the real service does because it looks the row up in
-        /// that column and returns it (UserAccountService.cs 285-305,
-        /// 204-212). An avatar's principal id is its agent id, so the two are one
+        /// that column and returns it (UserAccountService.cs 285-308,
+        /// 204-260). An avatar's principal id is its agent id, so the two are one
         /// id here too.
         /// </summary>
         public void Add(string agentID, string firstName, string lastName) =>
