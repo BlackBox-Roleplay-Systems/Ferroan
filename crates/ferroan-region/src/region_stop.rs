@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Stopping one region at runtime: the path Q690 wires the remote-admin
-//! listener to (Q805). Nothing constructs a `RegionStop` in production yet.
+//! listener to (Q805). `serve` builds the region's handle and installs it.
 //!
 //! The process stops a region today in two stages of `serve` — `stage_circuits`
 //! (`crates/ferroan-region/src/startup.rs` 1823–1890) flips the circuit watch and
@@ -67,8 +67,8 @@
 //!    only at 1685–1687) and the loop ends when `Update`'s condition sees
 //!    `m_shuttingDown` (`Scene.cs` 1752), so `Close()` returns while the thread
 //!    may still be inside one more frame. Who owns the handle's lifetime — and
-//!    with it the frame's — is Q690's, which stores the handle on
-//!    [`crate::remote_admin::AdminRegion`].
+//!    with it the frame's — is Q690's, which stores the handle in the `StopSlot`
+//!    `remote_admin::AdminRegion` carries.
 //!
 //! The guard is the pin's: `Scene.Close()` returns at once when `m_shuttingDown`
 //! is already set, logging `[SCENE]: Ignoring close request because already
@@ -156,8 +156,8 @@
 //!
 //! Four groups of the process order are not the region's, and one is not
 //! reachable from here. Each is recorded rather than dropped silently, and each
-//! is a question for the row that wires the listener (Q690) or for the
-//! shutdown-and-restart row (Q692):
+//! is a question for the row that wires the listener (Q690), whose own answers
+//! are in `docs/found/Q690.md`, or for the shutdown-and-restart row (Q692):
 //!
 //! - **The deregistration and the presence removal** (`startup.rs` 2002–2004).
 //!   The pin deregisters inside `Scene.Close()` (`Scene.cs` 1581–1582), before
@@ -168,7 +168,7 @@
 //!   reuse. A runtime close here leaves the region registered.
 //! - **The three servers** (metrics, remote-admin and HTTP, `startup.rs`
 //!   2005–2036). They outlive one region: the remote-admin listener is what
-//!   will answer the call that stops it, so stopping it from inside would drop
+//!   answers the call that stops it, so stopping it from inside would drop
 //!   the reply. The pin's `CloseRegion` does not touch its HTTP server either
 //!   (`OpenSimBase.cs` 757–769).
 //! - **The region's drive tasks** (the copy, buy, appearance, terrain, notecard,
@@ -178,13 +178,13 @@
 //!   running and the process shutdown aborts them.
 //! - **The dispatch drain** `stage_circuits` runs after the flip
 //!   (`startup.rs` 1869, drained at 1870–1888 under a 275 s bound that aborts the
-//!   task when it fires). `Parts::kick` holds the sender, so this path flips the
-//!   watch and nothing drains: the drain task is spawned inside `stage_circuits`
-//!   and awaited there as a local (1838, 1873), as the drive workers' are, so no
-//!   handle carries it to a stop and a stop answers `Stopped` while the region's
-//!   dispatch tasks are still sending `CircuitStop::Shutdown` and finishing.
-//!   Q690, which wires the sender in, is the row that can decide whether a runtime
-//!   stop waits for the drain.
+//!   task when it fires). A handle holding the sender flips the watch and drains
+//!   nothing: the drain task is spawned inside `stage_circuits` and awaited there
+//!   as a local (1838, 1873), as the drive workers' are, so no handle carries it
+//!   to a stop and a stop answers `Stopped` while the region's dispatch tasks are
+//!   still sending `CircuitStop::Shutdown` and finishing. Q690 leaves `kick`
+//!   `None`, since a sender here would end `stage_circuits`'s dispatch task and
+//!   with it the process, so a stop kicks no viewer.
 //! - **The heartbeat restart** `GetHealth` can trigger through `CheckHeartbeat`
 //!   (`Scene.cs` 6062 and 6134–6141) is not ported; see
 //!   [`ferroan_scene::frame_health`]'s module doc. Q692 owns a restart.
@@ -509,11 +509,11 @@ async fn within<T>(
 /// One region's runtime stop: the pieces the order runs over, and the guard that
 /// answers a second caller.
 ///
-/// The handle is what the remote-admin listener will hold. Q805 delivers the path and
-/// its tests; the attachment — a slot on [`crate::remote_admin::AdminRegion`]
-/// (149–162), built in `stage_listeners` before the workers and the save exist —
-/// belongs to Q690, which ports the three method bodies that call it
-/// (`RemoteAdminPlugin.cs` 967, 1020 and 1934).
+/// Q805 delivers the path and its tests; Q690 landed the attachment. `serve`
+/// builds the handle after `stage_workers`, the stage that yields the simulation
+/// the stop needs, and installs it in the `StopSlot` that
+/// [`crate::remote_admin::AdminRegion`] carries, where the listener's delete and
+/// close bodies (`RemoteAdminPlugin.cs` 967 and 1020) reach it.
 #[derive(Clone)]
 pub struct RegionStop {
     id: Uuid,

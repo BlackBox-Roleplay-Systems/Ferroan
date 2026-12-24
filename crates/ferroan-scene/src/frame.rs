@@ -8919,27 +8919,27 @@ impl TerrainFrame {
     ///
     /// A region process stops a frame by dropping it, and [`Drop`] sends this
     /// request and then joins the thread, which finds it finished. That is the
-    /// only stop reachable from production code today.
+    /// stop the process shutdown itself reaches, and the only one that joins.
     ///
     /// The second way the design provides is a runtime stop of one region,
     /// `ferroan_region::region_stop::RegionStop::stop` (Q805), which sends it
     /// without joining, as `Scene.Close()` returns while the pin's heartbeat
     /// thread may still be inside one more frame (`Scene.cs` 455, written only
-    /// at 1685–1687, and the loop's exit condition at 1752). No production code
-    /// constructs a `RegionStop` yet. The attachment is a slot on
-    /// `remote_admin::AdminRegion` (149–162), which carries the region id, the
-    /// name and the frame and nothing else, built in `stage_listeners` before
-    /// the drive workers and the backup writer exist; it belongs to Q690, which
-    /// ports the three method bodies that call it (`RemoteAdminPlugin.cs` 967,
-    /// 1020 and 1934). So `RegionStop::stop` is the first caller in production
-    /// code and not yet a reachable one, and the remote-admin listener does not
-    /// come here until that row lands.
+    /// at 1685–1687, and the loop's exit condition at 1752). Q690 wired that
+    /// second way to the listener: `serve` builds the handle after its workers
+    /// exist, installs it on the `StopSlot` `remote_admin::AdminRegion`
+    /// carries, and `admin_delete_region` and `admin_close_region`
+    /// (`RemoteAdminPlugin.cs` 967 and 1020) run it, while the row's modify and
+    /// query bodies stop nothing. `RegionStop::stop` is therefore a caller
+    /// production code reaches, and a delete or a close reaches this door.
     ///
     /// The tests that drive a stopped frame's refusal arms are no longer the
     /// only callers of the path they drive: the region's admin bodies answer
     /// "the region's scene is not running" through the pin's catch shape when a
-    /// door refuses (Q691's review round), and a region a runtime stop has
-    /// closed answers it too once Q690 wires those bodies.
+    /// door refuses (Q691's review round), and a frame a runtime stop closed
+    /// refuses delete's object door the same way, while close never asks it.
+    /// A call after the stop finishes reaches no door either: the slot marks
+    /// the region out of the manager, so the lookup misses it first.
     /// [`Self::start_without_map`] is the constructor the same tests build the
     /// frames with.
     pub fn stop(&self) {
