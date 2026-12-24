@@ -457,17 +457,23 @@ impl AccountService {
     /// new principal, or the default entries when the model cannot be resolved.
     ///
     /// `model.Split()` with no separator is `split_whitespace` here: every run
-    /// of whitespace, no empty entries. The two fallbacks log and call
-    /// [`Self::create_default_appearance_entries`], which is what the recording's
-    /// `model-one-word` and `model-not-found` cases carry.
+    /// of whitespace, no empty entries. The three fallbacks log and call
+    /// [`Self::create_default_appearance_entries`]; the first two are what the
+    /// recording's `model-one-word` and `model-not-found` cases carry, and the
+    /// third has no recorded case, because no recorded model's rows fail to
+    /// decode.
     ///
-    /// The null test at 1011-1016 is not ported. It is unreachable —
-    /// `AvatarService.GetAvatar` (68-89) answers an empty `AvatarData` rather
-    /// than null — and its warning is missing its opening bracket, so
-    /// reproducing it would pin a string the pin never emits in a shape a
-    /// viewer can reach. Ferroan's `get_appearance` answers `None` only when the
-    /// stored rows do not decode, which the pin's decoder throws on instead, so
-    /// that error escapes here.
+    /// The null test at 1010-1016 is ported. `GetAvatar` (68-89) never answers
+    /// null, but `ToAvatarAppearance` does: its catch at `IAvatarService.cs`
+    /// 452-456 answers null when a stored row fails to parse, and Ferroan's
+    /// `get_appearance` answers `None` for exactly that failure
+    /// (`avatar/appearance.rs` 175-178). An absent row is the other path and
+    /// stays one: `Data.Count == 0` at 278-279 answers the six defaults, which
+    /// is what the recording's `model-no-appearance` case carries. The warning
+    /// below is the pin's text as it renders, missing-bracket and all: the pin
+    /// omits the opening bracket at 1013 and TB430 records the typo. A database
+    /// error still escapes at the `?`, which is `GetAvatar` throwing before the
+    /// `try` at 1019.
     async fn establish_appearance(
         &self,
         destination: Uuid,
@@ -507,12 +513,22 @@ impl AccountService {
         let Some(avatar) = &self.plugins.avatar else {
             return Err(StoreError::NoAvatarPlugin);
         };
-        let mut model_appearance = avatar
-            .get_appearance(model_account.principal_id)
-            .await?
-            .ok_or(StoreError::Row(
-                "the model's appearance rows do not decode".to_string(),
-            ))?;
+        // The null test at 1010-1016: the pin's warning as it renders, the
+        // opening bracket it omits at 1013 and all (TB430), then the default
+        // entries, then a return that skips the "Finished" debug at 1031 and
+        // leaves `create_user`'s success log at 850 to run. A database error
+        // still escapes at the `?`, which is `GetAvatar` throwing before the
+        // `try` at 1019.
+        let Some(mut model_appearance) = avatar.get_appearance(model_account.principal_id).await?
+        else {
+            tracing::warn!(
+                "USER ACCOUNT SERVICE]: Requested model '{model}' does not have an established \
+                 appearance. Falling back to Ruth for {destination}"
+            );
+            return self
+                .create_default_appearance_entries(destination, inventory)
+                .await;
+        };
         // The `try` at 1019-1029 covers both calls, and its `catch` logs and
         // carries on: a failure here costs the new principal the model's
         // appearance and nothing else. `CopyWearablesAndAttachments` rewrites the

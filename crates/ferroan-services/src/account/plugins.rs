@@ -122,10 +122,13 @@ impl UserInventory for InventoryService {
 /// `EstablishAppearance` makes at 1010 and 1023.
 pub trait UserAvatar: Send + Sync {
     /// `GetAppearance` (`AvatarService.cs` 56): `GetAvatar` then
-    /// `ToAvatarAppearance`. Never null in the pin, because `GetAvatar` (68-89)
-    /// never answers null and `ToAvatarAppearance` fills the six default
-    /// wearables; a model whose rows are simply absent answers the defaults, not
-    /// null.
+    /// `ToAvatarAppearance`. `GetAvatar` (68-89) never answers null, but
+    /// `ToAvatarAppearance` can: its catch (`IAvatarService.cs` 452-456)
+    /// answers null when a stored row fails to parse, which is the null
+    /// `EstablishAppearance` tests at 1010-1016 and answers with the default
+    /// entries. A model whose rows are simply absent is the other path —
+    /// `Data.Count == 0` at 278-279 answers the six defaults — and this method
+    /// answers `None` for the parse failure alone.
     fn get_appearance<'a>(&'a self, id: Uuid) -> PluginFuture<'a, Option<AvatarAppearance>>;
 
     /// `SetAppearance` (`AvatarService.cs` 62): replaces the principal's rows.

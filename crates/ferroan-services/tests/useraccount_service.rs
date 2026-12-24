@@ -34,6 +34,8 @@
 //! recording reaches only sequentially as `duplicate-user`, and the crash
 //! between the account row and the folders, which is `inventory-throws` read
 //! as a crash and then read again through a second attempt.
+//! A third shape the FIX review names gets one too: a model whose stored
+//! appearance does not decode, which no recorded case carries.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -2221,4 +2223,259 @@ fn owners(rows: &[DumpRow], column: &str) -> Vec<String> {
     values.sort();
     values.dedup();
     values
+}
+
+/// A model whose stored appearance does not decode — the null path at
+/// `UserAccountService.cs` 1010-1016, which no recorded case carries.
+///
+/// The pin's `ToAvatarAppearance` parses the stored rows inside the `try` that
+/// opens at `IAvatarService.cs` 281 and answers null from its catch at
+/// 452-456 when a row fails to parse — `Int32.Parse(Data["Serial"])` at
+/// 285-286 is one such parse, and this test corrupts that one row, which both
+/// runtimes read the same way. `EstablishAppearance` then treats the null as
+/// "no established appearance": the warning at 1013, whose opening bracket the
+/// pin omits and TB430 records, `CreateDefaultAppearanceEntries`, and a return
+/// that skips the "Finished" debug at 1031 and leaves `CreateUser`'s success
+/// log at 850 to run. An absent row is the other path — `Data.Count == 0` at
+/// 278-279 answers the six defaults — which is the recording's
+/// `model-no-appearance` case and stays untouched here.
+///
+/// The expected log sequence is the recording's `model-one-word` case with the
+/// invalid-name warning replaced by the one at 1013, and the expected counts
+/// are `default-entries-on`'s. The recording does not grow a case for this
+/// one: `docs/found/Q813.md` line 26 registers the decision, the oracle and
+/// its fixture being Q813a's verified artifact.
+#[tokio::test]
+async fn a_model_whose_appearance_does_not_decode_falls_back_to_ruth() {
+    install_a_global_subscriber();
+    let run = Run::open().await;
+    let service = run
+        .service(
+            Some(run.inventory.service() as Arc<dyn UserInventory>),
+            Some(run.avatar.service() as Arc<dyn UserAvatar>),
+            true,
+        )
+        .await;
+
+    // The model first, over a service with both plugins and the flag, so her
+    // tree is the recording's full one and her `Avatars` rows carry a `Serial`
+    // to corrupt. Her lines go to the global sink and not to the one below.
+    let model = Uuid::new_v4();
+    let stored = service
+        .create_user(
+            Uuid::nil(),
+            NewAccount {
+                principal_id: model,
+                first_name: "Mara".to_string(),
+                last_name: "Broken".to_string(),
+                password: "harness-password".to_string(),
+                email: format!("{model}@example.test"),
+                model: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        stored.expect("the model was not stored").principal_id,
+        model
+    );
+
+    // One stored row that does not parse. The pin throws inside its `try` and
+    // answers null; this build's decoder answers `malformed`, which
+    // `to_appearance` maps to `None` (`avatar/appearance.rs` 175-178).
+    let corrupted =
+        sqlx::query("UPDATE Avatars SET Value = ?1 WHERE PrincipalID = ?2 AND Name = ?3")
+            .bind("not-an-int32")
+            .bind(model.to_string())
+            .bind("Serial")
+            .execute(run.avatar_dump.sqlite().expect("a SQLite pool"))
+            .await
+            .unwrap();
+    assert_eq!(
+        corrupted.rows_affected(),
+        1,
+        "the model carries no Serial row to corrupt"
+    );
+
+    // The destination, under a sink of its own. No task is spawned inside
+    // `create_user`, so every line it writes lands on this thread and in this
+    // sink, the way the replay's per-attempt guard holds one.
+    let destination = Uuid::new_v4();
+    let sink = LogSink::new();
+    let _default = tracing::subscriber::set_default(sink.clone());
+    let outcome = service
+        .create_user(
+            Uuid::nil(),
+            NewAccount {
+                principal_id: destination,
+                first_name: "Dee".to_string(),
+                last_name: "Fallback".to_string(),
+                password: "harness-password".to_string(),
+                email: format!("{destination}@example.test"),
+                model: "Mara Broken".to_string(),
+            },
+        )
+        .await;
+    drop(_default);
+
+    // The FIX itself: success with the account returned. Before it this call
+    // answered `StoreError::Row("the model's appearance rows do not decode")`,
+    // which the HTTP create maps to `Outcome::Failure` after the account row
+    // was already stored.
+    let account = match outcome {
+        Ok(Some(account)) => account,
+        Ok(None) => panic!("the creation was refused as a duplicate"),
+        Err(error) => panic!("the decode failure escaped create_user: {error}"),
+    };
+    assert_eq!(account.principal_id, destination);
+
+    // The seven account-service lines, in order: the home-region warning and
+    // the inventory debug beside it, the establishing debug, the warning at
+    // 1013 — the tag's opening bracket missing, as the pin writes it — the two
+    // default-entries debugs, and the success log at 850. Exact equality is
+    // also the absence proof: no "Finished establishing appearance" (the pin
+    // returns at 1016 before the debug at 1031) and no "Error transferring
+    // appearance", the transfer never running.
+    let logged: Vec<(String, String)> = sink
+        .lines()
+        .into_iter()
+        .filter(|(_, message)| message.contains("USER ACCOUNT SERVICE"))
+        .collect();
+    assert_eq!(
+        logged,
+        vec![
+            (
+                "Warning".to_string(),
+                "[USER ACCOUNT SERVICE]: Unable to retrieve default home region for account Dee \
+                 Fallback"
+                    .to_string()
+            ),
+            (
+                "Debug".to_string(),
+                "[USER ACCOUNT SERVICE]: Created user inventory for Dee Fallback".to_string()
+            ),
+            (
+                "Debug".to_string(),
+                format!(
+                    "[USER ACCOUNT SERVICE]: Establishing new appearance for {destination} - \
+                     Mara Broken"
+                )
+            ),
+            (
+                "Warning".to_string(),
+                format!(
+                    "USER ACCOUNT SERVICE]: Requested model 'Mara Broken' does not have an \
+                     established appearance. Falling back to Ruth for {destination}"
+                )
+            ),
+            (
+                "Debug".to_string(),
+                format!(
+                    "[USER ACCOUNT SERVICE]: Creating default appearance items for {destination}"
+                )
+            ),
+            (
+                "Debug".to_string(),
+                format!(
+                    "[USER ACCOUNT SERVICE]: Creating default avatar entries for {destination}"
+                )
+            ),
+            (
+                "Information".to_string(),
+                format!(
+                    "[USER ACCOUNT SERVICE]: Account Dee Fallback {destination} created \
+                     successfully"
+                )
+            ),
+        ],
+        "the null path at UserAccountService.cs 1010-1016 did not log the pin's lines"
+    );
+
+    // Both trees are the recording's full one: the destination's from the
+    // fallback, the model's untouched beside it.
+    let folder_rows = ordered_rows(
+        &dump(
+            &run.inventory_dump,
+            &select(
+                Backend::Sqlite,
+                "inventoryfolders",
+                FOLDER_COLUMNS,
+                "",
+                &["folderID"],
+            ),
+            FOLDER_COLUMNS,
+        )
+        .await,
+    );
+    let item_rows = ordered_rows(
+        &dump(
+            &run.inventory_dump,
+            &select(
+                Backend::Sqlite,
+                "inventoryitems",
+                ITEM_COLUMNS,
+                "",
+                &["inventoryID"],
+            ),
+            ITEM_COLUMNS,
+        )
+        .await,
+    );
+    let avatar_rows = ordered_rows(
+        &dump(
+            &run.avatar_dump,
+            &select(
+                Backend::Sqlite,
+                "Avatars",
+                AVATAR_COLUMNS,
+                "",
+                &["PrincipalID"],
+            ),
+            AVATAR_COLUMNS,
+        )
+        .await,
+    );
+    for principal in [model, destination] {
+        let principal = principal.to_string();
+        let owned_items: Vec<DumpRow> = item_rows
+            .iter()
+            .filter(|row| cell(row, "avatarID") == principal.as_str())
+            .cloned()
+            .collect();
+        assert_eq!(
+            counts(
+                1,
+                folder_rows
+                    .iter()
+                    .filter(|row| cell(row, "agentID") == principal.as_str())
+                    .count(),
+                &owned_items,
+                avatar_rows
+                    .iter()
+                    .filter(|row| cell(row, "PrincipalID") == principal.as_str())
+                    .count(),
+            ),
+            json!({"accounts": 1, "folders": 22, "items": 12, "links": 6, "avatars": 10}),
+            "the tree of {principal} is not the complete one `default-entries-on` records"
+        );
+    }
+
+    // And the model's own row is still the corrupt one: the fallback wrote the
+    // destination's appearance and touched nothing of hers.
+    let model_id = model.to_string();
+    let serial: Vec<DumpRow> = avatar_rows
+        .iter()
+        .filter(|row| {
+            cell(row, "PrincipalID") == model_id.as_str() && cell(row, "Name") == "Serial"
+        })
+        .cloned()
+        .collect();
+    assert_eq!(serial.len(), 1, "the model's Serial row is gone");
+    assert_eq!(
+        cell(&serial[0], "Value"),
+        "not-an-int32",
+        "the fallback rewrote the model's own row"
+    );
+
+    run.close().await;
 }
