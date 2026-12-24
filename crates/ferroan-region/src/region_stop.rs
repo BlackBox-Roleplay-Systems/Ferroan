@@ -539,7 +539,14 @@ pub async fn send_backup(
         None => return Err("the shutdown backup was not queued in time".to_owned()),
     }
     match within(bound, done_rx, "save-finish").await {
-        Some(Ok(answered)) => answered.map_err(|_| "shutdown backup did not answer".to_owned()),
+        // The writer's own answer, and not a stand-in for it. The ack carries the
+        // reason the message failed — a refused land removal names itself and the
+        // store it skipped — and the shutdown path reports that name, so mapping
+        // it onto the string below would leave the caller unable to tell a
+        // refused removal from a writer that never answered at all. Q805's move
+        // into this module collapsed the two arms onto that one string; the base
+        // this branch forked from returned the ack as it came.
+        Some(Ok(answered)) => answered,
         // INFALLIBLE: the sender is dropped only when the writer task is gone,
         // which is the answer the original code gave the same case.
         Some(Err(_recv)) => Err("shutdown backup did not answer".to_owned()),
